@@ -10,14 +10,15 @@
  * clickable mode where finished steps go back and upcoming steps stay
  * disabled, an ordered list with aria-current="step", spoken status words in a
  * visually hidden span, and connectors that fill in as steps complete.
- * Changed for FlowShip: react-icons checkmark and alert replaced by drawn
- * pixel glyphs; round markers become 24 px stepped frames (complete is solid
+ * Changed for FlowShip: react-icons checkmark and alert replaced by the
+ * pixel check icon and a drawn "!"; round markers become 24 px stepped frames (complete is solid
  * ink, current is a double frame, upcoming is a sunken well, error is mark);
  * the connector is a dotted pixel rule that an ink bar fills in six steps; the
  * sliding thumb and spring press feedback are dropped for a 1 px press.
  */
 import type { HTMLAttributes, ReactNode } from 'react';
 import { cn } from './cn';
+import { PixelIcon } from '../icons/PixelIcon';
 import { FrameLayer, PixelGlyph, dottedColumn, dottedRule } from './pixel';
 
 export type StepStatus = 'complete' | 'current' | 'upcoming' | 'error';
@@ -65,7 +66,7 @@ function Marker({ status, index, icon }: { status: StepStatus; index: number; ic
       )}
     >
       <FrameLayer className={MARKER[status]} />
-      {icon ?? (status === 'complete' ? <PixelGlyph name="check" /> : status === 'error' ? <PixelGlyph name="bang" /> : index + 1)}
+      {icon ?? (status === 'complete' ? <PixelIcon name="check" /> : status === 'error' ? <PixelGlyph name="bang" /> : index + 1)}
     </span>
   );
 }

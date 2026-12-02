@@ -1,14 +1,16 @@
 /*
- * Pixel primitives shared by the restyled components: inline glyphs drawn on a
- * grid, the three mode marks, the frame layer that carries .px-frame and
- * .px-shadow, a stepped spinner, and SVG masks for dotted rules and dithers.
+ * Pixel primitives shared by the restyled components: the mode marks, the
+ * frame layer that carries .px-frame and .px-shadow, a stepped spinner, SVG
+ * masks for dotted rules and dithers, and a few inline glyphs.
  *
- * Glyphs are drawn here, by hand, because the shared icon set is still being
- * drawn (packages/ui/src/icons). One grid pixel is one CSS pixel, strokes are
- * 1 px, and every glyph renders in currentColor. Swap a glyph for PixelIcon
- * once the set has a matching icon.
+ * Icons come from the shared set (PixelIcon, packages/ui/src/icons). The
+ * glyphs here cover only what the set does not have or what must be smaller
+ * than its 16 px grid: the 4 px palette caret, wrap, clear (ban), a bare "!",
+ * and the unread dot. One grid pixel is one CSS pixel and every glyph renders
+ * in currentColor.
  */
 import type { CSSProperties, SVGProps } from 'react';
+import { PixelIcon } from '../icons/PixelIcon';
 import { cn } from './cn';
 import { useReducedMotion, useStepClock } from './hooks';
 
@@ -16,65 +18,16 @@ export type GlyphGrid = readonly string[];
 
 /** '#' or '1' paints currentColor, '2' paints the second tone, '.' is empty. */
 export const GLYPHS = {
-  search: ['..###.....', '.#...#....', '#.....#...', '#.....#...', '#.....#...', '.#...#....', '..###.##..', '......###.', '.......###', '........##'],
-  'chevron-down': ['#######', '.#####.', '..###..', '...#...'],
-  'chevron-right': ['#...', '##..', '###.', '####', '###.', '##..', '#...'],
-  check: ['.......##', '......##.', '##...##..', '.##.##...', '..###....', '...#.....'],
-  cross: ['#......#', '.#....#.', '..#..#..', '...##...', '...##...', '..#..#..', '.#....#.', '#......#'],
-  copy: [
-    '...########',
-    '...#......#',
-    '...#......#',
-    '########..#',
-    '#......#..#',
-    '#......#..#',
-    '#......#..#',
-    '#......#..#',
-    '#......####',
-    '#......#...',
-    '#......#...',
-    '########...',
-  ],
+  /** The active-row marker in lists and the palette. 4 x 7. */
+  caret: ['#...', '##..', '###.', '####', '###.', '##..', '#...'],
+  /** Wrap long lines. */
   wrap: ['###########.', '..........#.', '..........#.', '...#......#.', '..##......#.', '.##########.', '..##........', '...#........'],
-  follow: ['....##....', '....##....', '....##....', '....##....', '.#..##..#.', '.##.##.##.', '..######..', '...####...', '....##....', '..........', '##########'],
+  /** Clear output. */
   ban: ['...#####...', '.##.....##.', '.#......##.', '#......#..#', '#.....#...#', '#....#....#', '#...#.....#', '#..#......#', '.##......#.', '.##.....##.', '...#####...'],
-  terminal: [
-    '##############',
-    '#............#',
-    '#.#..........#',
-    '#..#.........#',
-    '#...#........#',
-    '#..#.........#',
-    '#.#...####...#',
-    '#............#',
-    '##############',
-  ],
-  'tray-arrow': [
-    '.....##.....',
-    '.....##.....',
-    '.....##.....',
-    '.....##.....',
-    '..#..##..#..',
-    '..##.##.##..',
-    '...######...',
-    '....####....',
-    '#....##....#',
-    '#..........#',
-    '#..........#',
-    '############',
-  ],
-  undo: ['...#........', '..##........', '.#########..', '..##......#.', '...#.......#', '...........#', '...........#', '..........#.', '....######..'],
-  pencil: ['........##.', '.......#..#', '......#..#.', '.....#..#..', '....#..#...', '...#..#....', '..#..#.....', '.#..#......', '.###.......', '##.........'],
-  trash: ['...####...', '##########', '.#......#.', '.#.#..#.#.', '.#.#..#.#.', '.#.#..#.#.', '.#.#..#.#.', '.#.#..#.#.', '.#......#.', '.########.'],
-  warning: ['.....#.....', '....#.#....', '....#.#....', '...#.#.#...', '...#.#.#...', '..#..#..#..', '..#.....#..', '.#...#...#.', '#.........#', '###########'],
-  info: ['...#...', '.......', '..##...', '...#...', '...#...', '...#...', '..###..'],
-  question: ['.#####.', '##...##', '.....##', '....##.', '...##..', '...##..', '.......', '...##..', '...##..'],
+  /** A bare exclamation mark, for markers that already draw their own frame. */
   bang: ['##', '##', '##', '##', '##', '##', '..', '##', '##'],
+  /** Unread. */
   dot: ['.####.', '######', '######', '######', '######', '.####.'],
-  file: ['######...', '#....##..', '#....#.#.', '#....####', '#.......#', '#.......#', '#.......#', '#.......#', '#.......#', '#########'],
-  play: ['##......', '####....', '######..', '########', '######..', '####....', '##......'],
-  pause: ['##..##', '##..##', '##..##', '##..##', '##..##', '##..##', '##..##'],
-  plus: ['...#...', '...#...', '...#...', '#######', '...#...', '...#...', '...#...'],
 } as const satisfies Record<string, GlyphGrid>;
 
 export type GlyphName = keyof typeof GLYPHS;
@@ -136,26 +89,23 @@ export type FlowMode = 'scribe' | 'agent' | 'code';
 
 export const MODE_LABEL: Record<FlowMode, string> = { scribe: 'Scribe', agent: 'Agent', code: 'Code' };
 
-/** The orb silhouettes from color.md, reduced to 7 x 7 ticks: Scribe drop, Agent star, Code cursor. */
-export const MODE_GLYPH: Record<FlowMode, GlyphGrid> = {
-  scribe: ['...#...', '...#...', '..###..', '.#####.', '.#####.', '.#####.', '..###..'],
-  agent: ['...#...', '...#...', '..###..', '#######', '..###..', '...#...', '...#...'],
-  code: ['.......', '.#####.', '.#####.', '.#####.', '.#####.', '.#####.', '.......'],
-};
-
 const MODE_PIGMENT: Record<FlowMode, string> = { scribe: 'text-sepia', agent: 'text-moss', code: 'text-slate' };
 
 export interface ModeMarkProps {
   mode: FlowMode;
-  /** 2 draws 14 px ticks, 1 draws 7 px. */
-  scale?: 1 | 2;
+  /** CSS pixels; a multiple of 16. */
+  size?: 16 | 32;
+  /** Accessible name. Without it the mark is decorative. */
   label?: string;
   className?: string;
 }
 
-/** A mode's small orb mark in its pigment. Shape first, color second. */
-export function ModeMark({ mode, scale = 2, label, className }: ModeMarkProps) {
-  return <PixelGlyph grid={MODE_GLYPH[mode]} scale={scale} label={label} className={cn(MODE_PIGMENT[mode], className)} />;
+/**
+ * A mode's mark from the shared icon set (scribe nib, agent star, code cursor)
+ * in its pigment. Shape first, color second.
+ */
+export function ModeMark({ mode, size = 16, label, className }: ModeMarkProps) {
+  return <PixelIcon name={mode} size={size} title={label} className={cn('block shrink-0', MODE_PIGMENT[mode], className)} />;
 }
 
 /* ------------------------------------------------------------------ frame */

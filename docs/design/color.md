@@ -46,3 +46,7 @@ Text on `mark` is always the light-theme `ink` (`#1D1A16`) in both themes, becau
 4. **Modes:** shape and motion first (Scribe: a quill-nib orb that ripples with your voice; Agent: a four-point star orb that steps through plan stages; Code: a square cursor orb that blinks and scans). Pigment second.
 5. **Illustrations** use their own quantized 32-color palette (`packages/art/src/palette.ts`) so scenes can have sky and grass. The UI palette above is a strict subset of what any scene may use next to UI. Illustrations never use `live` except where a scene shows a recording light.
 6. **Dark theme** is not an inversion. Paper becomes warm night (`#171512`), ink becomes warm ivory, and `live` brightens so it still reads as a lamp.
+
+## Addendum: the Code terminal and diffs
+
+Inside the Code terminal and the diff view, the three pigments double as ANSI-like token colors (sepia for warnings and paths, moss for additions and success, slate for metadata), always next to a textual marker (+, -, !, $) so color never carries meaning alone. Each passes 4.5:1 on `paper-sunken` in both themes. Vermilion stays reserved for the live microphone; errors in the terminal use `mark` highlights.

@@ -100,31 +100,42 @@
    * A 1px ink frame with single-pixel stepped corners:
    *   .####.
    *   #....#
-   * The four corner pixels are cut by clip-path; the inset ring draws the edges.
+   * The frame is drawn on a ::before layer behind the content, so the element
+   * itself is never clipped and its keyboard focus outline stays visible.
+   * Set --frame-fill and --frame-color on the element to recolor it.
    */
-  .px-frame {
+  .px-frame,
+  .px-frame-lg {
     --frame-color: var(--ink);
     --frame-fill: var(--paper-raised);
+    position: relative;
+    isolation: isolate;
+  }
+  .px-frame::before,
+  .px-frame-lg::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
     background-color: var(--frame-fill);
     box-shadow: inset 0 0 0 1px var(--frame-color);
+  }
+  .px-frame::before {
     clip-path: polygon(
       1px 0, calc(100% - 1px) 0, calc(100% - 1px) 1px, 100% 1px,
       100% calc(100% - 1px), calc(100% - 1px) calc(100% - 1px), calc(100% - 1px) 100%,
       1px 100%, 1px calc(100% - 1px), 0 calc(100% - 1px), 0 1px, 1px 1px
     );
   }
-
   /* Two-step corners for larger surfaces (windows, the speech bubble). */
-  .px-frame-lg {
-    --frame-color: var(--ink);
-    --frame-fill: var(--paper-raised);
+  .px-frame-lg::before {
     background:
       linear-gradient(var(--frame-color), var(--frame-color)) 1px 1px / 1px 1px no-repeat,
       linear-gradient(var(--frame-color), var(--frame-color)) calc(100% - 1px) 1px / 1px 1px no-repeat,
       linear-gradient(var(--frame-color), var(--frame-color)) 1px calc(100% - 1px) / 1px 1px no-repeat,
       linear-gradient(var(--frame-color), var(--frame-color)) calc(100% - 1px) calc(100% - 1px) / 1px 1px no-repeat,
       var(--frame-fill);
-    box-shadow: inset 0 0 0 1px var(--frame-color);
     clip-path: polygon(
       2px 0, calc(100% - 2px) 0, calc(100% - 2px) 1px, calc(100% - 1px) 1px, calc(100% - 1px) 2px, 100% 2px,
       100% calc(100% - 2px), calc(100% - 1px) calc(100% - 2px), calc(100% - 1px) calc(100% - 1px), calc(100% - 2px) calc(100% - 1px), calc(100% - 2px) 100%,

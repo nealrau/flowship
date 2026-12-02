@@ -19,7 +19,8 @@
  */
 import { useEffect, useId, useRef, type HTMLAttributes, type ReactNode } from 'react';
 import { cn } from './cn';
-import { FrameLayer, PixelGlyph, dottedRule } from './pixel';
+import { PixelIcon } from '../icons/PixelIcon';
+import { FrameLayer, dottedRule } from './pixel';
 import { useElementWidth, useReducedMotion } from './hooks';
 
 const BLOCK = 4;
@@ -174,8 +175,8 @@ export function DownloadProgress({ name, detail, state, received, total, bytesPe
           {detail && <span className="truncate text-[13px] leading-5 text-ink-muted">{detail}</span>}
         </div>
         <span className="flex shrink-0 items-center gap-2 font-pixel text-px-1 text-ink">
-          {state === 'complete' && <PixelGlyph name="check" />}
-          {state === 'failed' && <PixelGlyph name="warning" />}
+          {state === 'complete' && <PixelIcon name="check" />}
+          {state === 'failed' && <PixelIcon name="warning" />}
           {state === 'downloading' ? `${percent}%` : STATE_WORD[state]}
         </span>
       </div>
@@ -192,7 +193,7 @@ export function DownloadProgress({ name, detail, state, received, total, bytesPe
       </div>
       {state === 'failed' && error && (
         <p className="flex items-start gap-2 text-[13px] leading-5 text-ink">
-          <PixelGlyph name="warning" className="mt-[5px]" />
+          <PixelIcon name="warning" className="mt-[2px]" />
           <span className="bg-mark px-1 text-on-mark">{error}</span>
         </p>
       )}

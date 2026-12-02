@@ -16,14 +16,15 @@
  * caret that jumps (no spring, no canvas); matched letters are underlined; the
  * rounded card, soft shadow and dark scrim become a stepped frame, hard shadow
  * and dithered backdrop (see Dialog); shortcuts render as Keycaps; the search
- * glyph is drawn on the grid; the fuzzy matcher is our own; a CommandPanel
+ * glyph is the pixel search icon; the fuzzy matcher is our own; a CommandPanel
  * export renders the panel inline for previews.
  */
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
 import { cn } from './cn';
+import { PixelIcon } from '../icons/PixelIcon';
 import { Dialog } from './dialog';
 import { Highlighted, fuzzyMatch, type FuzzyMatch } from './fuzzy';
-import { Keycap, Shortcut } from './keycap';
+import { Keycap, Shortcut, describeKey } from './keycap';
 import { FrameLayer, PixelGlyph } from './pixel';
 import { useControllableState } from './hooks';
 
@@ -146,11 +147,11 @@ export function CommandPanel({ items, onRun, onClose, autoFocus = false, default
         onClick={() => onRun(item)}
         className={cn('flex h-8 cursor-pointer items-center gap-2 px-2 text-[14px] leading-5', on ? 'bg-ink text-paper' : 'text-ink')}
       >
-        <span className="flex w-1 shrink-0">{on && <PixelGlyph name="chevron-right" />}</span>
+        <span className="flex w-1 shrink-0">{on && <PixelGlyph name="caret" />}</span>
         <span className="min-w-0 flex-1 truncate">
           <Highlighted text={item.label} indices={match.indices} restClassName={on ? undefined : searching ? 'text-ink-muted' : undefined} matchClassName={on ? 'text-paper' : 'text-ink'} />
         </span>
-        {item.shortcut && <span className={cn('flex shrink-0 items-center gap-1 font-pixel text-px-1', on ? 'text-paper' : 'text-ink-faint')}>{item.shortcut.map((k) => describeShort(k)).join(' ')}</span>}
+        {item.shortcut && <span className={cn('flex shrink-0 items-center gap-1 font-pixel text-px-1', on ? 'text-paper' : 'text-ink-faint')}>{item.shortcut.map((k) => describeKey(k).glyph).join(' ')}</span>}
       </div>
     );
   };
@@ -158,7 +159,7 @@ export function CommandPanel({ items, onRun, onClose, autoFocus = false, default
   return (
     <div className={cn('flex flex-col', className)}>
       <div className="flex items-center gap-2 px-3">
-        <PixelGlyph name="search" className="text-ink-muted" />
+        <PixelIcon name="search" className="text-ink-muted" />
         <input
           ref={inputRef}
           type="text"
@@ -216,11 +217,6 @@ export function CommandPanel({ items, onRun, onClose, autoFocus = false, default
       </div>
     </div>
   );
-}
-
-const SHORT: Record<string, string> = { cmd: '⌘', command: '⌘', option: '⌥', opt: '⌥', alt: '⌥', shift: '⇧', ctrl: '⌃', control: '⌃', enter: '↵', return: '↵' };
-function describeShort(key: string): string {
-  return SHORT[key.toLowerCase()] ?? key.toUpperCase();
 }
 
 /* ---------------------------------------------------------------- palette */
@@ -284,7 +280,7 @@ export function CommandPalette({ items, open: openProp, defaultOpen = false, onO
         className="group/trigger relative isolate flex h-8 w-full cursor-pointer items-center gap-2 px-2 text-left text-[14px] leading-5 text-ink-muted hover:text-ink"
       >
         <FrameLayer className="[--frame-fill:var(--paper-sunken)] group-hover/trigger:[--frame-fill:var(--paper-raised)]" />
-        <PixelGlyph name="search" />
+        <PixelIcon name="search" />
         <span className="min-w-0 flex-1 truncate">{label}</span>
         {hotkey && <Shortcut keys={[apple ? 'cmd' : 'ctrl', 'k']} size="sm" />}
       </button>

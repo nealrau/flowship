@@ -32,7 +32,8 @@ import {
   type Ref,
 } from 'react';
 import { cn } from './cn';
-import { FrameLayer, PixelGlyph } from './pixel';
+import { PixelIcon } from '../icons/PixelIcon';
+import { FrameLayer } from './pixel';
 import { mergeRefs, useControllableState } from './hooks';
 
 /* ------------------------------------------------------------------ field */
@@ -87,7 +88,7 @@ export function Field({ label, hint, error, required, disabled, id: idProp, clas
         )}
         {error && (
           <p id={errorId} className="flex items-start gap-2 text-[13px] leading-5 text-ink">
-            <PixelGlyph name="warning" className="mt-[5px]" />
+            <PixelIcon name="warning" className="mt-[2px]" />
             <span className="bg-mark px-1 text-on-mark [box-decoration-break:clone] [-webkit-box-decoration-break:clone]">{error}</span>
           </p>
         )}
@@ -431,7 +432,7 @@ export function Select<V extends string = string>({
           )}
         />
         <span className={cn('min-w-0 flex-1 truncate', !selected && 'text-ink-faint')}>{selected?.label ?? placeholder}</span>
-        <PixelGlyph name="chevron-down" className={open ? 'rotate-180' : undefined} />
+        <PixelIcon name="chevron-down" className={open ? 'rotate-180' : undefined} />
       </button>
 
       {open && (
@@ -472,7 +473,7 @@ export function Select<V extends string = string>({
                     option.disabled && 'cursor-not-allowed text-ink-faint',
                   )}
                 >
-                  <span className="flex w-[9px] shrink-0">{isSelected && <PixelGlyph name="check" />}</span>
+                  <span className="flex w-4 shrink-0">{isSelected && <PixelIcon name="check" />}</span>
                   <span className="min-w-0 flex-1 truncate">{option.label}</span>
                   {option.hint && <span className={cn('font-pixel text-px-1', isActive && !option.disabled ? 'text-paper' : 'text-ink-faint')}>{option.hint}</span>}
                 </div>

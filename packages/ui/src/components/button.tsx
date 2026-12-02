@@ -108,7 +108,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     >
       <FrameLayer
         shadow={lifted}
-        className={cn(FRAME[v], FRAME_DISABLED, pinned && FRAME_HOVER[v])}
+        className={cn(FRAME[v], v !== 'ghost' && FRAME_DISABLED, pinned && FRAME_HOVER[v])}
         shadowClassName={cn('group-disabled/btn:[filter:none]', !loading && 'group-active/btn:[filter:none]', demoState === 'active' && '[filter:none]')}
       />
       {loading ? <PixelSpinner /> : icon}
