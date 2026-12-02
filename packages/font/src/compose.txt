@@ -1,0 +1,77 @@
+; Inkstep composition rules, shared by both cuts.
+;
+; compose <name> <U+XXXX or -> = <base> + <mark>@<placement>[(dx,dy)] ...
+;
+; Placements move a mark from the cut's .accents file:
+;   lc     mark baseline to @accent-lc (above lowercase), centred on the base ink
+;   cap    mark baseline to @accent-cap (above capitals), centred on the base ink
+;   below  mark baseline to @accent-below, centred on the base ink
+; A component without a placement is placed at the origin, shifted by (dx,dy).
+; A rule with the same name in a cut's .accents file replaces the one here.
+
+; i and its dot: the dot is a mark, so i and the accented i share one stem.
+compose i            U+0069 = dotlessi + dotaccentcomb@lc
+
+; Capitals
+compose Agrave       U+00C0 = A + gravecomb@cap
+compose Aacute       U+00C1 = A + acutecomb@cap
+compose Acircumflex  U+00C2 = A + circumflexcomb@cap
+compose Atilde       U+00C3 = A + tildecomb@cap
+compose Adieresis    U+00C4 = A + dieresiscomb@cap
+compose Aring        U+00C5 = A + ringcomb@cap
+compose Ccedilla     U+00C7 = C + cedillacomb@below
+compose Egrave       U+00C8 = E + gravecomb@cap
+compose Eacute       U+00C9 = E + acutecomb@cap
+compose Ecircumflex  U+00CA = E + circumflexcomb@cap
+compose Edieresis    U+00CB = E + dieresiscomb@cap
+compose Igrave       U+00CC = I + gravecomb@cap
+compose Iacute       U+00CD = I + acutecomb@cap
+compose Icircumflex  U+00CE = I + circumflexcomb@cap
+compose Idieresis    U+00CF = I + dieresiscomb@cap
+compose Ntilde       U+00D1 = N + tildecomb@cap
+compose Ograve       U+00D2 = O + gravecomb@cap
+compose Oacute       U+00D3 = O + acutecomb@cap
+compose Ocircumflex  U+00D4 = O + circumflexcomb@cap
+compose Otilde       U+00D5 = O + tildecomb@cap
+compose Odieresis    U+00D6 = O + dieresiscomb@cap
+compose Ugrave       U+00D9 = U + gravecomb@cap
+compose Uacute       U+00DA = U + acutecomb@cap
+compose Ucircumflex  U+00DB = U + circumflexcomb@cap
+compose Udieresis    U+00DC = U + dieresiscomb@cap
+compose Yacute       U+00DD = Y + acutecomb@cap
+
+; Lowercase
+compose agrave       U+00E0 = a + gravecomb@lc
+compose aacute       U+00E1 = a + acutecomb@lc
+compose acircumflex  U+00E2 = a + circumflexcomb@lc
+compose atilde       U+00E3 = a + tildecomb@lc
+compose adieresis    U+00E4 = a + dieresiscomb@lc
+compose aring        U+00E5 = a + ringcomb@lc
+compose ccedilla     U+00E7 = c + cedillacomb@below
+compose egrave       U+00E8 = e + gravecomb@lc
+compose eacute       U+00E9 = e + acutecomb@lc
+compose ecircumflex  U+00EA = e + circumflexcomb@lc
+compose edieresis    U+00EB = e + dieresiscomb@lc
+compose igrave       U+00EC = dotlessi + gravecomb@lc
+compose iacute       U+00ED = dotlessi + acutecomb@lc
+compose icircumflex  U+00EE = dotlessi + circumflexcomb@lc
+compose idieresis    U+00EF = dotlessi + dieresiscomb@lc
+compose ntilde       U+00F1 = n + tildecomb@lc
+compose ograve       U+00F2 = o + gravecomb@lc
+compose oacute       U+00F3 = o + acutecomb@lc
+compose ocircumflex  U+00F4 = o + circumflexcomb@lc
+compose otilde       U+00F5 = o + tildecomb@lc
+compose odieresis    U+00F6 = o + dieresiscomb@lc
+compose ugrave       U+00F9 = u + gravecomb@lc
+compose uacute       U+00FA = u + acutecomb@lc
+compose ucircumflex  U+00FB = u + circumflexcomb@lc
+compose udieresis    U+00FC = u + dieresiscomb@lc
+compose yacute       U+00FD = y + acutecomb@lc
+compose ydieresis    U+00FF = y + dieresiscomb@lc
+
+; Spacing accents: the mark alone in an empty accent cell.
+compose grave        U+0060 = accentcell + gravecomb@lc
+compose dieresis     U+00A8 = accentcell + dieresiscomb@lc
+compose macron       U+00AF = accentcell + macroncomb@lc
+compose acute        U+00B4 = accentcell + acutecomb@lc
+compose cedilla      U+00B8 = accentcell + cedillacomb@below

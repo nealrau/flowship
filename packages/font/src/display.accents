@@ -1,0 +1,64 @@
+; Inkstep Display marks. Every accent is drawn once here and placed by
+; src/compose.txt. A mark's baseline row (----) lands on the placement height.
+
+; Mark baseline heights (pixel rows above the text baseline)
+@accent-lc 11
+@accent-cap 14
+@accent-below 0
+
+glyph acutecomb
+.##
+##.
+---
+
+glyph gravecomb
+##.
+.##
+---
+
+glyph circumflexcomb
+.##.
+#..#
+----
+
+glyph tildecomb
+.##.#
+#.##.
+-----
+
+glyph dieresiscomb
+##..##
+##..##
+------
+
+glyph ringcomb
+.##.
+#..#
+.##.
+----
+
+glyph macroncomb
+#####
+-----
+
+glyph dotaccentcomb
+##
+##
+--
+
+glyph cedillacomb
+---
+.#.
+..#
+##.
+
+; An empty cell that spacing accents (U+00A8, U+00AF, U+00B4, U+00B8) sit in.
+glyph accentcell advance=7
+
+; Capitals leave three rows above the cap height, so the ring sits on the apex.
+compose Aring U+00C5 = A + ringcomb@cap(0,-1)
+
+; Fractions: superior numerator, fraction bar, superior denominator lowered.
+compose onequarter    U+00BC = onesuperior + fracbar(4,0) + foursuperior(9,-6) advance=16
+compose onehalf       U+00BD = onesuperior + fracbar(4,0) + twosuperior(8,-6) advance=16
+compose threequarters U+00BE = threesuperior + fracbar(5,0) + foursuperior(10,-6) advance=17

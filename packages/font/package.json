@@ -1,0 +1,27 @@
+{
+  "name": "@flowship/font",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "OFL-1.1",
+  "description": "Inkstep, the FlowShip pixel typeface: Inkstep Display (pixel serif) and Inkstep Mono (text and terminal).",
+  "files": [
+    "dist",
+    "OFL.txt",
+    "FONTLOG.txt",
+    "README.md"
+  ],
+  "exports": {
+    "./inkstep.css": "./dist/inkstep.css",
+    "./InkstepDisplay-Regular.woff2": "./dist/InkstepDisplay-Regular.woff2",
+    "./InkstepDisplay-Regular.ttf": "./dist/InkstepDisplay-Regular.ttf",
+    "./InkstepMono-Regular.woff2": "./dist/InkstepMono-Regular.woff2",
+    "./InkstepMono-Regular.ttf": "./dist/InkstepMono-Regular.ttf"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "preview": "node scripts/preview.mjs",
+    "test": "node --test test/",
+    "build:assets": "node scripts/build.mjs"
+  }
+}

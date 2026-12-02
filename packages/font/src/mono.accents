@@ -1,0 +1,57 @@
+; Inkstep Mono marks. Every accent is drawn once here and placed by
+; src/compose.txt. A mark's baseline row (----) lands on the placement height.
+
+; Mark baseline heights (pixel rows above the text baseline)
+@accent-lc 8
+@accent-cap 11
+@accent-below 0
+
+glyph acutecomb
+.#
+#.
+--
+
+glyph gravecomb
+#.
+.#
+--
+
+glyph circumflexcomb
+.##.
+#..#
+----
+
+glyph tildecomb
+.#.#
+#.#.
+----
+
+glyph dieresiscomb
+#..#
+----
+
+glyph ringcomb
+.##.
+#..#
+.##.
+----
+
+glyph macroncomb
+####
+----
+
+glyph dotaccentcomb
+#
+-
+
+glyph cedillacomb
+---
+.#.
+..#
+##.
+
+; An empty cell that spacing accents sit in.
+glyph accentcell advance=8
+
+; The ring rests on the apex of A: capitals leave only two rows above them.
+compose Aring U+00C5 = A + ringcomb@cap(0,-1)

@@ -1,0 +1,51 @@
+FONTLOG for Inkstep
+===================
+
+This file provides detailed information on the Inkstep font software. This
+information should be distributed along with the Inkstep fonts and any
+derivative works.
+
+
+Basic Font Information
+----------------------
+
+Inkstep is the original pixel typeface of FlowShip, an open-source macOS
+dictation app. It has two cuts:
+
+Inkstep Display, a pixel serif on a 20 pixel em (ascent 16, descent 4). It
+reads as a warm humanist book serif drawn strictly on a grid: 2 pixel
+vertical stems, 1 pixel hairlines and serifs, stepped brackets on the
+capitals, curves that step gradually with a slight diagonal stress, 2 by 2
+ball terminals on a, c, f, r and y, double-storey a and g, lining figures at
+cap height and curly quotes drawn as small pixel commas. It carries a small
+kern table.
+
+Inkstep Mono, for text and terminals, on an 8 by 16 pixel cell (ascent 13,
+descent 3). Strokes are 1 pixel. It echoes the Display cut with slab serifs
+on i, j, l, r and 1, open apertures, terminal drops on a, f and r, a dotted
+zero and clearly different l, 1, I and |. Box drawing and block elements
+fill the whole cell so they join across columns and rows at line height 1.
+
+Both cuts cover Basic Latin, Latin-1, common punctuation, arrows, macOS
+keyboard symbols, box drawing, block elements and a few geometric shapes.
+
+Every glyph was drawn by hand on a pixel grid for this project, except box
+drawing and block elements, which are generated from line specifications.
+No outlines or bitmaps were traced, converted or copied from any other font.
+
+The sources are plain text grids in src/. scripts/build.mjs turns them into
+TrueType and WOFF2 files with no dependencies beyond Node.js.
+
+
+ChangeLog
+---------
+
+2 December 2026 (The FlowShip Authors) Inkstep Version 1.000
+- Initial release of Inkstep Display and Inkstep Mono.
+
+
+Acknowledgements
+----------------
+
+N: The FlowShip Authors
+D: Design, drawing and build tooling for both cuts

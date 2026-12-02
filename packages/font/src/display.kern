@@ -1,0 +1,55 @@
+; Inkstep Display kerning, in font pixels (negative pulls the pair together).
+; Each pair also applies to the accented letters built on either side, unless
+; the shifted glyphs would touch (so T and o-dieresis stay apart). Values bring
+; the closest ink of each pair to about a 3 pixel gap, like ordinary pairs.
+
+; Diagonals and overhanging capitals
+kern A V -4
+kern A W -4
+kern A T -2
+kern A Y -2
+kern A v -1
+kern A w -1
+kern A y -1
+kern L T -2
+kern L V -3
+kern L Y -2
+kern T A -2
+kern V A -4
+kern W A -3
+kern Y A -2
+
+; Capitals over lowercase
+kern T o -3
+kern T e -3
+kern T a -3
+kern T r -2
+kern T u -3
+kern T y -3
+kern Y o -3
+kern Y e -3
+kern Y a -2
+kern V a -3
+kern V e -2
+kern V o -2
+kern W a -3
+kern W e -2
+kern W o -2
+
+; Punctuation tucked under arms and bowls
+kern r period -3
+kern r comma -3
+kern f period -2
+kern f comma -2
+kern P period -3
+kern P comma -3
+kern F period -3
+kern F comma -3
+kern T period -2
+kern T comma -2
+kern V period -4
+kern V comma -4
+kern W period -3
+kern W comma -3
+kern Y period -2
+kern Y comma -2
