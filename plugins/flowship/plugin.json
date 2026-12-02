@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "flowship",
+  "version": "0.1.0",
+  "description": "Native computer use on macOS through the FlowShip app: read the accessibility tree of the front window, press buttons and menus by element, type, scroll, and point Flow's cursor with a spoken caption. FlowShip's permission modes decide what waits for your OK, payments always wait, password fields are always refused, and Esc stops it. Requires FlowShip for Mac (Apple Silicon).",
+  "author": { "name": "nealrau" },
+  "homepage": "https://github.com/nealrau/flowship",
+  "repository": "https://github.com/nealrau/flowship",
+  "license": "MIT OR Apache-2.0",
+  "keywords": ["macos", "computer-use", "accessibility", "mcp", "local", "voice"]
+}

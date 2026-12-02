@@ -1,0 +1,8 @@
+#!/bin/sh
+# Starts Flow's MCP server from the installed FlowShip app. The server only relays requests
+# to the running app, which holds the macOS permissions and decides what may happen.
+if [ -x /Applications/FlowShip.app/Contents/MacOS/flowship-mcp ]; then
+  exec /Applications/FlowShip.app/Contents/MacOS/flowship-mcp "$@"
+fi
+echo "FlowShip is not installed in /Applications. Get it from https://github.com/nealrau/flowship/releases/latest, open it, and turn on Settings, Other agents." >&2
+exit 1

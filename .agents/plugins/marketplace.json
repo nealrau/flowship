@@ -1,0 +1,12 @@
+{
+  "name": "flowship",
+  "interface": { "displayName": "FlowShip" },
+  "plugins": [
+    {
+      "name": "flowship",
+      "source": { "source": "local", "path": "./plugins/flowship" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}
