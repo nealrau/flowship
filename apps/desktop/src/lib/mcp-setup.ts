@@ -12,7 +12,7 @@ export const MCP_SERVER_NAME = brand.assistantName.toLowerCase();
 export const PLUGIN_NAME = brand.name.toLowerCase();
 
 export interface SetupRecipe {
-  id: 'claude-code-plugin' | 'claude-code' | 'codex' | 'claude-desktop';
+  id: 'claude-code-plugin' | 'claude-code' | 'codex-plugin' | 'codex' | 'claude-desktop' | 'vscode' | 'grok-build';
   title: string;
   /** One line on when to use this one. */
   line: string;
@@ -38,11 +38,21 @@ export function setupRecipes(serverPath: string): SetupRecipe[] {
       commands: [`claude mcp add --transport stdio --scope user ${name} -- "${serverPath}"`],
     },
     {
+      id: 'codex-plugin',
+      title: 'Codex plugin',
+      line: 'Adds the FlowShip marketplace; then install FlowShip from the Plugins Directory in the ChatGPT desktop app or from /plugins in Codex.',
+      commands: [`codex plugin marketplace add ${brand.repo}`],
+    },
+    {
       id: 'codex',
       title: 'Codex',
-      line: 'Run the command, or add the lines to your Codex config.',
+      line: 'Run the command, or add the lines to your Codex config. The longer tool timeout leaves time for FlowShip to ask you.',
       commands: [`codex mcp add ${name} -- "${serverPath}"`],
-      file: { path: '~/.codex/config.toml', language: 'toml', snippet: `[mcp_servers.${name}]\ncommand = "${serverPath}"` },
+      file: {
+        path: '~/.codex/config.toml',
+        language: 'toml',
+        snippet: `[mcp_servers.${name}]\ncommand = "${serverPath}"\nstartup_timeout_sec = 20\ntool_timeout_sec = 180`,
+      },
     },
     {
       id: 'claude-desktop',
@@ -52,6 +62,26 @@ export function setupRecipes(serverPath: string): SetupRecipe[] {
         path: '~/Library/Application Support/Claude/claude_desktop_config.json',
         language: 'json',
         snippet: JSON.stringify({ mcpServers: { [name]: { command: serverPath } } }, null, 2),
+      },
+    },
+    {
+      id: 'vscode',
+      title: 'VS Code',
+      line: 'For GitHub Copilot in VS Code. Add this to the Copilot MCP config, then reload the window.',
+      file: {
+        path: '~/.copilot/mcp-config.json',
+        language: 'json',
+        snippet: JSON.stringify({ mcpServers: { [name]: { type: 'stdio', command: serverPath } } }, null, 2),
+      },
+    },
+    {
+      id: 'grok-build',
+      title: 'Grok Build (Cursor)',
+      line: 'Cursor is now Grok Build. Add this to its MCP config, then restart it.',
+      file: {
+        path: '~/.cursor/mcp.json',
+        language: 'json',
+        snippet: JSON.stringify({ mcpServers: { [name]: { type: 'stdio', command: serverPath } } }, null, 2),
       },
     },
   ];
