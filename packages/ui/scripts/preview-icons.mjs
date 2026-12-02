@@ -6,7 +6,7 @@
 // Writes PNGs to packages/ui/preview/ (gitignored, review only):
 //   icons-light.png   every icon at 4x, 2x and 1x, ink on paper
 //   icons-dark.png    the same, ivory on night
-//   brand.png         app icon, favicon, and menu bar icons
+//   brand.png         app icon at every size, and the menu bar icons
 //   cursor.png        every frame of Flow's pixel mouse on six backgrounds
 //   contact-sheet.png all of the above stacked in one image
 //
@@ -19,7 +19,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { encodePng } from '../../../scripts/lib/png.mjs';
 import { icons, iconNames } from '../src/icons/icons.ts';
-import { appIcon, appIconPalette, favicon } from '../src/icons/app-icon.ts';
+import { renderAppIcon } from './app-icon-raster.mjs';
 import { tray, trayStates } from '../src/icons/tray.ts';
 import { flowCursorLegend, flowCursorSprites, flowCursorStates, FLOW_CURSOR_HOTSPOT } from '../src/icons/cursor.ts';
 
@@ -133,38 +133,44 @@ function iconPanel(themeKey) {
   return c;
 }
 
-// --- brand panel: app icon, favicon, tray -----------------------------------
-function paletteColors(palette) {
-  const out = {};
-  for (const [k, v] of Object.entries(palette)) if (v) out[k] = rgb(v);
-  return out;
+// --- brand panel: app icon and tray --------------------------------------------
+// The app icon at every shipped size at 1x (512 and 1024 are the 256 px image
+// at 2x and 4x, so 256 stands for them), a few sizes enlarged to check single
+// pixels, and the menu bar template icons, on a light and a dark desktop.
+function drawRgba(c, px, n, x, y, zoom = 1) {
+  for (let yy = 0; yy < n; yy++) {
+    for (let xx = 0; xx < n; xx++) {
+      const s = (yy * n + xx) * 4;
+      if (px[s + 3]) c.rect(x + xx * zoom, y + yy * zoom, zoom, zoom, [px[s], px[s + 1], px[s + 2], 255]);
+    }
+  }
 }
 
 function brandPanel() {
   const width = MARGIN * 2 + COLS * CELL_W;
-  const height = 760;
-  const c = new Canvas(width, height, THEMES.light.bg);
+  const height = 960;
+  const c = new Canvas(width, height, rgb('#E9E9E9'));
   const half = Math.floor(width / 2);
-  c.rect(half, 0, width - half, height, THEMES.dark.bg);
-  const pal = paletteColors(appIconPalette);
+  c.rect(half, 0, width - half, height, rgb('#1E1E1E'));
+  const ink = [[0, 0, 0, 255], [255, 255, 255, 255]];
 
-  for (const [side, t] of [[0, THEMES.light], [half, THEMES.dark]]) {
+  for (const [i, side] of [0, half].entries()) {
     let x = side + MARGIN;
-    text(c, 'App icon 32 x 32 at 8x, 4x, 2x, 1x', x, MARGIN, t.tone1, 2);
-    drawGrid(c, appIcon, x, MARGIN + 24, 8, pal);
-    drawGrid(c, appIcon, x + 272, MARGIN + 24, 4, pal);
-    drawGrid(c, appIcon, x + 416, MARGIN + 24, 2, pal);
-    drawGrid(c, appIcon, x + 488, MARGIN + 24, 1, pal);
-    drawGrid(c, appIcon, x + 528, MARGIN + 24, 1, pal);
+    text(c, 'App icon at 1x: 16 24 32 48 64 128 256', x, MARGIN, ink[i], 2);
+    let ax = x;
+    for (const size of [16, 24, 32, 48, 64, 128, 256]) {
+      drawRgba(c, renderAppIcon(size), size, ax, MARGIN + 24 + 256 - size);
+      ax += size + 18;
+    }
 
-    const fy = MARGIN + 300;
-    text(c, 'Favicon 16 x 16 at 8x, 2x, 1x', x, fy, t.tone1, 2);
-    drawGrid(c, favicon, x, fy + 24, 8, pal);
-    drawGrid(c, favicon, x + 144, fy + 24, 2, pal);
-    drawGrid(c, favicon, x + 184, fy + 24, 1, pal);
+    const zy = MARGIN + 300;
+    text(c, 'Enlarged: 16 at 8x, 32 at 4x, 64 at 4x', x, zy, ink[i], 2);
+    drawRgba(c, renderAppIcon(16), 16, x, zy + 24, 8);
+    drawRgba(c, renderAppIcon(32), 32, x + 148, zy + 24, 4);
+    drawRgba(c, renderAppIcon(64), 64, x + 296, zy + 24, 4);
 
-    const ty = MARGIN + 470;
-    text(c, 'Menu bar template icons 18 x 18 at 8x, 2x, 1x', x, ty, t.tone1, 2);
+    const ty = MARGIN + 640;
+    text(c, 'Menu bar template icons 18 x 18 at 8x, 2x, 1x', x, ty, ink[i], 2);
     const bar = side === 0 ? rgb('#E6E2DA') : rgb('#2C2924');
     const glyph = side === 0 ? [0, 0, 0, 255] : [255, 255, 255, 255];
     trayStates.forEach((state, i) => {

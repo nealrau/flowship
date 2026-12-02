@@ -208,7 +208,7 @@ Committed renders (all transparent, regenerated with `node scripts/logo.mjs` and
 | `apps/site/public/favicon-logo.png` | the favicon: the 32 px logo, day |
 | `apps/desktop/public/favicon-logo.png` | a copy of the site one |
 
-The site's own `favicon.svg` is a separate drawing that the site owns, and the desktop app icon (`src-tauri/icons`) is its own drawing too; neither uses the ship mark.
+The desktop app icon (`apps/desktop/src-tauri/icons`) uses the ship mark. It is the 32 px drawing (the 16 px drawing at the smallest sizes) at whole-number scales, on a grey plate drawn like the badge, built by `packages/ui/scripts/build-icons.mjs` straight from `renderLogo` and `PLATE_COLORS`. The menu bar icons are the same ship reduced to one bit. See `docs/design/icons.md`. `favicon-logo.png` is the only favicon.
 
 ## Share card
 

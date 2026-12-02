@@ -5,7 +5,16 @@ export { PixelIcon, PIXEL_ICON_GRID, pixelIconPaths, snapPixelIconSize, type Pix
 export { icons, iconNames, type IconName, type PixelGrid } from './icons';
 export { gridPath, gridRects, type PixelRect } from './paths';
 export { tray, trayStates, type TrayGrid, type TrayState } from './tray';
-export { appIcon, appIconPalette, favicon, type PaletteKey } from './app-icon';
+export {
+  APP_ICON_PLATES,
+  APP_ICON_SIZES,
+  appIconFootprint,
+  appIconPlate,
+  type AppIconArt,
+  type AppIconPlate,
+  type AppIconSize,
+  type PlateRole,
+} from './app-icon';
 export {
   FlowCursor,
   flowCursorFrameIndex,

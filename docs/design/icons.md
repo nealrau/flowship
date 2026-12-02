@@ -1,6 +1,6 @@
 # Pixel icons
 
-FlowShip draws every icon itself, by hand, on a pixel grid. There is no icon font, no icon library (no lucide, heroicons, radix icons), no CDN image, and no emoji anywhere in the product. Icons are plain data in TypeScript, rendered by one small React component, and the same data drives the app icon, the menu bar icons, and the site favicon.
+FlowShip draws every icon itself, by hand, on a pixel grid. There is no icon font, no icon library (no lucide, heroicons, radix icons), no CDN image, and no emoji anywhere in the product. Icons are plain data in TypeScript, rendered by one small React component. The same pipeline builds the app icon around the logo from `@flowship/art`, and the menu bar icons.
 
 ## Where things live
 
@@ -9,12 +9,13 @@ FlowShip draws every icon itself, by hand, on a pixel grid. There is no icon fon
 | `packages/ui/src/icons/icons.ts` | The 109 icon grids: a typed record of name to 16 strings of 16 characters. |
 | `packages/ui/src/icons/PixelIcon.tsx` | `PixelIcon`, the React component. |
 | `packages/ui/src/icons/paths.ts` | Grid to SVG path data (pixel runs merged into rectangles). Shared by the component and the scripts. |
-| `packages/ui/src/icons/app-icon.ts` | 32 x 32 app icon and 16 x 16 favicon, with their indexed palette. |
+| `packages/ui/src/icons/app-icon.ts` | The app icon's grey plate and which logo drawing each size shows. The ship itself comes from `@flowship/art`. |
 | `packages/ui/src/icons/tray.ts` | 18 x 18 menu bar template icons: `idle` and `listening`. |
 | `packages/ui/src/icons/cursor.ts` | Flow's pixel mouse: 24 x 24 sprite frames, legend, hotspot, and frame counts. |
 | `packages/ui/src/icons/FlowCursor.tsx` | `FlowCursor`, the React component that draws a cursor frame. |
 | `packages/ui/src/icons/index.ts` | Barrel export for all of the above. |
-| `packages/ui/scripts/build-icons.mjs` | Writes the Tauri PNGs, the 1024 source, the tray PNGs, and the favicons. |
+| `packages/ui/scripts/build-icons.mjs` | Writes every icon file the desktop app ships: the PNGs, `icon.icns`, `icon.ico`, and the tray PNGs. |
+| `packages/ui/scripts/app-icon-raster.mjs` | Composes the app icon from `renderLogo` and the plate, and encodes the ICNS and ICO containers. |
 | `packages/ui/scripts/preview-icons.mjs` | Writes contact sheets to `packages/ui/preview/` (gitignored, review only). |
 | `packages/ui/scripts/icons.test.mjs` | `node --test` checks for every grid and every built file. |
 
@@ -132,62 +133,57 @@ Agent mode has four permission modes and two execution modes, one icon each:
 
 ### App icon
 
-A small sailing ship whose sail is a speech bubble, with three dots inside, afloat on a calm slate sea. It sits on a warm paper tile with a 1 px ink border and stepped rounded corners: the corner steps are 5, 3, 2, 1, 1 pixels in from the edge, which reads as a squircle at every size. The source is a 32 x 32 indexed grid in `app-icon.ts`.
+The app icon is the FlowShip logo, the two-masted ship from `@flowship/art` (`src/logo.ts`), on a raised grey plate drawn like the logo badge (`src/badge.ts`). The plate has a front face with a 1 plate pixel border and stepped corners, a white highlight inside the top and left edges, and a shade inside the bottom and right. Below and to the right sits an extrusion (a grey side and a darker underside, outlined) and a hard drop shadow. Greys only, like the logo: white, black, and a neutral ramp, with no hue anywhere.
 
-| Key | Color | Source | Use |
-|---|---|---|---|
-| `k` | `#1D1A16` | ink | Border, outlines, mast, the three dots |
-| `p` | `#F5F0E6` | paper | Tile and sky |
-| `w` | `#FBF8F1` | paper-raised (extra shade) | The speech bubble sail |
-| `s` | `#87663F` | sepia | Hull |
-| `e` | `#C9A06C` | sepia, dark theme value (extra shade) | Plank under the gunwale |
-| `l` | `#4C5B63` | slate | Sea |
-| `h` | `#9DAEB7` | slate, dark theme value (extra shade) | Waterline and wave glints |
-| `m` | `#55703D` | moss | Pennant |
-| `y` | `#F2D257` | mark | Listed, not used |
-| `r` | `#C4331B` | live | Listed, never used: vermilion means the mic is open |
+Nothing is copied. `packages/ui/scripts/app-icon-raster.mjs` takes the ship from `renderLogo` and the plate greys from the badge's `PLATE_COLORS.day`, so the icon follows the logo when it changes. `app-icon.ts` only describes the plate and which drawing each size shows.
 
-The extra shades come from the existing token table, so the icon stays inside the UI palette.
+| Plate role | Grey | Badge color |
+|---|---|---|
+| Border and slab outline | `#1F1F1F` | `border` |
+| Face | `#F2F2F2` | `face` |
+| Highlight, top and left | `#FFFFFF` | `highlight` |
+| Shade, bottom and right | `#E0E0E0` | `shade` |
+| Extrusion side | `#BDBDBD` | `side` |
+| Extrusion underside | `#9E9E9E` | `under` |
+| Drop shadow | `#4D4D4D` | `shadow` |
 
-Every output is a nearest-neighbour scale by a whole number:
+The ship keeps the logo's own day greys. Every size is a whole-number scale of a pixel drawing, and nothing is resampled:
 
-| File | Canvas | Scale | Tile |
-|---|---|---|---|
-| `apps/desktop/src-tauri/icons/source/app-icon-1024.png` | 1024 | 26x | 832 px, centred, 96 px transparent margin |
-| `apps/desktop/src-tauri/icons/icon.png` | 512 | 13x | 416 px |
-| `apps/desktop/src-tauri/icons/128x128@2x.png` | 256 | 6x | 192 px |
-| `apps/desktop/src-tauri/icons/128x128.png` | 128 | 3x | 96 px |
-| `apps/desktop/src-tauri/icons/32x32.png` | 32 | 1x | full bleed |
+| Size | Art | Scale |
+|---|---|---|
+| 16 | The logo's 16 px drawing alone: there is no room for a plate | 1x |
+| 24, 32 | The 16 px drawing on the small plate (face 22 px, corners step 2, 1). At 32 the plate leaves a 4 px margin | 1x |
+| 48 | The small plate (Windows only) | 2x |
+| 64, 128, 256, 512, 1024 | The 32 px drawing on the large plate (face 24 plate pixels of 2 logo pixels each, corners step 5, 3, 2, 1, 1) | 1x, 2x, 4x, 8x, 16x |
 
-The macOS template puts an 824 px tile on a 1024 canvas. 824 is not a whole multiple of 32, so the art uses 26x (832 px). The smaller files use the closest whole scale, so their tiles run 75 to 81 percent of the canvas, and 32 x 32 is full bleed because no smaller tile can be drawn crisply.
+The large plate's footprint is 54 logo pixels, so at 1024 it is 864 px inside an 80 px transparent margin. Its face and extrusion come to 832 px, the 824 px body of the macOS icon grid, and the hard shadow falls in the margin where the system draws its own. The ship sits on the face with 8 logo pixels around it, aligned to the plate's 2 pixel grid.
 
-**The .icns** is made later with the Tauri CLI from the 1024 source:
+`build-icons.mjs` writes every file the desktop app uses into `apps/desktop/src-tauri/icons/`:
 
-```sh
-pnpm --filter desktop tauri icon src-tauri/icons/source/app-icon-1024.png
-```
+| File | Contents |
+|---|---|
+| `source/app-icon-1024.png` | 1024 |
+| `icon.png` | 512 |
+| `128x128@2x.png`, `128x128.png`, `32x32.png` | 256, 128, 32 (listed in `tauri.conf.json`) |
+| `icon.icns` | macOS: 16 and 32 as legacy RLE entries (`is32` with `s8mk`, `il32` with `l8mk`), and PNG entries for 16@2x, 32@2x, 128, 128@2x, 256, 256@2x, 512, 512@2x |
+| `icon.ico` | Windows: the app, the taskbar, and the NSIS installer. PNG entries at 16, 24, 32, 48, 64, 256 |
 
-`tauri icon` resamples smoothly and overwrites `32x32.png`, `128x128.png`, `128x128@2x.png`, and `icon.png` with blurred versions. Run `build:icons` again afterwards to restore the crisp PNGs. The 16 and 32 px entries inside the .icns come out of that resampling too, so Finder list view will look slightly soft until a nearest-neighbour iconset is added.
+Do not run `tauri icon`. The build writes the `.icns` and `.ico` itself, and `tauri icon` would resample the pixels smoothly and overwrite these files with blurred copies. The tests decode both containers and compare every image with the renders pixel for pixel, and macOS's own `iconutil` decodes the `.icns` to the same pixels.
 
 ### Menu bar icons
 
-`tray.ts` holds two 18 x 18 template grids. The build writes `tray-idle.png`, `tray-idle@2x.png`, `tray-listening.png`, and `tray-listening@2x.png` (18 and 36 px) to `apps/desktop/src-tauri/icons/tray/`. They are pure black plus transparency, so macOS tints them for light, dark, and highlighted menu bars. Load them as template images (in Tauri 2, `TrayIconBuilder::icon_as_template(true)`, or `set_icon_as_template(true)` when swapping the icon).
+`tray.ts` holds two 18 x 18 template grids: the logo's ship reduced to one bit, with its spars and hull black and its sail panels cut out. The build writes `tray-idle.png`, `tray-idle@2x.png`, `tray-listening.png`, and `tray-listening@2x.png` (18 and 36 px) to `apps/desktop/src-tauri/icons/tray/`, where `src/tray.rs` embeds them. They are pure black plus transparency, so macOS tints them for light, dark, and highlighted menu bars (`TrayIconBuilder::icon_as_template(true)`).
 
 The system picks the color, so the state has to change the shape:
 
-- **idle:** the ship with an outlined bubble sail and three quiet dots.
-- **listening:** the sail fills in solid, with a level meter (short, tall, short bars) cut out of it.
+- **idle:** the ship over a calm waterline.
+- **listening:** the ship riding a two-row sound wave.
 
 The test suite fails if the two states differ by fewer than 12 pixels, or if any tray PNG has a pixel that is not opaque black or fully transparent.
 
 ### Favicon
 
-`apps/site/public/favicon.svg` is the 16 x 16 favicon grid as one `<path>` per palette color, with `shape-rendering="crispEdges"`. `favicon-32.png` is the same grid at 2x. The favicon is the ship redrawn for 16 px on a borderless paper tile. A bare glyph would vanish on dark tab bars. An ink border would cost two pixels of an already tiny drawing.
-
-```html
-<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
-```
+The site favicon belongs to `@flowship/art`. `packages/art/scripts/logo.mjs` writes `apps/site/public/favicon-logo.png` (the 32 px logo), and `apps/site/index.html` links it. This pipeline no longer writes a favicon.
 
 ## Flow's pixel mouse
 
@@ -234,7 +230,7 @@ const tip = flowCursorHotspot(2); // { x: 12, y: 12 } at scale 2
 ## Commands
 
 ```sh
-node packages/ui/scripts/build-icons.mjs      # app icon, tray, favicons
+node packages/ui/scripts/build-icons.mjs      # app icon (PNGs, icns, ico) and menu bar icons
 node packages/ui/scripts/preview-icons.mjs    # contact sheets (icons, brand, cursor) in packages/ui/preview/
 node --test packages/ui/scripts/icons.test.mjs
 ```
@@ -255,11 +251,12 @@ The tests check that:
 - no two icons share a silhouette
 - the three mode marks overlap by less than 35 percent
 - the tray grids are 18 x 18 and the two states differ in shape
-- the app icon and favicon use only palette keys, and no more than 11 colors
 - the merged path rectangles cover every pixel exactly once
-- every built PNG exists at its documented size, and the tray PNGs are valid template images
-- the 1024 source matches the 32 px art pixel for pixel, inside a transparent margin
-- `favicon.svg` is a crisp 16 px vector
+- every app icon size lands on whole pixels, and the large plate follows the macOS icon grid
+- the plates are closed, the icon is greys only with no half-transparent pixels, and its ship is the logo pixel for pixel
+- every built PNG exists at its documented size and matches its render, and the tray PNGs are valid template images
+- `icon.icns` holds every macOS slot (its legacy 16 and 32 px entries decode to the renders) and `icon.ico` holds six matching PNG entries
+- the 1024 source keeps a transparent macOS margin around the plate
 - every cursor frame is a 24 x 24 grid drawn only from the legend, with the documented frame counts
 - the cursor hotspot is the arrow tip, click frames press 1 px away from it, and the ripple is centred on it
 - every cursor frame is distinct, nothing is live vermilion, and the outline and body stay pinned in both themes
@@ -271,16 +268,17 @@ The built-file checks read what `build-icons.mjs` wrote, so run the build before
 1. Draw the grid in `icons.ts`, in the group it belongs to. Keep the padding ring empty and follow the stroke, corner, and diagonal rules above.
 2. Run the preview and look at it at 1x, in both themes, next to its neighbours. Check that it reads at 16 px and matches their weight.
 3. Run the tests. The new name joins the `IconName` type automatically.
-4. If the change touches `app-icon.ts` or `tray.ts`, run the build and commit the regenerated files.
+4. If the change touches `app-icon.ts` or `tray.ts`, or the logo in `@flowship/art` changes, run the build and commit the regenerated files.
 
 ## Review notes
 
-The set was reviewed on contact sheets in three passes, plus one later addition:
+The set was reviewed on contact sheets in three passes, plus later additions:
 
 1. **First pass.** Drew all 102 icons, then cut the solid transport glyphs from 10 x 10 to 8 x 8 (a 10 px solid square outweighed every outline icon). Gave `stop` square corners, because at 8 px stepped corners made it read as a dot. Enlarged `key`. Redrew `language` with larger glyphs. Gave `undo` and `redo` larger heads. Replaced a busy diagonal `link` with a horizontal one, and an arrow-like `send` with a notched paper plane. Replaced a cramped `$` in `shell`, and swapped `snippet`'s inner lines (which read as `=`) for empty braces.
 2. **Second pass.** Centered `control-key` vertically, made the `filter` spout symmetric, and tested five slash placements for `offline`. Shifted the app icon's mast and sail two columns left so the sail sits over the hull. Raised the bow with a sheer line so the hull reads as a boat rather than a tray. Rebuilt the favicon on a borderless tile, because two dots in a 16 px bubble read as a face.
 3. **Third pass.** Regrouped the source so pairs sit together (`eye` and `eye-off`, `wifi` and `offline`, `sun`, `moon`, and `laptop`), then confirmed every grid survived byte for byte.
 4. **Added on request.** `github`, a pixel version of GitHub's mark, drawn to a grid supplied and reviewed by the user. It is used only to link to the repository, so `branch` stays the icon for source code in general. It is heavier than the outline icons by design, like the mark it stands for.
+5. **Monochrome app icon.** Following the logo feedback (white, blacks, greys), the coloured speech-bubble boat was retired. The app icon is now the logo's ship on the badge's grey plate, built from `renderLogo` so it cannot drift from the logo. The menu bar icons are the same ship in one bit, over calm water when idle and a sound wave while listening. I compared corner steps (4, 2, 1, 1 against 5, 3, 2, 1, 1) and face sizes (22 against 24 plate pixels) at every size. The rounder corner and the 24 pixel face match the macOS body size best, at the cost of a slightly smaller ship.
 
 Known weak spots, worth another look in context:
 

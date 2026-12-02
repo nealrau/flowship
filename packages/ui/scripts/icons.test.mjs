@@ -8,7 +8,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { icons, iconNames } from '../src/icons/icons.ts';
 import { tray, trayStates } from '../src/icons/tray.ts';
-import { appIcon, appIconPalette, favicon } from '../src/icons/app-icon.ts';
+import { APP_ICON_PLATES, APP_ICON_SIZES, appIconFootprint, appIconPlate } from '../src/icons/app-icon.ts';
+import {
+  appIconLayout, renderAppIcon, logoDrawing, ICNS_ENTRIES, ICNS_PNG_SIZES, ICO_SIZES, icnsUnrle, PLATE_ROLE_COLORS,
+} from './app-icon-raster.mjs';
 
 const REQUIRED = [
   'mic', 'mic-off', 'mic-live', 'stop', 'cancel', 'check', 'warning', 'info', 'error',
@@ -94,20 +97,66 @@ test('menu bar icons are 18 x 18 template grids and states differ in shape', () 
   assert.ok(diff >= 12, `idle and listening differ by only ${diff} pixels`);
 });
 
-test('app icon is 32 x 32 and favicon is 16 x 16, both using only palette keys', () => {
-  const keys = Object.keys(appIconPalette).map((k) => k.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')).join('');
-  const valid = (n) => new RegExp(`^[${keys}]{${n}}$`);
-  assert.equal(appIcon.length, 32);
-  appIcon.forEach((row, y) => assert.match(row, valid(32), `app icon row ${y}`));
-  assert.equal(favicon.length, 16);
-  favicon.forEach((row, y) => assert.match(row, valid(16), `favicon row ${y}`));
-  for (const [k, v] of Object.entries(appIconPalette)) {
-    assert.equal(k.length, 1, `palette key "${k}" must be one character`);
-    if (v !== null) assert.match(v, /^#[0-9A-F]{6}$/, `palette ${k}: ${v}`);
+// --- app icon ---------------------------------------------------------------------
+test('every app icon size from 16 to 1024 lands on whole pixels', () => {
+  assert.deepEqual(APP_ICON_SIZES.map((s) => s.size), [16, 24, 32, 48, 64, 128, 256, 512, 1024]);
+  for (const { size, art, scale } of APP_ICON_SIZES) {
+    assert.ok(Number.isInteger(scale) && scale >= 1, `${size}: scale ${scale}`);
+    const layout = appIconLayout(size); // throws if any offset is fractional
+    if (art === 'bare') continue;
+    const footprint = appIconFootprint(APP_ICON_PLATES[art]) * scale;
+    assert.ok(footprint <= size, `${size}: plate ${footprint} px overflows the canvas`);
+    assert.equal(layout.plateOffset * 2 + footprint, size, `${size}: plate is centred`);
   }
-  const used = new Set([...appIcon.join(''), ...favicon.join('')]);
-  const colors = [...used].filter((k) => appIconPalette[k]);
-  assert.ok(colors.length <= 11, `app icon uses ${colors.length} colors, keep it to 7 brand colors plus 4 shades`);
+});
+
+test('the large plate follows the macOS icon grid', () => {
+  const plate = APP_ICON_PLATES.large;
+  const body = (plate.face + plate.depth) * plate.unit * 16; // face and extrusion at 1024
+  assert.ok(Math.abs(body - 824) <= 16, `body ${body} px should be about the template's 824 px`);
+  const { plateOffset } = appIconLayout(1024);
+  assert.ok(plateOffset >= 64, `margin ${plateOffset} px leaves room for the system shadow`);
+});
+
+test('plates are closed: every face pixel is walled in by the border or the slab', () => {
+  for (const [name, plate] of Object.entries(APP_ICON_PLATES)) {
+    const rows = appIconPlate(plate);
+    const at = (x, y) => rows[y]?.[x] ?? '.';
+    rows.forEach((row, y) => [...row].forEach((role, x) => {
+      if (!'fhd'.includes(role)) return;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) assert.notEqual(at(x + dx, y + dy), '.', `${name}: face pixel ${x},${y} touches the outside`);
+    }));
+    assert.ok(rows.join('').includes('x') === plate.shadow > 0, `${name}: shadow drawn only when asked for`);
+  }
+});
+
+test('the app icon is greys only, with no anti-aliasing', () => {
+  for (const { size } of APP_ICON_SIZES) {
+    const px = renderAppIcon(size);
+    for (let i = 0; i < px.length; i += 4) {
+      assert.ok(px[i + 3] === 0 || px[i + 3] === 255, `${size}: pixel ${i / 4} is half transparent`);
+      if (px[i + 3]) assert.ok(px[i] === px[i + 1] && px[i + 1] === px[i + 2], `${size}: pixel ${i / 4} is not a neutral grey`);
+    }
+  }
+  for (const hex of Object.values(PLATE_ROLE_COLORS)) assert.match(hex, /^#([0-9A-F]{2})\1\1$/i, `${hex} is not neutral`);
+});
+
+test('the ship on the app icon is the logo, pixel for pixel, at a whole-number scale', () => {
+  for (const size of [16, 32, 48, 64, 1024]) {
+    const { ship } = appIconLayout(size);
+    const art = logoDrawing(ship.drawing);
+    const px = renderAppIcon(size);
+    for (let y = 0; y < ship.drawing; y++) {
+      for (let x = 0; x < ship.drawing; x++) {
+        const s = (y * ship.drawing + x) * 4;
+        if (!art[s + 3]) continue;
+        for (const [dx, dy] of [[0, 0], [ship.scale - 1, ship.scale - 1]]) {
+          const o = ((ship.y + y * ship.scale + dy) * size + ship.x + x * ship.scale + dx) * 4;
+          assert.deepEqual([...px.subarray(o, o + 4)], [...art.subarray(s, s + 4)], `${size}: logo pixel ${x},${y}`);
+        }
+      }
+    }
+  }
 });
 
 // --- rendering and built assets ------------------------------------------------
@@ -140,8 +189,9 @@ const repo = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const tauri = join(repo, 'apps', 'desktop', 'src-tauri', 'icons');
 
 // Minimal reader for the 8-bit RGBA, filter-0 PNGs that scripts/lib/png.mjs writes.
-function readPng(path) {
-  const buf = readFileSync(path);
+function readPng(source) {
+  const path = typeof source === 'string' ? source : 'buffer';
+  const buf = typeof source === 'string' ? readFileSync(source) : source;
   let pos = 8;
   let width = 0, height = 0;
   const idat = [];
@@ -175,15 +225,62 @@ const BUILT = [
   [join(tauri, '128x128.png'), 128],
   [join(tauri, '32x32.png'), 32],
   ...trayStates.flatMap((s) => [[join(tauri, 'tray', `tray-${s}.png`), 18], [join(tauri, 'tray', `tray-${s}@2x.png`), 36]]),
-  [join(repo, 'apps', 'site', 'public', 'favicon-32.png'), 32],
 ];
 
-test('built PNGs exist at their documented sizes (run build-icons.mjs first)', () => {
+const samePixels = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+test('built PNGs exist at their documented sizes and match the renders (run build-icons.mjs first)', () => {
   for (const [path, size] of BUILT) {
     assert.ok(existsSync(path), `${path} is missing: run node packages/ui/scripts/build-icons.mjs`);
     const png = readPng(path);
     assert.deepEqual([png.width, png.height], [size, size], path);
+    if (!path.includes(join('icons', 'tray'))) assert.ok(samePixels(png.rgba, renderAppIcon(size)), `${path} is stale: rebuild`);
   }
+});
+
+test('icon.icns holds every macOS slot, and its legacy entries decode to the renders', () => {
+  const buf = readFileSync(join(tauri, 'icon.icns'));
+  assert.equal(buf.toString('ascii', 0, 4), 'icns');
+  assert.equal(buf.readUInt32BE(4), buf.length, 'icns length field');
+  const entries = new Map();
+  for (let p = 8; p < buf.length;) {
+    const len = buf.readUInt32BE(p + 4);
+    entries.set(buf.toString('ascii', p, p + 4), buf.subarray(p + 8, p + len));
+    p += len;
+  }
+  assert.deepEqual([...entries.keys()].sort(), [...ICNS_ENTRIES].sort());
+  for (const [tag, size] of Object.entries(ICNS_PNG_SIZES)) {
+    const png = readPng(entries.get(tag));
+    assert.deepEqual([png.width, png.height], [size, size], tag);
+    assert.ok(samePixels(png.rgba, renderAppIcon(size)), `${tag} differs from the ${size} px render`);
+  }
+  for (const [rgbTag, maskTag, size] of [['is32', 's8mk', 16], ['il32', 'l8mk', 32]]) {
+    const want = renderAppIcon(size);
+    const n = size * size;
+    let next = 0;
+    for (let c = 0; c < 3; c++) {
+      const { bytes, next: after } = icnsUnrle(entries.get(rgbTag), n, next);
+      next = after;
+      for (let i = 0; i < n; i++) if (want[i * 4 + 3]) assert.equal(bytes[i], want[i * 4 + c], `${rgbTag} channel ${c} pixel ${i}`);
+    }
+    const mask = entries.get(maskTag);
+    assert.equal(mask.length, n, `${maskTag} size`);
+    for (let i = 0; i < n; i++) assert.equal(mask[i], want[i * 4 + 3], `${maskTag} pixel ${i}`);
+  }
+});
+
+test('icon.ico holds 16 to 256 px as PNG entries that match the renders', () => {
+  const buf = readFileSync(join(tauri, 'icon.ico'));
+  assert.deepEqual([buf.readUInt16LE(0), buf.readUInt16LE(2), buf.readUInt16LE(4)], [0, 1, ICO_SIZES.length]);
+  ICO_SIZES.forEach((size, i) => {
+    const e = 6 + i * 16;
+    assert.equal(buf[e] || 256, size, `entry ${i} width`);
+    assert.equal(buf.readUInt16LE(e + 6), 32, `entry ${i} bit depth`);
+    const data = buf.subarray(buf.readUInt32LE(e + 12), buf.readUInt32LE(e + 12) + buf.readUInt32LE(e + 8));
+    const png = readPng(data);
+    assert.deepEqual([png.width, png.height], [size, size]);
+    assert.ok(samePixels(png.rgba, renderAppIcon(size)), `ico ${size} differs from the render`);
+  });
 });
 
 test('menu bar PNGs are template images: opaque black or fully transparent', () => {
@@ -196,25 +293,12 @@ test('menu bar PNGs are template images: opaque black or fully transparent', () 
   }
 });
 
-test('the 1024 source matches the 32 px art at 26x with a transparent macOS margin', () => {
+test('the 1024 source keeps a transparent macOS margin around the plate', () => {
   const png = readPng(join(tauri, 'source', 'app-icon-1024.png'));
-  const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16), 255];
-  for (let gy = 0; gy < 32; gy++) {
-    for (let gx = 0; gx < 32; gx++) {
-      const key = appIcon[gy][gx];
-      const want = appIconPalette[key] ? hex(appIconPalette[key]) : [0, 0, 0, 0];
-      const got = png.at(96 + gx * 26 + 13, 96 + gy * 26 + 13);
-      assert.deepEqual(got[3] === 0 ? [0, 0, 0, 0] : got, want, `art pixel ${gx},${gy}`);
-    }
+  const { plateOffset } = appIconLayout(1024);
+  for (const [x, y] of [[0, 0], [plateOffset - 1, 512], [512, plateOffset - 1], [1023 - plateOffset + 1, 512], [512, 1023 - plateOffset + 1], [1023, 1023]]) {
+    assert.equal(png.at(x, y)[3], 0, `margin ${x},${y} should be transparent`);
   }
-  for (const [x, y] of [[0, 0], [95, 512], [512, 95], [928, 512], [512, 928], [1023, 1023]]) assert.equal(png.at(x, y)[3], 0, `margin ${x},${y} should be transparent`);
-});
-
-test('favicon.svg is a crisp 16 px grid', () => {
-  const svg = readFileSync(join(repo, 'apps', 'site', 'public', 'favicon.svg'), 'utf8');
-  assert.match(svg, /viewBox="0 0 16 16"/);
-  assert.match(svg, /shape-rendering="crispEdges"/);
-  assert.doesNotMatch(svg, /<image|href=|<script/i, 'favicon must be pure vector paths');
 });
 
 // --- Flow's pixel mouse ----------------------------------------------------------
