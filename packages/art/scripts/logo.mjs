@@ -18,6 +18,7 @@
 //   apps/site/public/favicon-logo.png  the favicon: the 32 px logo, day (a browser
 //                                      halving it gets the 16 px drawing exactly)
 //   apps/desktop/public/favicon-logo.png  a copy of the site one
+//   plugins/flowship/icon.png          the Claude Code plugin icon: the 64 px logo at 8x (512 px)
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -108,6 +109,8 @@ const out = [
   [join(repo, 'apps/site/public/logo-32.png'), scaled(32, 0, 'day', 1)],
   [join(repo, 'apps/site/public/favicon-logo.png'), scaled(32, 0, 'day', 1)],
   [join(repo, 'apps/desktop/public/favicon-logo.png'), scaled(32, 0, 'day', 1)],
+  // The Claude Code plugin's directory icon: the 64 px logo at 8x (512 px).
+  [join(repo, 'plugins/flowship/icon.png'), scaled(64, 0, 'day', 8)],
 ];
 for (const [path, img] of out) write(path, img.width, img.height, img.rgba);
 console.log(`wrote logo previews to ${preview} and:\n${out.map(([p]) => `  ${p}`).join('\n')}`);

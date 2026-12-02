@@ -1,0 +1,37 @@
+# FlowShip privacy policy
+
+Last updated: 2026-12-02
+
+FlowShip is a free, open-source app that runs on your Mac. It has no accounts, no analytics, and no telemetry. The people who make FlowShip receive nothing from it: not your voice, not your text, not your screen, not usage statistics.
+
+## What stays on your Mac
+
+- **Your voice and transcripts.** Speech is turned into text on your Mac, by Apple's on-device speech engine or an open model you download. Recordings that FlowShip keeps so you can undo a cancel or retry a failed transcription stay in `~/Library/Caches/FlowShip/audio` and are deleted automatically after 14 days at most. Taps and accidental key presses are never kept.
+- **History, dictionary, snippets, and settings.** Stored in a local database in `~/Library/Application Support/FlowShip`. History is kept for the number of days you choose, or forever if you choose that.
+- **Flow's replies and voices.** Flow plans and speaks on your Mac. Voice models are downloaded once and run locally.
+- **API keys for Code mode.** Stored in the macOS Keychain, never in files or logs.
+
+## When FlowShip uses the network
+
+FlowShip connects to the internet only for these, and never sends your content to the FlowShip project:
+
+- **Model downloads** (speech, voice, and optional models), from Hugging Face, when you choose to download them.
+- **Update checks**, to the project's release page on GitHub, which you can turn off in Settings.
+- **Code mode**, which sends your coding task and the files you let it read to the model provider whose API key you added (for example Anthropic or OpenAI), under that provider's terms.
+- **Remote model for Agent**, which is off by default and labeled in Settings as leaving your device; when you turn it on, Agent requests go to the provider you choose.
+
+## When other agents use Flow (Flow MCP)
+
+If you turn on "Let other agents use Flow" and allow an agent app such as Claude Code or Codex, that app can ask Flow to read what is on your screen (the accessibility outline of the front window, and screenshots with text recognition if you grant Screen Recording) and to act in your apps. What Flow reads is returned to that agent app, which may send it to its own model provider under its own terms. FlowShip itself does not send it anywhere else. The feature is off by default, each app needs your OK, password fields are never read or typed, every action is listed in FlowShip's activity log, and you can stop an agent with Esc or remove its access in Settings at any time.
+
+## Permissions FlowShip asks for
+
+Microphone (to hear you), Accessibility (to type into other apps and to read and operate them for Agent and Flow MCP), and optionally Input Monitoring and Screen Recording. You can change each one in System Settings, Privacy and Security.
+
+## Children
+
+FlowShip is a general-purpose tool and does not knowingly collect information from anyone, including children.
+
+## Changes and contact
+
+Changes to this policy are made in the open in this repository, with the date above updated. Questions: open an issue at https://github.com/nealrau/flowship/issues.

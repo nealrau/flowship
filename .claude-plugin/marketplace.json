@@ -1,0 +1,15 @@
+{
+  "name": "flowship",
+  "owner": { "name": "nealrau" },
+  "description": "Flow, FlowShip's assistant, as an MCP server for Claude Code: native macOS computer use through the FlowShip app.",
+  "plugins": [
+    {
+      "name": "flowship",
+      "source": "./plugins/flowship",
+      "description": "Read and operate Mac apps through the accessibility tree, with FlowShip's permission modes in charge. Requires the FlowShip app.",
+      "version": "0.1.0",
+      "category": "productivity",
+      "tags": ["macos", "computer-use", "accessibility", "local", "mcp"]
+    }
+  ]
+}

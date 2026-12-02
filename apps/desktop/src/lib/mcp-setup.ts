@@ -29,13 +29,13 @@ export function setupRecipes(serverPath: string): SetupRecipe[] {
       id: 'claude-code-plugin',
       title: 'Claude Code plugin',
       line: 'Adds Flow and a skill that teaches Claude Code to use it well.',
-      commands: [`/plugin marketplace add ${brand.repo}`, `/plugin install ${PLUGIN_NAME}@${PLUGIN_NAME}`],
+      commands: [`claude plugin marketplace add ${brand.repo}`, `claude plugin install ${PLUGIN_NAME}@${PLUGIN_NAME}`],
     },
     {
       id: 'claude-code',
       title: 'Claude Code, server only',
       line: 'Just the tools, for every project on this Mac.',
-      commands: [`claude mcp add --scope user ${name} -- "${serverPath}"`],
+      commands: [`claude mcp add --transport stdio --scope user ${name} -- "${serverPath}"`],
     },
     {
       id: 'codex',
@@ -47,7 +47,7 @@ export function setupRecipes(serverPath: string): SetupRecipe[] {
     {
       id: 'claude-desktop',
       title: 'Claude Desktop',
-      line: 'Install the FlowShip extension from the release page, or add this to the config file.',
+      line: 'Add this to the Claude Desktop config file, then restart Claude Desktop.',
       file: {
         path: '~/Library/Application Support/Claude/claude_desktop_config.json',
         language: 'json',

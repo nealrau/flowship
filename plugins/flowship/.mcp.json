@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "flow": {
+      "command": "/Applications/FlowShip.app/Contents/MacOS/flowship-mcp"
+    }
+  }
+}
