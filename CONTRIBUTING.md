@@ -21,8 +21,8 @@ pnpm dev
 
 `pnpm dev` starts two things with a mocked native bridge, so no permissions or microphone are needed:
 
-- The desktop UI at http://localhost:1420, with a component gallery at http://localhost:1420/gallery.
-- The website at http://localhost:4321.
+- One preview at http://localhost:1420: the website at /, the app at /app, the component gallery at /gallery. A small "preview" menu at the bottom left switches between them.
+- `pnpm dev:site` serves the website alone at http://localhost:4321 when you need it.
 
 ## Commands
 

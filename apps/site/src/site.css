@@ -1,0 +1,162 @@
+/* Site-only layer. Imported by styles.css here, and by the single preview server in apps/desktop. */
+
+/*
+ * Site layer on top of the FlowShip pixel system (packages/ui/src/theme.css).
+ * Hard edges, stepped corners, hard shadows, token colors only, no blur, no
+ * gradients, no easing curves.
+ */
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    /* Room for the sticky navigation when jumping to a section. */
+    scroll-padding-top: 72px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
+  body {
+    overflow-x: clip;
+  }
+}
+
+@layer components {
+  /* Display headings: line boxes on whole font pixels (1.2em = 24 of the 20 px em). */
+  .h-disp-1 {
+    font-family: var(--font-display);
+    font-size: 20px;
+    line-height: 24px;
+  }
+  .h-disp-2 {
+    font-family: var(--font-display);
+    font-size: 40px;
+    line-height: 48px;
+  }
+  .h-disp-3 {
+    font-family: var(--font-display);
+    font-size: 60px;
+    line-height: 72px;
+  }
+
+  /* Interface labels in Inkstep Mono at its 16 px grid. */
+  .label-px {
+    font-family: var(--font-pixel);
+    font-size: 16px;
+    line-height: 16px;
+  }
+
+  /* Body copy: the system stack, comfortable measure. */
+  .prose-body {
+    font-family: var(--font-body);
+    font-size: 17px;
+    line-height: 28px;
+    max-width: 62ch;
+  }
+
+  /* Text links: always underlined so they never rely on color alone. */
+  .px-link {
+    color: var(--ink);
+    text-decoration-line: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 4px;
+  }
+  .px-link:hover {
+    text-decoration-thickness: 2px;
+  }
+
+  /*
+   * Buttons. The stepped corners come from .px-frame's clip-path, which would
+   * also clip a focus outline, so the focus ring and the hard shadow live on a
+   * wrapper around the control.
+   */
+  .px-btn-wrap {
+    display: inline-flex;
+    position: relative;
+    max-width: 100%;
+  }
+  .px-btn-wrap--shadow {
+    filter: drop-shadow(2px 2px 0 var(--ink));
+  }
+  .px-btn-wrap:has(> :focus-visible) {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+  .px-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 48px;
+    max-width: 100%;
+    padding: 0 20px;
+    font-family: var(--font-pixel);
+    font-size: 16px;
+    line-height: 16px;
+    text-decoration: none;
+    cursor: pointer;
+    user-select: none;
+    -webkit-font-smoothing: none;
+    font-synthesis: none;
+  }
+  .px-btn:focus-visible {
+    outline: none;
+  }
+  .px-btn:active {
+    transform: translate(1px, 1px);
+  }
+  .px-btn--sm {
+    min-height: 40px;
+    padding: 0 12px;
+  }
+  .px-btn--primary {
+    --frame-fill: var(--ink);
+    --frame-color: var(--ink);
+    color: var(--paper);
+  }
+  .px-btn--primary:hover {
+    --frame-fill: var(--ink-muted);
+  }
+  .px-btn--secondary {
+    --frame-fill: var(--paper-raised);
+    --frame-color: var(--ink);
+    color: var(--ink);
+  }
+  .px-btn--secondary:hover {
+    --frame-fill: var(--paper-sunken);
+  }
+
+  /* Skip link: hidden until focused. */
+  .skip-link {
+    position: absolute;
+    left: 16px;
+    top: -200px;
+    z-index: 100;
+  }
+  .skip-link:focus-within {
+    top: 12px;
+  }
+
+  /* Raised surfaces (cards, windows) with the two-step corner and a hard shadow on the wrapper. */
+  .px-card {
+    --frame-fill: var(--paper-raised);
+  }
+  .px-well {
+    --frame-fill: var(--paper-sunken);
+  }
+
+  /* Highlighter: something the cleanup changed. */
+  .px-mark {
+    background: var(--mark);
+    color: var(--on-mark);
+  }
+
+  /* Hold-to-talk button: no text selection or callout while held. */
+  .hold-target {
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+}

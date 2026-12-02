@@ -14,6 +14,8 @@ export default defineConfig({
       '@': resolve(root, 'src'),
       '@ui': resolve(root, '../../packages/ui/src'),
       '@art': resolve(root, '../../packages/art/src'),
+      // The single local preview also renders the marketing site (apps/site) at /.
+      '@site': resolve(root, '../site/src'),
     },
   },
   clearScreen: false,

@@ -3,9 +3,11 @@
   "compilerOptions": {
     "paths": {
       "@/*": ["./src/*"],
-      "@ui/*": ["../../packages/ui/src/*"]
+      "@ui/*": ["../../packages/ui/src/*"],
+      "@site/*": ["../site/src/*"],
+      "@art/*": ["../../packages/art/src/*"]
     },
     "types": ["vite/client"]
   },
-  "include": ["src", "../../packages/ui/src"]
+  "include": ["src", "../../packages/ui/src", "../site/src", "../../packages/art/src"]
 }
