@@ -1,0 +1,306 @@
+import Foundation
+
+/// Command-line modes for tests and benchmarks (outside the JSON protocol).
+/// Human-readable output goes to stdout here.
+enum CLI {
+    static let usage = """
+        flowship-engine \(EngineInfo.version): FlowShip's speech, sound, and on-device model helper.
+
+        Usage:
+          flowship-engine                    Serve the JSON-lines protocol on stdio (see docs/engine-protocol.md).
+          flowship-engine selftest <audio> [--locale en-US] [--context "Ashlee,FlowShip"]
+                                   [--transcriber hybrid|speech|dictation] [--agc] [--realtime]
+          flowship-engine bench <dir> [--transcriber hybrid|speech|dictation|all] [--no-context]
+                                   [--context "a,b"] [--agc] [--realtime] [--locale en-US]
+          flowship-engine polish "<text>" [--tone formal|casual|very-casual|excited] [--names "A,B"]
+                                   [--app Slack] [--instructions "..."] [--timeout 2500]
+          flowship-engine sounds <dir>      Render the interface sounds to WAV files.
+          flowship-engine --version
+
+        Feeding: by default audio is fed as fast as possible and latency covers the whole
+        request. --realtime feeds audio at 1x speed and measures from end of input to final
+        text, like releasing the dictation key. --agc applies the capture path's automatic gain.
+        """
+
+    static func run(_ args: [String]) -> Never {
+        signal(SIGPIPE, SIG_IGN)
+        Task {
+            let code = await main(args)
+            exit(code)
+        }
+        dispatchMain()
+    }
+
+    private static func main(_ args: [String]) async -> Int32 {
+        guard let command = args.first else { print(usage); return 0 }
+        let rest = Array(args.dropFirst())
+        switch command {
+        case "--version", "-v", "version":
+            print(EngineInfo.version)
+            return 0
+        case "--help", "-h", "help":
+            print(usage)
+            return 0
+        case "selftest":
+            return await selftest(Arguments(rest))
+        case "bench":
+            return await bench(Arguments(rest))
+        case "polish":
+            return await polish(Arguments(rest))
+        case "sounds":
+            return sounds(Arguments(rest))
+        default:
+            printError("unknown command \"\(command)\"\n\n\(usage)")
+            return 2
+        }
+    }
+
+    // MARK: selftest
+
+    private static func selftest(_ a: Arguments) async -> Int32 {
+        guard let path = a.positional.first else {
+            printError("selftest needs an audio file")
+            return 2
+        }
+        do {
+            let context = a.list("context")
+            let plan = try await SpeechCatalog.shared.plan(
+                locale: a.value("locale") ?? "en-US",
+                choice: try TranscriberChoice(param: a.value("transcriber")),
+                hasContext: !context.isEmpty)
+            let outcome = try await FileTranscription.run(
+                url: URL(fileURLWithPath: path), plan: plan, contextualStrings: context,
+                agc: a.flag("agc"), realtime: a.flag("realtime"))
+            print("transcript: \(outcome.text)")
+            let mode = a.flag("realtime") ? "end of input to final text, realtime feed" : "whole request, fast feed"
+            print("latency: \(outcome.latencyMs) ms (\(mode)); transcriber \(plan.label); locale \(plan.localeID); audio \(String(format: "%.2f", outcome.audioSeconds)) s")
+            return 0
+        } catch {
+            printError("\(error)")
+            return 1
+        }
+    }
+
+    // MARK: bench
+
+    private struct Fixture {
+        let name: String
+        let audio: URL
+        let reference: String
+        let locale: String
+        let context: [String]
+    }
+
+    private struct Row {
+        let fixture: Fixture
+        let counts: WER.Counts?
+        let latencyMs: Int?
+        let hypothesis: String
+        let note: String?
+    }
+
+    private static func bench(_ a: Arguments) async -> Int32 {
+        guard let dirPath = a.positional.first else {
+            printError("bench needs a fixtures directory")
+            return 2
+        }
+        let dir = URL(fileURLWithPath: dirPath, isDirectory: true)
+        let fixtures: [Fixture]
+        do {
+            fixtures = try loadFixtures(dir, defaultLocale: a.value("locale") ?? "en-US",
+                                        extraContext: a.list("context"), useContext: !a.flag("no-context"))
+        } catch {
+            printError("\(error)")
+            return 1
+        }
+        guard !fixtures.isEmpty else {
+            printError("no <name>.wav with a matching <name>.txt in \(dir.path)")
+            return 1
+        }
+        let choices: [TranscriberChoice]
+        switch a.value("transcriber") ?? "hybrid" {
+        case "all": choices = [.speech, .dictation, .hybrid]
+        case let other:
+            guard let c = TranscriberChoice(rawValue: other) else {
+                printError("--transcriber must be hybrid, speech, dictation, or all")
+                return 2
+            }
+            choices = [c]
+        }
+        let agc = a.flag("agc"), realtime = a.flag("realtime"), useContext = !a.flag("no-context")
+        var summaries: [String] = []
+        for choice in choices {
+            let config = "transcriber \(choice.rawValue), context \(useContext ? "on" : "off"), \(realtime ? "realtime feed (latency = end of input to final text)" : "fast feed (latency = whole request)"), agc \(agc ? "on" : "off")"
+            print("== \(config)")
+            var rows: [Row] = []
+            for f in fixtures {
+                let row = await runFixture(f, choice: choice, agc: agc, realtime: realtime)
+                rows.append(row)
+                printRow(row)
+            }
+            let summary = summarize(rows, label: choice.rawValue)
+            print(summary)
+            print("")
+            summaries.append(summary)
+        }
+        if summaries.count > 1 {
+            print("== comparison")
+            summaries.forEach { print($0) }
+        }
+        return 0
+    }
+
+    private static func loadFixtures(_ dir: URL, defaultLocale: String, extraContext: [String], useContext: Bool) throws -> [Fixture] {
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
+        var out: [Fixture] = []
+        for file in files where file.hasSuffix(".wav") {
+            let name = String(file.dropLast(4))
+            let refURL = dir.appendingPathComponent("\(name).txt")
+            guard let reference = try? String(contentsOf: refURL, encoding: .utf8) else { continue }
+            // "08-spanish.es-ES" -> locale es-ES
+            var locale = defaultLocale
+            if let dot = name.lastIndex(of: "."), name[name.index(after: dot)...].contains("-") {
+                locale = String(name[name.index(after: dot)...])
+            }
+            var context = extraContext
+            if useContext, let ctx = try? String(contentsOf: dir.appendingPathComponent("\(name).context"), encoding: .utf8) {
+                context += ctx.split(whereSeparator: { $0 == "," || $0.isNewline })
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            }
+            out.append(Fixture(name: name, audio: dir.appendingPathComponent(file),
+                               reference: reference.trimmingCharacters(in: .whitespacesAndNewlines),
+                               locale: locale, context: useContext ? context : []))
+        }
+        return out
+    }
+
+    private static func runFixture(_ f: Fixture, choice: TranscriberChoice, agc: Bool, realtime: Bool) async -> Row {
+        do {
+            let plan = try await SpeechCatalog.shared.plan(locale: f.locale, choice: choice, hasContext: !f.context.isEmpty)
+            let outcome = try await FileTranscription.run(url: f.audio, plan: plan, contextualStrings: f.context, agc: agc, realtime: realtime)
+            let counts = WER.compute(reference: f.reference, hypothesis: outcome.text)
+            let note = plan.label != choice.rawValue && !(choice == .hybrid && plan.label == "speech" && f.context.isEmpty)
+                ? "ran \(plan.label)" : nil
+            return Row(fixture: f, counts: counts, latencyMs: outcome.latencyMs, hypothesis: outcome.text, note: note)
+        } catch let e as EngineError where e.code == "locale_not_installed" || e.code == "locale_unsupported" {
+            return Row(fixture: f, counts: nil, latencyMs: nil, hypothesis: "", note: "SKIPPED: \(e.message)")
+        } catch {
+            return Row(fixture: f, counts: nil, latencyMs: nil, hypothesis: "", note: "FAILED: \(error)")
+        }
+    }
+
+    private static func printRow(_ row: Row) {
+        let name = row.fixture.name.padding(toLength: 28, withPad: " ", startingAt: 0)
+        guard let c = row.counts, let ms = row.latencyMs else {
+            print("\(name) \(row.fixture.locale)  \(row.note ?? "")")
+            return
+        }
+        let wer = String(format: "%5.1f%%", c.rate * 100)
+        let detail = "(\(c.errors)/\(c.referenceWords): S\(c.substitutions) D\(c.deletions) I\(c.insertions))"
+        print("\(name) \(row.fixture.locale)  WER \(wer) \(detail.padding(toLength: 22, withPad: " ", startingAt: 0)) \(String(format: "%5d", ms)) ms\(row.note.map { "  [\($0)]" } ?? "")")
+        print("    ref: \(row.fixture.reference)")
+        print("    hyp: \(row.hypothesis)")
+    }
+
+    private static func summarize(_ rows: [Row], label: String) -> String {
+        let done = rows.filter { $0.counts != nil }
+        let skipped = rows.count - done.count
+        let total = done.compactMap(\.counts).reduce(WER.Counts(), +)
+        let latencies = done.compactMap(\.latencyMs).sorted()
+        let mean = latencies.isEmpty ? 0 : latencies.reduce(0, +) / latencies.count
+        let median = latencies.isEmpty ? 0 : latencies[latencies.count / 2]
+        return "summary [\(label)]: \(done.count) files" + (skipped > 0 ? ", \(skipped) skipped" : "")
+            + "; \(total.referenceWords) words, \(total.errors) errors (S\(total.substitutions) D\(total.deletions) I\(total.insertions))"
+            + "; WER \(String(format: "%.1f", total.rate * 100))%"
+            + "; latency mean \(mean) ms, median \(median) ms, max \(latencies.last ?? 0) ms"
+    }
+
+    // MARK: polish
+
+    private static func polish(_ a: Arguments) async -> Int32 {
+        guard let text = a.positional.first else {
+            printError("polish needs the text to clean, in quotes")
+            return 2
+        }
+        var params: [String: JSON] = ["text": .string(text)]
+        if let tone = a.value("tone") { params["tone"] = .string(tone) }
+        if let app = a.value("app") { params["appName"] = .string(app) }
+        if let instructions = a.value("instructions") { params["instructions"] = .string(instructions) }
+        if let timeout = a.value("timeout"), let ms = Int(timeout) { params["timeoutMs"] = .int(ms) }
+        let names = a.list("names")
+        if !names.isEmpty { params["names"] = .strings(names) }
+        let clock = ContinuousClock()
+        let started = clock.now
+        do {
+            let result = try await LanguageService.shared.polish(Params(params))
+            print("input:   \(text)")
+            print("output:  \(result["text"]?.stringValue ?? "")")
+            print("latency: \(result["latencyMs"].flatMap(\.doubleValue).map { Int($0) } ?? 0) ms (model), \((clock.now - started).milliseconds) ms (total)")
+            return 0
+        } catch {
+            print("input:   \(text)")
+            printError("\(error)")
+            return 1
+        }
+    }
+
+    // MARK: sounds
+
+    private static func sounds(_ a: Arguments) -> Int32 {
+        guard let dir = a.positional.first else {
+            printError("sounds needs an output directory")
+            return 2
+        }
+        do {
+            for url in try SoundPlayer.renderFiles(to: URL(fileURLWithPath: dir, isDirectory: true)) {
+                let name = url.deletingPathExtension().lastPathComponent
+                let samples = SoundRecipes.render(SoundRecipes.all[name]!, sampleRate: 48_000)
+                let peak = samples.map { abs($0) }.max() ?? 0
+                print("\(url.path)  \(samples.count * 1000 / 48_000) ms  peak \(String(format: "%.3f", peak))")
+            }
+            return 0
+        } catch {
+            printError("\(error)")
+            return 1
+        }
+    }
+
+    private static func printError(_ message: String) {
+        _ = FD.writeAll(2, "error: \(message)\n")
+    }
+}
+
+/// Minimal argument parsing: positionals, `--flag`, `--key value`, `--key=value`.
+struct Arguments {
+    private(set) var positional: [String] = []
+    private var values: [String: String] = [:]
+    private var flags: Set<String> = []
+    private static let valued: Set<String> = ["locale", "context", "transcriber", "tone", "names", "app", "instructions", "timeout"]
+
+    init(_ args: [String]) {
+        var i = 0
+        while i < args.count {
+            let a = args[i]
+            if a.hasPrefix("--") {
+                let key = String(a.dropFirst(2))
+                if let eq = key.firstIndex(of: "=") {
+                    values[String(key[..<eq])] = String(key[key.index(after: eq)...])
+                } else if Arguments.valued.contains(key), i + 1 < args.count {
+                    values[key] = args[i + 1]
+                    i += 1
+                } else {
+                    flags.insert(key)
+                }
+            } else {
+                positional.append(a)
+            }
+            i += 1
+        }
+    }
+
+    func value(_ key: String) -> String? { values[key] }
+    func flag(_ key: String) -> Bool { flags.contains(key) }
+    func list(_ key: String) -> [String] {
+        (values[key] ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+}

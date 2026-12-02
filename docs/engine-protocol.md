@@ -1,0 +1,434 @@
+# flowship-engine protocol
+
+`flowship-engine` is FlowShip's Swift helper process. It owns everything that needs Apple's Swift-only frameworks: microphone capture (AVAudioEngine), on-device speech recognition (Speech, SpeechAnalyzer), the interface sounds, and the on-device language model (FoundationModels). The Rust core starts it as a Tauri sidecar and talks to it over stdio, one JSON object per line.
+
+Source: `apps/desktop/engine`. Measured results: `apps/desktop/engine/BENCHMARK.md`. Protocol version: 1 (reported by `hello`).
+
+## Transport
+
+- Rust starts the binary with no arguments. stdin carries requests; stdout carries responses and events; stderr carries human-readable logs (set `FLOWSHIP_ENGINE_LOG=debug` for more).
+- Framing: UTF-8, one JSON object per line, terminated by `\n`. The engine writes compact JSON with sorted keys and never writes anything else to stdout. Line breaks inside strings are escaped, so a line is always a whole message.
+- Every request runs concurrently with the others. A slow request (polish, recognition) never blocks a quick one (devices, sounds). **Responses can arrive out of order**; match them by `id`.
+
+### Messages
+
+Request (Rust to engine):
+
+```json
+{"id": 7, "method": "llm.polish", "params": {"text": "um hello"}}
+```
+
+`id` is an integer chosen by Rust and echoed back (any JSON scalar is accepted). `params` may be omitted or null when a method takes none.
+
+Success:
+
+```json
+{"id": 7, "result": {"text": "Hello.", "latencyMs": 412}}
+```
+
+Failure:
+
+```json
+{"id": 7, "error": {"code": "timeout", "message": "Polish took longer than 2500 ms."}}
+```
+
+`code` is a stable snake_case identifier for Rust to match on; `message` is for logs and the UI. Some errors add a `data` object (listed per method below).
+
+Event (engine to Rust, no id):
+
+```json
+{"event": "level", "data": {"sessionId": "3f2c...", "rms": 0.42, "peak": 0.31}}
+```
+
+A line that is not valid JSON gets `{"id": null, "error": {"code": "parse_error", ...}}`. A JSON value that is not an object, or an object without `method`, gets `invalid_request`. Unknown methods get `unknown_method`. A `params` value of the wrong type gets `invalid_params`, and so does a parameter of the wrong type: the engine never silently ignores a malformed parameter.
+
+### Lifecycle
+
+1. Spawn the binary. It is ready as soon as it runs; there is no ready event. Send `hello` first to learn versions and capabilities.
+2. Optionally send `prewarm` when the app launches or the user starts dictating, so the first dictation does not pay for loading models.
+3. To quit, send `shutdown`: the engine replies `{}`, stops any recording (the WAV is finalized), and exits with status 0.
+4. If stdin closes, the engine lets requests already running finish (up to 10 s), stops any recording, and exits 0.
+5. SIGTERM, SIGINT, and SIGHUP stop any recording and exit 0. If stdout is closed (the parent died), the engine exits 0 on its next write. SIGPIPE is ignored.
+6. Requests that arrive after shutdown has begun get `shutting_down`.
+
+## Methods
+
+Parameters in camelCase. "Default" means the value used when the parameter is missing or null.
+
+### hello
+
+No params. Result:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `version` | string | Engine version, for example "0.1.0" |
+| `protocolVersion` | int | 1 |
+| `macOS` | string | For example "27.2.1" |
+| `appleIntelligence` | string | `available`, `notEnabled`, `notReady`, or `unsupported` |
+| `appleIntelligenceReason` | string, optional | Human explanation when not available |
+| `speech.installedLocales` | [string] | BCP 47 ids usable right now (either transcriber), for example "en-US" |
+| `speech.supportedLocales` | [string] | Ids that can be installed with `speech.install` |
+| `speech.defaultTranscriber` | string | `hybrid` |
+| `speech.speechTranscriber` | object | `installedLocales`, `supportedLocales` for SpeechTranscriber |
+| `speech.dictationTranscriber` | object | `installedLocales`, `supportedLocales` for DictationTranscriber |
+| `contextSize` | int | On-device model context window in tokens (8192 on macOS 27 on recent chips; 4096 on macOS 26) |
+| `sounds` | [string] | Names accepted by `sound.play` |
+
+### audio.devices
+
+No params. Result: `{ "devices": [{ "id", "name", "isDefault", "transport" }] }`.
+
+- `id` is the CoreAudio device UID, stable across reboots and reconnects. Pass it as `deviceId` to `audio.start`.
+- `transport` is one of `builtIn`, `usb`, `bluetooth`, `aggregate`, `virtual`, `continuity`, `display`, `wired`, `airplay`, `other`, `unknown`. Bluetooth microphones take time to wake and switch headphones to a lower-quality mode, so the UI may want to say so.
+- Listing devices needs no permission.
+
+### audio.start
+
+Starts recording right away. Only one recording at a time.
+
+| Param | Type | Default | Meaning |
+|---|---|---|---|
+| `locale` | string | `"auto"` | BCP 47 id such as "en-US", a bare language such as "en" (first installed region), or "auto" (see Locales) |
+| `contextualStrings` | [string] | `[]` | Names and terms to recognize (up to 200 are used) |
+| `partials` | bool | `true` | Emit `partial` events |
+| `sounds` | bool | `true` | Play `start` when live, `stop` on stop, `cancel` on cancel |
+| `volume` | number 0..1 | `1` | Volume for those sounds |
+| `engine` | string | `"apple"` | `apple` (record and recognize) or `record-only` (record only, for the open-model path) |
+| `deviceId` | string | default input | A UID from `audio.devices` |
+| `agc` | bool | `true` | Apply automatic gain (see Automatic gain) |
+| `transcriber` | string | `"hybrid"` | `hybrid`, `speech`, or `dictation` (see Transcribers) |
+
+Result: `{ "sessionId": "<uuid>" }`.
+
+The microphone permission is checked first and the engine never triggers the system prompt from here. The locale is resolved before the microphone opens, so a missing locale fails immediately instead of after the user has spoken.
+
+Errors: `permission_not_determined` (call `permissions.requestMicrophone`), `permission_denied` (also used for restricted), `locale_not_installed` (`data.locale`; call `speech.install`), `locale_unsupported` (`data.locale`), `device_not_found`, `busy` (a recording is already running), `no_input_device`, `audio_engine_error`, `audio_file_error`, `invalid_params`.
+
+Events while recording, all carrying `sessionId`:
+
+| Event | Data | When |
+|---|---|---|
+| `recording` | `{sessionId}` | Once, when real samples are flowing. Show the live state (and, with `sounds`, the engine plays `start`) only now. Devices that wake up deliver exact digital silence first; that is skipped, but `recording` fires after at most one second of input regardless. |
+| `level` | `{sessionId, rms, peak}` | About 30 per second. `rms`: loudness in dBFS mapped from -60..0 dB to 0..1, smoothed (fast attack, slower release). `peak`: the window's absolute sample peak, linear 0..1, not smoothed. Both are measured before automatic gain, so the meter shows how loud the speaker really is. Whisper-level speech reads about 0.25. |
+| `partial` | `{sessionId, text}` | With `partials` and the apple engine: the text so far (finalized segments plus the current guess), whenever it changes. From SpeechTranscriber in hybrid mode. |
+| `sessionError` | `{sessionId, code, message}` | `code` is `device_lost` when the microphone disappeared and could not be restarted. The recording so far is kept; stop or cancel the session as usual. |
+
+When the input device or its format changes mid-recording (a headset plugged in, the default device changed), the engine rebuilds the tap with the new format and keeps writing the same file.
+
+### audio.stop
+
+| Param | Type | Default | Meaning |
+|---|---|---|---|
+| `sessionId` | string | the active session | Session to stop |
+
+Result:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `text` | string | Final transcript. `""` with `record-only`. |
+| `audioPath` | string | The WAV (see Audio files) |
+| `durationMs` | int | Length of the recorded audio |
+| `locale` | string | Locale used (the requested value for `record-only`) |
+| `engine` | string | `apple` or `record-only` |
+| `transcriber` | string | What actually ran: `hybrid`, `speech`, or `dictation` (apple engine only) |
+| `latencyMs` | int | From receiving `audio.stop` to the final text |
+
+Errors: `unknown_session`. `speech_error` or `speech_timeout` (recognition did not finish within 15 s) carry `data: {audioPath, durationMs, engine}`: the audio is kept so the app can retry with `transcribe.file` or another engine.
+
+The microphone is released before recognition finishes, so the next `audio.start` can begin while the previous transcript is still being finalized.
+
+### audio.cancel
+
+| Param | Type | Default |
+|---|---|---|
+| `sessionId` | string | the active session |
+
+Result: `{ "audioPath": "..." }`. Recognition is discarded; the audio is kept for a possible undo (the app deletes it later). Errors: `unknown_session`.
+
+### transcribe.file
+
+Transcribes an audio file through the same streaming recognizer as live capture.
+
+| Param | Type | Default | Meaning |
+|---|---|---|---|
+| `path` | string | required | WAV, AIFF, CAF, M4A: anything AVAudioFile opens; any rate or channel count. `~` is expanded. |
+| `locale` | string | `"auto"` | As in `audio.start` |
+| `contextualStrings` | [string] | `[]` | As in `audio.start` |
+| `transcriber` | string | `"hybrid"` | As in `audio.start` |
+| `agc` | bool | `false` | Apply automatic gain first. Files written by `audio.start` already have it. |
+
+Result: `{ text, latencyMs, locale, transcriber, durationMs }`. `latencyMs` covers the whole request (reading and recognizing the file). Errors: `file_not_found`, `audio_file_error`, `locale_not_installed`, `locale_unsupported`, `speech_error`.
+
+### sound.play
+
+| Param | Type | Default |
+|---|---|---|
+| `name` | string | required: `start`, `stop`, `lock`, `cancel`, `error`, or `done` |
+| `volume` | number 0..1 | `1` (scales the recipe's own gain) |
+
+Result: `{}` as soon as the sound is scheduled. A new sound interrupts one still playing. Errors: `invalid_params` (unknown name), `sound_error` (no audio output). See Sounds.
+
+### llm.status
+
+No params. Result: `{ availability, reason?, contextSize }` with `availability` as in `hello.appleIntelligence`.
+
+### llm.polish
+
+Cleans up a dictated transcript with the on-device model. The Rust side always has a deterministic fallback; on any error it should use that.
+
+| Param | Type | Default | Meaning |
+|---|---|---|---|
+| `text` | string | required | Raw transcript |
+| `instructions` | string | none | The user's own preferences, added to the prompt |
+| `appName` | string | none | Where the text goes ("Slack", "Mail") |
+| `names` | [string] | `[]` | Names and terms to spell exactly |
+| `tone` | string or null | null | `formal`, `casual`, `very-casual`, `excited` |
+| `timeoutMs` | int | `2500` | Hard deadline |
+
+Result: `{ text, latencyMs }`. Empty input returns `{"text": "", "latencyMs": 0}`.
+
+Errors: `llm_unavailable` (`data.availability`), `timeout`, `refused` (guardrails), `invalid_output` (empty output, much longer than the input, mostly words the speaker did not say, or a dictated question returned as an answer), `context_exceeded`, `rate_limited`, `unsupported_language`, `busy`, `llm_error`, `invalid_params`.
+
+### llm.edit
+
+Applies a spoken instruction to selected text ("make this more formal", "translate to Spanish", "turn into bullets").
+
+| Param | Type | Default |
+|---|---|---|
+| `instruction` | string | required |
+| `selection` | string | required |
+| `appName` | string | none |
+| `timeoutMs` | int | `8000` |
+
+Result: `{ text, latencyMs }` where `text` is only the replacement. Errors as for `llm.polish` (without the input-overlap check).
+
+### llm.plan
+
+Turns a spoken request into a plan of tool calls with guided generation. The engine never runs tools; Rust shows the plan, asks for approval where needed, and executes it.
+
+| Param | Type | Default | Meaning |
+|---|---|---|---|
+| `request` | string | required | What the user asked |
+| `tools` | array | required, non-empty | `{ name, description, parameters }`, where `parameters` is a JSON Schema object |
+| `context` | object | `{}` | `defaultBrowser?`, `frontmostApp?`, `approvedFolders?: [string]`, `extra?: string` |
+| `maxSteps` | int | `8` | Upper bound on steps |
+| `timeoutMs` | int | `10000` | Hard deadline |
+
+Result:
+
+```json
+{
+  "summary": "The FlowShip docs will open in Safari and a ten-minute timer will begin.",
+  "reasoning": "First open the docs URL, then start the timer.",
+  "steps": [
+    {"title": "Open FlowShip docs", "tool": "open_url", "args": {"url": "https://flowship.app/docs"}},
+    {"title": "Start ten-minute timer", "tool": "set_timer", "args": {"minutes": 10}}
+  ],
+  "latencyMs": 2061
+}
+```
+
+`detail` appears on a step when the model adds one. `steps` is empty when the tools cannot do the request, and `summary` says why.
+
+How tools are constrained: each tool becomes its own step shape whose `tool` field is pinned to the tool's name (a constant guide) and whose `args` follow the tool's schema, and a step is one of those shapes. The model therefore cannot invent a tool name or pair arguments with the wrong tool; the engine still checks every name against the list and returns `invalid_plan` if one does not match.
+
+Supported JSON Schema: `type` object (`properties`, `required`; others optional), array (`items`, `minItems`, `maxItems`), string (`enum`, `format` as a hint), integer and number (`minimum`, `maximum`), boolean, and nullable unions such as `["string", "null"]`. Anything else is generated as a string. Apple recommends three to five tools per request; every tool's schema counts against the context window.
+
+Errors: `invalid_params` (bad tools or a schema that cannot be built), `invalid_plan`, and the `llm.polish` model errors.
+
+### llm.shapeTask
+
+Turns rambling speech into a structured task for an AI coding agent.
+
+| Param | Type | Default |
+|---|---|---|
+| `spoken` | string | required |
+| `timeoutMs` | int | `8000` |
+
+Result: `{ goal, context, constraints: [string], doneWhen: [string], latencyMs }`. Errors as for `llm.plan`.
+
+### permissions.microphone, permissions.requestMicrophone
+
+No params. Result: `{ "status": "granted" | "denied" | "notDetermined" | "restricted" }`. `requestMicrophone` shows the system prompt only when the status is `notDetermined`; otherwise it returns the current status. Because the engine runs as FlowShip's child process, macOS attributes the request to FlowShip.app, so the app's Info.plist must contain `NSMicrophoneUsageDescription`.
+
+### speech.install
+
+Downloads and installs Apple's speech assets for a locale (both transcribers where supported). Needs network access the first time.
+
+| Param | Type |
+|---|---|
+| `locale` | string, required |
+
+Result: `{ locale, installed }`. While downloading, the engine emits `installProgress` events: `{ locale, fraction }` with `fraction` from 0 to 1, about four per second. Errors: `locale_unsupported`, `install_failed`.
+
+### prewarm
+
+Loads models ahead of time. Every part is optional and failures are ignored.
+
+| Param | Type | Default | Meaning |
+|---|---|---|---|
+| `speech` | bool | `true` | Load the speech model(s) for `locale` and `transcriber` |
+| `llm` | bool | `true` | Load the on-device language model and prepare a polish session |
+| `sounds` | bool | `true` | Start the sound output engine |
+| `locale` | string | `"auto"` | As in `audio.start` |
+| `transcriber` | string | `"hybrid"` | As in `audio.start` |
+
+Result: `{ speech: bool, latencyMs }` where `speech` says whether the speech model loaded. Speech models stay loaded for the life of the process.
+
+### shutdown
+
+No params. Replies `{}`, then stops any recording and exits with status 0.
+
+## Error codes
+
+| Code | Meaning |
+|---|---|
+| `parse_error` | The line was not JSON (`id` is null) |
+| `invalid_request` | Not an object, or no `method` |
+| `unknown_method` | No such method |
+| `invalid_params` | Missing or mistyped parameter |
+| `shutting_down` | Arrived after shutdown began |
+| `internal_error` | Unexpected failure; the message has details |
+| `permission_not_determined` | Microphone permission not requested yet |
+| `permission_denied` | Microphone permission denied or restricted |
+| `busy` | A recording is already running, or the model is busy |
+| `unknown_session` | No active recording with that id |
+| `device_not_found` | No input device with that UID |
+| `no_input_device` | No usable microphone |
+| `audio_engine_error` | AVAudioEngine could not start or select the device |
+| `audio_file_error` | A WAV could not be written, or a file could not be read |
+| `file_not_found` | `transcribe.file` path does not exist |
+| `locale_not_installed` | Supported but not installed (`data.locale`) |
+| `locale_unsupported` | Apple does not support the locale (`data.locale`) |
+| `speech_error` | Recognition failed (`data` has the audio when it came from `audio.stop`) |
+| `speech_timeout` | Recognition did not finish within 15 s (`data` has the audio) |
+| `install_failed` | `speech.install` failed |
+| `sound_error` | No audio output |
+| `llm_unavailable` | Apple Intelligence unavailable (`data.availability`) |
+| `timeout` | The request's deadline passed |
+| `refused` | Guardrails declined the text |
+| `invalid_output` | The model's text was rejected (see `llm.polish`) |
+| `invalid_plan` | A plan step named a tool that was not offered |
+| `context_exceeded` | Too long for the model's context window |
+| `rate_limited` | The system model is rate limiting |
+| `unsupported_language` | The model does not support the language |
+| `llm_error` | Any other model failure |
+
+## Behavior details
+
+### Audio files
+
+- Written to `~/Library/Caches/FlowShip/audio/<sessionId>.wav` (override the folder with `FLOWSHIP_AUDIO_DIR`). The folder is created with mode 0700, files with mode 0600.
+- 16 kHz, mono, 16-bit PCM WAV with a standard 44-byte header. The header sizes are written when the session stops, is cancelled, or the engine shuts down; a crash leaves a file readable up to the last flush (about once per second).
+- The file holds the audio after automatic gain (what the recognizer heard) and starts at the first real sample.
+- The engine never deletes these files. The app owns cleanup (after undo windows and retries are over).
+
+### Capture pipeline
+
+AVAudioEngine's input node is tapped in the device's native format (for example 48 kHz, one or more channels). Each buffer is downmixed and resampled to 16 kHz mono Float32 (AVAudioConverter), metered, passed through automatic gain, appended to the WAV, and queued for the recognizer. Capture starts before the recognizer is ready; audio waits in a queue, so nothing is lost while models load. A selected device is applied to the input node's audio unit by its CoreAudio id.
+
+### Automatic gain
+
+Applied in 10 ms blocks to the 16 kHz signal before recognition:
+
+1. Track a noise floor (falls quickly to quiet blocks, rises 2 dB per second). A block counts as speech when it is at least 9 dB above the floor and above -62 dBFS.
+2. Follow the speech level with a fast-attack, slow-release envelope and aim it at -20 dBFS RMS.
+3. Only lift, never cut: the gain stays between 0 and +20 dB, and is further capped so the noise floor never rises above -50 dBFS (silence does not become hiss).
+4. Move the gain slowly (6 dB per second up, 30 dB per second down), except during the first 300 ms of speech, where it may rise at 40 dB per second so short whispered phrases get help from the first word. During pauses the gain holds, so there is no pumping.
+5. Ramp the gain sample by sample within each block, and pass the result through a soft limiter: unchanged below 0.8 of full scale, a tanh knee above it that approaches but never reaches 1.0. A block's peak is also kept under 0.9 by lowering the gain immediately.
+
+Measured: a fixture at -47.8 dBFS RMS came out at -29.7 dBFS (lift up to +20 dB), normal-level fixtures moved by at most +3 dB, and nothing reached full scale.
+
+### Locales
+
+`"auto"` resolves to the system locale (for example en-US), then the user's preferred languages, then en-US, using the first one installed for either transcriber. A bare language such as "en" picks the first installed region. If a locale is installed for only one transcriber, that one runs, whatever `transcriber` asked for, and the result's `transcriber` field says what ran.
+
+### Transcribers
+
+Apple offers two on-device transcribers, and on macOS 27.2.1 they behave differently:
+
+| | SpeechTranscriber (`speech`) | DictationTranscriber (`dictation`) |
+|---|---|---|
+| Model | The newer SpeechAnalyzer model | The older dictation model |
+| Contextual strings | **Ignored**: output identical with and without them | **Honored**: names and terms come out as given (fetchProfile, Ashlee, Nguyen, Zettelkasten in the benchmark) |
+| Punctuation | Good | Often missing when streaming |
+| Stop-to-final latency (benchmark mean) | 70 ms | 95 ms |
+| Installed here | 9 English locales | en-US only |
+
+The default, `hybrid`, runs both modules on the same audio inside one SpeechAnalyzer. SpeechTranscriber's text is kept, and only the words that line up with a contextual-string hit in DictationTranscriber's text are replaced:
+
+1. Find contextual strings in the dictation text (one to four words whose letters and digits match a term, ignoring case and punctuation).
+2. Align the two transcripts word by word (edit distance, where substituting similar spellings costs less).
+3. Replace the aligned words with the term, keeping the surrounding punctuation. Up to two unmatched neighbouring words are absorbed when the dictation heard nothing there and the spelling match does not get worse ("Zatelkist and" becomes "Zettelkasten").
+4. Replace only when matching words anchor both sides or the spellings are similar, and never change only the capitalization of an ordinary word (a contact named "Will" does not turn every "will" into "Will").
+
+Without contextual strings, hybrid runs SpeechTranscriber alone. After recognition, every mode also joins split terms whose letters match a contextual string exactly ("flow ship" becomes "FlowShip", "fetch profile" becomes "fetchProfile").
+
+Benchmark (8 English fixtures, context on): speech 12.9% WER, dictation 8.9%, hybrid 8.9% to 9.7% with SpeechTranscriber's punctuation. Details in `apps/desktop/engine/BENCHMARK.md`.
+
+Two verified API notes: the `.shortForm` content hint makes DictationTranscriber return no final result when streaming, so the engine does not use it; and SpeechAnalyzer's preferred input format on macOS 26 and 27 is 16 kHz mono Int16.
+
+### Sounds
+
+Original sounds synthesized in code from the shared recipes in `packages/ui/src/sound/recipes.ts` (the source of truth for the app, gallery, and site), rendered the same way the web version renders them:
+
+| Name | Wave | Gain | Lowpass | Notes (Hz for ms) | When |
+|---|---|---|---|---|---|
+| `start` | square | 0.07 | 2600 Hz | G5 783.99 for 45, C6 1046.5 for 75 | The microphone is live |
+| `stop` | square | 0.07 | 2600 Hz | C6 for 45, G5 for 70 | Recording stopped |
+| `lock` | triangle | 0.08 | none | C6 for 35, E6 1318.51 for 35, G6 1567.98 for 60 | Hands-free latched |
+| `cancel` | triangle | 0.10 | none | E5 659.25 for 25, 45 ms silence, E5 for 25 | Dictation cancelled |
+| `error` | triangle | 0.16 | none | A3 220 for 90, F3 174.61 for 120 | Something went wrong |
+| `done` | square | 0.035 | 3200 Hz | E6 for 30 | Text inserted |
+
+- Oscillators are band-limited, using the Fourier series of Web Audio's built-in square and triangle waves (square normalized by its peak as browsers do).
+- The envelope is stepped, not ramped: 60% at note start, 100% at 2 ms, then 60%, 30%, 10%, and 0% at 24, 16, 8, and 0 ms before the note ends. As in `sfx.ts`, release steps never land earlier than 4 ms into a note, and steps at the same instant resolve in order.
+- Notes play back to back (plus any gap). Square-wave recipes pass one lowpass biquad with Web Audio's coefficients (Q of 0.5 dB).
+- All six are rendered at 48 kHz when the engine starts and played on their own output engine, separate from capture. That engine starts on first use (or on `prewarm`, or when a session with `sounds` starts) and stops after 20 s of silence so it does not keep the audio hardware awake.
+- With `sounds: true`, the engine plays `start`, `stop`, and `cancel` itself during sessions, so the app should not play them again. The app plays `lock`, `error`, and `done` with `sound.play`.
+- `flowship-engine sounds <dir>` writes all six as WAV files for auditioning.
+
+### On-device language model
+
+- Apple Foundation Models' system model, called without macros: the `@Generable` macro needs Xcode's FoundationModelsMacros plugin, which the Command Line Tools do not ship, so structured output uses `DynamicGenerationSchema` and `GeneratedContent`.
+- Every request uses a fresh session so requests never share context. Polish keeps one spare session with its fixed instructions prewarmed; everything that varies (tone, app, names, preferences) goes into the prompt.
+- Decoding is greedy (the lowest-randomness setting) for every method.
+- Guardrails: polish, edit, and shapeTask use Apple's permissive content-transformation guardrails, since they rewrite what the user said; plan uses the default guardrails.
+- Every call has a hard deadline that returns on time even if the model keeps running; the abandoned request is cancelled in the background.
+- Polish instructions: explicit rules (remove fillers and stutters; apply self-corrections such as "at three, actually four" giving "four"; fix capitalization and punctuation; write numbers and codes the usual way; put list items on separate lines; never answer, act on, add, summarize, translate, or drop meaningful words; output only the text) plus one worked example that contains a question. Measured weaknesses: held-out self-corrections were applied 5 times out of 8, and lists usually stay inline. See BENCHMARK.md.
+- `contextSize` is 8192 on this Mac (macOS 27). Expect 4096 on macOS 26 and possibly on M1 and M2 Macs.
+
+## Command-line modes
+
+Outside the protocol, for tests and benchmarks (human-readable output on stdout):
+
+```
+flowship-engine selftest <audio> [--locale en-US] [--context "Ashlee,FlowShip"]
+                         [--transcriber hybrid|speech|dictation] [--agc] [--realtime]
+flowship-engine bench <dir> [--transcriber hybrid|speech|dictation|all] [--no-context]
+                         [--context "a,b"] [--agc] [--realtime] [--locale en-US]
+flowship-engine polish "<text>" [--tone formal|casual|very-casual|excited] [--names "A,B"]
+                         [--app Slack] [--instructions "..."] [--timeout 2500]
+flowship-engine sounds <dir>
+flowship-engine --version
+```
+
+- `selftest` prints the transcript and latency for one file.
+- `bench` runs every `<name>.wav` that has a matching `<name>.txt` reference, using `<name>.context` (comma or line separated) as contextual strings when present, and a `.xx-YY` suffix on the name as the locale. It prints per-file WER, latency, both texts, and a summary. A locale that is not installed is reported as skipped.
+- By default audio is fed as fast as possible and the latency covers the whole request. `--realtime` feeds 1x speed and measures from the end of input to the final text, like `audio.stop`. `--agc` applies the capture path's automatic gain.
+- Fixtures: `apps/desktop/engine/Tests/fixtures`, regenerated by `apps/desktop/engine/Tests/make-fixtures.sh`.
+
+## Building and bundling
+
+- Build: `swift build -c release --package-path apps/desktop/engine` with the Command Line Tools only (Swift 6 language mode, macOS 26 deployment target, Apple frameworks only, no package dependencies, no network).
+- Find the binary with `swift build -c release --package-path apps/desktop/engine --show-bin-path`. With SwiftPM 6.4's default build system it is `apps/desktop/engine/.build/out/Products/Release/flowship-engine`; with `--build-system native` (deprecated) it is `.build/release/flowship-engine`.
+- Times on the development Mac: clean build about 18 s, one changed file about 3 s. A build with no changes takes 0.5 to 4.8 s, because the default build system recompiles on about every other no-op build. In `build.rs`, emit `cargo:rerun-if-changed` for `apps/desktop/engine/Package.swift`, `apps/desktop/engine/Sources`, and `apps/desktop/engine/Support/Info.plist` so SwiftPM only runs when Swift sources change.
+- Tauri v2 sidecars are looked up as `binaries/flowship-engine-<target triple>`, for example `apps/desktop/src-tauri/binaries/flowship-engine-aarch64-apple-darwin` (that folder is already git-ignored). `strip -x` roughly halves the size (928 KB to 467 KB).
+- The binary embeds `Support/Info.plist` (bundle id `app.flowship.engine`, microphone usage string). The linker signs it ad hoc; Tauri re-signs it with the app's identity.
+- Permissions belong to FlowShip.app: when the app starts the engine, macOS treats the app as responsible for microphone access, so the grant shown in System Settings is FlowShip's, and the app's own Info.plist must include `NSMicrophoneUsageDescription`.
+
+## Not verified on the development Mac
+
+- Live microphone capture: no microphone grant and no speaker were available. Everything after the tap (conversion, live detection, levels, gain, WAV, partials, final text) was exercised with a simulated tap built from the engine's own sources.
+- `permissions.requestMicrophone` (it would show a system prompt), `speech.install` (it would download assets), device selection by `deviceId`, and recovery from device changes.
+- Non-English recognition: no non-English speech assets are installed, so the Spanish fixture was skipped.
