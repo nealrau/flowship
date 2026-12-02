@@ -51,6 +51,7 @@ export type SettingsSection =
   | 'updates'
   | 'privacy'
   | 'agent'
+  | 'other-agents'
   | 'about';
 
 export interface SectionInfo {
@@ -74,6 +75,7 @@ export const SETTINGS_SECTIONS: readonly SectionInfo[] = [
   { id: 'updates', label: 'Updates', icon: 'download', keywords: 'version channel stable dev check' },
   { id: 'privacy', label: 'Privacy', icon: 'shield', keywords: 'network telemetry offline data' },
   { id: 'agent', label: 'Agent', icon: 'agent', keywords: 'watch ninja background cursor remote model execution' },
+  { id: 'other-agents', label: 'Other agents', icon: 'link', keywords: 'mcp claude code codex claude desktop plugin computer use clients connect' },
   { id: 'about', label: 'About', icon: 'info', keywords: 'version license github source' },
 ];
 

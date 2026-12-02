@@ -78,6 +78,7 @@ export const tauriBridge: Bridge = {
     clients: () => call('mcp_clients'),
     setClient: (id, allow) => call('mcp_set_client', { id, allow }),
     forget: (id) => call('mcp_forget', { id }),
+    stop: (id) => call('mcp_stop', { id: id ?? null }),
     serverPath: () => call('mcp_server_path'),
   },
   voice: {

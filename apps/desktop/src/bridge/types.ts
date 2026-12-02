@@ -433,6 +433,8 @@ export interface Bridge {
     setClient(id: string, allow: boolean): Promise<McpClient>;
     /** Removes a client; it has to ask again next time. */
     forget(id: string): Promise<void>;
+    /** Stops what other agents are doing through Flow right now (one client, or all when no id). Their next request starts fresh. */
+    stop(id?: string): Promise<void>;
     /** Absolute path of the flowship-mcp binary inside the installed app, for setup commands. */
     serverPath(): Promise<string>;
   };

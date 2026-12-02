@@ -380,6 +380,7 @@ const lowerFirst = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
 // approval card, the client list, and the labeled Watch ring can be designed in the browser.
 let mcpClients: McpClient[] = [];
 let mcpDemoTimer: ReturnType<typeof setTimeout> | undefined;
+const mcpStopped = new Set<string>();
 
 function setMcpClient(next: McpClient) {
   mcpClients = [next, ...mcpClients.filter((c) => c.id !== next.id)];
@@ -403,12 +404,17 @@ async function runMcpDemo(client: McpClient) {
     ['Pressing Export', 0.62, 0.18, 'point'],
     ['Pressing Export', 0.62, 0.18, 'click'],
   ];
+  mcpStopped.delete(client.id);
   for (const [what, fx, fy, action] of steps) {
-    if (!settings.mcpEnabled || mcpClients.find((c) => c.id === client.id)?.status !== 'allowed') break;
+    if (mcpStopped.has(client.id) || !settings.mcpEnabled || mcpClients.find((c) => c.id === client.id)?.status !== 'allowed') break;
     emit('agent-visual', { active: true, mode, client: client.name, label: `${label}: ${what}`, cursor: { x: Math.round(window.innerWidth * fx), y: Math.round(window.innerHeight * fy), action } });
     await wait(900);
   }
   emit('agent-visual', { active: false, mode });
+  if (mcpStopped.has(client.id)) {
+    actionLog = [{ id: id(), at: new Date().toISOString(), planId: 'mcp', stepId: 'press', description: `You stopped ${client.name}.`, outcome: 'denied', undoable: false, client: client.name }, ...actionLog];
+    return;
+  }
   actionLog = [{ id: id(), at: new Date().toISOString(), planId: 'mcp', stepId: 'press', description: 'Pressed Export in Preview', outcome: 'done', undoable: false, client: client.name }, ...actionLog];
   setMcpClient({ ...client, actions: client.actions + 1, lastSeen: new Date().toISOString() });
 }
@@ -708,6 +714,10 @@ export const mockBridge: Bridge = {
     },
     async serverPath() {
       return '/Applications/FlowShip.app/Contents/MacOS/flowship-mcp';
+    },
+    async stop(clientId) {
+      for (const c of mcpClients) if (!clientId || c.id === clientId) mcpStopped.add(c.id);
+      emit('agent-visual', { active: false, mode: settings.agentExecution });
     },
   },
   voice: {

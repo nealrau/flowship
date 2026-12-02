@@ -23,6 +23,7 @@ import {
   SpeechSection,
   UpdatesSection,
 } from './settings-sections';
+import { OtherAgentsSection } from './agent/other-agents';
 
 export interface SettingsScreenProps {
   /** The section in the address, for deep links and reloads. */
@@ -119,6 +120,7 @@ export function SettingsScreen({ section, onSpy }: SettingsScreenProps) {
         <UpdatesSection />
         <PrivacySection />
         <AgentSection />
+        <OtherAgentsSection />
         <AboutSection />
       </div>
     </Screen>

@@ -25,7 +25,9 @@ type Lookup<T> = (planId: string, stepId: string) => T;
 function toItem(entry: ActionLogEntry, toolOf: Lookup<string | undefined>, verdictOf: Lookup<PlanStep['verdict']>): ActionLogItem {
   const at = new Date(entry.at);
   const timestamp = Number.isNaN(at.getTime()) ? '' : at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  const app = placeOf(toolOf(entry.planId, entry.stepId));
+  // Another agent's action (D72) carries that agent's name, so the log says who asked.
+  const app = entry.client ?? placeOf(toolOf(entry.planId, entry.stepId));
+  const by = entry.client ? `${entry.client} asked for this through ${FLOW}.` : undefined;
   switch (entry.outcome) {
     case 'denied':
       // A hard limit, not a no from the user (D69).
@@ -34,11 +36,11 @@ function toItem(entry: ActionLogEntry, toolOf: Lookup<string | undefined>, verdi
       // The log component has no "denied" status: show it as not having happened, with a cross and the reason.
       return { id: entry.id, title: entry.description, detail: 'You said no, so this did not happen.', timestamp, app, status: 'undone', icon: <PixelIcon name="close" /> };
     case 'failed':
-      return { id: entry.id, title: entry.description, timestamp, app, status: 'failed' };
+      return { id: entry.id, title: entry.description, detail: by, timestamp, app, status: 'failed' };
     case 'undone':
-      return { id: entry.id, title: entry.description, timestamp, app, status: 'undone', undoable: false };
+      return { id: entry.id, title: entry.description, detail: by, timestamp, app, status: 'undone', undoable: false };
     default:
-      return { id: entry.id, title: entry.description, timestamp, app, status: 'done', undoable: entry.undoable };
+      return { id: entry.id, title: entry.description, detail: by, timestamp, app, status: 'done', undoable: entry.undoable };
   }
 }
 

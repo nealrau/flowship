@@ -339,7 +339,18 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   const { w, h } = useViewport();
   // Stop hides the overlay at once; the next event shows it again.
   const [stoppedAt, setStoppedAt] = useState<number | null>(null);
-  const shown = when && visual.active && stoppedAt !== seq;
+  // Another agent driving Flow (D72) stays out of sight for the rest of its run once
+  // stopped, not just for one step: its events are kept off screen until it has
+  // been quiet for a few seconds (the stop itself also arrives as an event).
+  const client = visual.client?.trim() || null;
+  const [stoppedClient, setStoppedClient] = useState<string | null>(null);
+  useEffect(() => {
+    if (!stoppedClient) return;
+    const id = window.setTimeout(() => setStoppedClient(null), 3000);
+    return () => window.clearTimeout(id);
+  }, [stoppedClient, seq]);
+  // `when` is the Agent screen's word on its own plan; another agent's run shows regardless.
+  const shown = (client ? true : when) && visual.active && stoppedAt !== seq && !(client && client === stoppedClient);
   const watch = visual.mode === 'watch';
   const scale = watch ? 2 : 1;
 
@@ -362,7 +373,11 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   stopRef.current = () => {
     setStoppedAt(seq);
     stopSpeaking();
-    if (onStop) onStop();
+    if (client) {
+      // Esc or Stop while another agent drives stops every agent using Flow right now.
+      setStoppedClient(client);
+      void bridge.mcp.stop();
+    } else if (onStop) onStop();
     else if (target) void bridge.agent.stop(target);
   };
 
@@ -386,7 +401,10 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   // The tag sits beside the cursor and flips to the left near the right edge.
   const tagRef = useRef<HTMLDivElement | null>(null);
   const [tagWidth, setTagWidth] = useState(0);
-  const label = visual.label?.trim();
+  // A client's label arrives as "Claude Code is using Flow: Pressing Export"; the tag shows what it is doing.
+  const rawLabel = visual.label?.trim();
+  const prefix = client ? `${client} is using ${FLOW}:` : null;
+  const label = prefix && rawLabel?.toLowerCase().startsWith(prefix.toLowerCase()) ? rawLabel.slice(prefix.length).trim() || undefined : rawLabel;
   useLayoutEffect(() => {
     setTagWidth(tagRef.current ? Math.ceil(tagRef.current.getBoundingClientRect().width) : 0);
   }, [label, watch, shown, cursor?.action]);
@@ -479,7 +497,15 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
             <PixelIcon name="agent" className="shrink-0 text-moss" />
             {/* A long step name gives way; the way out never does. */}
             <p className="flex min-w-0 gap-1 text-[14px] leading-5 text-ink" role={currentRoute().startsWith('/overlay') ? 'status' : undefined}>
-              <span className="min-w-0 truncate">{label ? `${FLOW} is working: ${label}.` : `${FLOW} is working.`}</span>
+              <span className="min-w-0 truncate">
+                {client
+                  ? label
+                    ? `${client} is using ${FLOW}: ${label}.`
+                    : `${client} is using ${FLOW}.`
+                  : label
+                    ? `${FLOW} is working: ${label}.`
+                    : `${FLOW} is working.`}
+              </span>
               <span className="shrink-0">Press Esc to stop</span>
             </p>
             <Button
@@ -488,7 +514,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
               icon={<PixelIcon name="stop" />}
               className="pointer-events-auto shrink-0"
               aria-keyshortcuts="Escape"
-              aria-label={`Stop ${FLOW}`}
+              aria-label={client ? `Stop ${client}` : `Stop ${FLOW}`}
               onClick={() => stopRef.current()}
             >
               Stop

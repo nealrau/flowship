@@ -96,6 +96,8 @@ export function useAgentPermission(): AgentPermissionState {
 
 export interface PermissionPickerProps {
   permission: AgentPermissionState;
+  /** Whose actions the mode governs: Flow's own plans, or other agents using Flow (D72). */
+  subject?: 'flow' | 'clients';
   /** Visible label before the control. */
   label: ReactNode;
   disabled?: boolean;
@@ -107,7 +109,7 @@ export interface PermissionPickerProps {
 }
 
 /** Four modes in the indented segmented control. Picking Rogue asks first. */
-export function PermissionPicker({ permission, label, disabled, extra, describedBy, className }: PermissionPickerProps) {
+export function PermissionPicker({ permission, subject = 'flow', label, disabled, extra, describedBy, className }: PermissionPickerProps) {
   const { mode, setMode, ready } = permission;
   const labelId = useId();
   const pickerRef = useRef<HTMLDivElement | null>(null);
@@ -135,6 +137,7 @@ export function PermissionPicker({ permission, label, disabled, extra, described
       {extra}
       <RogueDialog
         open={asking}
+        subject={subject}
         origin={pickerRef}
         previous={PERMISSION_INFO[mode].label}
         onCancel={() => setAsking(false)}
@@ -148,7 +151,7 @@ export function PermissionPicker({ permission, label, disabled, extra, described
 }
 
 /** The selected mode's one line, for under the picker. */
-export function PermissionLine({ mode, id, className }: { mode: AgentPermission; id?: string; className?: string }) {
+export function PermissionLine({ mode, subject = 'flow', id, className }: { mode: AgentPermission; subject?: 'flow' | 'clients'; id?: string; className?: string }) {
   const info = PERMISSION_INFO[mode];
   return (
     <p id={id} className={cn('flex items-start gap-2 text-[13px] leading-5 text-ink-muted', className)}>
@@ -156,6 +159,7 @@ export function PermissionLine({ mode, id, className }: { mode: AgentPermission;
       <span>
         <span className="font-pixel text-px-1 text-ink">{info.label}</span> {info.line}
         {mode === 'rogue' ? ` ${HARD_LIMITS}` : ''}
+        {subject === 'clients' ? ' Payments other agents ask for always wait for your OK, in every mode.' : ''}
       </span>
     </p>
   );
@@ -165,12 +169,14 @@ export function PermissionLine({ mode, id, className }: { mode: AgentPermission;
 
 function RogueDialog({
   open,
+  subject,
   origin,
   previous,
   onCancel,
   onConfirm,
 }: {
   open: boolean;
+  subject: 'flow' | 'clients';
   origin: React.RefObject<HTMLDivElement | null>;
   previous: string;
   onCancel: () => void;
@@ -198,9 +204,17 @@ function RogueDialog({
           Turn on Rogue mode?
         </h2>
         <div id={bodyId} className="flex flex-col gap-3 text-[14px] leading-5 text-ink">
-          <p>{FLOW} will install, delete, send, spend, and change settings without asking you first. Every step of a plan runs as soon as you press Run.</p>
+          {subject === 'clients' ? (
+            <p>
+              Apps you allowed, like Claude Code, will press, type, install, delete, send, and change settings through {FLOW} without asking you first.
+              Payments still wait for your OK.
+            </p>
+          ) : (
+            <p>{FLOW} will install, delete, send, spend, and change settings without asking you first. Every step of a plan runs as soon as you press Run.</p>
+          )}
           <p className="text-ink-muted">
-            {FLOW} still never types, reads, or changes passwords and never asks for administrator rights. Installs stay a hand-off where you click Install.
+            {FLOW} still never types, reads, or changes passwords and never asks for administrator rights.
+            {subject === 'clients' ? ' Esc still stops them.' : ' Installs stay a hand-off where you click Install.'}
           </p>
         </div>
         <div className="flex flex-wrap justify-end gap-2 pt-1">

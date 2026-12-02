@@ -15,6 +15,8 @@ import { currentRoute, navigate, useRoute } from '@/lib/router';
 import { useDictationLive, useSystemInfo, useUpdates } from '@/lib/use-bridge';
 import { SpeechBubble } from '@/components/speech-bubble';
 import { AgentScreen } from './agent-screen';
+import { McpRequests } from './agent/other-agents';
+import { AgentOverlay } from '@/components/agent-overlay';
 import { CodeScreen } from './code-screen';
 import { brand } from './brand';
 import { CommandMenu, type MenuCommand } from './command-menu';
@@ -55,6 +57,7 @@ const SECTION_COMMAND_LABEL: Record<SettingsSection, string> = {
   updates: 'Updates and channel',
   privacy: 'Privacy and network',
   agent: 'Agent: Watch or Ninja',
+  'other-agents': 'Other agents: Claude Code, Codex, MCP',
   about: `About ${brand.name}`,
 };
 
@@ -406,6 +409,10 @@ export function MainWindow() {
 
       <CommandMenu open={paletteOpen} onOpenChange={setPaletteOpen} commands={commands} origin={paletteOrigin} />
       <UpdateDialog open={updateOpen} onOpenChange={setUpdateOpen} origin={updateOrigin} status={updates} relaunching={relaunching} onRelaunch={() => void relaunch()} />
+      {/* An app asking to use Flow through MCP (D72): asked wherever you are in the window. */}
+      <McpRequests />
+      {/* Browser preview: Flow's ring and cursor over any screen (Agent draws its own with its plan). Natively a separate window does this. */}
+      {!isNative && view !== 'agent' && <AgentOverlay />}
 
       {toastItems.length > 0 && (
         <div className="fixed top-14 right-4 z-[60] w-96 max-w-[calc(100vw-2rem)]">
