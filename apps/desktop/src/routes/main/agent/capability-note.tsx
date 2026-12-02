@@ -28,8 +28,8 @@ export function CapabilityNote({ onOpenSettings }: { onOpenSettings: () => void 
             id={remoteId}
             checked={false}
             disabled
-            label="Remote model with your own key"
-            description="Off. Sends your requests to the provider you choose instead of planning on this Mac."
+            label="Use a remote model for Agent"
+            description="Off. When on, your requests go to the provider you choose, with your own key, instead of being planned on this Mac."
           />
           <Tag tone="strong">
             <PixelIcon name="globe" />

@@ -17,6 +17,7 @@ import { FLOW } from './flow';
 import { Panel, Tag } from './panel';
 import { RISK_ICON, RISK_MEANING, RISK_WORD, needsOk } from './risk';
 import { planStage, unguardedStep, type AgentController, type Answer, type PlanStage } from './use-agent';
+import { EXECUTION_LINE, ExecutionPicker, HONEST_NOTE, useAgentExecution } from './execution';
 
 /*
  * Flow's prompts offer two answers only: Allow once and Deny. The shared card
@@ -164,7 +165,7 @@ function StepResult({ step }: { step: PlanStep }) {
 
 /* ------------------------------------------------------------- status */
 
-function stageLine(plan: AgentPlan, stage: PlanStage, answers: Record<string, Answer>): { text: string; orb?: 'pulse' | 'spark' } {
+function stageLine(plan: AgentPlan, stage: PlanStage, answers: Record<string, Answer>, stopped: boolean): { text: string; orb?: 'pulse' | 'spark' } {
   const total = plan.steps.length;
   const at = plan.steps.findIndex((s) => s.status === 'running' || s.status === 'waiting-approval');
   const step = plan.steps[at];
@@ -177,13 +178,17 @@ function stageLine(plan: AgentPlan, stage: PlanStage, answers: Record<string, An
     case 'ready':
       return { text: 'Nothing has run yet. Read the steps, then press Run plan.' };
     case 'running':
+      if (stopped) return { text: step ? `Stopping after step ${at + 1} of ${total}: ${step.title}` : 'Stopping', orb: 'pulse' };
       return step ? { text: `Step ${at + 1} of ${total}: ${step.title}`, orb: 'pulse' } : { text: 'Starting the next step', orb: 'pulse' };
     case 'waiting':
       return { text: `Step ${at + 1} of ${total} is waiting for your OK.`, orb: 'spark' };
     case 'paused': {
       const said = plan.steps.findIndex((s) => s.status === 'skipped');
+      if (said >= 0) return { text: `Stopped. You said no to step ${said + 1}, so the steps after it did not run.` };
       return {
-        text: said >= 0 ? `Stopped. You said no to step ${said + 1}, so the steps after it did not run.` : `Stopped after ${done} of ${total} steps.`,
+        text: stopped
+          ? `You stopped the plan after ${done} of ${total} ${total === 1 ? 'step' : 'steps'}. The rest did not run.`
+          : `Stopped after ${done} of ${total} steps.`,
       };
     }
     case 'finished': {
@@ -205,7 +210,8 @@ function stageLine(plan: AgentPlan, stage: PlanStage, answers: Record<string, An
 /* --------------------------------------------------------------- card */
 
 export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNewRequest: () => void }) {
-  const { plan, runInFlight, answers, answering, error, run, answer, discard } = agent;
+  const { plan, runInFlight, answers, answering, error, run, answer, discard, stop, stopping, stopped } = agent;
+  const [execution, setExecution] = useAgentExecution();
   const headingId = useId();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
@@ -248,7 +254,8 @@ export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNe
   if (!plan) return null;
   const total = plan.steps.length;
   const guard = unguardedStep(plan);
-  const line = stageLine(plan, stage, answers);
+  const line = stageLine(plan, stage, answers, stopped);
+  const choosing = stage === 'ready' || stage === 'paused' || stage === 'running';
   const askCount = plan.steps.filter(needsOk).length;
   const made = new Date(plan.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
@@ -366,12 +373,36 @@ export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNe
         )}
 
         {primary && (
-          <footer className="flex flex-wrap items-center gap-3 border-t border-ink px-5 py-4">
-            {primary}
-            {(stage === 'ready' || stage === 'paused') && (
-              <Button variant="ghost" onClick={discard}>
-                Discard plan
-              </Button>
+          <footer className="flex flex-col gap-3 border-t border-ink px-5 py-4">
+            <div className="flex flex-wrap items-center gap-3">
+              {primary}
+              {stage === 'running' && (
+                <Button
+                  variant="secondary"
+                  icon={<PixelIcon name="stop" />}
+                  loading={stopping || stopped}
+                  aria-keyshortcuts={execution === 'watch' ? 'Escape' : undefined}
+                  onClick={() => void stop().then(() => primaryRef.current?.focus())}
+                >
+                  {stopping || stopped ? 'Stopping' : 'Stop'}
+                </Button>
+              )}
+              {(stage === 'ready' || stage === 'paused') && (
+                <Button variant="ghost" onClick={discard}>
+                  Discard plan
+                </Button>
+              )}
+              {choosing && (
+                <>
+                  <span className="flex-1" />
+                  <ExecutionPicker value={execution} onChange={setExecution} disabled={stage === 'running'} />
+                </>
+              )}
+            </div>
+            {choosing && (
+              <p className="text-[13px] leading-5 text-ink-muted">
+                {EXECUTION_LINE[execution]} {HONEST_NOTE}
+              </p>
             )}
           </footer>
         )}

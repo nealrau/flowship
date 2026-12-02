@@ -48,6 +48,10 @@ interface AgentState {
   error: string | null;
   log: ActionLogEntry[];
   undoing: string[];
+  /** A Stop is on its way to the executor. */
+  stopping: boolean;
+  /** The user stopped this run; cleared by the next Run or request. */
+  stopped: boolean;
 }
 
 const store = createStore<AgentState>({
@@ -61,6 +65,8 @@ const store = createStore<AgentState>({
   error: null,
   log: [],
   undoing: [],
+  stopping: false,
+  stopped: false,
 });
 
 const patch = (next: Partial<AgentState>) => store.set((s) => ({ ...s, ...next }));
@@ -105,7 +111,7 @@ async function ask(request: string) {
   if (!text) return;
   const mine = ++ticket;
   askingFor = text;
-  patch({ asked: text, plan: null, answers: {}, error: null, planning: true });
+  patch({ asked: text, plan: null, answers: {}, error: null, planning: true, stopped: false });
   try {
     const next = await bridge.agent.plan(text);
     if (mine === ticket) setPlan(copyPlan(next));
@@ -120,7 +126,7 @@ async function ask(request: string) {
 }
 
 async function run(id: string) {
-  patch({ error: null, runInFlight: true });
+  patch({ error: null, runInFlight: true, stopped: false });
   try {
     const next = await bridge.agent.run(id);
     if (store.get().plan?.id === next.id) setPlan(copyPlan(next));
@@ -159,7 +165,22 @@ async function answer(step: PlanStep, allow: boolean) {
 function discard() {
   ticket++;
   askingFor = null;
-  patch({ plan: null, planning: false, answers: {}, error: null });
+  patch({ plan: null, planning: false, answers: {}, error: null, stopped: false });
+}
+
+/** Stops the running plan (the plan card's Stop, or Esc in Watch mode). Steps not yet started stay pending. */
+async function stop() {
+  const plan = store.get().plan;
+  if (!plan || store.get().stopping) return;
+  patch({ stopping: true, stopped: true, error: null });
+  try {
+    await bridge.agent.stop(plan.id);
+  } catch (e) {
+    patch({ stopped: false, error: `Could not stop. ${errorText(e)}` });
+  } finally {
+    patch({ stopping: false });
+    refreshLog();
+  }
 }
 
 async function undo(entryId: string) {
@@ -177,7 +198,7 @@ async function undo(entryId: string) {
   }
 }
 
-const actions = { setRequest, ask, run, answer, discard, undo, toolOf };
+const actions = { setRequest, ask, run, answer, discard, undo, stop, toolOf };
 
 export function useAgent() {
   const state = useStore(store);

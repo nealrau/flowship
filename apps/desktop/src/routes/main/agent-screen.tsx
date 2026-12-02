@@ -4,6 +4,8 @@
  * Pieces live in ./agent/.
  */
 import { useContext, useId, useRef } from 'react';
+import { isNative } from '@/bridge';
+import { AgentOverlay } from '@/components/agent-overlay';
 import { navigate } from '@/lib/router';
 import { Button } from '@ui/components/button';
 import { FrameLayer } from '@ui/components/pixel';
@@ -141,6 +143,8 @@ export function AgentScreen({ onOpenSettings }: AgentScreenProps = {}) {
             </p>
           )}
           <PlanCard agent={agent} onNewRequest={newRequest} />
+          {/* Natively a separate click-through window (#/overlay) shows this over the whole screen. */}
+          {!isNative && <AgentOverlay planId={agent.plan?.id ?? null} onStop={() => void agent.stop()} when={stage === 'running' || stage === 'waiting'} />}
         </div>
 
         <div className="flex min-w-0 flex-col gap-6">
@@ -157,7 +161,7 @@ export function AgentScreen({ onOpenSettings }: AgentScreenProps = {}) {
           />
           <CapabilityNote
             onOpenSettings={
-              onOpenSettings ?? (() => (main ? main.go('settings', { section: 'privacy', focus: true }) : navigate('/app/settings/privacy')))
+              onOpenSettings ?? (() => (main ? main.go('settings', { section: 'agent', focus: true }) : navigate('/app/settings/agent')))
             }
           />
         </div>
