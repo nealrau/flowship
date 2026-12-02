@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [master, dev]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  web:
+    name: Web (typecheck, tests, site build, design rules)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r --if-present build:assets
+      - run: pnpm -r --if-present typecheck
+      - run: pnpm -r --if-present test
+      - run: node scripts/contrast.mjs
+      - run: node scripts/check-banned.mjs
+      - run: node scripts/check-brand.mjs
+      - run: pnpm --filter @flowship/site build
+
+  core:
+    name: Rust core (fmt, clippy, tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain
+      - run: cargo fmt -p flowship-core -- --check
+      - run: cargo clippy -p flowship-core --all-targets -- -D warnings
+      - run: cargo test -p flowship-core
+
+  app:
+    name: App compiles (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - name: Windows x64 (experimental)
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Build the UI the app embeds
+        run: pnpm --filter @flowship/desktop build
+      - name: cargo check
+        run: cargo check -p flowship --target ${{ matrix.target }}
+      - name: cargo test (app crate)
+        run: cargo test -p flowship --target ${{ matrix.target }}
+
+  version:
+    name: Version bumped for master
+    if: github.event_name == 'pull_request' && github.base_ref == 'master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: node scripts/check-version-bump.mjs origin/master

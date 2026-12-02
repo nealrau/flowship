@@ -5,5 +5,16 @@
   "engines": {
     "node": ">=22.12"
   },
-  "scripts": {}
+  "scripts": {
+    "dev": "pnpm -r --if-present build:assets && pnpm --parallel --filter @flowship/desktop --filter @flowship/site dev",
+    "dev:app": "pnpm -r --if-present build:assets && pnpm --filter @flowship/desktop tauri dev",
+    "build": "pnpm -r --if-present build:assets && pnpm -r --if-present build",
+    "build:app": "pnpm --filter @flowship/desktop tauri build --target aarch64-apple-darwin",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test && cargo test -p flowship-core",
+    "check": "node scripts/contrast.mjs && node scripts/check-banned.mjs && node scripts/check-brand.mjs",
+    "disk": "sh scripts/disk-report.sh",
+    "clean": "node scripts/clean.mjs",
+    "clean:all": "node scripts/clean.mjs --all"
+  }
 }

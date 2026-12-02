@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "externalBin": ["binaries/flowship-engine"],
+    "macOS": {
+      "minimumSystemVersion": "26.0",
+      "entitlements": "entitlements.plist",
+      "hardenedRuntime": true,
+      "infoPlist": "Info.plist",
+      "dmg": {
+        "windowSize": { "width": 640, "height": 400 },
+        "appPosition": { "x": 180, "y": 200 },
+        "applicationFolderPosition": { "x": 460, "y": 200 }
+      }
+    }
+  }
+}

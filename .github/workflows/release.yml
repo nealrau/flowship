@@ -1,0 +1,118 @@
+name: Release (stable)
+
+# Every merge into master ships a stable update. The PR must bump the version
+# (CI enforces it), so each merge produces a new tag, a draft release that
+# collects all assets, and then a published release that installed apps see.
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-stable
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: v
+        run: |
+          version=$(node -p "require('./apps/desktop/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git rev-parse "v$version" >/dev/null 2>&1 && [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "v$version already released; nothing to ship."
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            args: --target aarch64-apple-darwin
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            args: ""
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    env:
+      # Apple Developer ID signing and notarization switch on by themselves once
+      # these secrets exist. Without them the build is ad-hoc signed ("-").
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_KEY_PATH: ${{ github.workspace }}/.signing/AuthKey.p8
+      # Updater signatures (minisign). Separate from Apple signing; always required.
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Write the App Store Connect key for notarization (only when present)
+        if: runner.os == 'macOS' && env.APPLE_API_KEY != ''
+        shell: bash
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          mkdir -p .signing
+          printf '%s' "$APPLE_API_KEY_P8" > .signing/AuthKey.p8
+      - uses: tauri-apps/tauri-action@v1
+        with:
+          projectPath: apps/desktop
+          tagName: v__VERSION__
+          releaseName: FlowShip v__VERSION__
+          releaseBody: See CHANGELOG.md for what changed. Preview builds are not notarized; the README explains how to open them.
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true
+          args: ${{ matrix.args }}
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: v${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checksums and stable download names
+        run: |
+          mkdir -p assets && cd assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY"
+          dmg=$(ls *.dmg | head -1); exe=$(ls *-setup.exe 2>/dev/null | head -1 || true)
+          cp "$dmg" FlowShip-mac-arm64.dmg
+          if [ -n "$exe" ]; then cp "$exe" FlowShip-windows-x64-setup.exe; fi
+          shasum -a 256 $(ls | grep -v -e '\.sig$' -e '^latest\.json$' -e '^SHA256SUMS') > SHA256SUMS.txt
+          gh release upload "$TAG" FlowShip-mac-arm64.dmg SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+          if [ -f FlowShip-windows-x64-setup.exe ]; then gh release upload "$TAG" FlowShip-windows-x64-setup.exe --clobber --repo "$GITHUB_REPOSITORY"; fi
+      - name: Publish (installed apps see the update from here on)
+        run: gh release edit "$TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"

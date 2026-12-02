@@ -3,6 +3,8 @@
 //! Standard library only, so it builds and tests offline in seconds. The app
 //! crate wraps these types for the UI boundary.
 
+pub mod agent;
+pub mod dictation;
 pub mod edits;
 pub mod learn;
 pub mod pipeline;
@@ -11,6 +13,7 @@ pub mod smart;
 pub mod task;
 pub mod text;
 pub mod token;
+pub mod update;
 
 pub use pipeline::{Cleanup, Context, Options, Output, process};
 pub use smart::{AppKind, StyleCategory, classify, prompt_mode};

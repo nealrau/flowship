@@ -1,0 +1,91 @@
+name: Release (dev channel)
+
+# Every push to dev ships an unstable build to people who chose the Dev channel
+# in Settings. Each build is a prerelease (vX.Y.Z-dev.N). A rolling release
+# tagged dev-channel always holds the newest latest.json for the updater.
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+concurrency:
+  group: release-dev
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          base=$(node -p "require('./apps/desktop/package.json').version")
+          echo "version=${base}-dev.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            args: --target aarch64-apple-darwin
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            args: ""
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    env:
+      APPLE_SIGNING_IDENTITY: "-"
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Stamp the dev version
+        shell: bash
+        env:
+          DEV_VERSION: ${{ needs.plan.outputs.version }}
+        run: printf '{"version":"%s"}' "$DEV_VERSION" > apps/desktop/src-tauri/tauri.dev-channel.conf.json
+      - uses: tauri-apps/tauri-action@v1
+        with:
+          projectPath: apps/desktop
+          tagName: v${{ needs.plan.outputs.version }}
+          releaseName: FlowShip v${{ needs.plan.outputs.version }} (dev)
+          releaseBody: Unstable build from the dev branch. Expect rough edges.
+          releaseDraft: false
+          prerelease: true
+          includeUpdaterJson: true
+          args: ${{ matrix.args }} --config src-tauri/tauri.dev-channel.conf.json
+
+  channel:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Point the dev channel at this build
+        env:
+          DEV_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          tag="v$DEV_VERSION"
+          gh release download "$tag" --pattern latest.json --repo "$GITHUB_REPOSITORY"
+          gh release view dev-channel --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create dev-channel --prerelease --title "Dev channel" --notes "Rolling pointer for the dev update channel. Do not download from here; see the newest vX.Y.Z-dev.N prerelease." --repo "$GITHUB_REPOSITORY"
+          gh release upload dev-channel latest.json --clobber --repo "$GITHUB_REPOSITORY"

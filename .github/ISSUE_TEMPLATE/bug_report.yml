@@ -1,0 +1,72 @@
+name: Bug report
+description: Something in FlowShip is not working the way it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping. FlowShip is a preview, so rough edges are expected, and a clear report makes them quick to fix. For security problems, please use the Security policy link instead of this form.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a text field in ...
+        2. Hold the shortcut and say ...
+        3. ...
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: FlowShip version
+      description: Shown in Settings. Include the channel (Stable or Dev).
+      placeholder: 0.1.0 (Stable)
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS (Apple Silicon)
+        - Windows (experimental)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version
+      placeholder: macOS 15.2
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Scribe (dictation)
+        - Smart mode
+        - Agent (experimental)
+        - Code (experimental)
+        - Settings or updates
+        - Install or permissions
+        - Website
+        - Not sure
+    validations:
+      required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots, logs, the app you were typing into. Please remove anything private first.
+    validations:
+      required: false
