@@ -10,6 +10,7 @@ import { SoundToggle } from '@site/components/sound-toggle';
 import { PxLink } from '@site/components/px';
 import { Icon } from '@site/components/icon';
 import { cn } from '@ui/lib/utils';
+import { LogoLockup } from '@art/ShipLogo.tsx';
 
 interface NavLink {
   href: string;
@@ -90,8 +91,8 @@ export function Nav() {
         </a>
       </span>
       <nav aria-label="Main" className="mx-auto flex h-16 max-w-6xl items-center gap-4 px-4 sm:px-6 min-[1160px]:max-w-none min-[1160px]:px-12">
-        <a href="#top" onClick={go} className="h-disp-1 shrink-0 text-ink no-underline">
-          {brand.name}
+        <a href="#top" onClick={go} className="shrink-0 text-ink no-underline" aria-label={`${brand.name}, back to top`}>
+          <LogoLockup size={32} />
         </a>
         <ul className="ml-4 hidden items-center gap-5 md:flex lg:gap-7">
           {NAV_LINKS.map((l) => (

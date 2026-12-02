@@ -16,13 +16,15 @@
  * fit="fill" to fill the width at a fractional scale (edges stay hard).
  */
 import { useEffect, useRef } from 'react';
-import type { PaletteName } from './palette.ts';
+import { play } from './player.ts';
 import { Raster } from './raster.ts';
 import { indexedToRgba } from './render.ts';
 import { getScene } from './scenes/index.ts';
 import type { SceneId } from './scenes/index.ts';
+import { resolvePalette, watchPalette } from './theme.ts';
+import type { ArtTheme } from './theme.ts';
 
-export type PixelSceneTheme = 'auto' | 'day' | 'dusk';
+export type PixelSceneTheme = ArtTheme;
 
 /** "pixel": whole device pixels per art pixel (crisp, the default). "fill": exactly the container width. */
 export type PixelSceneFit = 'pixel' | 'fill';
@@ -35,14 +37,6 @@ export interface PixelSceneProps {
   alt?: string;
   /** How the scene scales into its container. Defaults to "pixel". */
   fit?: PixelSceneFit;
-}
-
-function resolvePalette(theme: PixelSceneTheme): PaletteName {
-  if (theme !== 'auto') return theme;
-  const attr = document.documentElement.getAttribute('data-theme');
-  if (attr === 'dark' || attr === 'dusk') return 'dusk';
-  if (attr === 'light' || attr === 'day') return 'day';
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dusk' : 'day';
 }
 
 export function PixelScene({ scene, theme = 'auto', className, alt, fit = 'pixel' }: PixelSceneProps) {
@@ -58,52 +52,15 @@ export function PixelScene({ scene, theme = 'auto', className, alt, fit = 'pixel
     const s = getScene(scene);
     const fb = new Raster(s.width, s.height);
     const image = ctx.createImageData(s.width, s.height);
-    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const colorQuery = window.matchMedia('(prefers-color-scheme: dark)');
-
     let palette = resolvePalette(theme);
-    let reduced = motionQuery.matches;
-    let onScreen = true;
-    let tabHidden = document.visibilityState === 'hidden';
-    let frame = reduced ? s.still : 0;
-    let raf = 0;
-    let last = 0;
-    let carry = 0;
-
-    const blit = (): void => {
+    let drawn = -1;
+    const paint = (frame: number): void => {
+      if (frame !== drawn) {
+        s.draw(fb, frame);
+        drawn = frame;
+      }
       indexedToRgba(fb.data, palette, image.data);
       ctx.putImageData(image, 0, 0);
-    };
-    const paint = (): void => {
-      s.draw(fb, frame);
-      blit();
-    };
-
-    const step = 1000 / s.fps;
-    const tick = (now: number): void => {
-      raf = 0;
-      if (reduced || !onScreen || tabHidden) return;
-      if (last !== 0) carry += Math.min(now - last, 250);
-      last = now;
-      let advanced = false;
-      while (carry >= step) {
-        carry -= step;
-        frame = (frame + 1) % s.frames;
-        advanced = true;
-      }
-      if (advanced) paint();
-      raf = window.requestAnimationFrame(tick);
-    };
-    const sync = (): void => {
-      const run = !reduced && onScreen && !tabHidden;
-      if (run && raf === 0) {
-        last = 0;
-        carry = 0;
-        raf = window.requestAnimationFrame(tick);
-      } else if (!run && raf !== 0) {
-        window.cancelAnimationFrame(raf);
-        raf = 0;
-      }
     };
 
     // Size: whole device pixels per art pixel, as large as the container allows.
@@ -136,59 +93,24 @@ export function PixelScene({ scene, theme = 'auto', className, alt, fit = 'pixel
       dprQuery.addEventListener('change', onDpr);
     };
 
-    const onMotion = (): void => {
-      reduced = motionQuery.matches;
-      if (reduced) {
-        frame = s.still;
-        paint();
-      }
-      sync();
-    };
-    const onPalette = (): void => {
+    const resize = new ResizeObserver(resizeCanvas);
+    resize.observe(wrap);
+    watchDpr();
+    resizeCanvas();
+
+    const player = play({ target: wrap, frames: s.frames, fps: s.fps, still: s.still, animate: true, paint });
+    const unwatch = watchPalette(theme, () => {
       const next = resolvePalette(theme);
       if (next !== palette) {
         palette = next;
-        blit();
+        player.repaint();
       }
-    };
-    const onVisibility = (): void => {
-      tabHidden = document.visibilityState === 'hidden';
-      sync();
-    };
-
-    const resize = new ResizeObserver(resizeCanvas);
-    resize.observe(wrap);
-    const intersect = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[entries.length - 1];
-        if (!entry) return;
-        onScreen = entry.isIntersecting;
-        sync();
-      },
-      { rootMargin: '64px' },
-    );
-    intersect.observe(wrap);
-    const themeAttr = new MutationObserver(onPalette);
-    if (theme === 'auto') {
-      themeAttr.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-      colorQuery.addEventListener('change', onPalette);
-    }
-    motionQuery.addEventListener('change', onMotion);
-    document.addEventListener('visibilitychange', onVisibility);
-    watchDpr();
-
-    resizeCanvas();
-    paint();
-    sync();
+    });
 
     return () => {
-      if (raf !== 0) window.cancelAnimationFrame(raf);
+      player.stop();
+      unwatch();
       resize.disconnect();
-      intersect.disconnect();
-      themeAttr.disconnect();
-      colorQuery.removeEventListener('change', onPalette);
-      motionQuery.removeEventListener('change', onMotion);
-      document.removeEventListener('visibilitychange', onVisibility);
       dprQuery?.removeEventListener('change', onDpr);
     };
   }, [scene, theme, fit]);

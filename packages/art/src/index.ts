@@ -5,6 +5,12 @@
  */
 export { PixelScene } from './PixelScene.tsx';
 export type { PixelSceneFit, PixelSceneProps, PixelSceneTheme } from './PixelScene.tsx';
+export { LogoLockup, ShipLogo } from './ShipLogo.tsx';
+export type { LogoLockupProps, ShipLogoProps } from './ShipLogo.tsx';
+export type { ArtTheme } from './theme.ts';
+
+export { LOGO_FPS, LOGO_FRAMES, LOGO_LEGEND, LOGO_SIZES, LOGO_STILL, drawLogo, logoPose, logoToRgba, renderLogo } from './logo.ts';
+export type { LogoImage, LogoSize } from './logo.ts';
 
 export { renderScene, renderIndexed, indexedToRgba } from './render.ts';
 export type { RenderedFrame } from './render.ts';

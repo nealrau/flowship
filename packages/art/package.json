@@ -9,14 +9,17 @@
   "exports": {
     ".": "./src/index.ts",
     "./render": "./src/render.ts",
+    "./logo": "./src/logo.ts",
     "./palette": "./src/palette.ts",
-    "./PixelScene": "./src/PixelScene.tsx"
+    "./PixelScene": "./src/PixelScene.tsx",
+    "./ShipLogo": "./src/ShipLogo.tsx"
   },
   "files": [
     "src"
   ],
   "scripts": {
     "preview": "node scripts/preview.mjs",
+    "logo": "node scripts/logo.mjs",
     "test": "node --test test/",
     "typecheck": "tsc -p tsconfig.json"
   },

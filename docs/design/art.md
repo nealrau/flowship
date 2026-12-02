@@ -145,11 +145,63 @@ import { PixelScene } from '@flowship/art';
 
 The package ships TypeScript source with explicit `.ts` and `.tsx` import extensions. Vite handles it as is; Next.js needs `transpilePackages: ['@flowship/art']`. React 19 is a peer dependency. Code that has no React, such as a build script that writes Open Graph images, can import `renderScene(id, frame, palette)` from `@flowship/art/render`, which returns `{ width, height, rgba }`.
 
+## Logo
+
+An original two-masted ship (a brig) in three-quarter view, bow toward us and sailing right, toward the wordmark. Light comes from the upper left. Depth comes from layers, back to front: the sea with a far swell, the ship, the pennant riding with the ship, and a foreground crest of foam over the foot of the hull, with a stepped cast shadow falling to the lower right. The pennant at the main truck is a small speech bubble, the only nod to the app; everything else is a ship. It never uses `live` red.
+
+| Size | For | What is drawn |
+|---|---|---|
+| 64 x 64 | Hero, footer, README (shown at 2x, 128 px) | Three square sails per mast plus a jib, a deck wedge, a gold wale with five gunports, a raked stem and bowsprit, a stern lantern, a far swell, foam crest, stepped shadow |
+| 32 x 32 | Nav (1x and 2x) | Two sails per mast, a jib with a dark leech so it separates from the sails behind, rail cap over a dark bulwark line over the wale with three ports, a solid shadow band |
+| 16 x 16 | Favicon | One sail per mast, rail highlight, a mid-gold wale with three ports, one row of foam |
+
+Each size is drawn on its own grid, not scaled from the master: at 32 and 16 the stacks keep a one-pixel gap so the masts read apart, and the stripe drops to a mid gold so the gunwale highlight leads.
+
+Ramps, three to four steps per material, outlines in the darker step of the same material rather than black:
+
+- **Canvas:** paperRaised highlight on the upper-left of each belly, paperSunken body, woodLight toward the right leech, sepia under the foot (the shadowed underside) and along the shaded leech. The lit leech is outlined in woodLight so a sail still reads on paper.
+- **Hull:** a crisp rail-cap highlight (paperRaised toward the stern, brassLight amidships), sepia and umber below, umberDark along the keel and the shaded stem; the wale is brassLight and brass with umberDark ports.
+- **Water:** sea1 crest lines, sea2, sea3, sea4, a slate shadow; foam in paperRaised and paperSunken.
+- **Pennant:** mark with an amber underside.
+
+The logo sits on a transparent ground in both lightings: at dusk the sails, the gold wale, the foam and the pennant carry it against the night page.
+
+**Animation** (off unless `animated`): 12 frames at 6 fps. The ship bobs one pixel (six frames up, six down), the pennant changes pose every two frames, and the crest rolls every three (at 64 in 3 px steps of a 12 px pattern, at 32 in 2 px steps of an 8 px pattern, at 16 between two states). Every period divides 12, so the loop closes. Readers who prefer reduced motion see the static frame, which is frame 0.
+
+```tsx
+import { LogoLockup, ShipLogo } from '@flowship/art';
+
+<ShipLogo size={32} />                          // nav, 1x
+<ShipLogo size={32} scale={2} />                // nav on large screens
+<ShipLogo size={64} scale={2} animated />       // hero or footer
+<LogoLockup size={32} />                        // ship plus "FlowShip" for the nav
+<LogoLockup size={64} />                        // footer
+```
+
+- `ShipLogo` props: `size` (16, 32 or 64; default 32), `scale` (whole CSS pixels per art pixel; default 1), `theme` (`"auto"`, `"day"`, `"dusk"`; same rules as `PixelScene`), `animated` (default false), `className`, and `title`, the accessible name, which defaults to the brand name. Pass `title=""` when visible text already names it; the canvas then hides from assistive technology.
+- `LogoLockup` props: `size`, `scale`, `theme`, `animated`, `className`. The name comes from `brand.json` and is real text set in `"Inkstep Display", serif` at a pixel-exact size (20 px beside a 32 px ship, 40 px beside a 64 px one). It inherits the surrounding text color, so it follows the site theme, and the ship inside it is decorative.
+- Pure, for Node: `renderLogo(size, frame = 0, palette = "day")` returns `{ width, height, rgba }` with alpha 0 where the logo is clear (also exported from `@flowship/art/logo`, with `drawLogo`, `logoToRgba` and the timing constants).
+
+Committed renders (all transparent, regenerated with `node scripts/logo.mjs`, which also writes review sheets to `preview/`):
+
+| File | What |
+|---|---|
+| `docs/images/logo-64@4x.png` | 64 px master, day, 256 px |
+| `docs/images/logo-64-dusk@4x.png` | 64 px master, dusk, 256 px |
+| `apps/site/public/logo-32.png` | 32 px logo, day, 1x |
+| `apps/site/public/favicon-logo.png` | 16 px favicon drawing, day, at 2x (32 px) |
+
+The site's own `favicon.svg` is a separate drawing that the site owns; these files sit beside it.
+
+## Share card
+
+`apps/site/public/og.png` is exactly 1200 x 630, regenerated with `node scripts/og.mjs`. It is the hero's still frame in the day palette at 3x. The hero is 384 x 216, so the bottom six rows of deep water are cropped, and the calm left edge is extended 16 art pixels with each row's own band color: 400 x 210 art pixels at 3x, no smoothing. In the hero's calm sky sit the 64 px logo at 2x, the brand name at 3x font pixels, and the first line of the tagline ("Talk, it types.") at 2x. Both strings come from `brand.json` and are drawn in ink from Inkstep Display's own glyph bitmaps with its kerning (the font package's `loadCut` and `layout`), so the card needs no browser and no font file.
+
 ## Working on the art
 
 - `node scripts/preview.mjs` renders frame 0 and a mid frame of every scene in both palettes to `packages/art/preview/<scene>-<palette>-<frame>.png` at 3x. Pass scene ids to narrow it, `--frames 0,40` for specific frames, `--strip 8` for a strip of consecutive frames, and `--scale 4` for another scale. The folder is gitignored.
-- `node --test test/` (36 tests) checks that every scene paints every pixel of every frame with a valid palette index, renders identically on a second pass in reverse order, closes its loop without a snap, maps to exactly the palette in both lightings, uses `live` only in Scribe, and keeps its copy space plain. It also checks that the day palette contains every UI color and that dusk keeps `ink` darkest and its lights bright.
-- The engine: `palette.ts` (the 32 roles), `raster.ts` (indexed framebuffer; rect, lines, Bresenham, midpoint circle and ellipse, polygon fill, Bayer dither, string-grid sprites, seeded PRNG and hash), `kit.ts` (sky bands, shaded clouds, halos, gulls, speech-bubble corners, arcs), `scenes/*.ts`, `render.ts`, and `PixelScene.tsx`.
+- `node --test test/` (47 tests) checks that every scene paints every pixel of every frame with a valid palette index, renders identically on a second pass in reverse order, closes its loop without a snap, maps to exactly the palette in both lightings, uses `live` only in Scribe, and keeps its copy space plain. It also checks that the day palette contains every UI color and that dusk keeps `ink` darkest and its lights bright, and, for the logo at every size and frame, valid indices on a transparent ground, clear corners, no `live`, determinism, a closed loop, and RGBA that is transparent exactly where the logo is clear.
+- The engine: `palette.ts` (the 32 roles), `raster.ts` (indexed framebuffer; rect, lines, Bresenham, midpoint circle and ellipse, polygon fill, Bayer dither, string-grid sprites, seeded PRNG and hash), `kit.ts` (sky bands, shaded clouds, halos, gulls, speech-bubble corners, arcs), `scenes/*.ts`, `render.ts`, `logo.ts` (the logo's palette-indexed layer grids), `theme.ts` (which palette to use), `player.ts` (the stepped, pausing animation loop), `PixelScene.tsx`, and `ShipLogo.tsx`.
 - To add a scene, export an object with `id`, `width`, `height`, `frames`, `fps`, `still`, `alt`, an optional `copySpace`, and `draw(fb, frame)`, then register it in `scenes/index.ts`. Make every period divide `frames`, cache static layers with `once`, and run the preview and the tests.
 
 ## Open notes
