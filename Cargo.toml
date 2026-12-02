@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/nealrau/flowship"
-rust-version = "1.90"
+rust-version = "1.100"
 
 
 # One shared target directory for the whole workspace (Cargo default at the root).

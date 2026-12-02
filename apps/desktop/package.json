@@ -10,11 +10,11 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
     "tauri": "tauri",
-    "bundle:dev": "tauri build --debug --bundles app && sh ../../scripts/sign-dev.sh ../../target/debug/bundle/macos/FlowShip.app"
+    "bundle:dev": "tauri build --debug --bundles app --config \"{\\\"bundle\\\":{\\\"createUpdaterArtifacts\\\":false}}\" && sh ../../scripts/sign-dev.sh ../../target/debug/bundle/macos/FlowShip.app"
   },
   "dependencies": {
     "@flowship/ui": "workspace:*",
-    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/api": "^2.12.5",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
