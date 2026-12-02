@@ -104,6 +104,15 @@ jobs:
       TAG: v${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+      - name: Pack Flow's MCP bundle for the MCP Registry
+        run: |
+          node scripts/build-mcpb.mjs dist/mcp
+          gh release upload "$TAG" dist/mcp/*.mcpb --clobber --repo "$GITHUB_REPOSITORY"
+      - name: Keep server.json for the registry job
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-server-json
+          path: dist/mcp/server.json
       - name: Checksums and stable download names
         run: |
           mkdir -p assets && cd assets
@@ -116,3 +125,26 @@ jobs:
           if [ -f FlowShip-windows-x64-setup.exe ]; then gh release upload "$TAG" FlowShip-windows-x64-setup.exe --clobber --repo "$GITHUB_REPOSITORY"; fi
       - name: Publish (installed apps see the update from here on)
         run: gh release edit "$TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"
+
+  # Lists Flow's MCP server in the official MCP Registry (registry.modelcontextprotocol.io).
+  # Off until the repository variable MCP_REGISTRY_PUBLISH is "true"; see docs/submit-plugin.md.
+  # Runs after the release is public, because the registry checks the bundle's URL.
+  registry:
+    needs: [plan, publish]
+    if: vars.MCP_REGISTRY_PUBLISH == 'true'
+    runs-on: macos-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mcp-server-json
+          path: dist/mcp
+      - name: Install mcp-publisher
+        run: brew install mcp-publisher
+      - name: Sign in with this workflow's GitHub identity (io.github.<owner>/*)
+        run: mcp-publisher login github-oidc
+      - name: Publish server.json
+        working-directory: dist/mcp
+        run: mcp-publisher publish

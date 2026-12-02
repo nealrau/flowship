@@ -36,6 +36,7 @@ jobs:
       - run: node scripts/contrast.mjs
       - run: node scripts/check-banned.mjs
       - run: node scripts/check-brand.mjs
+      - run: node scripts/check-plugin.mjs
       - run: pnpm --filter @flowship/site build
 
   core:

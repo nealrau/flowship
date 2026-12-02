@@ -12,7 +12,7 @@
     "build:app": "pnpm --filter @flowship/desktop tauri build --target aarch64-apple-darwin",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test && cargo test -p flowship-core",
-    "check": "node scripts/contrast.mjs && node scripts/check-banned.mjs && node scripts/check-brand.mjs",
+    "check": "node scripts/contrast.mjs && node scripts/check-banned.mjs && node scripts/check-brand.mjs && node scripts/check-plugin.mjs",
     "disk": "sh scripts/disk-report.sh",
     "clean": "node scripts/clean.mjs",
     "clean:all": "node scripts/clean.mjs --all",
