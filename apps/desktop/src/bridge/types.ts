@@ -149,6 +149,10 @@ export interface Settings {
   agentCustomRules: AgentCustomRules;
   /** Folders Agent's file tools may touch. Anything outside them is refused in every mode. */
   agentFolders: string[];
+  /** Let other agents (Claude Code, Codex, any MCP client) use Flow for computer use. Off by default. */
+  mcpEnabled: boolean;
+  /** Permission mode for actions other agents ask Flow to take. Defaults to Auto; hard limits always apply. */
+  mcpPermission: AgentPermission;
   /** Agent says its replies out loud. Replies are always shown on screen as text too. */
   speakReplies: boolean;
   /** Voice id from voice.list(). */
@@ -242,6 +246,8 @@ export interface ActionLogEntry {
   description: string;
   outcome: 'done' | 'denied' | 'failed' | 'undone';
   undoable: boolean;
+  /** Set when another agent asked for this through Flow MCP, for example "Claude Code". */
+  client?: string;
 }
 
 /** Drives the Agent overlay (route /overlay): Flow's pixel cursor and, in Watch mode, the yellow screen ring. Screen coordinates in points, origin top-left of the main display. */
@@ -253,6 +259,24 @@ export interface AgentVisual {
   cursor?: { x: number; y: number; action: 'move' | 'point' | 'click' | 'think' };
   /** The window or element Flow is working on, when known. */
   target?: { x: number; y: number; width: number; height: number };
+  /** Set when another agent is driving Flow through MCP; the ring's label names it ("Claude Code is using Flow"). */
+  client?: string;
+}
+
+/* ---------- Flow for other agents (MCP, D72) ---------- */
+
+/** An agent app that asked to use Flow through MCP (Claude Code, Codex, Claude Desktop, any MCP client). */
+export interface McpClient {
+  id: string;
+  /** Display name from the client's MCP handshake, for example "Claude Code". */
+  name: string;
+  version?: string;
+  /** waiting: asked and needs your answer. */
+  status: 'waiting' | 'allowed' | 'denied';
+  firstSeen: string;
+  lastSeen?: string;
+  /** How many actions it has run through Flow. */
+  actions: number;
 }
 
 /* ---------- Voice (Agent speaks) ---------- */
@@ -334,6 +358,8 @@ export interface BridgeEvents {
   'code-event': { sessionId: string; event: CodeEvent };
   'agent-visual': AgentVisual;
   speech: SpeechState;
+  /** A client asked to use Flow, or its status changed. */
+  'mcp-client': McpClient;
   navigate: { route: string };
   update: UpdateStatus;
 }
@@ -400,6 +426,15 @@ export interface Bridge {
     stop(planId: string): Promise<void>;
     log(): Promise<ActionLogEntry[]>;
     undo(entryId: string): Promise<ActionLogEntry>;
+  };
+  mcp: {
+    clients(): Promise<McpClient[]>;
+    /** Answers a client's request to use Flow, or changes the answer later. */
+    setClient(id: string, allow: boolean): Promise<McpClient>;
+    /** Removes a client; it has to ask again next time. */
+    forget(id: string): Promise<void>;
+    /** Absolute path of the flowship-mcp binary inside the installed app, for setup commands. */
+    serverPath(): Promise<string>;
   };
   voice: {
     list(): Promise<VoiceInfo[]>;

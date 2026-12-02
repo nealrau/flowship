@@ -7,7 +7,7 @@ import type {
   UpdateStatus,
   ActionLogEntry, AgentPlan, Bridge, BridgeEvents, BubbleSnapshot, CodeEvent, DictionaryEntry, HistoryEntry,
   ModelInfo, PermissionKind, PermissionState, PermissionStatus, PlanStep, ProviderId, ProviderKeyStatus, Settings,
-  Snippet, SpeechState, StructuredTask, SystemInfo, VoiceInfo,
+  McpClient, Snippet, SpeechState, StructuredTask, SystemInfo, VoiceInfo,
 } from './types';
 import { detectProvider, maskKey } from '@/lib/providers';
 import { shapeSpokenTask } from '@/lib/task-shaper';
@@ -91,6 +91,8 @@ let settings: Settings = {
   agentPermission: 'auto',
   agentCustomRules: DEFAULT_CUSTOM_RULES,
   agentFolders: ['~/Desktop', '~/Documents', '~/Downloads'],
+  mcpEnabled: false,
+  mcpPermission: 'auto',
   speakReplies: true,
   agentVoice: DEFAULT_VOICE,
   voicePace: 1,
@@ -372,6 +374,45 @@ function sayAboutPlan(plan: AgentPlan, reply: string) {
 
 const lowerFirst = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
 
+/* ---------- Flow MCP simulation ---------- */
+
+// Turning on "Let other agents use Flow" brings a pretend Claude Code asking to connect, so the
+// approval card, the client list, and the labeled Watch ring can be designed in the browser.
+let mcpClients: McpClient[] = [];
+let mcpDemoTimer: ReturnType<typeof setTimeout> | undefined;
+
+function setMcpClient(next: McpClient) {
+  mcpClients = [next, ...mcpClients.filter((c) => c.id !== next.id)];
+  emit('mcp-client', next);
+}
+
+function startMcpDemo() {
+  clearTimeout(mcpDemoTimer);
+  if (mcpClients.length > 0) return;
+  mcpDemoTimer = setTimeout(() => {
+    if (!settings.mcpEnabled) return;
+    setMcpClient({ id: 'claude-code', name: 'Claude Code', version: '2.1', status: 'waiting', firstSeen: new Date().toISOString(), actions: 0 });
+  }, 2500);
+}
+
+async function runMcpDemo(client: McpClient) {
+  const mode = settings.agentExecution;
+  const label = `${client.name} is using Flow`;
+  const steps: [string, number, number, 'move' | 'point' | 'click'][] = [
+    ['Reading the front window', 0.3, 0.25, 'move'],
+    ['Pressing Export', 0.62, 0.18, 'point'],
+    ['Pressing Export', 0.62, 0.18, 'click'],
+  ];
+  for (const [what, fx, fy, action] of steps) {
+    if (!settings.mcpEnabled || mcpClients.find((c) => c.id === client.id)?.status !== 'allowed') break;
+    emit('agent-visual', { active: true, mode, client: client.name, label: `${label}: ${what}`, cursor: { x: Math.round(window.innerWidth * fx), y: Math.round(window.innerHeight * fy), action } });
+    await wait(900);
+  }
+  emit('agent-visual', { active: false, mode });
+  actionLog = [{ id: id(), at: new Date().toISOString(), planId: 'mcp', stepId: 'press', description: 'Pressed Export in Preview', outcome: 'done', undoable: false, client: client.name }, ...actionLog];
+  setMcpClient({ ...client, actions: client.actions + 1, lastSeen: new Date().toISOString() });
+}
+
 /* ---------- The mock bridge ---------- */
 
 const permissionDelay = 700;
@@ -461,8 +502,11 @@ export const mockBridge: Bridge = {
     },
     async set(patch) {
       const channelChanged = patch.updateChannel && patch.updateChannel !== settings.updateChannel;
+      const mcpTurnedOn = patch.mcpEnabled === true && !settings.mcpEnabled;
       settings = { ...settings, ...patch };
       if (channelChanged) void simulateUpdateCheck();
+      if (mcpTurnedOn) startMcpDemo();
+      if (patch.mcpEnabled === false) clearTimeout(mcpDemoTimer);
       return settings;
     },
   },
@@ -645,6 +689,25 @@ export const mockBridge: Bridge = {
       if (!entry) throw new Error('unknown entry');
       entry.outcome = 'undone';
       return entry;
+    },
+  },
+  mcp: {
+    async clients() {
+      return mcpClients;
+    },
+    async setClient(clientId, allow) {
+      const c = mcpClients.find((x) => x.id === clientId);
+      if (!c) throw new Error('unknown client');
+      const next: McpClient = { ...c, status: allow ? 'allowed' : 'denied', lastSeen: new Date().toISOString() };
+      setMcpClient(next);
+      if (allow) void runMcpDemo(next);
+      return next;
+    },
+    async forget(clientId) {
+      mcpClients = mcpClients.filter((c) => c.id !== clientId);
+    },
+    async serverPath() {
+      return '/Applications/FlowShip.app/Contents/MacOS/flowship-mcp';
     },
   },
   voice: {

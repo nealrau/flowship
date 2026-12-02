@@ -74,6 +74,12 @@ export const tauriBridge: Bridge = {
     log: () => call('agent_log'),
     undo: (entryId) => call('agent_undo', { entryId }),
   },
+  mcp: {
+    clients: () => call('mcp_clients'),
+    setClient: (id, allow) => call('mcp_set_client', { id, allow }),
+    forget: (id) => call('mcp_forget', { id }),
+    serverPath: () => call('mcp_server_path'),
+  },
   voice: {
     list: () => call('voice_list'),
     preview: (voiceId) => call('voice_preview', { voiceId }),
