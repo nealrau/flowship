@@ -216,3 +216,68 @@ test('favicon.svg is a crisp 16 px grid', () => {
   assert.match(svg, /shape-rendering="crispEdges"/);
   assert.doesNotMatch(svg, /<image|href=|<script/i, 'favicon must be pure vector paths');
 });
+
+// --- Flow's pixel mouse ----------------------------------------------------------
+import {
+  flowCursorSprites, flowCursorStates, flowCursorLegend, FLOW_CURSOR_FRAME_COUNTS, FLOW_CURSOR_HOTSPOT, FLOW_CURSOR_SIZE,
+} from '../src/icons/cursor.ts';
+
+const cursorFrames = () => flowCursorStates.flatMap((s) => flowCursorSprites[s].map((grid, i) => ({ s, i, grid })));
+
+test('Flow cursor frames are 24 x 24 grids drawn only from the legend', () => {
+  assert.equal(FLOW_CURSOR_SIZE, 24);
+  assert.deepEqual([...flowCursorStates].sort(), ['click', 'move', 'point', 'think']);
+  const keys = Object.keys(flowCursorLegend).join('');
+  for (const { s, i, grid } of cursorFrames()) {
+    assert.equal(grid.length, 24, `${s}[${i}]: expected 24 rows`);
+    grid.forEach((row, y) => assert.match(row, new RegExp(`^[.${keys}]{24}$`), `${s}[${i}] row ${y}`));
+    const used = new Set(grid.join(''));
+    for (const ink of ['k', 'w', 'm']) assert.ok(used.has(ink), `${s}[${i}] is missing ${ink}`);
+  }
+});
+
+test('Flow cursor frame counts match the sprites: move 1, point 1, click 2, think 3', () => {
+  assert.deepEqual({ ...FLOW_CURSOR_FRAME_COUNTS }, { move: 1, point: 1, click: 2, think: 3 });
+  for (const s of flowCursorStates) assert.equal(flowCursorSprites[s].length, FLOW_CURSOR_FRAME_COUNTS[s], s);
+});
+
+test('the hotspot is the arrow tip, and click frames press 1 px away from it', () => {
+  const { x, y } = FLOW_CURSOR_HOTSPOT;
+  for (const { s, i, grid } of cursorFrames()) {
+    const at = (dx, dy) => grid[y + dy][x + dx];
+    if (s === 'click') {
+      assert.equal(at(0, 0), '.', `click[${i}]: the hotspot itself stays clear`);
+      assert.equal(at(1, 1), 'k', `click[${i}]: the pressed tip sits 1 px down and right`);
+      continue;
+    }
+    assert.equal(at(0, 0), 'k', `${s}[${i}]: tip pixel at the hotspot`);
+    for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [-1, -1], [1, -1]]) assert.equal(at(dx, dy), '.', `${s}[${i}]: nothing beyond the tip at ${dx},${dy}`);
+  }
+  // The ripple is centred on the hotspot: ring points straight left of it at radius 2 and 6.
+  assert.match(flowCursorSprites.click[0][y][x - 2], /[my]/, 'inner ring at radius 2');
+  assert.match(flowCursorSprites.click[1][y][x - 6], /[my]/, 'outer ring at radius 6');
+});
+
+test('every Flow cursor frame is distinct, and never uses live vermilion', () => {
+  const seen = new Map();
+  for (const { s, i, grid } of cursorFrames()) {
+    const key = grid.join('\n');
+    assert.ok(!seen.has(key), `${s}[${i}] repeats ${seen.get(key)}`);
+    seen.set(key, `${s}[${i}]`);
+  }
+  for (const [k, ink] of Object.entries(flowCursorLegend)) {
+    for (const hex of [ink.light, ink.dark]) {
+      assert.match(hex, /^#[0-9A-F]{6}$/, `${k}: ${hex}`);
+      assert.ok(!['#C4331B', '#FF5F45'].includes(hex.toUpperCase()), `${k} uses live vermilion`);
+    }
+  }
+});
+
+test('the cursor body stays light in both themes so it never looks like the macOS pointer', () => {
+  for (const k of ['k', 'w']) {
+    assert.equal(flowCursorLegend[k].followsTheme, false, `${k} must not follow the theme`);
+    assert.equal(flowCursorLegend[k].light, flowCursorLegend[k].dark, `${k} is pinned`);
+  }
+  assert.equal(flowCursorLegend.m.token, '--moss');
+  assert.deepEqual([flowCursorLegend.m.light, flowCursorLegend.m.dark], ['#55703D', '#97B27D']);
+});

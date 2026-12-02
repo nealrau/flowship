@@ -11,6 +11,8 @@ FlowShip draws every icon itself, by hand, on a pixel grid. There is no icon fon
 | `packages/ui/src/icons/paths.ts` | Grid to SVG path data (pixel runs merged into rectangles). Shared by the component and the scripts. |
 | `packages/ui/src/icons/app-icon.ts` | 32 x 32 app icon and 16 x 16 favicon, with their indexed palette. |
 | `packages/ui/src/icons/tray.ts` | 18 x 18 menu bar template icons: `idle` and `listening`. |
+| `packages/ui/src/icons/cursor.ts` | Flow's pixel mouse: 24 x 24 sprite frames, legend, hotspot, and frame counts. |
+| `packages/ui/src/icons/FlowCursor.tsx` | `FlowCursor`, the React component that draws a cursor frame. |
 | `packages/ui/src/icons/index.ts` | Barrel export for all of the above. |
 | `packages/ui/scripts/build-icons.mjs` | Writes the Tauri PNGs, the 1024 source, the tray PNGs, and the favicons. |
 | `packages/ui/scripts/preview-icons.mjs` | Writes contact sheets to `packages/ui/preview/` (gitignored, review only). |
@@ -67,7 +69,7 @@ import { PixelIcon } from '@flowship/ui';
 <PixelIcon name="settings" className="text-ink-muted" />
 ```
 
-Everything is exported from the barrel `packages/ui/src/icons/index.ts`. The package entry (`packages/ui/src/index.ts`) should re-export it with `export * from './icons/index';`, because the `"./*"` export pattern maps a bare `@flowship/ui/icons` to a directory, which not every resolver will expand to its index file.
+Everything is exported from the barrel `packages/ui/src/icons/index.ts`, which the package entry re-exports (`export * from './icons/index';`), so import from `@flowship/ui`. Avoid a bare `@flowship/ui/icons`: the `"./*"` export pattern maps it to a directory, which not every resolver expands to its index file.
 
 - `name` is the typed `IconName` union, so a misspelled name fails the type check.
 - `size` is in CSS pixels and must be a multiple of 16. Anything else is rounded to the nearest multiple (minimum 16) with one console warning per size, so pixels never blur.
@@ -171,11 +173,53 @@ The test suite fails if the two states differ by fewer than 12 pixels, or if any
 <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
 ```
 
+## Flow's pixel mouse
+
+While Agent mode works on the computer, Flow shows its own cursor. In Watch mode it moves inside the yellow ring drawn around the screen. In Ninja mode it moves on its own while the user keeps working with their own pointer. So it must never be mistaken for the macOS pointer:
+
+- **A light body in both themes.** The macOS pointer is a black arrow with a white outline. Flow's is paper with an ink outline, and the outline and body do not flip in the dark theme, because a dark arrow with a light outline would be the macOS pointer.
+- **No stem.** The arrowhead's tail carries Flow's four-point star, the Agent mark, in moss, and a moss bevel runs inside the right edge.
+- **Pixel steps,** never smooth curves.
+
+Each frame is hand drawn on a 24 x 24 grid in `cursor.ts`. Render at whole multiples only: `scale` 1 is 24 CSS px, 2 is 48.
+
+| Key | Role | Token | Light | Dark |
+|---|---|---|---|---|
+| `k` | Outline | `--ink`, pinned | `#1D1A16` | `#1D1A16` |
+| `w` | Body | `--paper-raised`, pinned | `#FBF8F1` | `#FBF8F1` |
+| `m` | Star, bevel, ripple | `--moss` | `#55703D` | `#97B27D` |
+| `y` | Bright star core, tip glint, ripple | `--mark` | `#F2D257` | `#E4C24E` |
+
+Live vermilion is never used. Each color can be overridden with `--flow-cursor-outline`, `--flow-cursor-body`, `--flow-cursor-accent`, and `--flow-cursor-glint`. Without those overrides, the outline and body use their pinned light values, and the accent and glint follow `--moss` and `--mark`.
+
+| State | Frames | What changes |
+|---|---|---|
+| `move` | 1 | The default pointer. |
+| `point` | 1 | Pointing at a target: the star brightens with a mark core and the tip glints. |
+| `click` | 2 | The arrow is pressed 1 px down and right. Frame 0 draws two ripple rings around the hotspot (radius 2 in moss, radius 4 alternating moss and mark). Frame 1 draws the outer ring (radius 6, alternating). Moss carries the ripple on light screens and mark carries it on dark ones. |
+| `think` | 3 | The star twinkles: small, medium, then large and bright. |
+
+**Hotspot.** `FLOW_CURSOR_HOTSPOT` is `{ x: 6, y: 6 }`, the arrow tip, in grid pixels. It is the same in every state, so the overlay can switch states without the cursor jumping. Click frames leave the hotspot pixel itself clear, because that is where the click lands.
+
+```tsx
+import { FlowCursor, flowCursorHotspot } from '@flowship/ui';
+
+const tip = flowCursorHotspot(2); // { x: 12, y: 12 } at scale 2
+<FlowCursor
+  state="click"
+  frame={tick}
+  scale={2}
+  style={{ position: 'fixed', left: target.x - tip.x, top: target.y - tip.y }}
+/>
+```
+
+`frame` wraps around the state's frame count (`FLOW_CURSOR_FRAME_COUNTS`), so a ticking counter works. The SVG sets `pointer-events: none` and is decorative unless given a `title`. The overlay owns the animation. Suggested timing: about 90 ms per click frame, played once, and about 180 ms per think frame, looped. The yellow screen ring is drawn by the overlay too, not by the sprite.
+
 ## Commands
 
 ```sh
 node packages/ui/scripts/build-icons.mjs      # app icon, tray, favicons
-node packages/ui/scripts/preview-icons.mjs    # contact sheets in packages/ui/preview/
+node packages/ui/scripts/preview-icons.mjs    # contact sheets (icons, brand, cursor) in packages/ui/preview/
 node --test packages/ui/scripts/icons.test.mjs
 ```
 
@@ -200,6 +244,9 @@ The tests check that:
 - every built PNG exists at its documented size, and the tray PNGs are valid template images
 - the 1024 source matches the 32 px art pixel for pixel, inside a transparent margin
 - `favicon.svg` is a crisp 16 px vector
+- every cursor frame is a 24 x 24 grid drawn only from the legend, with the documented frame counts
+- the cursor hotspot is the arrow tip, click frames press 1 px away from it, and the ripple is centred on it
+- every cursor frame is distinct, nothing is live vermilion, and the outline and body stay pinned in both themes
 
 The built-file checks read what `build-icons.mjs` wrote, so run the build before the tests.
 

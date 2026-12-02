@@ -7,6 +7,7 @@
 //   icons-light.png   every icon at 4x, 2x and 1x, ink on paper
 //   icons-dark.png    the same, ivory on night
 //   brand.png         app icon, favicon, and menu bar icons
+//   cursor.png        every frame of Flow's pixel mouse on six backgrounds
 //   contact-sheet.png all of the above stacked in one image
 //
 // Tone 2 is shown in the live vermilion of each theme, so it is easy to see
@@ -20,6 +21,7 @@ import { encodePng } from '../../../scripts/lib/png.mjs';
 import { icons, iconNames } from '../src/icons/icons.ts';
 import { appIcon, appIconPalette, favicon } from '../src/icons/app-icon.ts';
 import { tray, trayStates } from '../src/icons/tray.ts';
+import { flowCursorLegend, flowCursorSprites, flowCursorStates, FLOW_CURSOR_HOTSPOT } from '../src/icons/cursor.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const outDir = join(here, '..', 'preview');
@@ -177,6 +179,45 @@ function brandPanel() {
   return c;
 }
 
+// --- cursor panel: every state and frame of Flow's pixel mouse ---------------
+// Each frame at 4x, then 2x and 1x composited on paper, white, night, grey, a
+// busy checker, and a saturated blue, in the light and dark legend colors. A
+// small cross marks the hotspot on the 4x view.
+function cursorPanel() {
+  const frames = flowCursorStates.flatMap((state) => flowCursorSprites[state].map((grid, i) => ({ state, i, grid })));
+  const backgrounds = [
+    () => rgb('#F5F0E6'), () => [255, 255, 255, 255], () => rgb('#171512'), () => [128, 128, 128, 255],
+    (x, y) => ((((x >> 2) + (y >> 2)) % 2) ? [40, 40, 40, 255] : [235, 235, 235, 255]), () => [47, 111, 216, 255],
+  ];
+  const colorsFor = (theme) => Object.fromEntries(Object.entries(flowCursorLegend).map(([k, v]) => [k, rgb(v[theme])]));
+  const light = colorsFor('light');
+  const dark = colorsFor('dark');
+  const rowH = 24 * 4 + 40;
+  const width = MARGIN * 2 + COLS * CELL_W;
+  const height = MARGIN + HEADER + frames.length * rowH + MARGIN;
+  const c = new Canvas(width, height, THEMES.light.bg);
+  text(c, `Flow cursor 24 x 24: 4x, then 2x and 1x on six backgrounds, light and dark. Hotspot ${FLOW_CURSOR_HOTSPOT.x},${FLOW_CURSOR_HOTSPOT.y}`, MARGIN, MARGIN, THEMES.light.tone1, 2);
+  frames.forEach(({ state, i, grid }, n) => {
+    const y = MARGIN + HEADER + n * rowH;
+    text(c, `${state} ${i}`, MARGIN, y, THEMES.light.label, 2);
+    const x0 = MARGIN + 120;
+    c.rect(x0, y, 96, 96, THEMES.light.well);
+    drawGrid(c, grid, x0, y, 4, light);
+    c.rect(x0 + FLOW_CURSOR_HOTSPOT.x * 4 + 1, y + FLOW_CURSOR_HOTSPOT.y * 4 - 3, 2, 10, [196, 51, 27, 160]);
+    c.rect(x0 + FLOW_CURSOR_HOTSPOT.x * 4 - 3, y + FLOW_CURSOR_HOTSPOT.y * 4 + 1, 10, 2, [196, 51, 27, 160]);
+    backgrounds.forEach((bg, b) => {
+      [[light, 0], [dark, 1]].forEach(([colors, t]) => {
+        const bx = x0 + 130 + (b * 2 + t) * 92;
+        for (let yy = 0; yy < 48; yy++) for (let xx = 0; xx < 48; xx++) c.put(bx + xx, y + yy, bg(xx, yy));
+        drawGrid(c, grid, bx, y, 2, colors);
+        for (let yy = 0; yy < 24; yy++) for (let xx = 0; xx < 24; xx++) c.put(bx + xx, y + 56 + yy, bg(xx, yy));
+        drawGrid(c, grid, bx, y + 56, 1, colors);
+      });
+    });
+  });
+  return c;
+}
+
 function stack(canvases, bg) {
   const width = Math.max(...canvases.map((c) => c.width));
   const height = canvases.reduce((s, c) => s + c.height, 0);
@@ -193,11 +234,13 @@ mkdirSync(outDir, { recursive: true });
 const light = iconPanel('light');
 const dark = iconPanel('dark');
 const brand = brandPanel();
+const cursor = cursorPanel();
 const outputs = {
   'icons-light.png': light,
   'icons-dark.png': dark,
   'brand.png': brand,
-  'contact-sheet.png': stack([light, dark, brand], THEMES.light.bg),
+  'cursor.png': cursor,
+  'contact-sheet.png': stack([light, dark, brand, cursor], THEMES.light.bg),
 };
 for (const [file, canvas] of Object.entries(outputs)) {
   writeFileSync(join(outDir, file), canvas.png());

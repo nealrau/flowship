@@ -6,3 +6,22 @@ export { icons, iconNames, type IconName, type PixelGrid } from './icons';
 export { gridPath, gridRects, type PixelRect } from './paths';
 export { tray, trayStates, type TrayGrid, type TrayState } from './tray';
 export { appIcon, appIconPalette, favicon, type PaletteKey } from './app-icon';
+export {
+  FlowCursor,
+  flowCursorFrameIndex,
+  flowCursorHotspot,
+  flowCursorPaths,
+  type FlowCursorProps,
+} from './FlowCursor';
+export {
+  FLOW_CURSOR_FRAME_COUNTS,
+  FLOW_CURSOR_HOTSPOT,
+  FLOW_CURSOR_SIZE,
+  flowCursorLegend,
+  flowCursorSprites,
+  flowCursorStates,
+  type FlowCursorGrid,
+  type FlowCursorInk,
+  type FlowCursorPixel,
+  type FlowCursorState,
+} from './cursor';
