@@ -39,7 +39,8 @@ All in `apps/site/src`.
 - **FramedScene** (`components/framed-scene.tsx`): PixelScene inside a stepped ink frame with a hard shadow, at most 512 + 2 px wide so desktop screens land on exactly 2 CSS px per art pixel, with `fit="fill"` below 640 px as the art doc recommends for narrow screens.
 - **PxLink, PxButton, PxWindow** (`components/px.tsx`): the stepped-frame controls. The focus ring and the hard shadow live on a wrapper, because the frame's `clip-path` would cut off an outline. PxWindow is a small product window with a striped title bar drawn from 1 px rules.
 - **Icon** (`components/icon.tsx`): renders `PixelIcon` at 16 px, hidden from assistive technology because every icon sits next to a label. An icon the set has not drawn yet renders nothing.
-- **SoundToggle** (`components/sound-toggle.tsx`): the navigation's speaker switch, off by default and remembered under the shared `flowship-sound` key. The icon set has no speaker, so the switch draws its own speaker on the same 16 px grid rules (as StatusOrb draws its own star); it should move to a shared `speaker` icon if one is added.
+- **SoundToggle** (`components/sound-toggle.tsx`): the navigation's sound switch with the shared `sound-on` and `sound-off` icons, off by default and remembered under the shared `flowship-sound` key.
+- **MotionToggle** (`components/motion-toggle.tsx`): the Motion switch beside it, with the shared `pause` and `play` icons (see Motion below).
 - **DemoBubble** (`components/speech-bubble.tsx`): a mirror of the app's speech bubble (`apps/desktop/src/components/speech-bubble.tsx`), built from the same orb, waveform, and dot loader, since the site cannot import from the desktop app.
 - **ScribeDemo** (`components/scribe-demo.tsx`): the hold-to-talk simulation. It is labelled as a simulation that never uses the microphone, shows the raw words while held, then the dropped words struck through and the cleaned sentence inserted into a small Notes window.
 - **SmartModeExamples** (`components/smart-mode.tsx`): written before-and-after pairs for names from context (Ashley to Ashlee, with the Mail context shown) and Prompt Mode in an AI chat app.
@@ -47,15 +48,43 @@ All in `apps/site/src`.
 
 ## Sound map
 
-Sounds are off by default and play only from a click or a key press.
+Sounds are off by default and play only from a click or a key press, never on hover, scroll, load, typing, or a popup that opened by itself.
 
 | Sound | When |
 |---|---|
-| `tick` | Navigation links, the mobile menu, copy buttons, download and GitHub links, turning sound on |
-| `open` | Switching mode tabs (a mode panel opens) |
+| `tick` | Navigation links, choosing a menu item, the phone menu's links, copy buttons, download and GitHub links, flipping the Sound or Motion switch |
+| `open` | Switching mode tabs (a panel opens), reopening a window from its launcher, opening Flow's greeting by clicking Flow, opening the phone menu |
 | `start` | Pressing the demo's hold-to-talk button |
 | `stop` | Releasing it |
 | `done` | The demo inserts its sentence |
+
+## Motion
+
+Built to `docs/design/motion.md` (Part C). The interface moves on a 50 ms frame in whole CSS pixels with stepped timing only; art moves on its own 6 fps clock in whole art pixels. Copy is readable on the first frame; nothing animates in.
+
+| Recipe | What the site does | Where |
+|---|---|---|
+| 1, 3. Window chrome, focus, stacking | Stepped frame, 24 px title bar with a title cell, stripes and the hard shadow only on the focused window (others: `ink-muted` title, `ink-faint` controls, content never dimmed). Press anywhere or move focus inside to raise, in the same frame. Two windows per desk; on screens of 1024 px and wider they overlap by design, below that they stack. | `components/desk.tsx`, mode panels in `sections/modes.tsx` (scene windows `logbook.png`, `deckhand.png`, `chartroom.png`; demos `Hold to talk`, `Flow’s plan`, `Code: ~/notes`) |
+| 2. Open and close | Close is instant and leaves a launcher icon in the window's place, which takes focus; three reverse outlines run toward it afterwards. Reopening draws four 1 px outlines from the launcher to the window (50 ms each), then shows and focuses it. | `components/desk.tsx`, `lib/motion.ts` (`outlineFrames`, `zoomRects`) |
+| 4. Drag, shade, maximize | Title bar drag with a 4 px threshold, whole pixels, at least 48 px kept on the desk, Esc puts it back; the focused title moves 8 px per arrow key (32 px with Shift). Shade (minus control or double-click on the title) rolls the body up in four steps, body `inert`. Maximize: dithered veil, outlines to the target, fixed at up to 1,280 px with a 48 px inset (16 px on phones); Esc, the veil, or the same control restores at once with focus kept on the control; focus trapped and page scroll held while maximized. | `components/desk.tsx`, `site.css` |
+| 5. Story popup | Flow, an original 9 x 10 brass deckhand sprite in the art palette, stands on the hero boat's bow and bobs with it (it reads the scene's frame). After the hero has been half visible for 1.5 s, Flow waves once and a "..." bubble appears; nothing opens by itself in the first viewport. Clicking Flow opens a window titled `flow` with outlines from Flow; the greeting types at 30 cps with punctuation beats; a click, Enter, or Space shows it all; the two choices appear one frame apart. "Not now", the close control, or Esc closes it, returns focus to Flow, and is remembered for the session (`sessionStorage`). | `components/hero-flow.tsx`, `sections/hero.tsx` |
+| 6. Typing and the caret | The Code terminal types at 30 cps (what you said) then 50 cps (the task), Flow's plan at 30 cps; both start at 40 percent visible, rest off screen and in hidden tabs, and skip on click, Enter, or Space. The untyped rest holds its space, so nothing moves. A block caret follows the text, blinks five times when done, then rests solid. Full text for screen readers from the start. Follow-up blocks drop in 100 ms apart. | `components/typing.tsx`, `lib/motion.ts` (`useTypewriter`, `useInView`) |
+| 7, 8. Buttons, cards, links | Raised buttons lift 1 px with the shadow held in place and press 2 px into it; flat buttons change fill; static cards do not react; external-link marks nudge 1 px up and right, the back-to-top arrow 4 px up, the popup's arrow 4 px right. All instant except the 2-frame nudges. | `site.css`, links in the hero, open source, download, footer |
+| 9. Menus | Modes and Download menus: 50 ms mouse intent, instant switching once open, 8 px bridge, 150 ms grace, dither in (150 ms) and out (100 ms), other items to `ink-muted`, framed items with the caret glyph, a confirm blink before the link runs, full keyboard support. | `sections/nav.tsx` |
+| 10. Phone menu | Dithered veil, panel revealed top to bottom in four steps, focus kept inside, page held still, instant close with focus back on the Menu button. | `sections/nav.tsx` |
+| 11. Tooltips | 400 ms hover intent, at once within 800 ms of another, at once on keyboard focus, hoverable, 100 ms grace, hidden at once on Esc, blur, press, or scroll, one frame of 50 percent dither, flips below near the bar. For icon-only controls: window controls, Sound, Motion, Flow. | `components/tooltip.tsx` |
+| 14, 15. Hero and idle art | Copy static from the first paint; the scene shows its still frame and starts playing about 100 ms after mount. One ambient loop per region: the mode tab orbs and the demo's resting orb hold still. | `components/scene-view.tsx`, `sections/modes.tsx`, `components/speech-bubble.tsx` |
+| C5. Motion switch | Next to Sound. Pauses every loop: scenes (SceneView and, through a swap, the framed scenes), Flow, the caret, typing (shown finished), outlines, and CSS steps (`html[data-motion="off"]` is treated like reduced motion). On by default, starts paused when the OS asks for reduced motion, remembered under `flowship-motion`. | `lib/motion.ts`, `components/motion-toggle.tsx`, `site.css` |
+
+Reduced motion (the OS setting) and the switch share one code path (`motionAllowed()`, read live): windows open and close at once, shade and maximize are instant, the popup shows its full text and both buttons, typing shows finished with a solid caret, staged blocks appear together, arrows do not nudge, menus and tooltips appear and leave at once, scenes and Flow hold their still frames. States (focus, stacking, hover, press) keep working.
+
+### For the shared packages
+
+These live in the site today and would sit better in shared code; nothing in `packages/` was edited:
+
+- `outlineFrames`, `zoomRects`, the typewriter, and the Motion switch store (`apps/site/src/lib/motion.ts`) match the spec's reference code and could move to `packages/ui`.
+- The tooltip and the window chrome (`components/tooltip.tsx`, `components/desk.tsx`) are general enough for `packages/ui`.
+- `PixelScene` only follows the OS reduced-motion setting. While the Motion switch is off, `SceneArt` swaps it for `SceneView` showing the still frame; once `PixelScene` honors `html[data-motion="off"]`, the swap can go.
 
 ## Accessibility
 

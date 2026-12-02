@@ -7,17 +7,21 @@
  */
 
 @layer base {
-  html {
+  /* Scoped to pages that render the site, so other surfaces sharing this CSS are untouched. */
+  :root:has(.site-root) {
     scroll-behavior: smooth;
     /* Room for the sticky navigation when jumping to a section. */
     scroll-padding-top: 72px;
   }
   @media (prefers-reduced-motion: reduce) {
-    html {
+    :root:has(.site-root) {
       scroll-behavior: auto;
     }
   }
-  body {
+  :root[data-motion="off"]:has(.site-root) {
+    scroll-behavior: auto;
+  }
+  body:has(.site-root) {
     overflow-x: clip;
   }
 }
@@ -89,7 +93,7 @@
   .px-btn-wrap--shadow {
     filter: drop-shadow(2px 2px 0 var(--ink));
   }
-  .px-btn-wrap:has(> :focus-visible) {
+  .px-btn-wrap:has(:focus-visible) {
     outline: 2px solid var(--ink);
     outline-offset: 2px;
   }
@@ -169,4 +173,218 @@
     user-select: none;
     -webkit-touch-callout: none;
   }
+}
+
+
+/*
+ * Motion, after docs/design/motion.md. The interface moves on a 50 ms frame in
+ * whole CSS pixels, with stepped timing only. Everything ends on its resting
+ * state, so the reduced-motion shortcut in theme.css (and the Motion switch,
+ * html[data-motion="off"], below) lands on a usable pose.
+ */
+
+:root {
+  /* 2 x 2 dither tiles: 25, 50, and 75 percent (each adds pixels to the last). */
+  --site-dither-25: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2' shape-rendering='crispEdges'%3E%3Crect width='1' height='1'/%3E%3C/svg%3E");
+  --site-dither-50: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2' shape-rendering='crispEdges'%3E%3Crect width='1' height='1'/%3E%3Crect x='1' y='1' width='1' height='1'/%3E%3C/svg%3E");
+  --site-dither-75: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2' shape-rendering='crispEdges'%3E%3Crect width='1' height='1'/%3E%3Crect x='1' y='1' width='1' height='1'/%3E%3Crect x='1' width='1' height='1'/%3E%3C/svg%3E");
+  /* Title bar stripes: one line every 2 px. */
+  --site-stripe: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='2' shape-rendering='crispEdges'%3E%3Crect width='1' height='1'/%3E%3C/svg%3E");
+  /* The veil behind maximized windows and the phone menu: 25 percent ink by day. */
+  --site-veil-color: var(--ink);
+  --site-veil-mask: var(--site-dither-25);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    /* A deep veil at night, not a light one. */
+    --site-veil-color: var(--paper-sunken);
+    --site-veil-mask: var(--site-dither-75);
+  }
+}
+:root[data-theme="dark"] {
+  --site-veil-color: var(--paper-sunken);
+  --site-veil-mask: var(--site-dither-75);
+}
+
+@keyframes site-dither-in {
+  0% { -webkit-mask-image: var(--site-dither-25); mask-image: var(--site-dither-25); }
+  33.333% { -webkit-mask-image: var(--site-dither-50); mask-image: var(--site-dither-50); }
+  66.667% { -webkit-mask-image: var(--site-dither-75); mask-image: var(--site-dither-75); }
+  100% { -webkit-mask-image: none; mask-image: none; }
+}
+@keyframes site-dither-out {
+  0% { -webkit-mask-image: var(--site-dither-50); mask-image: var(--site-dither-50); }
+  50% { -webkit-mask-image: var(--site-dither-25); mask-image: var(--site-dither-25); }
+  100% { visibility: hidden; }
+}
+@keyframes site-tip-in {
+  0% { -webkit-mask-image: var(--site-dither-50); mask-image: var(--site-dither-50); }
+  100% { -webkit-mask-image: none; mask-image: none; }
+}
+/* -4, -2, 0 px; hidden until its turn when staged with a delay. */
+@keyframes site-drop-in {
+  from { visibility: visible; translate: 0 -4px; }
+  to { visibility: visible; translate: 0 0; }
+}
+@keyframes site-wipe-down {
+  from { clip-path: inset(0 0 100% 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+/* Shade: the body rolls up to the title bar, 75, 50, 25, 0 percent visible. */
+@keyframes site-shade-out {
+  from { clip-path: inset(0 0 0 0); }
+  to { clip-path: inset(0 0 100% 0); }
+}
+@keyframes site-shade-in {
+  from { clip-path: inset(0 0 100% 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+/* Chosen: inverted, plain, inverted. */
+@keyframes site-confirm {
+  0%, 66.667% { background-color: var(--ink); color: var(--paper); }
+  33.333% { background-color: transparent; color: var(--ink); }
+}
+
+@layer components {
+  .site-dither-in {
+    -webkit-mask-size: 2px 2px;
+    mask-size: 2px 2px;
+    animation: site-dither-in 150ms steps(1, jump-end) both;
+  }
+  .site-dither-out {
+    -webkit-mask-size: 2px 2px;
+    mask-size: 2px 2px;
+    animation: site-dither-out 100ms steps(1, jump-end) both;
+  }
+  .site-tip-in {
+    -webkit-mask-size: 2px 2px;
+    mask-size: 2px 2px;
+    animation: site-tip-in 50ms steps(1, jump-end) both;
+  }
+  /* A pop or a revealed block. With an animation-delay it stays hidden until its turn. */
+  .site-drop-in {
+    visibility: hidden;
+    animation: site-drop-in 100ms steps(2, jump-end) forwards;
+  }
+  .site-wipe-down {
+    animation: site-wipe-down 200ms steps(4, jump-start) both;
+  }
+  .site-shade-out {
+    animation: site-shade-out 200ms steps(4, jump-start) both;
+  }
+  .site-shade-in {
+    animation: site-shade-in 200ms steps(4, jump-start) both;
+  }
+  .site-confirm {
+    animation: site-confirm 150ms steps(1, jump-end) both;
+  }
+  /* After typing: five hard blinks, then a solid rest. */
+  .site-caret-rest {
+    animation: px-blink 1s steps(1, end) 5;
+  }
+
+  /* Window chrome. Stripes only on the focused window. */
+  .site-stripes {
+    margin: 6px 4px;
+    background-color: var(--ink-muted);
+    -webkit-mask-image: var(--site-stripe);
+    mask-image: var(--site-stripe);
+    -webkit-mask-size: 1px 2px;
+    mask-size: 1px 2px;
+  }
+  .site-veil {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background-color: var(--site-veil-color);
+    -webkit-mask-image: var(--site-veil-mask);
+    mask-image: var(--site-veil-mask);
+    -webkit-mask-size: 2px 2px;
+    mask-size: 2px 2px;
+  }
+  .site-launcher:hover > .px-frame {
+    --frame-fill: var(--paper-sunken);
+  }
+
+  /*
+   * Raised buttons (recipe 7): hover lifts the face 1 px while the shadow grows
+   * to 3 px, so the shadow stays put and the face rises off the page; a press
+   * sinks it 2 px into the shadow's place. All instant.
+   */
+  @media (hover: hover) {
+    .px-btn-wrap--shadow:hover {
+      filter: drop-shadow(3px 3px 0 var(--ink));
+    }
+    .px-btn-wrap--shadow:hover > :is(.px-btn, .site-raise) {
+      translate: -1px -1px;
+    }
+  }
+  .px-btn-wrap--shadow:has(> :is(.px-btn, .site-raise):active) {
+    filter: none;
+  }
+  .px-btn-wrap--shadow > :is(.px-btn, .site-raise):active {
+    transform: none;
+    translate: 2px 2px;
+  }
+
+  /* Arrows nudge 4 px in two frames; the external-link mark 1 px up and right in one. */
+  .site-nudge {
+    transition: translate 100ms steps(2, jump-start);
+  }
+  :is(a, button):is(:hover, :focus-visible) .site-nudge {
+    translate: 4px 0;
+  }
+  :is(a, button):is(:hover, :focus-visible) .site-nudge--up {
+    translate: 0 -4px;
+  }
+  .site-nudge-ext {
+    transition: translate 50ms steps(1, jump-start);
+  }
+  :is(a, button):is(:hover, :focus-visible) .site-nudge-ext {
+    translate: 1px -1px;
+  }
+
+  /* Menus: triggers use the plain arrow, like an OS menu bar. */
+  .site-menu-trigger {
+    cursor: default;
+  }
+  /* Menu items: a 1 px stepped frame and the caret glyph on hover or focus, at once. */
+  .site-menuitem {
+    --frame-color: transparent;
+    --frame-fill: transparent;
+    cursor: pointer;
+  }
+  .site-menuitem:is(:hover, :focus) {
+    --frame-color: var(--ink);
+    outline: none;
+  }
+  .site-menuitem .site-menucaret {
+    visibility: hidden;
+  }
+  .site-menuitem:is(:hover, :focus) .site-menucaret {
+    visibility: visible;
+  }
+}
+
+/* Reduced motion: staged blocks appear together and arrows stay still. */
+@media (prefers-reduced-motion: reduce) {
+  .site-root .site-drop-in {
+    animation-delay: 0s !important;
+  }
+  .site-root :is(.site-nudge, .site-nudge-ext) {
+    translate: none !important;
+  }
+}
+
+/* The Motion switch, off: treated exactly like reduced motion. */
+html[data-motion="off"] .site-root *,
+html[data-motion="off"] .site-root *::before,
+html[data-motion="off"] .site-root *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  animation-delay: 0s !important;
+  transition-duration: 0.001ms !important;
+}
+html[data-motion="off"] .site-root :is(.site-nudge, .site-nudge-ext) {
+  translate: none !important;
 }

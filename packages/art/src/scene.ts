@@ -8,6 +8,32 @@ export interface Rect {
 }
 
 /**
+ * One depth layer of a scene. Layers draw in order onto the same raster, so a
+ * later layer can read what is beneath it; drawn together they make exactly
+ * the scene's frame. For parallax each layer is lifted out on its own.
+ */
+export interface SceneLayer {
+  readonly id: string;
+  /**
+   * Vertical parallax: art pixels this layer lags per art pixel of scroll
+   * travel. 0 moves with the page; far layers use 0.1 to 0.15.
+   */
+  readonly depth: number;
+  /** Art pixels the layer parts sideways over the first 1200 px of page scroll (clouds). */
+  readonly disperse?: number;
+  /** For a dispersing layer: pixels left of this x part to the left, the rest to the right. */
+  readonly splitX?: number;
+  /** Pointer lean in art pixels, at most 2. */
+  readonly lean?: number;
+  draw(fb: Raster, frame: number): void;
+}
+
+/** Draw every layer in order: the scene's whole frame. */
+export function drawLayers(layers: readonly SceneLayer[], fb: Raster, frame: number): void {
+  for (const layer of layers) layer.draw(fb, frame);
+}
+
+/**
  * A scene draws one complete frame into an indexed raster. `draw` must paint
  * every pixel and depend only on `frame`, so any frame can be rendered on its
  * own and the loop closes cleanly at `frames`.
@@ -26,6 +52,8 @@ export interface Scene {
   readonly alt: string;
   /** Calm area reserved for copy or a button, in native pixels, if any. */
   readonly copySpace?: Rect;
+  /** Depth layers, back to front. When present, `draw` is these drawn in order. */
+  readonly layers?: readonly SceneLayer[];
   draw(fb: Raster, frame: number): void;
 }
 

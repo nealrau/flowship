@@ -19,6 +19,7 @@ import { DemoBubble, type DemoBubbleState } from '@site/components/speech-bubble
 import { PxWindow } from '@site/components/px';
 import { Icon } from '@site/components/icon';
 import { cn } from '@ui/lib/utils';
+import { useMotion } from '@site/lib/motion';
 
 const HEARD = "um so let's meet at three, actually four";
 const TYPED = "So let's meet at four.";
@@ -79,7 +80,6 @@ export function ScribeDemo() {
   const stoppedAt = useRef(0);
   const timers = useRef<number[]>([]);
   const ticker = useRef<number | undefined>(undefined);
-  const titleId = useId();
   const hintId = useId();
 
   const clearTimers = useCallback(() => {
@@ -142,19 +142,14 @@ export function ScribeDemo() {
   };
 
   const listening = phase === 'listening';
+  const motion = useMotion();
   const heardLive = WORDS.slice(0, words).join(' ');
 
   return (
-    <figure aria-labelledby={titleId} className="px-shadow m-0">
-      <div className="px-frame-lg grid gap-6 p-4 sm:p-6">
-        <figcaption className="grid gap-2">
-          <h4 id={titleId} className="h-disp-1 text-ink">
-            Try it: hold to talk
-          </h4>
-          <p className="prose-body text-ink-muted">
-            A simulation with one fixed sentence. This page never asks for your microphone.
-          </p>
-        </figcaption>
+    <div className="grid gap-6">
+        <p className="prose-body text-ink-muted">
+          A simulation with one fixed sentence. This page never asks for your microphone.
+        </p>
 
         <div className="grid gap-5">
           <PxWindow title="Notes" bodyClassName="px-4 py-3">
@@ -166,7 +161,7 @@ export function ScribeDemo() {
           </PxWindow>
 
           <div className="flex min-h-[60px] justify-center">
-            <DemoBubble state={BUBBLE[phase]} getLevel={level.getLevel} elapsedMs={elapsedMs} />
+            <DemoBubble state={BUBBLE[phase]} getLevel={level.getLevel} elapsedMs={elapsedMs} still={!motion} />
           </div>
         </div>
 
@@ -250,7 +245,6 @@ export function ScribeDemo() {
         <p className="sr-only" aria-live="polite">
           {ANNOUNCE[phase]}
         </p>
-      </div>
-    </figure>
+    </div>
   );
 }

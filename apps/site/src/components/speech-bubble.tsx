@@ -9,6 +9,7 @@ import { VoiceOrb } from '@ui/components/orb/voice-orb';
 import { Waveform } from '@ui/components/waveform';
 import { DotLoader, DOT_FRAMES } from '@ui/components/dot-flow';
 import { cn } from '@ui/lib/utils';
+import { useDarkTheme } from '@site/lib/media';
 
 export type DemoBubbleState = 'ready' | 'listening' | 'writing' | 'inserted' | 'short';
 
@@ -45,6 +46,7 @@ export function DemoBubble({
   getLevel,
   elapsedMs = 0,
   label,
+  still = false,
   className,
 }: {
   state: DemoBubbleState;
@@ -52,15 +54,19 @@ export function DemoBubble({
   elapsedMs?: number;
   /** A mode label, shown the way the app shows one when a Smart mode kicks in. */
   label?: string;
+  /** Motion is off: the waveform holds a centred hump instead of scrolling. */
+  still?: boolean;
   className?: string;
 }) {
+  // The still orb never redraws on its own, so it is re-created when the theme flips.
+  const dark = useDarkTheme();
   let body: ReactNode;
   if (state === 'listening') {
     body = (
       <div className="flex h-12 items-center gap-3 px-2.5">
         <VoiceOrb state="listen" shape="drop" getLevel={getLevel} grid={16} scale={2} label="Listening (simulated)" />
         {label && <span className="label-px text-ink-muted">{label}</span>}
-        <Waveform level={getLevel} className="h-6 w-24 text-live sm:w-28" label="Simulated microphone level" />
+        <Waveform level={getLevel} reducedMotion={still || undefined} className="h-6 w-24 text-live sm:w-28" label="Simulated microphone level" />
         <span className="label-px w-10 text-right tabular-nums text-ink-muted">{elapsed(elapsedMs)}</span>
       </div>
     );
@@ -87,7 +93,8 @@ export function DemoBubble({
   } else {
     body = (
       <div className="flex h-12 items-center gap-3 px-2.5">
-        <VoiceOrb state="idle" shape="drop" grid={16} scale={2} label="Ready" />
+        {/* At rest the orb holds still: one ambient loop per region is enough, and the scene has it. */}
+        <VoiceOrb key={dark ? 'dusk' : 'day'} state="idle" shape="drop" grid={16} scale={2} fps={0} label="Ready" />
         <span className="label-px text-ink-muted">Ready</span>
       </div>
     );

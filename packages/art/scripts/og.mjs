@@ -6,16 +6,20 @@
 // the calm left edge is extended 16 pixels with each row's own band color, so
 // the card is 400 x 210 art pixels times 3 with no smoothing anywhere.
 //
-// In the hero's calm sky: the 64 px logo at 2x, the brand name at 3x font
-// pixels and the first line of the tagline at 2x, set in Inkstep Display from
-// the font's own glyph bitmaps (packages/font/src), with its kerning, in ink.
+// In the hero's calm sky: the logo badge at its xl size (the ship and the
+// name in capitals on the grey plate, 6 px per plate and letter pixel, drawn
+// by badge.ts like the site's badge), and under it the first line of the
+// tagline at 2x, set in Inkstep Display from the font's own glyph bitmaps
+// (packages/font/src), with its kerning, in ink. The logo is monochrome; the
+// scene keeps its colors.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import brand from '../../../brand.json' with { type: 'json' };
 import { encodePng } from '../../../scripts/lib/png.mjs';
 import { loadCut, layout } from '../../font/scripts/lib/font.mjs';
-import { renderLogo } from '../src/logo.ts';
+import { drawBadge } from '../src/badge.ts';
+import { wordmarkText } from '../src/wordmark.ts';
 import { palettes } from '../src/palette.ts';
 import { renderIndexed } from '../src/render.ts';
 import { scenes } from '../src/scenes/index.ts';
@@ -54,19 +58,19 @@ for (let y = 0; y < ART_H; y++) {
   }
 }
 
-// 2. the logo, 64 px at 2x, in the calm sky
-const LOGO_X = 72;
-const LOGO_Y = 60;
-const logo = renderLogo(64, 0, 'day');
-for (let y = 0; y < 64; y++) {
-  for (let x = 0; x < 64; x++) {
-    const i = (y * 64 + x) * 4;
-    if (logo.rgba[i + 3] === 0) continue;
-    fill(LOGO_X + x * 2, LOGO_Y + y * 2, 2, 2, [logo.rgba[i], logo.rgba[i + 1], logo.rgba[i + 2]]);
+// 2. the logo badge, xl, in the calm sky
+const BADGE_X = 66;
+const BADGE_Y = 36;
+const badge = drawBadge('xl', 'day', wordmarkText(brand.name), 0);
+for (let y = 0; y < badge.height; y++) {
+  for (let x = 0; x < badge.width; x++) {
+    const i = (y * badge.width + x) * 4;
+    if (badge.rgba[i + 3] === 0) continue;
+    fill(BADGE_X + x, BADGE_Y + y, 1, 1, [badge.rgba[i], badge.rgba[i + 1], badge.rgba[i + 2]]);
   }
 }
 
-// 3. the words, drawn from Inkstep Display's bitmaps in ink
+// 3. the tagline, drawn from Inkstep Display's bitmaps in ink
 const cut = loadCut('display');
 const ink = day[0];
 function text(str, x0, baseline, px) {
@@ -76,13 +80,10 @@ function text(str, x0, baseline, px) {
   }
   return width * px;
 }
-const name = brand.name;
 const line = `${brand.tagline.split('.')[0]}.`;
-const TEXT_X = LOGO_X + 128 + 28;
-const nameBaseline = LOGO_Y + 82;
-text(name, TEXT_X, nameBaseline, 3);
-text(line, TEXT_X, nameBaseline + 58, 2);
+const TEXT_X = BADGE_X + badge.layout.text.x;
+text(line, TEXT_X, BADGE_Y + badge.height + 44, 2);
 
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, encodePng(W, H, card));
-console.log(`wrote ${out} (${W} x ${H}): "${name}" / "${line}"`);
+console.log(`wrote ${out} (${W} x ${H}): badge ${badge.width} x ${badge.height} / "${line}"`);

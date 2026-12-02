@@ -17,6 +17,7 @@ import { brand, links } from '@site/brand';
 import { SceneView, sceneMeta, type SceneLayout } from '@site/components/scene-view';
 import { PxLink } from '@site/components/px';
 import { Icon } from '@site/components/icon';
+import { HeroFlow } from '@site/components/hero-flow';
 import { useSound } from '@site/lib/sound';
 import { useMedia } from '@site/lib/media';
 import { cn } from '@ui/lib/utils';
@@ -49,8 +50,11 @@ function HeroCopy({ big }: { big: boolean }) {
           <Icon name="download" />
           Download for Mac
         </PxLink>
-        <a href={links.source} onClick={() => play('tick')} className="px-link label-px py-2">
+        <a href={links.source} rel="noopener" onClick={() => play('tick')} className="px-link label-px inline-flex items-center gap-2 py-2">
           Read the source
+          <span className="site-nudge-ext">
+            <Icon name="external" />
+          </span>
         </a>
       </div>
       <p className="text-[16px] leading-6 text-ink-muted">Free. Apple Silicon, macOS 26 or later.</p>
@@ -61,6 +65,7 @@ function HeroCopy({ big }: { big: boolean }) {
 export function Hero() {
   const wide = useMedia('(min-width: 1160px)');
   const [layout, setLayout] = useState<SceneLayout | null>(null);
+  const [frame, setFrame] = useState(0);
   const space = sceneMeta('hero')?.copySpace;
 
   let copyStyle: CSSProperties = { left: 48, top: 48, width: 520 };
@@ -75,7 +80,9 @@ export function Hero() {
       <div className={wide ? 'absolute z-10' : 'mx-auto max-w-6xl px-4 pb-10 pt-10 sm:px-6 sm:pt-16'} style={wide ? copyStyle : undefined}>
         <HeroCopy big={wide && (layout?.scale ?? 0) >= 5} />
       </div>
-      <SceneView id="hero" fit="width" minScale={2} focus={wide ? WIDE_FOCUS : BOAT} onLayout={setLayout} placeholderSize={[384, 216]} />
+      <SceneView id="hero" fit="width" minScale={2} focus={wide ? WIDE_FOCUS : BOAT} onLayout={setLayout} onFrame={setFrame} placeholderSize={[384, 216]}>
+        <HeroFlow layout={layout} frame={frame} copySpace={space} copyOver={wide} />
+      </SceneView>
     </section>
   );
 }

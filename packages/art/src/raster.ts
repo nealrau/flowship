@@ -47,6 +47,9 @@ export class Raster {
   #y0 = 0;
   #x1: number;
   #y1: number;
+  /** When set, every write also records the current layer index per pixel. */
+  #owner: Uint8Array | null = null;
+  #layer = 0;
 
   constructor(width: number, height: number, fill = 0) {
     this.width = width;
@@ -71,6 +74,19 @@ export class Raster {
     this.#y1 = this.height;
   }
 
+  /**
+   * Record which layer writes each pixel: pass an owner buffer (one byte per
+   * pixel) to start, null to stop. Used to split a scene into parallax layers.
+   */
+  track(owner: Uint8Array | null): void {
+    this.#owner = owner;
+  }
+
+  /** The layer index that subsequent writes are recorded under. */
+  setLayer(index: number): void {
+    this.#layer = index;
+  }
+
   /** View this raster as a sprite (CLEAR pixels are transparent). Shares memory. */
   asSprite(): Sprite {
     return { w: this.width, h: this.height, px: this.data };
@@ -78,10 +94,12 @@ export class Raster {
 
   fill(c: number): void {
     this.data.fill(c);
+    this.#owner?.fill(this.#layer);
   }
 
   copyFrom(src: Raster): void {
     this.data.set(src.data);
+    this.#owner?.fill(this.#layer);
   }
 
   get(x: number, y: number): number {
@@ -95,7 +113,9 @@ export class Raster {
     x = Math.floor(x);
     y = Math.floor(y);
     if (c === CLEAR || c < 0 || x < this.#x0 || y < this.#y0 || x >= this.#x1 || y >= this.#y1) return;
-    this.data[y * this.width + x] = c;
+    const i = y * this.width + x;
+    this.data[i] = c;
+    if (this.#owner) this.#owner[i] = this.#layer;
   }
 
   rect(x: number, y: number, w: number, h: number, c: number): void {
@@ -105,7 +125,10 @@ export class Raster {
     const x1 = Math.min(this.#x1, Math.floor(x + w));
     const y1 = Math.min(this.#y1, Math.floor(y + h));
     if (x1 <= x0) return;
-    for (let yy = y0; yy < y1; yy++) this.data.fill(c, yy * this.width + x0, yy * this.width + x1);
+    for (let yy = y0; yy < y1; yy++) {
+      this.data.fill(c, yy * this.width + x0, yy * this.width + x1);
+      this.#owner?.fill(this.#layer, yy * this.width + x0, yy * this.width + x1);
+    }
   }
 
   strokeRect(x: number, y: number, w: number, h: number, c: number): void {
@@ -291,7 +314,10 @@ export class Raster {
       const row = yy * this.width;
       for (let xx = x0; xx < x1; xx++) {
         const c = fn(xx, yy, this.data[row + xx] as number);
-        if (c >= 0 && c !== CLEAR) this.data[row + xx] = c;
+        if (c >= 0 && c !== CLEAR) {
+          this.data[row + xx] = c;
+          if (this.#owner) this.#owner[row + xx] = this.#layer;
+        }
       }
     }
   }
@@ -314,6 +340,7 @@ export class Raster {
         const tx = x + i;
         if (tx < this.#x0 || tx >= this.#x1) continue;
         this.data[ty * this.width + tx] = tint >= 0 ? tint : c;
+        if (this.#owner) this.#owner[ty * this.width + tx] = this.#layer;
       }
     }
   }

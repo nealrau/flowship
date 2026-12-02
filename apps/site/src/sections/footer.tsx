@@ -13,7 +13,7 @@
 import { brand, links } from '@site/brand';
 import { useSound } from '@site/lib/sound';
 import { Icon } from '@site/components/icon';
-import { LogoLockup } from '@art/ShipLogo.tsx';
+import { LogoBadge } from '@art/LogoBadge.tsx';
 
 const COLUMNS: { title: string; items: { label: string; href: string; external?: boolean }[] }[] = [
   {
@@ -53,7 +53,7 @@ export function Footer() {
         <div className="grid gap-12 md:grid-cols-5">
           <div className="grid content-start gap-4 md:col-span-2">
             <a href="#top" onClick={tick} className="w-fit text-ink" aria-label={`${brand.name}, back to top`}>
-              <LogoLockup size={64} animated />
+              <LogoBadge size="lg" animated />
             </a>
             <p className="max-w-[34ch] text-[16px] leading-6 text-ink-muted">{brand.tagline}</p>
             <a href={links.source} rel="noopener" onClick={tick} className="label-px inline-flex w-fit items-center gap-2 py-2 text-ink underline underline-offset-4">
@@ -86,8 +86,11 @@ export function Footer() {
         <div className="px-rule mt-14" aria-hidden="true" />
         <div className="flex flex-wrap items-center justify-between gap-4 py-6">
           <p className="text-[16px] leading-6 text-ink-muted">Code: MIT OR Apache-2.0. Fonts: OFL-1.1. No telemetry.</p>
-          <a href="#top" onClick={tick} className="label-px py-2 text-ink underline underline-offset-4">
+          <a href="#top" onClick={tick} className="label-px inline-flex items-center gap-2 py-2 text-ink underline underline-offset-4">
             Back to top
+            <span className="site-nudge site-nudge--up">
+              <Icon name="arrow-up" />
+            </span>
           </a>
         </div>
       </div>

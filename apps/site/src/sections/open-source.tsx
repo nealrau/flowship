@@ -35,8 +35,11 @@ export function OpenSource() {
               <Icon name="github" />
               {brand.name} on GitHub
             </PxLink>
-            <a href={links.issues} rel="noopener" onClick={() => play('tick')} className="px-link label-px py-2">
+            <a href={links.issues} rel="noopener" onClick={() => play('tick')} className="px-link label-px inline-flex items-center gap-2 py-2">
               Report an issue
+              <span className="site-nudge-ext">
+                <Icon name="external" />
+              </span>
             </a>
           </div>
         </div>

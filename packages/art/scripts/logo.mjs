@@ -6,11 +6,18 @@
 //   logo-sheet.png                   every size at 1x, 2x and 4x on paper and on night
 //   logo-<size>-loop.png             the 12 animation frames on paper
 //
-// Commit-ready files for the docs and the site:
-//   docs/images/logo-64@4x.png         the 64 px master, day, at 4x (256 px)
+// Commit-ready files for the docs and the site (every size is one of the two
+// drawings at a whole-number scale, so the files below are pixel-exact):
+//   docs/images/logo-icon-96@4x.png    the icon logo (the ship alone), 96 px, day, at 4x
+//   docs/images/logo-icon-96-dusk@4x.png  the same at dusk
+//   docs/images/logo-96@4x.png         the 96 px logo (32 px drawing at 3x), day, at 4x (384 px)
+//   docs/images/logo-96-dusk@4x.png    the same at dusk
+//   docs/images/logo-64@4x.png         the 64 px logo (32 px drawing at 2x), day, at 4x (256 px)
 //   docs/images/logo-64-dusk@4x.png    the same at dusk
-//   apps/site/public/logo-32.png       the 32 px logo, day, 1x
-//   apps/site/public/favicon-logo.png  the 16 px favicon drawing, day, at 2x (32 px)
+//   apps/site/public/logo-32.png       the 32 px logo (16 px drawing at 2x), day, 1x
+//   apps/site/public/favicon-logo.png  the favicon: the 32 px logo, day (a browser
+//                                      halving it gets the 16 px drawing exactly)
+//   apps/desktop/public/favicon-logo.png  a copy of the site one
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,7 +39,7 @@ const scaled = (size, frame, palette, k) => {
 };
 
 // review: each size enlarged
-const reviewScale = { 16: 16, 32: 8, 64: 4 };
+const reviewScale = { 16: 16, 32: 8, 64: 4, 96: 4 };
 for (const size of LOGO_SIZES) {
   for (const palette of ['day', 'dusk']) {
     const k = reviewScale[size];
@@ -48,7 +55,7 @@ for (const size of LOGO_SIZES) {
   const cells = [];
   for (const size of LOGO_SIZES) for (const k of [1, 2, 4]) cells.push({ size, k });
   const rowW = cells.reduce((w, c) => w + c.size * c.k + pad, pad);
-  const rowH = 64 * 4 + pad * 2;
+  const rowH = 96 * 4 + pad * 2;
   const W = rowW;
   const H = rowH * 2;
   const sheet = new Uint8Array(W * H * 4);
@@ -92,10 +99,15 @@ for (const size of LOGO_SIZES) {
 
 // commit-ready files
 const out = [
+  [join(repo, 'docs/images/logo-icon-96@4x.png'), scaled(96, 0, 'day', 4)],
+  [join(repo, 'docs/images/logo-icon-96-dusk@4x.png'), scaled(96, 0, 'dusk', 4)],
+  [join(repo, 'docs/images/logo-96@4x.png'), scaled(96, 0, 'day', 4)],
+  [join(repo, 'docs/images/logo-96-dusk@4x.png'), scaled(96, 0, 'dusk', 4)],
   [join(repo, 'docs/images/logo-64@4x.png'), scaled(64, 0, 'day', 4)],
   [join(repo, 'docs/images/logo-64-dusk@4x.png'), scaled(64, 0, 'dusk', 4)],
   [join(repo, 'apps/site/public/logo-32.png'), scaled(32, 0, 'day', 1)],
-  [join(repo, 'apps/site/public/favicon-logo.png'), scaled(16, 0, 'day', 2)],
+  [join(repo, 'apps/site/public/favicon-logo.png'), scaled(32, 0, 'day', 1)],
+  [join(repo, 'apps/desktop/public/favicon-logo.png'), scaled(32, 0, 'day', 1)],
 ];
 for (const [path, img] of out) write(path, img.width, img.height, img.rgba);
 console.log(`wrote logo previews to ${preview} and:\n${out.map(([p]) => `  ${p}`).join('\n')}`);

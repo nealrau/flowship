@@ -12,14 +12,18 @@
     "./logo": "./src/logo.ts",
     "./palette": "./src/palette.ts",
     "./PixelScene": "./src/PixelScene.tsx",
-    "./ShipLogo": "./src/ShipLogo.tsx"
+    "./ShipLogo": "./src/ShipLogo.tsx",
+    "./LogoBadge": "./src/LogoBadge.tsx",
+    "./badge": "./src/badge.ts",
+    "./wordmark": "./src/wordmark.ts"
   },
   "files": [
     "src"
   ],
   "scripts": {
     "preview": "node scripts/preview.mjs",
-    "logo": "node scripts/logo.mjs",
+    "logo": "node scripts/logo.mjs && node scripts/badge.mjs",
+    "og": "node scripts/og.mjs",
     "test": "node --test test/",
     "typecheck": "tsc -p tsconfig.json"
   },

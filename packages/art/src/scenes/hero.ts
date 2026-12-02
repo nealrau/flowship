@@ -6,8 +6,8 @@
 import { C } from '../palette.ts';
 import { CLEAR, Raster, dither4, hash, layer } from '../raster.ts';
 import { bands, cloudSprite, drawGull, halo, outlineLayer, roundRect, streakSprite } from '../kit.ts';
-import { mod, once, sway } from '../scene.ts';
-import type { Scene } from '../scene.ts';
+import { drawLayers, mod, once, sway } from '../scene.ts';
+import type { Scene, SceneLayer } from '../scene.ts';
 
 const W = 384;
 const H = 216;
@@ -146,7 +146,15 @@ const horizonStrips = once(() => {
 });
 
 /** Far headland, right headland, lighthouse, cottage and the base sea. */
-const landSea = once(() => {
+/** The sea's stepped bands, below the horizon. */
+const seaBase = once(() => {
+  const l = layer(W, H);
+  drawSea(l);
+  return l.asSprite();
+});
+
+/** Far hills, the headland, the lighthouse and the keeper's cottage. */
+const headland = once(() => {
   const l = layer(W, H);
   // far hazy hills on the left horizon: the farther ridge paler
   l.polygon(
@@ -176,7 +184,6 @@ const landSea = once(() => {
     ],
     C.haze,
   );
-  drawSea(l);
   drawHeadland(l);
   drawLighthouse(l, 352, 105);
   drawCottage(l, 364, 105);
@@ -540,6 +547,87 @@ function drawRockFoam(fb: Raster, frame: number): void {
   }
 }
 
+/**
+ * Back to front. Far layers lag the scroll more; the clouds also part
+ * sideways as the page scrolls and lean a little toward the pointer.
+ */
+const LAYERS: readonly SceneLayer[] = [
+  {
+    id: 'sky',
+    depth: 0.15,
+    draw(fb, frame) {
+      fb.copyFrom(sky());
+      drawDuskStars(fb, frame);
+    },
+  },
+  {
+    id: 'farClouds',
+    depth: 0.12,
+    disperse: 10,
+    splitX: SUN.x,
+    lean: 1,
+    draw(fb, frame) {
+      // far strips drift right one pixel every 6 frames and wrap
+      fb.blitWrapX(horizonStrips(), Math.floor(frame / 6), 124);
+    },
+  },
+  {
+    id: 'clouds',
+    depth: 0.09,
+    disperse: 24,
+    splitX: 173,
+    lean: 2,
+    draw(fb, frame) {
+      // big clouds breathe slowly in pixel steps
+      fb.blit(cloudA(), 252 + sway(frame, FRAMES, 5, 0.2), 12 + sway(frame, FRAMES / 2, 1, 0.5));
+      for (const st of streaks()) fb.blit(st.s, st.x + sway(frame, FRAMES / 3, st.amp, st.phase), st.y);
+      fb.blit(cloudB(), 214 + sway(frame, FRAMES, 8, 0.7), 50);
+    },
+  },
+  {
+    id: 'seaBase',
+    depth: 0.04,
+    draw(fb) {
+      fb.blit(seaBase(), 0, 0);
+    },
+  },
+  {
+    id: 'headland',
+    depth: 0.05,
+    draw(fb, frame) {
+      fb.blit(headland(), 0, 0);
+      drawRockFoam(fb, frame);
+      drawLighthouseLight(fb, frame);
+    },
+  },
+  {
+    id: 'sea',
+    depth: 0.04,
+    draw(fb, frame) {
+      drawWaterTexture(fb, frame);
+      drawGlitter(fb, frame);
+    },
+  },
+  {
+    id: 'boat',
+    depth: 0,
+    draw(fb, frame) {
+      drawBoat(fb, 236, 182, frame);
+    },
+  },
+  {
+    id: 'gulls',
+    depth: 0.07,
+    lean: 1,
+    draw(fb, frame) {
+      // gulls cross in front of the clouds so they read in both palettes
+      drawGull(fb, 266 + sway(frame, 288, 3, 0), 61 + sway(frame, 144, 1, 0.3), frame, 0, true, C.ink);
+      drawGull(fb, 318 + sway(frame, 384, 4, 0.4), 47 + sway(frame, 192, 1, 0.1), frame, 9, false, C.ink);
+      drawGull(fb, 292 + sway(frame, 576, 5, 0.8), 30 + sway(frame, 96, 1, 0.6), frame, 17, false, C.inkMuted);
+    },
+  },
+];
+
 export const hero: Scene = {
   id: 'hero',
   width: W,
@@ -549,25 +637,8 @@ export const hero: Scene = {
   still: 0,
   alt: 'A small sailboat whose sail is a speech bubble drifts on a calm sea as the sun goes down, past a lighthouse on a green headland, with gulls overhead.',
   copySpace: { x: 0, y: 0, w: 173, h: 108 },
+  layers: LAYERS,
   draw(fb, frame) {
-    frame = mod(frame, FRAMES);
-    fb.copyFrom(sky());
-    drawDuskStars(fb, frame);
-    // far strips drift right one pixel every 6 frames and wrap
-    fb.blitWrapX(horizonStrips(), Math.floor(frame / 6), 124);
-    // big clouds breathe slowly in pixel steps
-    fb.blit(cloudA(), 252 + sway(frame, FRAMES, 5, 0.2), 12 + sway(frame, FRAMES / 2, 1, 0.5));
-    for (const st of streaks()) fb.blit(st.s, st.x + sway(frame, FRAMES / 3, st.amp, st.phase), st.y);
-    fb.blit(cloudB(), 214 + sway(frame, FRAMES, 8, 0.7), 50);
-    fb.blit(landSea(), 0, 0);
-    drawRockFoam(fb, frame);
-    drawLighthouseLight(fb, frame);
-    drawWaterTexture(fb, frame);
-    drawGlitter(fb, frame);
-    drawBoat(fb, 236, 182, frame);
-    // gulls cross in front of the clouds so they read in both palettes
-    drawGull(fb, 266 + sway(frame, 288, 3, 0), 61 + sway(frame, 144, 1, 0.3), frame, 0, true, C.ink);
-    drawGull(fb, 318 + sway(frame, 384, 4, 0.4), 47 + sway(frame, 192, 1, 0.1), frame, 9, false, C.ink);
-    drawGull(fb, 292 + sway(frame, 576, 5, 0.8), 30 + sway(frame, 96, 1, 0.6), frame, 17, false, C.inkMuted);
+    drawLayers(LAYERS, fb, mod(frame, FRAMES));
   },
 };

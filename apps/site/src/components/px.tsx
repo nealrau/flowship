@@ -59,25 +59,17 @@ export function PxButton({
 }
 
 /**
- * A small product window: a stepped frame with a striped title bar
- * (striped chrome after vega.io, drawn with 1 px rules, no images).
+ * A small static product window (a mock inside a demo): the same anatomy as
+ * the desk windows in its focused state (title cell with a rule on its right,
+ * then stripes), with no controls and no focus behavior of its own.
  */
 export function PxWindow({ title, children, className, bodyClassName }: { title: string; children: ReactNode; className?: string; bodyClassName?: string }) {
   return (
     <div className={cn('px-shadow', className)}>
       <div className="px-frame-lg">
-        <div className="flex items-center gap-2 border-b border-ink px-3 py-1.5">
-          <span aria-hidden="true" className="flex h-[11px] flex-1 flex-col justify-between">
-            <span className="h-px bg-rule" />
-            <span className="h-px bg-rule" />
-            <span className="h-px bg-rule" />
-          </span>
-          <span className="label-px whitespace-nowrap text-ink">{title}</span>
-          <span aria-hidden="true" className="flex h-[11px] flex-1 flex-col justify-between">
-            <span className="h-px bg-rule" />
-            <span className="h-px bg-rule" />
-            <span className="h-px bg-rule" />
-          </span>
+        <div className="flex h-6 items-stretch border-b border-ink">
+          <span className="label-px flex items-center whitespace-nowrap border-r border-ink px-2 text-ink">{title}</span>
+          <span aria-hidden="true" className="site-stripes min-w-0 flex-1" />
         </div>
         <div className={bodyClassName}>{children}</div>
       </div>

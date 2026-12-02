@@ -5,12 +5,32 @@
  */
 export { PixelScene } from './PixelScene.tsx';
 export type { PixelSceneFit, PixelSceneProps, PixelSceneTheme } from './PixelScene.tsx';
-export { LogoLockup, ShipLogo } from './ShipLogo.tsx';
+export { LogoLockup, ShipLogo, ShipLogo as LogoIcon } from './ShipLogo.tsx';
 export type { LogoLockupProps, ShipLogoProps } from './ShipLogo.tsx';
+export { LogoBadge } from './LogoBadge.tsx';
+export type { LogoBadgeProps } from './LogoBadge.tsx';
+export { BADGE, PLATE, PLATE_COLORS, badgeLayout, drawBadge, drawPlate } from './badge.ts';
+export type { BadgeImage, BadgeLayout, BadgeSize, BadgeSpec, PlateColors, PlateImage } from './badge.ts';
+export { WORDMARK_CHARS, WORDMARK_INK, WORDMARK_ROWS, WORDMARK_TRACK, wordmark, wordmarkRgba, wordmarkText } from './wordmark.ts';
+export type { Wordmark } from './wordmark.ts';
 export type { ArtTheme } from './theme.ts';
 
-export { LOGO_FPS, LOGO_FRAMES, LOGO_LEGEND, LOGO_SIZES, LOGO_STILL, drawLogo, logoPose, logoToRgba, renderLogo } from './logo.ts';
-export type { LogoImage, LogoSize } from './logo.ts';
+export {
+  LOGO_DRAWINGS,
+  LOGO_FPS,
+  LOGO_FRAMES,
+  LOGO_GREYS,
+  LOGO_LEGEND,
+  LOGO_ROLES,
+  LOGO_SCALE,
+  LOGO_SIZES,
+  LOGO_STILL,
+  drawLogo,
+  logoPose,
+  logoToRgba,
+  renderLogo,
+} from './logo.ts';
+export type { LogoDrawing, LogoImage, LogoSize } from './logo.ts';
 
 export { renderScene, renderIndexed, indexedToRgba } from './render.ts';
 export type { RenderedFrame } from './render.ts';

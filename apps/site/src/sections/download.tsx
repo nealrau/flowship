@@ -117,8 +117,20 @@ export function Download() {
                   <p className="text-[16px] leading-6 text-ink-muted">{b.body}</p>
                 </div>
                 <div className="mt-auto">
-                  <PxLink href={b.href} variant={b.primary ? 'primary' : 'secondary'} size="sm" shadow={false} onClick={() => play('tick')}>
+                  <PxLink
+                    href={b.href}
+                    rel={b.primary ? undefined : 'noopener'}
+                    variant={b.primary ? 'primary' : 'secondary'}
+                    size="sm"
+                    shadow={b.primary}
+                    onClick={() => play('tick')}
+                  >
                     {b.cta}
+                    {!b.primary && (
+                      <span className="site-nudge-ext">
+                        <Icon name="external" />
+                      </span>
+                    )}
                   </PxLink>
                 </div>
               </div>

@@ -6,19 +6,20 @@
  * The scene is painted by the art package's pure renderer (render.ts) into a
  * canvas at native size. Motion is stepped at the scene's own fps, pauses off
  * screen and in hidden tabs, and shows the scene's `still` frame when the
- * visitor prefers reduced motion. The palette follows the theme: day for
- * light, dusk for dark.
+ * visitor prefers reduced motion or switches motion off. The palette follows
+ * the theme: day for light, dusk for dark.
  *
  * A scene that does not exist yet renders as a calm block of the expected
  * aspect ratio, so the page keeps its shape while the art is being drawn.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { indexedToRgba, renderIndexed } from '@art/render.ts';
 import { Raster } from '@art/raster.ts';
 import { scenes, type SceneId } from '@art/scenes/index.ts';
 import type { Rect, Scene } from '@art/scene.ts';
 import { cn } from '@ui/lib/utils';
-import { useDarkTheme, usePrefersReducedMotion } from '@site/lib/media';
+import { useDarkTheme } from '@site/lib/media';
+import { useMotion } from '@site/lib/motion';
 
 export interface SceneMeta {
   width: number;
@@ -66,6 +67,10 @@ export interface SceneViewProps {
   fit?: 'aspect' | 'width' | 'cover';
   /** Called whenever the scale or crop changes (the hero uses it to place copy in the scene's calm space). */
   onLayout?: (layout: SceneLayout) => void;
+  /** Called with each frame number as it is painted (overlays use it to move with the art). */
+  onFrame?: (frame: number) => void;
+  /** Overlays drawn over the scene, inside its box (not part of the image's description). */
+  children?: ReactNode;
   className?: string;
   style?: CSSProperties;
 }
@@ -80,6 +85,8 @@ export function SceneView({
   decorative,
   fit = 'aspect',
   onLayout,
+  onFrame,
+  children,
   className,
   style,
 }: SceneViewProps) {
@@ -90,9 +97,12 @@ export function SceneView({
   const layoutRef = useRef<SceneLayout | null>(null);
   const [failed, setFailed] = useState(false);
   const dark = useDarkTheme();
-  const reduced = usePrefersReducedMotion();
+  // The site's motion switch, which also follows the OS reduced-motion setting.
+  const animate = useMotion();
   const onLayoutRef = useRef(onLayout);
   onLayoutRef.current = onLayout;
+  const onFrameRef = useRef(onFrame);
+  onFrameRef.current = onFrame;
 
   const width = scene?.width ?? placeholderSize[0];
   const height = scene?.height ?? placeholderSize[1];
@@ -165,6 +175,7 @@ export function SceneView({
         renderIndexed(id as SceneId, frame, raster);
         indexedToRgba(raster.data, palette, image.data);
         ctx.putImageData(image, 0, 0);
+        onFrameRef.current?.(frame);
       } catch (err) {
         console.warn(`[site] scene "${id}" failed to draw; showing a placeholder.`, err);
         setFailed(true);
@@ -173,7 +184,7 @@ export function SceneView({
       return true;
     };
 
-    if (reduced) {
+    if (!animate) {
       paint(scene.still);
       return;
     }
@@ -187,8 +198,10 @@ export function SceneView({
       }
       if (visible) raf = requestAnimationFrame(tick);
     };
+    // The still frame shows on the first paint; playback starts about 100 ms after mount.
+    let ready = false;
     const resume = () => {
-      if (!raf && visible) {
+      if (ready && !raf && visible) {
         // Continue from the last frame shown instead of jumping ahead.
         start = performance.now() - (Math.max(0, lastFrame - scene.still) / scene.fps) * 1000;
         raf = requestAnimationFrame(tick);
@@ -201,6 +214,10 @@ export function SceneView({
 
     paint(scene.still);
     lastFrame = scene.still;
+    const startTimer = window.setTimeout(() => {
+      ready = true;
+      resume();
+    }, 100);
     const io = new IntersectionObserver((entries) => {
       const e = entries[entries.length - 1];
       visible = Boolean(e?.isIntersecting) && !document.hidden;
@@ -215,11 +232,12 @@ export function SceneView({
     };
     document.addEventListener('visibilitychange', onVis);
     return () => {
+      window.clearTimeout(startTimer);
       pause();
       io.disconnect();
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [id, scene, dark, reduced, failed]);
+  }, [id, scene, dark, animate, failed]);
 
   const showArt = Boolean(scene) && !failed;
   return (
@@ -227,13 +245,13 @@ export function SceneView({
       ref={boxRef}
       className={cn('relative overflow-hidden', className)}
       style={{ ...(fit === 'aspect' ? { aspectRatio: `${width} / ${height}` } : null), ...style }}
-      {...(showArt && !decorative ? { role: 'img', 'aria-label': scene?.alt } : { 'aria-hidden': true })}
     >
       {showArt ? (
         <canvas
           ref={canvasRef}
           width={width}
           height={height}
+          {...(decorative ? { 'aria-hidden': true } : { role: 'img', 'aria-label': scene?.alt })}
           className="px-crisp absolute block max-w-none"
           style={
             layout
@@ -242,8 +260,9 @@ export function SceneView({
           }
         />
       ) : (
-        <div className="absolute inset-0 bg-paper-sunken" />
+        <div aria-hidden="true" className="absolute inset-0 bg-paper-sunken" />
       )}
+      {children}
     </div>
   );
 }

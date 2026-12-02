@@ -1,0 +1,29 @@
+{
+  "note": "SHA-1 of every frame of every scene (palette indices, frames concatenated), recorded before the scenes were split into parallax layers. The layered render must reproduce these exactly.",
+  "scenes": {
+    "hero": {
+      "frames": 2304,
+      "sha1": "9c565304b03bec757d8455b829e2693b21ac7f85"
+    },
+    "scribe": {
+      "frames": 72,
+      "sha1": "eedca5ce49126c2fbe1b2668097e9dad73c9923e"
+    },
+    "agent": {
+      "frames": 96,
+      "sha1": "add16dc4589f07317432096234b2df17ab356001"
+    },
+    "code": {
+      "frames": 144,
+      "sha1": "6ff7e5a7fa9d3d84c3d06590157c5d8afbadc31f"
+    },
+    "download": {
+      "frames": 120,
+      "sha1": "e2368705e58b1ed33e6390af3d736325d4de04fd"
+    },
+    "local": {
+      "frames": 48,
+      "sha1": "58cca9cdc8651caa1241dd6388e84550227da599"
+    }
+  }
+}

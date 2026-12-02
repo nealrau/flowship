@@ -9,8 +9,8 @@ import { cn } from '@ui/components/cn';
 import { ModeSwitcher } from '@ui/components/segmented-control';
 import { FrameLayer, type FlowMode } from '@ui/components/pixel';
 import { PixelIcon, type IconName } from '@ui/icons/PixelIcon';
+import { LogoBadge } from '@art/LogoBadge.tsx';
 import { isNative } from '@/bridge';
-import { brand } from './brand';
 import { Keys } from './kit';
 import { key, type KeySpec } from './format';
 import { SCRIBE_VIEWS, SETTINGS_SECTIONS, VIEWS, hrefFor, type SettingsSection, type View } from './routes';
@@ -110,9 +110,8 @@ export function Sidebar({
         isNative ? 'pb-3' : 'pb-12',
       )}
     >
-      <div className="flex h-8 shrink-0 items-center gap-2 px-1 text-ink">
-        <PixelIcon name="ship" size={32} className="shrink-0" />
-        <span className="font-display text-disp-1">{brand.name}</span>
+      <div className="flex shrink-0 items-center px-1">
+        <LogoBadge size="md" />
       </div>
 
       <button
