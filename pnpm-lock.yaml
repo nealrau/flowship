@@ -13,6 +13,9 @@ importers:
       '@flowship/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@tauri-apps/api':
+        specifier: ^2.13.0
+        version: 2.13.0
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -22,7 +25,10 @@ importers:
     devDependencies:
       '@tailwindcss/vite':
         specifier: ^4.3.5
-        version: 4.3.5(vite@8.4.1(jiti@2.7.0))
+        version: 4.3.5(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0))
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
       '@types/react':
         specifier: ^19.3.3
         version: 19.3.3
@@ -31,7 +37,7 @@ importers:
         version: 19.3.0(@types/react@19.3.3)
       '@vitejs/plugin-react':
         specifier: ^6.3.1
-        version: 6.3.1(vite@8.4.1(jiti@2.7.0))
+        version: 6.3.1(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0))
       tailwindcss:
         specifier: ^4.3.5
         version: 4.3.5
@@ -40,10 +46,52 @@ importers:
         version: 7.0.2
       vite:
         specifier: ^8.4.1
-        version: 8.4.1(jiti@2.7.0)
+        version: 8.4.1(@types/node@26.6.11)(jiti@2.7.0)
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(vite@8.4.1(jiti@2.7.0))
+        version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0))
+
+  apps/site:
+    dependencies:
+      react:
+        specifier: ^19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.3.1
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      '@tailwindcss/vite':
+        specifier: ^4.3.5
+        version: 4.3.5(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0))
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      '@types/react':
+        specifier: ^19.3.3
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.3.0
+        version: 19.3.0(@types/react@19.3.3)
+      '@vitejs/plugin-react':
+        specifier: ^6.3.1
+        version: 6.3.1(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0))
+      tailwindcss:
+        specifier: ^4.3.5
+        version: 4.3.5
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vite:
+        specifier: ^8.4.1
+        version: 8.4.1(@types/node@26.6.11)(jiti@2.7.0)
+
+  packages/art:
+    dependencies:
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+
+  packages/font: {}
 
   packages/ui:
     dependencies:
@@ -291,6 +339,9 @@ packages:
     peerDependencies:
       vite: ^5.2.0 || ^6 || ^7 || ^8
 
+  '@tauri-apps/api@2.13.0':
+    resolution: {integrity: sha512-O0uLpOZcFxbHMtkSv8sE6WNTuoUu4pOHtKQn0R6GPAFNJaOgaFa+LrR3emw1jRWA9ebVC8PZUS3Q2p881yFNrA==}
+
   '@types/chai@5.2.3':
     resolution: {integrity: sha512-Mw558oeA9fFbv65/y4mHtXDs9bPnFMZAL/jxdPFUpOHHIXX91mcgEHbS5Lahr+pwZFR8A7GQleRWeI6cGFC2UA==}
 
@@ -299,6 +350,9 @@ packages:
 
   '@types/estree@1.0.11':
     resolution: {integrity: sha512-YBdNe5JcjYR0sPhJW1QIeRCmI11YhYvaRuGCs9+WCeTTb+Yhb2BE2XMe5/wAqF10FK5g3+q1PDhQABfT7aX0gg==}
+
+  '@types/node@26.6.11':
+    resolution: {integrity: sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ==}
 
   '@types/react-dom@19.3.0':
     resolution: {integrity: sha512-ZI7bU42mZXXKHn/qNLEw2IrbiINU7X5+vfgdixBHkCNpYWXjKgfQ/P+uyGb5CjOLB9UcnTeg3rylQtV2hym44Q==}
@@ -669,6 +723,9 @@ packages:
     engines: {node: '>=16.20.0'}
     hasBin: true
 
+  undici-types@8.9.0:
+    resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
+
   vite@8.4.1:
     resolution: {integrity: sha512-2bl8n3+GkKBKQQR8CZC+t+3NvjWCBNh9S0Dbfu7hr7+Jjeg71jcZk7uKF6mo8GZXjIws+Nl6jhvAfHUO320VuQ==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -894,12 +951,14 @@ snapshots:
       '@tailwindcss/oxide-win32-arm64-msvc': 4.3.5
       '@tailwindcss/oxide-win32-x64-msvc': 4.3.5
 
-  '@tailwindcss/vite@4.3.5(vite@8.4.1(jiti@2.7.0))':
+  '@tailwindcss/vite@4.3.5(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0))':
     dependencies:
       '@tailwindcss/node': 4.3.5
       '@tailwindcss/oxide': 4.3.5
       tailwindcss: 4.3.5
-      vite: 8.4.1(jiti@2.7.0)
+      vite: 8.4.1(@types/node@26.6.11)(jiti@2.7.0)
+
+  '@tauri-apps/api@2.13.0': {}
 
   '@types/chai@5.2.3':
     dependencies:
@@ -909,6 +968,10 @@ snapshots:
   '@types/deep-eql@4.0.2': {}
 
   '@types/estree@1.0.11': {}
+
+  '@types/node@26.6.11':
+    dependencies:
+      undici-types: 8.9.0
 
   '@types/react-dom@19.3.0(@types/react@19.3.3)':
     dependencies:
@@ -978,19 +1041,19 @@ snapshots:
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
 
-  '@vitejs/plugin-react@6.3.1(vite@8.4.1(jiti@2.7.0))':
+  '@vitejs/plugin-react@6.3.1(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0))':
     dependencies:
       '@rolldown/pluginutils': 1.1.1
-      vite: 8.4.1(jiti@2.7.0)
+      vite: 8.4.1(@types/node@26.6.11)(jiti@2.7.0)
 
-  '@vitest/mocker@5.1.2(vite@8.4.1(jiti@2.7.0))':
+  '@vitest/mocker@5.1.2(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@vitest/spy': 5.1.2
       estree-walker: 3.0.3
       magic-string: 1.4.5
     optionalDependencies:
-      vite: 8.4.1(jiti@2.7.0)
+      vite: 8.4.1(@types/node@26.6.11)(jiti@2.7.0)
 
   '@vitest/spy@5.1.2': {}
 
@@ -1175,7 +1238,9 @@ snapshots:
       '@typescript/typescript-win32-arm64': 7.0.2
       '@typescript/typescript-win32-x64': 7.0.2
 
-  vite@8.4.1(jiti@2.7.0):
+  undici-types@8.9.0: {}
+
+  vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0):
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
@@ -1183,14 +1248,15 @@ snapshots:
       rolldown: 1.3.4
       tinyglobby: 0.2.17
     optionalDependencies:
+      '@types/node': 26.6.11
       fsevents: 2.3.3
       jiti: 2.7.0
       napi-windows-process-start-time: 0.1.0
 
-  vitest@5.1.2(vite@8.4.1(jiti@2.7.0)):
+  vitest@5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0)):
     dependencies:
       '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.2(vite@8.4.1(jiti@2.7.0))
+      '@vitest/mocker': 5.1.2(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0))
       chai: 6.3.0
       es-module-lexer: 2.3.2
       expect-type: 1.4.0
@@ -1201,8 +1267,10 @@ snapshots:
       tinybench: 6.2.5
       tinyexec: 1.4.0
       tinyglobby: 0.2.17
-      vite: 8.4.1(jiti@2.7.0)
+      vite: 8.4.1(@types/node@26.6.11)(jiti@2.7.0)
       why-is-node-running: 3.2.1
+    optionalDependencies:
+      '@types/node': 26.6.11
     transitivePeerDependencies:
       - msw
 

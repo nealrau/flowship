@@ -1,8 +1,11 @@
+import { useRoute } from '@/lib/router';
+import { Gallery } from '@/routes/gallery';
+import { BubbleRoute } from '@/routes/bubble';
+import { Playground } from '@/routes/playground';
+
 export function App() {
-  return (
-    <main className="min-h-screen bg-paper text-ink p-8">
-      <h1 className="font-display text-disp-2">FlowShip</h1>
-      <p className="text-ink-muted mt-4">Scaffold is running. Screens are on their way.</p>
-    </main>
-  );
+  const route = useRoute();
+  if (route.startsWith('/gallery')) return <Gallery />;
+  if (route.startsWith('/bubble')) return <BubbleRoute />;
+  return <Playground />;
 }

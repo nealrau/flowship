@@ -1,0 +1,12 @@
+{
+  "name": "FlowShip",
+  "assistantName": "Flow",
+  "bundleId": "io.github.nealrau.flowship",
+  "repo": "nealrau/flowship",
+  "tagline": "Talk, it types. Free, local, open source.",
+  "fontFamily": "Inkstep",
+  "channels": {
+    "stable": { "branch": "master", "manifest": "https://github.com/nealrau/flowship/releases/latest/download/latest.json" },
+    "dev": { "branch": "dev", "manifest": "https://github.com/nealrau/flowship/releases/download/dev-channel/latest.json" }
+  }
+}

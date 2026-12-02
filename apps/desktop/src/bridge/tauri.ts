@@ -1,0 +1,84 @@
+/*
+ * Native bridge: every method maps to a Tauri command in src-tauri/src/commands.rs
+ * (snake_case names), every event to an app-wide Tauri event.
+ */
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import type { Bridge, BridgeEvents } from './types';
+
+const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
+
+export const tauriBridge: Bridge = {
+  native: true,
+  on<K extends keyof BridgeEvents>(event: K, handler: (payload: BridgeEvents[K]) => void) {
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    void listen<BridgeEvents[K]>(event, (e) => handler(e.payload)).then((un) => {
+      if (cancelled) un();
+      else stop = un;
+    });
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  },
+  dictation: {
+    start: (options) => call('dictation_start', { handsFree: options?.handsFree ?? false, command: options?.command ?? false }),
+    stop: () => call('dictation_stop'),
+    cancel: () => call('dictation_cancel'),
+    snapshot: () => call('dictation_snapshot'),
+    process: (raw, appBundleId) => call('dictation_process', { raw, appBundleId: appBundleId ?? null }),
+  },
+  history: {
+    list: (q) => call('history_list', { query: q ?? {} }),
+    remove: (id) => call('history_remove', { id }),
+    clear: () => call('history_clear'),
+    copy: (id) => call('history_copy', { id }),
+  },
+  dictionary: {
+    list: () => call('dictionary_list'),
+    upsert: (entry) => call('dictionary_upsert', { entry }),
+    remove: (id) => call('dictionary_remove', { id }),
+  },
+  snippets: {
+    list: () => call('snippets_list'),
+    upsert: (snippet) => call('snippets_upsert', { snippet }),
+    remove: (id) => call('snippets_remove', { id }),
+  },
+  settings: {
+    get: () => call('settings_get'),
+    set: (patch) => call('settings_set', { patch }),
+  },
+  system: {
+    info: () => call('system_info'),
+    permissions: () => call('system_permissions'),
+    requestPermission: (kind) => call('system_request_permission', { kind }),
+    openSettingsPane: (pane) => call('system_open_settings_pane', { pane }),
+    completeOnboarding: () => call('system_complete_onboarding'),
+    onboardingDone: () => call('system_onboarding_done'),
+  },
+  models: {
+    list: () => call('models_list'),
+    download: (id) => call('models_download', { id }),
+    cancel: (id) => call('models_cancel', { id }),
+    remove: (id) => call('models_remove', { id }),
+  },
+  agent: {
+    plan: (request) => call('agent_plan', { request }),
+    approve: (planId, stepId) => call('agent_approve', { planId, stepId }),
+    deny: (planId, stepId) => call('agent_deny', { planId, stepId }),
+    run: (planId) => call('agent_run', { planId }),
+    log: () => call('agent_log'),
+    undo: (entryId) => call('agent_undo', { entryId }),
+  },
+  code: {
+    keys: () => call('code_keys'),
+    saveKey: (key, options) => call('code_save_key', { key, baseUrl: options?.baseUrl ?? null, model: options?.model ?? null }),
+    removeKey: (provider) => call('code_remove_key', { provider }),
+    shapeTask: (spoken) => call('code_shape_task', { spoken }),
+    start: (task, projectDir) => call('code_start', { task, projectDir }),
+    respond: (sessionId, requestId, allow) => call('code_respond', { sessionId, requestId, allow }),
+    stop: (sessionId) => call('code_stop', { sessionId }),
+    pickProject: () => call('code_pick_project'),
+  },
+};

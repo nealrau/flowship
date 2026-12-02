@@ -1,0 +1,469 @@
+/*
+ * Browser mock of the native bridge. It simulates timings and state machines
+ * closely enough to design every screen in a plain browser (pnpm dev).
+ * Nothing here touches the network, the microphone, or the clipboard.
+ */
+import type {
+  ActionLogEntry, AgentPlan, Bridge, BridgeEvents, BubbleSnapshot, CodeEvent, DictionaryEntry, HistoryEntry,
+  ModelInfo, PermissionKind, PermissionState, PermissionStatus, PlanStep, ProviderId, ProviderKeyStatus, Settings,
+  Snippet, StructuredTask, SystemInfo,
+} from './types';
+import { detectProvider, maskKey } from '@/lib/providers';
+import { shapeSpokenTask } from '@/lib/task-shaper';
+
+type Handler<K extends keyof BridgeEvents> = (payload: BridgeEvents[K]) => void;
+const listeners = new Map<keyof BridgeEvents, Set<Handler<never>>>();
+
+function emit<K extends keyof BridgeEvents>(event: K, payload: BridgeEvents[K]) {
+  listeners.get(event)?.forEach((h) => (h as Handler<K>)(payload));
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const id = () => Math.random().toString(36).slice(2, 10);
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+/* ---------- Seed data ---------- */
+
+let history: HistoryEntry[] = [
+  {
+    id: id(), createdAt: ago(3), mode: 'dictation', app: { name: 'Slack', bundleId: 'com.tinyspeck.slackmacgap' },
+    raw: 'hey ashlee um can we move the sync to three actually four and bring the q four numbers',
+    text: 'Hey Ashlee, can we move the sync to 4 and bring the Q4 numbers?',
+    durationMs: 5200, words: 13, language: 'en', insertedVia: 'paste', edits: ['filler words', 'backtrack', 'names from context', 'punctuation'],
+  },
+  {
+    id: id(), createdAt: ago(48), mode: 'dictation', app: { name: 'Mail', bundleId: 'com.apple.mail' },
+    raw: 'thanks for the notes three things first the budget second the timeline third the hiring plan',
+    text: 'Thanks for the notes. Three things:\n\n1. The budget\n2. The timeline\n3. The hiring plan',
+    durationMs: 7400, words: 17, language: 'en', insertedVia: 'paste', edits: ['spoken list', 'punctuation'],
+  },
+  {
+    id: id(), createdAt: ago(190), mode: 'command', app: { name: 'Notes', bundleId: 'com.apple.Notes' },
+    raw: 'make this more formal', text: 'I would appreciate it if we could reschedule our meeting to Thursday.',
+    durationMs: 1900, words: 12, language: 'en', insertedVia: 'accessibility', edits: ['voice edit'],
+  },
+  {
+    id: id(), createdAt: ago(1500), mode: 'dictation', app: { name: 'Cursor', bundleId: 'com.todesktop.230313mzl4w4u92' },
+    raw: 'add a retry with exponential backoff to fetch user scratch that to fetch profile',
+    text: 'Add a retry with exponential backoff to fetchProfile.',
+    durationMs: 4100, words: 9, language: 'en', insertedVia: 'paste', edits: ['backtrack', 'code names from context'],
+  },
+];
+
+let dictionary: DictionaryEntry[] = [
+  { id: id(), term: 'Ashlee', source: 'manual', createdAt: ago(9000) },
+  { id: id(), term: 'FlowShip', source: 'manual', createdAt: ago(9000) },
+  { id: id(), term: 'Tauri', source: 'learned', createdAt: ago(600) },
+  { id: id(), term: 'kubectl', heardAs: 'cube cuddle', source: 'manual', createdAt: ago(4000) },
+];
+
+let snippets: Snippet[] = [
+  { id: id(), trigger: 'my calendar link', expansion: 'https://cal.example.com/you/30min', createdAt: ago(9000) },
+  { id: id(), trigger: 'sign off', expansion: 'Thanks so much,\nSam', createdAt: ago(5000) },
+];
+
+let settings: Settings = {
+  pushKey: 'fn',
+  handsFree: { doubleTap: true, withSpace: true },
+  commandModifier: 'control',
+  sounds: true,
+  soundVolume: 0.6,
+  bubble: 'while-dictating',
+  cleanup: 'light',
+  backtrack: true,
+  spokenFormatting: true,
+  useContext: true,
+  learnCorrections: true,
+  styles: { personal: 'casual', work: 'formal', email: 'formal', other: 'casual' },
+  language: 'auto',
+  speechEngine: 'apple-speech',
+  polishModel: 'apple-foundation',
+  historyRetentionDays: 30,
+  launchAtLogin: true,
+  theme: 'system',
+  checkForUpdates: true,
+};
+
+let permissions: PermissionStatus = {
+  microphone: 'not-determined',
+  accessibility: 'not-determined',
+  inputMonitoring: 'not-determined',
+  automation: 'not-determined',
+  globeKeyAction: 'emoji',
+};
+
+const system: SystemInfo = {
+  appVersion: '0.1.0-preview',
+  macOS: '27.2',
+  chip: 'Apple M-series',
+  memoryGb: 16,
+  appleIntelligence: 'available',
+  offline: false,
+};
+
+let models: ModelInfo[] = [
+  {
+    id: 'apple-speech', kind: 'speech', name: 'Apple on-device speech', source: 'built-into-macos', sizeBytes: 0,
+    languages: '40+ locales, installed per language by macOS', license: 'Part of macOS', status: 'ready', recommended: true,
+    note: 'Already on your Mac. Nothing to download.',
+  },
+  {
+    id: 'parakeet-tdt-0.6b-v3', kind: 'speech', name: 'Parakeet TDT 0.6B v3', source: 'download', sizeBytes: 483_000_000,
+    languages: '25 European languages', license: 'CC-BY-4.0', status: 'available',
+    note: 'Open model. Use it if Apple speech is unavailable or you prefer open weights.',
+  },
+  {
+    id: 'apple-foundation', kind: 'language', name: 'Apple on-device language model', source: 'built-into-macos', sizeBytes: 0,
+    languages: 'Apple Intelligence languages', license: 'Part of macOS', status: 'ready', recommended: true,
+    note: 'Used for polish, voice edits, and Agent. Requires Apple Intelligence.',
+  },
+];
+
+let actionLog: ActionLogEntry[] = [];
+const plans = new Map<string, AgentPlan>();
+let keys: ProviderKeyStatus[] = [];
+let onboarded = false;
+
+/* ---------- Dictation simulation ---------- */
+
+let bubble: BubbleSnapshot = { state: 'hidden' };
+let levelTimer: ReturnType<typeof setInterval> | undefined;
+let startedAt = 0;
+const SAMPLE = 'hey ashlee um can we move the sync to three actually four';
+
+function setBubble(next: BubbleSnapshot) {
+  bubble = next;
+  emit('bubble', next);
+}
+
+function stopLevels() {
+  if (levelTimer) clearInterval(levelTimer);
+  levelTimer = undefined;
+  emit('level', 0);
+}
+
+function startLevels() {
+  stopLevels();
+  let t = 0;
+  levelTimer = setInterval(() => {
+    t += 1;
+    // Speech-like envelope: syllable bursts with pauses.
+    const syllable = Math.max(0, Math.sin(t * 0.9)) * (0.55 + 0.45 * Math.sin(t * 0.13));
+    const level = t % 37 > 30 ? 0.04 : Math.min(1, 0.08 + syllable * (0.7 + Math.random() * 0.3));
+    emit('level', level);
+    const words = SAMPLE.split(' ');
+    const shown = Math.min(words.length, Math.floor(t / 4));
+    setBubble({ ...bubble, partial: words.slice(0, shown).join(' '), elapsedMs: Date.now() - startedAt });
+  }, 33);
+}
+
+function mockProcess(raw: string): { text: string; edits: string[] } {
+  const edits: string[] = [];
+  let text = raw;
+  const fillers = /\b(um+|uh+|erm|you know|like,)\s*/gi;
+  if (fillers.test(text)) {
+    text = text.replace(fillers, '');
+    edits.push('filler words');
+  }
+  const back = /\b(\w+)\s+(?:actually|no wait|scratch that|i mean)\s+(\w+)/i;
+  if (settings.backtrack && back.test(text)) {
+    text = text.replace(back, '$2');
+    edits.push('backtrack');
+  }
+  for (const d of dictionary) {
+    const re = new RegExp(`\\b${(d.heardAs ?? d.term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi');
+    if (re.test(text)) {
+      text = text.replace(re, d.term);
+      edits.push('dictionary');
+    }
+  }
+  const numbers: Record<string, string> = { one: '1', two: '2', three: '3', four: '4', five: '5' };
+  text = text.replace(/\bto (one|two|three|four|five)\b/gi, (_, n: string) => `to ${numbers[n.toLowerCase()]}`);
+  text = text.charAt(0).toUpperCase() + text.slice(1);
+  if (!/[.!?]$/.test(text)) text += /^(can|could|would|will|is|are|do|does|what|why|how|when|where)\b/i.test(text) ? '?' : '.';
+  edits.push('punctuation');
+  return { text, edits };
+}
+
+async function finishDictation() {
+  stopLevels();
+  const raw = bubble.partial ?? SAMPLE;
+  setBubble({ state: 'processing', targetApp: { name: 'Slack', bundleId: 'com.tinyspeck.slackmacgap' } });
+  await wait(650);
+  const { text, edits } = mockProcess(raw);
+  const entry: HistoryEntry = {
+    id: id(), createdAt: new Date().toISOString(), mode: 'dictation', app: { name: 'Slack', bundleId: 'com.tinyspeck.slackmacgap' },
+    raw, text, durationMs: Date.now() - startedAt, words: text.split(/\s+/).length, language: 'en', insertedVia: 'paste', edits,
+  };
+  history = [entry, ...history];
+  emit('history', entry);
+  setBubble({ state: 'inserted', message: text });
+  await wait(1200);
+  setBubble({ state: 'hidden' });
+}
+
+/* ---------- Agent simulation ---------- */
+
+function adBlockerPlan(request: string): AgentPlan {
+  const steps: PlanStep[] = [
+    { id: 's1', title: 'Find your default browser', tool: 'system.default_browser', risk: 'read', needsApproval: false, status: 'pending' },
+    { id: 's2', title: 'Choose a well-regarded blocker for that browser', detail: 'Pick from FlowShip\'s curated list and say why.', tool: 'knowledge.extensions', risk: 'read', needsApproval: false, status: 'pending' },
+    { id: 's3', title: 'Open the official store page', tool: 'open.url', risk: 'read', needsApproval: false, status: 'pending' },
+    { id: 's4', title: 'Install the extension', detail: 'You click Get or Add in the store. FlowShip never installs on its own.', tool: 'handoff.user', risk: 'install', needsApproval: true, status: 'pending' },
+  ];
+  return {
+    id: id(), request, model: 'Apple on-device language model', createdAt: new Date().toISOString(),
+    summary: 'Install a trusted ad blocker in your default browser.',
+    reasoning: 'Your default browser decides which store to use. Installing software changes your Mac, so the last step waits for you.',
+    steps,
+  };
+}
+
+/* ---------- Code simulation ---------- */
+
+async function runCodeSession(sessionId: string) {
+  const send = (event: CodeEvent) => emit('code-event', { sessionId, event });
+  await wait(400);
+  send({ kind: 'assistant-text', text: 'I will look at how the fetch helper handles failures first.' });
+  await wait(500);
+  send({ kind: 'tool-request', id: 'r1', tool: 'read_file', summary: 'Read src/api/client.ts', path: 'src/api/client.ts', risk: 'read' });
+  await wait(300);
+  send({ kind: 'tool-result', id: 'r1', ok: true, output: 'export async function fetchProfile(id: string) {\n  const res = await fetch(`/api/profile/${id}`);\n  return res.json();\n}' });
+  await wait(600);
+  send({
+    kind: 'tool-request', id: 'r2', tool: 'edit_file', summary: 'Add retry with backoff to fetchProfile', path: 'src/api/client.ts', risk: 'change',
+    diff: '@@ -1,4 +1,12 @@\n-export async function fetchProfile(id: string) {\n-  const res = await fetch(`/api/profile/${id}`);\n-  return res.json();\n-}\n+export async function fetchProfile(id: string, attempts = 3) {\n+  for (let i = 0; i < attempts; i++) {\n+    const res = await fetch(`/api/profile/${id}`);\n+    if (res.ok) return res.json();\n+    await new Promise((r) => setTimeout(r, 2 ** i * 250));\n+  }\n+  throw new Error(`profile ${id} failed after ${attempts} attempts`);\n+}',
+  });
+}
+
+/* ---------- The mock bridge ---------- */
+
+const permissionDelay = 700;
+
+export const mockBridge: Bridge = {
+  native: false,
+  on(event, handler) {
+    let set = listeners.get(event);
+    if (!set) listeners.set(event, (set = new Set()));
+    set.add(handler as Handler<never>);
+    return () => set?.delete(handler as Handler<never>);
+  },
+  dictation: {
+    async start(options) {
+      startedAt = Date.now();
+      setBubble({ state: options?.command ? 'command' : options?.handsFree ? 'handsfree' : 'listening', partial: '', elapsedMs: 0 });
+      startLevels();
+    },
+    async stop() {
+      if (bubble.state === 'listening' || bubble.state === 'handsfree' || bubble.state === 'command') await finishDictation();
+    },
+    async cancel() {
+      stopLevels();
+      setBubble({ state: 'cancelled' });
+      await wait(700);
+      setBubble({ state: 'hidden' });
+    },
+    async snapshot() {
+      return bubble;
+    },
+    async process(raw) {
+      return mockProcess(raw);
+    },
+  },
+  history: {
+    async list(q) {
+      const needle = q?.query?.toLowerCase().trim();
+      const rows = needle ? history.filter((h) => `${h.text} ${h.raw} ${h.app?.name ?? ''}`.toLowerCase().includes(needle)) : history;
+      return rows.slice(0, q?.limit ?? 200);
+    },
+    async remove(entryId) {
+      history = history.filter((h) => h.id !== entryId);
+    },
+    async clear() {
+      history = [];
+    },
+    async copy() {},
+  },
+  dictionary: {
+    async list() {
+      return dictionary;
+    },
+    async upsert(entry) {
+      const existing = entry.id ? dictionary.find((d) => d.id === entry.id) : undefined;
+      const next: DictionaryEntry = { id: existing?.id ?? id(), createdAt: existing?.createdAt ?? new Date().toISOString(), term: entry.term, heardAs: entry.heardAs, source: entry.source };
+      dictionary = existing ? dictionary.map((d) => (d.id === next.id ? next : d)) : [next, ...dictionary];
+      return next;
+    },
+    async remove(entryId) {
+      dictionary = dictionary.filter((d) => d.id !== entryId);
+    },
+  },
+  snippets: {
+    async list() {
+      return snippets;
+    },
+    async upsert(s) {
+      const existing = s.id ? snippets.find((x) => x.id === s.id) : undefined;
+      const next: Snippet = { id: existing?.id ?? id(), createdAt: existing?.createdAt ?? new Date().toISOString(), trigger: s.trigger, expansion: s.expansion };
+      snippets = existing ? snippets.map((x) => (x.id === next.id ? next : x)) : [next, ...snippets];
+      return next;
+    },
+    async remove(snippetId) {
+      snippets = snippets.filter((s) => s.id !== snippetId);
+    },
+  },
+  settings: {
+    async get() {
+      return settings;
+    },
+    async set(patch) {
+      settings = { ...settings, ...patch };
+      return settings;
+    },
+  },
+  system: {
+    async info() {
+      return system;
+    },
+    async permissions() {
+      return permissions;
+    },
+    async requestPermission(kind: PermissionKind): Promise<PermissionState> {
+      await wait(permissionDelay);
+      permissions = { ...permissions, [kind]: 'granted' };
+      emit('permissions', permissions);
+      return 'granted';
+    },
+    async openSettingsPane(pane) {
+      if (pane === 'keyboard') {
+        await wait(permissionDelay);
+        permissions = { ...permissions, globeKeyAction: 'do-nothing' };
+        emit('permissions', permissions);
+      }
+    },
+    async completeOnboarding() {
+      onboarded = true;
+    },
+    async onboardingDone() {
+      return onboarded;
+    },
+  },
+  models: {
+    async list() {
+      return models;
+    },
+    async download(modelId) {
+      models = models.map((m) => (m.id === modelId ? { ...m, status: 'downloading', progress: 0 } : m));
+      let p = 0;
+      const timer = setInterval(() => {
+        p = Math.min(1, p + 0.04 + Math.random() * 0.05);
+        const status = p >= 1 ? 'ready' : 'downloading';
+        models = models.map((m) => (m.id === modelId ? { ...m, status, progress: p } : m));
+        emit('model-progress', { id: modelId, progress: p, status });
+        if (p >= 1) clearInterval(timer);
+      }, 180);
+    },
+    async cancel(modelId) {
+      models = models.map((m) => (m.id === modelId ? { ...m, status: 'available', progress: undefined } : m));
+      emit('model-progress', { id: modelId, progress: 0, status: 'available' });
+    },
+    async remove(modelId) {
+      models = models.map((m) => (m.id === modelId ? { ...m, status: 'available', progress: undefined } : m));
+    },
+  },
+  agent: {
+    async plan(request) {
+      await wait(900);
+      const plan = /ad ?block/i.test(request)
+        ? adBlockerPlan(request)
+        : {
+            id: id(), request, model: 'Apple on-device language model', createdAt: new Date().toISOString(),
+            summary: `Help with: ${request}`,
+            steps: [{ id: 's1', title: 'Open the right app', tool: 'open.app', risk: 'read' as const, needsApproval: false, status: 'pending' as const }],
+          };
+      plans.set(plan.id, plan);
+      emit('agent-plan', plan);
+      return plan;
+    },
+    async run(planId) {
+      const plan = plans.get(planId);
+      if (!plan) throw new Error('unknown plan');
+      for (const step of plan.steps) {
+        if (step.status !== 'pending') continue;
+        if (step.needsApproval) {
+          step.status = 'waiting-approval';
+          emit('agent-plan', { ...plan });
+          break;
+        }
+        step.status = 'running';
+        emit('agent-plan', { ...plan });
+        await wait(700);
+        step.status = 'done';
+        step.result =
+          step.tool === 'system.default_browser' ? 'Safari'
+          : step.tool === 'knowledge.extensions' ? 'uBlock Origin Lite: open source, lightweight content-blocker rules, and widely recommended by privacy researchers.'
+          : step.tool === 'open.url' ? 'Opened the App Store page for uBlock Origin Lite.'
+          : 'Done';
+        actionLog = [{ id: id(), at: new Date().toISOString(), planId, stepId: step.id, description: step.result, outcome: 'done', undoable: false }, ...actionLog];
+        emit('agent-plan', { ...plan });
+      }
+      return plan;
+    },
+    async approve(planId, stepId) {
+      const step = plans.get(planId)?.steps.find((s) => s.id === stepId);
+      if (!step) throw new Error('unknown step');
+      step.status = 'done';
+      step.result = 'Handed to you in the store. FlowShip will not click Install for you.';
+      return step;
+    },
+    async deny(planId, stepId) {
+      const step = plans.get(planId)?.steps.find((s) => s.id === stepId);
+      if (!step) throw new Error('unknown step');
+      step.status = 'skipped';
+      return step;
+    },
+    async log() {
+      return actionLog;
+    },
+    async undo(entryId) {
+      const entry = actionLog.find((e) => e.id === entryId);
+      if (!entry) throw new Error('unknown entry');
+      entry.outcome = 'undone';
+      return entry;
+    },
+  },
+  code: {
+    async keys() {
+      return keys;
+    },
+    async saveKey(key, options) {
+      const provider: ProviderId = detectProvider(key).provider;
+      const status: ProviderKeyStatus = { provider, hint: maskKey(key), baseUrl: options?.baseUrl, model: options?.model, verified: true };
+      keys = [status, ...keys.filter((k) => k.provider !== provider)];
+      return status;
+    },
+    async removeKey(provider) {
+      keys = keys.filter((k) => k.provider !== provider);
+    },
+    async shapeTask(spoken): Promise<StructuredTask> {
+      return shapeSpokenTask(spoken);
+    },
+    async start() {
+      const sessionId = id();
+      void runCodeSession(sessionId);
+      return { sessionId };
+    },
+    async respond(sessionId, requestId, allow) {
+      emit('code-event', { sessionId, event: { kind: 'tool-result', id: requestId, ok: allow, output: allow ? 'Edited src/api/client.ts' : 'Denied by you.' } });
+      if (allow) {
+        await wait(400);
+        emit('code-event', { sessionId, event: { kind: 'assistant-text', text: 'Done. fetchProfile now retries 3 times with 250, 500, and 1000 ms waits.' } });
+        emit('code-event', { sessionId, event: { kind: 'done', usage: { inputTokens: 1840, outputTokens: 212 } } });
+      }
+    },
+    async stop() {},
+    async pickProject() {
+      return '~/Projects/example-app';
+    },
+  },
+};

@@ -1,0 +1,17 @@
+//! FlowShip core: the platform-independent parts of Scribe, Agent, and Code.
+//!
+//! Standard library only, so it builds and tests offline in seconds. The app
+//! crate wraps these types for the UI boundary.
+
+pub mod edits;
+pub mod learn;
+pub mod pipeline;
+pub mod providers;
+pub mod smart;
+pub mod task;
+pub mod text;
+pub mod token;
+
+pub use pipeline::{Cleanup, Context, Options, Output, process};
+pub use smart::{AppKind, StyleCategory, classify, prompt_mode};
+pub use text::{DictEntry, Snippet, Tone};

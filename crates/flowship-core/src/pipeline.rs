@@ -1,0 +1,213 @@
+//! The Scribe pipeline: raw recognizer text in, the text FlowShip inserts out.
+//!
+//! Order matters: spoken commands first (they change structure), then fillers,
+//! self-corrections, lists, dictionary, names from context, sentence finishing,
+//! snippets, style, and finally fitting the text to the cursor.
+
+use crate::edits::{backtrack, remove_fillers, spoken_commands, spoken_lists};
+use crate::smart::{AppKind, prompt_mode};
+use crate::text::{DictEntry, Snippet, Tone, apply_context_names, apply_dictionary, apply_snippets, apply_tone, finish_sentences, fit_to_cursor};
+use crate::token::{render, tokenize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Cleanup {
+    /// The recognizer's words as heard, plus dictionary and snippets.
+    None,
+    /// Fillers, self-corrections, lists, spoken formatting, casing, punctuation.
+    #[default]
+    Light,
+    /// Light, then the optional on-device language model polish (applied by the caller).
+    Medium,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    pub cleanup: Cleanup,
+    pub backtrack: bool,
+    pub spoken_formatting: bool,
+    pub dictionary: Vec<DictEntry>,
+    pub snippets: Vec<Snippet>,
+    pub tone: Option<Tone>,
+    /// Smart mode: app-aware behavior (Prompt Mode, code-aware output) and names from context.
+    pub smart: bool,
+    /// Where the text is going, from `smart::classify`.
+    pub app_kind: Option<AppKind>,
+}
+
+impl Options {
+    pub fn light() -> Self {
+        Options { cleanup: Cleanup::Light, backtrack: true, spoken_formatting: true, smart: true, ..Default::default() }
+    }
+}
+
+/// What FlowShip knows about where the text is going. All optional.
+#[derive(Clone, Debug, Default)]
+pub struct Context {
+    /// Names seen near the cursor: recipients, participants, nearby proper nouns.
+    pub names: Vec<String>,
+    pub before_cursor: String,
+    pub after_cursor: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub text: String,
+    /// Human-readable names of the edits applied, shown in history.
+    pub edits: Vec<&'static str>,
+}
+
+pub fn process(raw: &str, opts: &Options, ctx: &Context) -> Output {
+    let mut edits: Vec<&'static str> = Vec::new();
+    let mut toks = tokenize(raw.trim());
+
+    if opts.cleanup != Cleanup::None {
+        if opts.spoken_formatting {
+            let (t, c) = spoken_commands(toks);
+            toks = t;
+            if c {
+                edits.push("spoken formatting");
+            }
+        }
+        let (t, c) = remove_fillers(toks);
+        toks = t;
+        if c {
+            edits.push("filler words");
+        }
+        if opts.backtrack {
+            let (t, c) = backtrack(toks);
+            toks = t;
+            if c {
+                edits.push("backtrack");
+            }
+        }
+        let (t, c) = spoken_lists(toks);
+        toks = t;
+        if c {
+            edits.push("spoken list");
+        }
+    }
+
+    let (t, c) = apply_dictionary(toks, &opts.dictionary);
+    toks = t;
+    if c {
+        edits.push("dictionary");
+    }
+    if opts.smart {
+        let (t, c) = apply_context_names(toks, &ctx.names);
+        toks = t;
+        if c {
+            edits.push("names from context");
+        }
+    }
+
+    if opts.cleanup != Cleanup::None {
+        let before = render(&toks);
+        toks = finish_sentences(toks);
+        if render(&toks) != before {
+            edits.push("punctuation");
+        }
+    }
+
+    let mut text = render(&toks);
+    let (t, c) = apply_snippets(&text, &opts.snippets);
+    text = t;
+    if c {
+        edits.push("snippet");
+    }
+
+    let kind = if opts.smart { opts.app_kind } else { None };
+    if opts.cleanup != Cleanup::None {
+        match kind {
+            Some(AppKind::AiChat) => {
+                let shaped = prompt_mode(&text);
+                if shaped != text {
+                    edits.push("prompt mode");
+                }
+                text = shaped;
+            }
+            // A dictated shell command should not end with a period.
+            Some(AppKind::Terminal) if !text.contains('\n') && text.ends_with('.') && text.matches('.').count() == 1 => {
+                text.pop();
+                edits.push("code mode");
+            }
+            _ => {}
+        }
+    }
+
+    let styled_kind = !matches!(kind, Some(AppKind::AiChat | AppKind::Code | AppKind::Terminal));
+    if let (Some(tone), true, true) = (opts.tone, opts.cleanup != Cleanup::None, styled_kind) {
+        let styled = apply_tone(&text, tone, &ctx.names);
+        if styled != text {
+            edits.push("style");
+        }
+        text = styled;
+    }
+
+    let mut keep_case: Vec<String> = ctx.names.clone();
+    keep_case.extend(opts.dictionary.iter().map(|d| d.term.clone()));
+    let fitted = fit_to_cursor(&text, &ctx.before_cursor, &ctx.after_cursor, &keep_case);
+    Output { text: fitted, edits }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(raw: &str) -> String {
+        process(raw, &Options::light(), &Context::default()).text
+    }
+
+    #[test]
+    fn the_brief_examples() {
+        assert_eq!(run("um so let's meet at three, actually four"), "So let's meet at four.");
+        let ctx = Context { names: vec!["Ashlee".into()], ..Default::default() };
+        let out = process("hey Ashley can you send me the deck", &Options::light(), &ctx);
+        assert_eq!(out.text, "Hey Ashlee can you send me the deck.");
+        assert!(out.edits.contains(&"names from context"));
+    }
+
+    #[test]
+    fn questions_lists_and_commands() {
+        assert_eq!(run("can we move the sync to friday"), "Can we move the sync to friday?");
+        assert_eq!(
+            run("thanks for the notes. three things first the budget second the timeline third the hiring plan"),
+            "Thanks for the notes. Three things:\n1. The budget\n2. The timeline\n3. The hiring plan"
+        );
+        assert_eq!(run("dear team comma new paragraph the launch moved"), "Dear team,\n\nThe launch moved.");
+    }
+
+    #[test]
+    fn none_level_keeps_words_but_applies_dictionary() {
+        let opts = Options { cleanup: Cleanup::None, dictionary: vec![DictEntry { term: "FlowShip".into(), heard_as: Some("flow ship".into()) }], ..Default::default() };
+        let out = process("um flow ship rocks", &opts, &Context::default());
+        assert_eq!(out.text, "um FlowShip rocks");
+    }
+
+    #[test]
+    fn style_and_cursor_are_last() {
+        let opts = Options { tone: Some(Tone::Casual), ..Options::light() };
+        let ctx = Context { before_cursor: "lol ok".into(), ..Default::default() };
+        let out = process("see you soon", &opts, &ctx);
+        assert_eq!(out.text, " see you soon");
+    }
+
+    #[test]
+    fn smart_mode_switches_by_app() {
+        let chat = Options { app_kind: Some(AppKind::AiChat), tone: Some(Tone::VeryCasual), ..Options::light() };
+        let out = process("um I'm planning a trip to Lisbon in may. can you suggest a three day itinerary. keep it walkable", &chat, &Context::default());
+        assert_eq!(out.text, "Suggest a three day itinerary.\n\nContext: I'm planning a trip to Lisbon in may.\n\nRequirements:\n- Keep it walkable");
+        assert!(out.edits.contains(&"prompt mode"));
+        let term = Options { app_kind: Some(AppKind::Terminal), ..Options::light() };
+        assert_eq!(process("git status", &term, &Context::default()).text, "Git status");
+        let off = Options { smart: false, ..Options::light() };
+        let ctx = Context { names: vec!["Ashlee".into()], ..Default::default() };
+        assert_eq!(process("hi Ashley", &off, &ctx).text, "Hi Ashley.");
+    }
+
+    #[test]
+    fn snippets_expand_after_cleanup() {
+        let opts = Options { snippets: vec![Snippet { trigger: "my calendar link".into(), expansion: "https://cal.example.com/me".into() }], ..Options::light() };
+        let out = process("um here is my calendar link", &opts, &Context::default());
+        assert_eq!(out.text, "Here is https://cal.example.com/me");
+    }
+}

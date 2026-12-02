@@ -1,0 +1,522 @@
+//! Natural edits: filler removal, stutter repair, spoken formatting commands,
+//! self-corrections ("backtrack"), and spoken lists.
+//!
+//! Every step is conservative: when a rule is unsure, it leaves the words alone.
+//! The optional on-device language model polish runs after these steps.
+
+use crate::token::{Tok, capitalize, lower, sentence_start, tidy};
+
+/* ---------------------------------------------------------------- fillers */
+
+const FILLERS: &[&str] = &["um", "umm", "ummm", "uh", "uhh", "uhm", "erm", "er", "hmm", "hmmm", "mm", "mmm", "mhm", "ah", "eh"];
+
+/// Removes filler sounds, "you know" and "like" when they are set off as fillers
+/// (between commas or at clause edges), and repeated function words ("the the").
+pub fn remove_fillers(toks: Vec<Tok>) -> (Vec<Tok>, bool) {
+    let mut out: Vec<Tok> = Vec::with_capacity(toks.len());
+    let mut changed = false;
+    let n = toks.len();
+    let mut i = 0;
+    while i < n {
+        let w = toks[i].word().map(lower);
+        if let Some(ref w) = w {
+            let w = w.trim_end_matches(['.', ',']);
+            if FILLERS.contains(&w) {
+                changed = true;
+                // Drop a comma that only existed to set off the filler.
+                if matches!(toks.get(i + 1), Some(Tok::Punct(','))) {
+                    i += 1;
+                }
+                i += 1;
+                continue;
+            }
+            let prev_edge = out.last().is_none_or(|t| matches!(t, Tok::Punct(_) | Tok::Newline(_)));
+            let next = toks.get(i + 1);
+            // "you know" set off by commas or at a clause edge.
+            if w == "you" && next.and_then(Tok::word).map(lower).as_deref() == Some("know") {
+                let after = toks.get(i + 2);
+                let next_edge = after.is_none_or(|t| matches!(t, Tok::Punct(_) | Tok::Newline(_)));
+                if prev_edge && next_edge {
+                    changed = true;
+                    i += 2;
+                    if matches!(toks.get(i), Some(Tok::Punct(','))) {
+                        i += 1;
+                    }
+                    continue;
+                }
+            }
+            // "like" only when fenced by commas: "it was, like, huge".
+            if w == "like" && matches!(out.last(), Some(Tok::Punct(','))) && matches!(next, Some(Tok::Punct(','))) {
+                changed = true;
+                out.pop();
+                i += 2;
+                continue;
+            }
+            // Stutters on short function words: "I I think", "the the".
+            const STUTTER: &[&str] = &["i", "the", "a", "an", "to", "and", "we", "it", "is", "of", "in", "so", "but"];
+            if STUTTER.contains(&w) {
+                if let Some(Tok::Word(prev)) = out.last() {
+                    if lower(prev) == w {
+                        changed = true;
+                        i += 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(toks[i].clone());
+        i += 1;
+    }
+    (tidy(out), changed)
+}
+
+/* -------------------------------------------------------- spoken commands */
+
+const DETERMINERS: &[&str] = &["the", "a", "an", "this", "that", "my", "your", "its", "his", "her", "our", "their", "each", "every", "trial", "grace", "waiting", "time"];
+const CONTINUATIONS: &[&str] = &["of", "is", "was", "were", "has", "had", "ended", "ends", "starts", "started", "began", "for", "in", "on", "at", "to", "will", "would", "and", "or", "between", "after", "before"];
+
+fn punct_command(words: &[String]) -> Option<(usize, Tok)> {
+    let w0 = words.first().map(String::as_str)?;
+    let w1 = words.get(1).map(String::as_str);
+    match (w0, w1) {
+        ("new", Some("paragraph")) => Some((2, Tok::Newline(2))),
+        ("skip", Some("a")) if words.get(2).map(String::as_str) == Some("line") => Some((3, Tok::Newline(2))),
+        ("new", Some("line")) | ("next", Some("line")) | ("line", Some("break")) => Some((2, Tok::Newline(1))),
+        ("full", Some("stop")) => Some((2, Tok::Punct('.'))),
+        ("question", Some("mark")) => Some((2, Tok::Punct('?'))),
+        ("exclamation", Some("point" | "mark")) => Some((2, Tok::Punct('!'))),
+        ("em", Some("dash")) => Some((2, Tok::Word("\u{2014}".into()))),
+        ("period", _) => Some((1, Tok::Punct('.'))),
+        ("comma", _) => Some((1, Tok::Punct(','))),
+        ("colon", _) => Some((1, Tok::Punct(':'))),
+        ("semicolon", _) => Some((1, Tok::Punct(';'))),
+        _ => None,
+    }
+}
+
+/// Converts spoken formatting ("new line", "new paragraph", "comma", "period",
+/// "question mark") into text. Punctuation words stay literal after a
+/// determiner ("the period") or before a continuation ("period of time").
+pub fn spoken_commands(toks: Vec<Tok>) -> (Vec<Tok>, bool) {
+    let mut out: Vec<Tok> = Vec::with_capacity(toks.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < toks.len() {
+        if let Tok::Word(_) = &toks[i] {
+            let lookahead: Vec<String> = toks[i..].iter().take(3).map_while(|t| t.word().map(|w| lower(w.trim_end_matches(['.', ','])))).collect();
+            if let Some((len, replacement)) = punct_command(&lookahead) {
+                let is_layout = matches!(replacement, Tok::Newline(_));
+                let prev_word = out.iter().rev().find_map(Tok::word).map(lower);
+                let next_word = toks.get(i + len).and_then(Tok::word).map(lower);
+                let literal = !is_layout
+                    && (prev_word.as_deref().is_some_and(|p| DETERMINERS.contains(&p))
+                        || next_word.as_deref().is_some_and(|n| CONTINUATIONS.contains(&n))
+                        || out.is_empty());
+                if !literal {
+                    changed = true;
+                    if matches!(replacement, Tok::Punct(_)) {
+                        while matches!(out.last(), Some(Tok::Punct(_))) {
+                            out.pop();
+                        }
+                    }
+                    out.push(replacement);
+                    i += len;
+                    // Skip punctuation the recognizer attached to the command word.
+                    while matches!(toks.get(i), Some(Tok::Punct(_))) {
+                        i += 1;
+                    }
+                    continue;
+                }
+            }
+        }
+        out.push(toks[i].clone());
+        i += 1;
+    }
+    (tidy(out), changed)
+}
+
+/* -------------------------------------------------------------- backtrack */
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Number,
+    Weekday,
+    Month,
+    Name,
+    Other,
+}
+
+const NUMBER_WORDS: &[&str] = &[
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen",
+    "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    "hundred", "thousand", "half", "noon", "midnight",
+];
+const WEEKDAYS: &[&str] = &["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "today", "tomorrow", "tonight", "yesterday"];
+const MONTHS: &[&str] = &["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+const TIME_SUFFIX: &[&str] = &["am", "pm", "a.m", "p.m", "o'clock", "oclock", "percent", "dollars", "minutes", "hours", "days", "weeks"];
+
+fn kind_of(word: &str, sentence_initial: bool) -> Kind {
+    let w = lower(word.trim_end_matches(['.', ',']));
+    if w.chars().next().is_some_and(|c| c.is_ascii_digit()) || NUMBER_WORDS.contains(&w.as_str()) || w.starts_with('$') {
+        Kind::Number
+    } else if WEEKDAYS.contains(&w.as_str()) {
+        Kind::Weekday
+    } else if MONTHS.contains(&w.as_str()) && w != "may" {
+        Kind::Month
+    } else if !sentence_initial && word.chars().next().is_some_and(char::is_uppercase) && w != "i" {
+        Kind::Name
+    } else {
+        Kind::Other
+    }
+}
+
+/// How many tokens from `start` belong to one value of `kind` ("three thirty pm").
+fn run_len(toks: &[Tok], start: usize, kind: Kind) -> usize {
+    let mut n = 0;
+    while let Some(Tok::Word(w)) = toks.get(start + n) {
+        let k = kind_of(w, false);
+        let suffix = TIME_SUFFIX.contains(&lower(w.trim_end_matches('.')).as_str());
+        if k == kind || (n > 0 && kind == Kind::Number && suffix) {
+            n += 1;
+        } else {
+            break;
+        }
+    }
+    n.max(1)
+}
+
+const STRONG: &[&[&str]] = &[&["no", "wait"], &["wait", "no"], &["i", "mean"], &["or", "rather"], &["make", "that"], &["correction"], &["sorry"], &["oops"]];
+const ERASE: &[&[&str]] = &[&["scratch", "that"], &["never", "mind"], &["forget", "that"], &["delete", "that"]];
+const SOFT: &[&[&str]] = &[&["actually"]];
+const FUNCTION_WORDS: &[&str] = &["the", "a", "an", "to", "at", "on", "in", "for", "with", "by", "from", "of", "and"];
+
+fn match_phrase(lw: &[Option<String>], at: usize, phrase: &[&str]) -> bool {
+    phrase.iter().enumerate().all(|(k, p)| lw.get(at + k).and_then(|w| w.as_deref()).map(|w| w.trim_end_matches(['.', ','])) == Some(*p))
+}
+
+/// Resolves self-corrections. Returns the edited tokens and whether anything changed.
+///
+/// * "coffee at 2 actually 3" becomes "coffee at 3" (same kind of value).
+/// * "send it to John, I mean Jane" becomes "send it to Jane".
+/// * "go to the park, actually to the beach" becomes "go to the beach" (restart).
+/// * "Let's meet Monday. Scratch that. Let's meet Friday." keeps only the last sentence.
+/// * "I actually enjoyed it" is untouched: nothing comparable precedes "actually".
+pub fn backtrack(mut toks: Vec<Tok>) -> (Vec<Tok>, bool) {
+    let mut changed = false;
+    let mut guard = 0;
+    'scan: loop {
+        guard += 1;
+        if guard > 32 {
+            break;
+        }
+        let lw: Vec<Option<String>> = toks.iter().map(|t| t.word().map(lower)).collect();
+        for m in 0..toks.len() {
+            if !toks[m].is_word() {
+                continue;
+            }
+            // Erase markers drop the sentence (or clause) they close.
+            if let Some(len) = ERASE.iter().find(|p| match_phrase(&lw, m, p)).map(|p| p.len()) {
+                let start = sentence_start(&toks, m);
+                let mut end = m + len;
+                while matches!(toks.get(end), Some(Tok::Punct(_))) {
+                    end += 1;
+                }
+                if start == m && start == 0 {
+                    // Nothing before the marker in this sentence: drop the previous sentence too.
+                    toks.drain(0..end);
+                } else if start == m {
+                    let prev_start = sentence_start(&toks, start.saturating_sub(1));
+                    toks.drain(prev_start..end);
+                } else {
+                    toks.drain(start..end);
+                }
+                toks = tidy(toks);
+                changed = true;
+                continue 'scan;
+            }
+            let strong = STRONG.iter().find(|p| match_phrase(&lw, m, p)).map(|p| p.len());
+            let soft = SOFT.iter().find(|p| match_phrase(&lw, m, p)).map(|p| p.len());
+            let Some(len) = strong.or(soft) else { continue };
+            let is_strong = strong.is_some();
+
+            let sent = sentence_start(&toks, m);
+            let mut left_end = m;
+            while left_end > sent && matches!(toks[left_end - 1], Tok::Punct(_)) {
+                left_end -= 1;
+            }
+            let mut right = m + len;
+            while matches!(toks.get(right), Some(Tok::Punct(','))) {
+                right += 1;
+            }
+            if left_end == sent || right >= toks.len() || !toks[right].is_word() {
+                continue;
+            }
+            let y_word = toks[right].word().unwrap_or_default().to_string();
+            let y_kind = kind_of(&y_word, false);
+
+            // 1. Same kind of value: replace the nearest earlier value of that kind.
+            if y_kind != Kind::Other {
+                let found = (sent..left_end).rev().find(|&j| toks[j].word().is_some_and(|w| kind_of(w, j == sent) == y_kind));
+                if let Some(j) = found {
+                    let x_len = run_len(&toks, j, y_kind).min(left_end - j);
+                    let y_len = run_len(&toks, right, y_kind);
+                    let mut next: Vec<Tok> = toks[..j].to_vec();
+                    next.extend_from_slice(&toks[right..right + y_len]);
+                    next.extend_from_slice(&toks[j + x_len..left_end]);
+                    next.extend_from_slice(&toks[right + y_len..]);
+                    toks = tidy(next);
+                    changed = true;
+                    continue 'scan;
+                }
+            }
+
+            // 2. Restart: the correction repeats the words where the speaker went wrong.
+            let max_n = 3.min(toks.len() - right);
+            for n in (1..=max_n).rev() {
+                let probe: Vec<Option<String>> = lw[right..right + n].to_vec();
+                if probe.iter().any(Option::is_none) {
+                    continue;
+                }
+                let weak_single = n == 1 && probe[0].as_deref().is_some_and(|w| FUNCTION_WORDS.contains(&w));
+                if n == 1 && !is_strong {
+                    continue;
+                }
+                if n < 2 && !is_strong && weak_single {
+                    continue;
+                }
+                let hit = (sent..left_end.saturating_sub(n - 1)).rev().find(|&j| (0..n).all(|k| lw[j + k] == probe[k]));
+                if let Some(j) = hit {
+                    let mut next: Vec<Tok> = toks[..j].to_vec();
+                    next.extend_from_slice(&toks[right..]);
+                    toks = tidy(next);
+                    changed = true;
+                    continue 'scan;
+                }
+            }
+
+            // 3. A strong marker right after a single replaced word: "Tuesday, sorry, Wednesday" handled
+            //    above; "the deck, I mean the memo" falls through to a one-word swap of the noun.
+            if is_strong && left_end - sent >= 2 {
+                let right_words: Vec<&Tok> = toks[right..].iter().take_while(|t| t.is_word()).collect();
+                if right_words.len() <= 3 && toks.get(right + right_words.len()).is_none_or(|t| !t.is_word()) {
+                    let swap_from = left_end - right_words.len().min(left_end - sent);
+                    let mut next: Vec<Tok> = toks[..swap_from].to_vec();
+                    next.extend_from_slice(&toks[right..]);
+                    toks = tidy(next);
+                    changed = true;
+                    continue 'scan;
+                }
+            }
+        }
+        break;
+    }
+    (toks, changed)
+}
+
+/* ------------------------------------------------------------------ lists */
+
+const ORDINALS: &[&[&str]] = &[
+    &["first", "firstly", "number one"],
+    &["second", "secondly", "number two"],
+    &["third", "thirdly", "number three"],
+    &["fourth", "fourthly", "number four"],
+    &["fifth", "fifthly", "number five"],
+    &["sixth", "number six"],
+];
+const CARDINALS: &[&str] = &["one", "two", "three", "four", "five", "six"];
+const COUNT_NOUNS: &[&str] = &["things", "points", "items", "steps", "options", "reasons", "ideas", "questions", "parts", "tasks", "goals", "notes"];
+
+fn marker_at(lw: &[Option<String>], i: usize, idx: usize, cardinal: bool) -> Option<usize> {
+    let w = lw.get(i)?.as_deref()?.trim_end_matches([',', '.', ':']);
+    if cardinal {
+        return (CARDINALS.get(idx) == Some(&w)).then_some(1);
+    }
+    for form in ORDINALS.get(idx)?.iter() {
+        let parts: Vec<&str> = form.split(' ').collect();
+        if parts.len() == 1 && parts[0] == w {
+            return Some(1);
+        }
+        if parts.len() == 2 && parts[0] == w && lw.get(i + 1).and_then(|x| x.as_deref()).map(|x| x.trim_end_matches([',', '.', ':'])) == Some(parts[1]) {
+            return Some(2);
+        }
+    }
+    None
+}
+
+/// Formats spoken enumerations as a numbered list, and "bullet point" runs as
+/// a bulleted list. Cardinal lists ("one ... two ...") need a count phrase
+/// before them ("three things", "the following") to avoid false positives.
+pub fn spoken_lists(toks: Vec<Tok>) -> (Vec<Tok>, bool) {
+    let lw: Vec<Option<String>> = toks.iter().map(|t| t.word().map(lower)).collect();
+
+    // Bullets: "bullet point milk bullet point eggs".
+    let bullet_idx: Vec<usize> = (0..toks.len()).filter(|&i| match_phrase(&lw, i, &["bullet", "point"]) || match_phrase(&lw, i, &["bullet"]) && !match_phrase(&lw, i, &["bullet", "point"]) && i + 1 < toks.len() && lw[i].as_deref() == Some("bullet")).collect();
+    let bullet_idx: Vec<usize> = bullet_idx.into_iter().filter(|&i| i == 0 || lw[i - 1].as_deref() != Some("bullet")).collect();
+    if bullet_idx.len() >= 2 {
+        let mut out: Vec<Tok> = tidy(toks[..bullet_idx[0]].to_vec());
+        if !out.is_empty() {
+            strip_end(&mut out);
+            out.push(Tok::Punct(':'));
+        }
+        for (k, &start) in bullet_idx.iter().enumerate() {
+            let skip = if match_phrase(&lw, start, &["bullet", "point"]) { 2 } else { 1 };
+            let end = bullet_idx.get(k + 1).copied().unwrap_or(toks.len());
+            let mut item = tidy(toks[start + skip..end].to_vec());
+            strip_end(&mut item);
+            strip_and(&mut item);
+            if item.is_empty() {
+                continue;
+            }
+            out.push(Tok::Newline(1));
+            out.push(Tok::Word("-".into()));
+            push_item(&mut out, item);
+        }
+        return (out, true);
+    }
+
+    for cardinal in [false, true] {
+        let mut marks: Vec<(usize, usize)> = Vec::new();
+        let mut want = 0;
+        let mut i = 0;
+        while i < toks.len() {
+            if let Some(len) = marker_at(&lw, i, want, cardinal) {
+                marks.push((i, len));
+                want += 1;
+                i += len;
+                continue;
+            }
+            i += 1;
+        }
+        if marks.len() < 2 {
+            continue;
+        }
+        let first = marks[0].0;
+        if cardinal {
+            let window: Vec<String> = lw[first.saturating_sub(4)..first].iter().flatten().map(|w| w.trim_end_matches([',', '.', ':']).to_string()).collect();
+            let counted = window.iter().any(|w| COUNT_NOUNS.contains(&w.as_str())) || window.windows(2).any(|p| p[0] == "the" && p[1] == "following");
+            if !counted {
+                continue;
+            }
+        }
+        // Items must be short: long spans mean the words were prose, not a list.
+        let spans: Vec<(usize, usize)> = marks.iter().enumerate().map(|(k, &(s, len))| (s + len, marks.get(k + 1).map_or(toks.len(), |m| m.0))).collect();
+        if spans.iter().any(|&(a, b)| b <= a || b - a > 16) {
+            continue;
+        }
+        let mut out: Vec<Tok> = tidy(toks[..first].to_vec());
+        if !out.is_empty() {
+            strip_end(&mut out);
+            out.push(Tok::Punct(':'));
+        }
+        for (k, &(a, b)) in spans.iter().enumerate() {
+            let mut item = tidy(toks[a..b].to_vec());
+            strip_end(&mut item);
+            strip_and(&mut item);
+            if item.is_empty() {
+                continue;
+            }
+            out.push(Tok::Newline(1));
+            out.push(Tok::Word(format!("{}.", k + 1)));
+            push_item(&mut out, item);
+        }
+        return (out, true);
+    }
+    (toks, false)
+}
+
+fn strip_end(item: &mut Vec<Tok>) {
+    while matches!(item.last(), Some(Tok::Punct(_))) {
+        item.pop();
+    }
+}
+
+fn strip_and(item: &mut Vec<Tok>) {
+    if let Some(Tok::Word(w)) = item.last() {
+        if matches!(lower(w).as_str(), "and" | "then" | "also") {
+            item.pop();
+        }
+    }
+    strip_end(item);
+}
+
+fn push_item(out: &mut Vec<Tok>, mut item: Vec<Tok>) {
+    if let Some(Tok::Word(w)) = item.first_mut() {
+        *w = capitalize(w);
+    }
+    out.extend(item);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::token::{render, tokenize};
+
+    fn bt(s: &str) -> String {
+        render(&backtrack(tokenize(s)).0)
+    }
+
+    #[test]
+    fn fillers_go_but_meaning_stays() {
+        let (t, c) = remove_fillers(tokenize("um so I was, like, thinking we could uh ship it, you know"));
+        assert!(c);
+        assert_eq!(render(&t), "so I was thinking we could ship it");
+        let (t, _) = remove_fillers(tokenize("I like this plan"));
+        assert_eq!(render(&t), "I like this plan");
+        let (t, _) = remove_fillers(tokenize("I I think the the plan works"));
+        assert_eq!(render(&t), "I think the plan works");
+    }
+
+    #[test]
+    fn backtrack_numbers_names_days() {
+        assert_eq!(bt("coffee at 2 actually 3"), "coffee at 3");
+        assert_eq!(bt("let's meet at three, actually four"), "let's meet at four");
+        assert_eq!(bt("meet at three on Friday, actually four"), "meet at four on Friday");
+        assert_eq!(bt("send it to John, I mean Jane"), "send it to Jane");
+        assert_eq!(bt("see you Tuesday, sorry, Wednesday"), "see you Wednesday");
+        assert_eq!(bt("budget is 40 dollars no wait 50 dollars"), "budget is 50 dollars");
+    }
+
+    #[test]
+    fn backtrack_restarts_and_erasures() {
+        assert_eq!(bt("we should go to the park, actually to the beach"), "we should go to the beach");
+        assert_eq!(bt("I think we should go actually I think we should stay"), "I think we should stay");
+        assert_eq!(bt("Let's meet Monday. Scratch that. Let's meet Friday."), "Let's meet Friday.");
+        assert_eq!(bt("send the deck to Mark, I mean the memo"), "send the memo");
+    }
+
+    #[test]
+    fn backtrack_leaves_plain_actually_alone() {
+        assert_eq!(bt("I actually enjoyed the talk"), "I actually enjoyed the talk");
+        assert_eq!(bt("Actually, that works for me"), "Actually, that works for me");
+        assert_eq!(bt("what I mean is simple"), "what I mean is simple");
+    }
+
+    #[test]
+    fn spoken_commands_work_and_stay_literal_when_needed() {
+        let (t, _) = spoken_commands(tokenize("hello comma how are you question mark new paragraph see you"));
+        assert_eq!(render(&t), "hello, how are you?\n\nsee you");
+        let (t, _) = spoken_commands(tokenize("the grace period ended"));
+        assert_eq!(render(&t), "the grace period ended");
+        let (t, _) = spoken_commands(tokenize("a period of time"));
+        assert_eq!(render(&t), "a period of time");
+    }
+
+    #[test]
+    fn ordinal_and_counted_lists() {
+        let (t, c) = spoken_lists(tokenize("thanks for the notes three things first the budget second the timeline and third the hiring plan"));
+        assert!(c);
+        assert_eq!(render(&t), "thanks for the notes three things:\n1. The budget\n2. The timeline\n3. The hiring plan");
+        let (t, c) = spoken_lists(tokenize("two things one call Sam two book the room"));
+        assert!(c);
+        assert_eq!(render(&t), "two things:\n1. Call Sam\n2. Book the room");
+        let (_, c) = spoken_lists(tokenize("one of us should call and two of them will come"));
+        assert!(!c);
+    }
+
+    #[test]
+    fn bullet_lists() {
+        let (t, c) = spoken_lists(tokenize("groceries bullet point milk bullet point eggs bullet point bread"));
+        assert!(c);
+        assert_eq!(render(&t), "groceries:\n- Milk\n- Eggs\n- Bread");
+    }
+}

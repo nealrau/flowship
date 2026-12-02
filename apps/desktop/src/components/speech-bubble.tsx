@@ -1,0 +1,170 @@
+/*
+ * The speech bubble: FlowShip's only always-on surface. It appears at the
+ * bottom centre while you dictate, never takes focus, and shows live audio
+ * from the microphone. This file is a pure view; routes/bubble.tsx connects it
+ * to the native bridge and the gallery renders every state.
+ */
+import { useEffect, useState, type ReactNode } from 'react';
+import { VoiceOrb, type VoiceOrbState } from '@ui/components/orb/voice-orb';
+import { Waveform } from '@ui/components/waveform';
+import { DotLoader, DOT_FRAMES } from '@ui/components/dot-flow';
+import { cn } from '@ui/lib/utils';
+import type { BubbleSnapshot, BubbleState } from '@/bridge/types';
+
+export interface SpeechBubbleProps {
+  snapshot: BubbleSnapshot;
+  getLevel?: () => number;
+  /** Show the live words while speaking (when the engine streams them). */
+  showPartial?: boolean;
+  onStop?: () => void;
+  onCancel?: () => void;
+  onUndo?: () => void;
+  onCopy?: () => void;
+  className?: string;
+}
+
+const ORB_STATE: Partial<Record<BubbleState, VoiceOrbState>> = {
+  listening: 'listen',
+  handsfree: 'listen',
+  command: 'listen',
+  processing: 'think',
+  error: 'error',
+};
+
+const SPOKEN: Record<BubbleState, string> = {
+  hidden: '',
+  listening: 'Listening',
+  handsfree: 'Listening hands-free',
+  command: 'Listening for an edit to your selection',
+  processing: 'Writing it down',
+  inserted: 'Inserted',
+  copied: 'Copied to the clipboard',
+  cancelled: 'Cancelled',
+  error: 'Something went wrong',
+};
+
+function formatElapsed(ms = 0): string {
+  const s = Math.floor(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** The bubble's tail, drawn on the pixel grid. o = ink outline, f = fill. */
+const TAIL = ['offfffffo', '.offfffo.', '..offfo..', '...ofo...', '....o....'];
+
+function Tail() {
+  return (
+    <svg width={9} height={5} viewBox="0 0 9 5" shapeRendering="crispEdges" aria-hidden className="absolute left-1/2 -translate-x-1/2" style={{ bottom: -4 }}>
+      {TAIL.flatMap((row, y) =>
+        [...row].map((c, x) =>
+          c === '.' ? null : <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill={c === 'o' ? 'var(--ink)' : 'var(--paper-raised)'} />,
+        ),
+      )}
+    </svg>
+  );
+}
+
+function KeyButton({ children, onClick, label }: { children: ReactNode; onClick?: () => void; label: string }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={onClick}
+      className="px-frame font-pixel text-px-1 h-6 px-1.5 text-ink hover:[--frame-fill:var(--paper-sunken)] active:translate-y-px"
+    >
+      {children}
+    </button>
+  );
+}
+
+export function SpeechBubble({ snapshot, getLevel, showPartial, onStop, onCancel, onUndo, onCopy, className }: SpeechBubbleProps) {
+  const { state } = snapshot;
+  const [undoLeft, setUndoLeft] = useState(3);
+
+  useEffect(() => {
+    if (state !== 'cancelled') return;
+    setUndoLeft(3);
+    const t = setInterval(() => setUndoLeft((n) => Math.max(0, n - 1)), 1000);
+    return () => clearInterval(t);
+  }, [state]);
+
+  if (state === 'hidden') return null;
+
+  const recording = state === 'listening' || state === 'handsfree' || state === 'command';
+  const wide = state === 'copied' || (recording && showPartial && Boolean(snapshot.partial));
+  let body: ReactNode;
+
+  if (recording) {
+    body = (
+      <div className="flex h-12 items-center gap-3 px-2.5">
+        <VoiceOrb state="listen" shape="drop" getLevel={getLevel} grid={16} scale={2} label={SPOKEN[state]} />
+        {state === 'command' && <span className="font-pixel text-px-1 text-ink-muted">edit</span>}
+        <Waveform level={getLevel} className="h-6 w-28 text-live" label="Microphone level" />
+        <span className="font-pixel text-px-1 w-10 text-right tabular-nums text-ink-muted">{formatElapsed(snapshot.elapsedMs)}</span>
+        {state === 'handsfree' && (
+          <span className="flex items-center gap-1.5">
+            <button type="button" aria-label="Finish and insert" onClick={onStop} className="px-frame grid size-6 place-items-center hover:[--frame-fill:var(--paper-sunken)]">
+              <span className="block size-2.5 bg-ink" />
+            </button>
+            <KeyButton label="Cancel" onClick={onCancel}>esc</KeyButton>
+          </span>
+        )}
+      </div>
+    );
+  } else if (state === 'processing') {
+    body = (
+      <div className="flex h-12 items-center gap-3 px-2.5">
+        <VoiceOrb state="think" shape="drop" grid={16} scale={2} label={SPOKEN.processing} />
+        <DotLoader frames={DOT_FRAMES.transcribing} duration={110} className="text-ink" />
+      </div>
+    );
+  } else if (state === 'inserted') {
+    body = (
+      <div className="flex h-12 items-center gap-2 px-3">
+        <span aria-hidden className="block size-2 bg-moss" />
+        <span className="font-pixel text-px-1 text-ink">Inserted</span>
+      </div>
+    );
+  } else if (state === 'copied') {
+    body = (
+      <div className="flex w-80 flex-col gap-2 p-3">
+        <p className="font-pixel text-px-1 text-ink">No text field here, so it is on your clipboard.</p>
+        {snapshot.message && <p className="line-clamp-2 text-[13px] leading-5 text-ink-muted">{snapshot.message}</p>}
+        <div className="flex items-center justify-between">
+          <span className="font-pixel text-px-1 text-ink-faint">Paste with {'⌘'}V</span>
+          <KeyButton label="Copy again" onClick={onCopy}>copy</KeyButton>
+        </div>
+      </div>
+    );
+  } else if (state === 'cancelled') {
+    body = (
+      <div className="flex h-12 items-center gap-3 px-3">
+        <span className="font-pixel text-px-1 text-ink-muted">Cancelled</span>
+        {undoLeft > 0 && (
+          <KeyButton label="Undo cancel" onClick={onUndo}>
+            undo {undoLeft}
+          </KeyButton>
+        )}
+      </div>
+    );
+  } else {
+    body = (
+      <div className="flex max-w-80 items-center gap-2 bg-mark px-3 py-2 text-on-mark">
+        <VoiceOrb state="error" shape="drop" grid={16} scale={1} />
+        <span className="font-pixel text-px-1">{snapshot.message ?? 'Something went wrong.'}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className={cn('px-shadow relative inline-block', className)} role="status" aria-live="polite" aria-label={SPOKEN[state]}>
+      <div className={cn('px-frame-lg relative', wide && 'max-w-[360px]')}>{body}</div>
+      {state !== 'error' && <Tail />}
+      {recording && showPartial && snapshot.partial && (
+        <p className="sr-only">{snapshot.partial}</p>
+      )}
+    </div>
+  );
+}
+
+export const BUBBLE_STATES: BubbleState[] = ['listening', 'handsfree', 'command', 'processing', 'inserted', 'copied', 'cancelled', 'error'];
+export const ORB_FOR_STATE = ORB_STATE;

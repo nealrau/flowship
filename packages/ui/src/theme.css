@@ -151,3 +151,20 @@
     image-rendering: crisp-edges;
   }
 }
+
+/* Status orb (adapted from halaska-studio/orb): stepped, square, no easing curves. */
+@keyframes px-orb-swell {
+  0%, 100% { opacity: 0.25; transform: scale(0.5); }
+  50% { opacity: 1; transform: scale(1); }
+}
+@keyframes px-orb-spark {
+  0%, 100% { transform: scale(0.75); opacity: 0.6; }
+  50% { transform: scale(1); opacity: 1; }
+}
+@keyframes px-orb-globe {
+  0% { transform: translateX(-8px); opacity: 0.3; }
+  25% { transform: translateX(-4px); opacity: 0.7; }
+  50% { transform: translateX(4px); opacity: 1; }
+  75% { transform: translateX(8px); opacity: 0.3; }
+  100% { transform: translateX(-8px); opacity: 0.3; }
+}

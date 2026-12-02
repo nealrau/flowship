@@ -1,0 +1,301 @@
+/*
+ * The contract between the React UI and the native core (Rust + Swift engine).
+ * Every command here has a Tauri implementation (tauri.ts) and a browser mock
+ * (mock.ts) so each screen can be developed and reviewed in a plain browser.
+ * Rust mirrors these shapes with serde (camelCase).
+ */
+
+export type Mode = 'scribe' | 'agent' | 'code';
+
+/* ---------- Dictation ---------- */
+
+export type BubbleState =
+  | 'hidden'
+  | 'listening' // push-to-talk: Fn held
+  | 'handsfree' // latched: double-tap Fn or Fn+Space; tap Fn again to finish
+  | 'command' // voice edit of the selection ("make this more formal")
+  | 'processing' // transcribing and cleaning up
+  | 'inserted' // text placed at the cursor
+  | 'copied' // no text field: text is on the clipboard
+  | 'cancelled'
+  | 'error';
+
+export interface BubbleSnapshot {
+  state: BubbleState;
+  /** Volatile live words while speaking, when the engine streams them. */
+  partial?: string;
+  /** Human message for error, copied, or blocked states. */
+  message?: string;
+  /** Elapsed milliseconds in the current recording. */
+  elapsedMs?: number;
+  /** Frontmost app the text is going to. */
+  targetApp?: AppRef;
+}
+
+export interface AppRef {
+  name: string;
+  bundleId: string;
+}
+
+export type InsertMethod = 'paste' | 'accessibility' | 'typing' | 'clipboard';
+
+export interface HistoryEntry {
+  id: string;
+  createdAt: string; // ISO 8601
+  app?: AppRef;
+  mode: 'dictation' | 'command' | 'agent' | 'code';
+  /** What the recognizer heard. */
+  raw: string;
+  /** What FlowShip inserted after natural edits, dictionary, snippets, and style. */
+  text: string;
+  durationMs: number;
+  words: number;
+  language: string;
+  insertedVia: InsertMethod;
+  /** Names of the edits applied, for transparency in the history view. */
+  edits: string[];
+}
+
+export interface HistoryQuery {
+  query?: string;
+  limit?: number;
+  before?: string;
+}
+
+/* ---------- Text replacement ---------- */
+
+export interface DictionaryEntry {
+  id: string;
+  /** Word or phrase to recognize and spell this way. */
+  term: string;
+  /** If set, a literal replacement: what is heard or misspelled becomes `term`. */
+  heardAs?: string;
+  source: 'manual' | 'learned';
+  createdAt: string;
+}
+
+export interface Snippet {
+  id: string;
+  trigger: string;
+  expansion: string;
+  createdAt: string;
+}
+
+export type AppCategory = 'personal' | 'work' | 'email' | 'other';
+export type StyleTone = 'formal' | 'casual' | 'very-casual' | 'excited';
+
+/* ---------- Settings ---------- */
+
+export type PushKey = 'fn' | 'right-option' | 'right-command' | 'f19';
+export type CleanupLevel = 'none' | 'light' | 'medium';
+
+export interface Settings {
+  pushKey: PushKey;
+  handsFree: { doubleTap: boolean; withSpace: boolean };
+  commandModifier: 'control' | 'option' | 'off';
+  sounds: boolean;
+  soundVolume: number; // 0..1
+  bubble: 'always' | 'while-dictating' | 'never';
+  cleanup: CleanupLevel;
+  backtrack: boolean;
+  spokenFormatting: boolean;
+  useContext: boolean;
+  learnCorrections: boolean;
+  styles: Record<AppCategory, StyleTone>;
+  language: string; // 'auto' or BCP 47
+  speechEngine: string; // id from ModelInfo
+  polishModel: string; // id from ModelInfo, or 'off'
+  historyRetentionDays: number; // 0 keeps forever
+  launchAtLogin: boolean;
+  theme: 'system' | 'light' | 'dark';
+  checkForUpdates: boolean;
+}
+
+/* ---------- Permissions and system ---------- */
+
+export type PermissionKind = 'microphone' | 'accessibility' | 'inputMonitoring' | 'automation';
+export type PermissionState = 'granted' | 'denied' | 'not-determined' | 'restricted';
+
+export interface PermissionStatus {
+  microphone: PermissionState;
+  accessibility: PermissionState;
+  inputMonitoring: PermissionState;
+  automation: PermissionState;
+  /** What the Globe/fn key does in System Settings: we need "Do Nothing". */
+  globeKeyAction: 'do-nothing' | 'emoji' | 'input-source' | 'dictation' | 'unknown';
+}
+
+export interface SystemInfo {
+  appVersion: string;
+  macOS: string;
+  chip: string;
+  memoryGb: number;
+  appleIntelligence: 'available' | 'disabled' | 'unsupported';
+  offline: boolean;
+}
+
+/* ---------- Models ---------- */
+
+export type ModelKind = 'speech' | 'language';
+
+export interface ModelInfo {
+  id: string;
+  kind: ModelKind;
+  name: string;
+  /** Where it comes from, shown plainly in the UI. */
+  source: 'built-into-macos' | 'download';
+  sizeBytes: number;
+  languages: string;
+  license: string;
+  status: 'ready' | 'available' | 'downloading' | 'unsupported';
+  progress?: number; // 0..1 while downloading
+  recommended?: boolean;
+  note?: string;
+}
+
+/* ---------- Agent ---------- */
+
+export type RiskLevel = 'read' | 'change' | 'install' | 'delete' | 'send' | 'spend' | 'settings';
+
+export interface PlanStep {
+  id: string;
+  title: string;
+  detail?: string;
+  tool: string;
+  risk: RiskLevel;
+  /** Steps that install, delete, send, spend, or change settings always need approval. */
+  needsApproval: boolean;
+  status: 'pending' | 'running' | 'waiting-approval' | 'done' | 'skipped' | 'failed';
+  result?: string;
+}
+
+export interface AgentPlan {
+  id: string;
+  request: string;
+  summary: string;
+  reasoning?: string;
+  steps: PlanStep[];
+  model: string;
+  createdAt: string;
+}
+
+export interface ActionLogEntry {
+  id: string;
+  at: string;
+  planId: string;
+  stepId: string;
+  description: string;
+  outcome: 'done' | 'denied' | 'failed' | 'undone';
+  undoable: boolean;
+}
+
+/* ---------- Code ---------- */
+
+export type ProviderId = 'anthropic' | 'openai' | 'openrouter' | 'groq' | 'xai' | 'google' | 'mistral' | 'deepseek' | 'custom';
+
+export interface ProviderKeyStatus {
+  provider: ProviderId;
+  /** Never the key itself: only a masked hint such as "sk-ant-...7Qx". */
+  hint: string;
+  baseUrl?: string;
+  model?: string;
+  verified: boolean;
+}
+
+export interface StructuredTask {
+  goal: string;
+  context: string;
+  constraints: string[];
+  doneWhen: string[];
+}
+
+export type CodeEvent =
+  | { kind: 'assistant-text'; text: string }
+  | { kind: 'tool-request'; id: string; tool: string; summary: string; command?: string; path?: string; diff?: string; risk: RiskLevel }
+  | { kind: 'tool-result'; id: string; ok: boolean; output: string }
+  | { kind: 'done'; usage?: { inputTokens: number; outputTokens: number } }
+  | { kind: 'error'; message: string };
+
+/* ---------- Events pushed from native ---------- */
+
+export interface BridgeEvents {
+  bubble: BubbleSnapshot;
+  level: number; // smoothed mic RMS 0..1, ~30 Hz while listening
+  history: HistoryEntry;
+  'model-progress': { id: string; progress: number; status: ModelInfo['status'] };
+  permissions: PermissionStatus;
+  'learned-word': DictionaryEntry;
+  'agent-plan': AgentPlan;
+  'code-event': { sessionId: string; event: CodeEvent };
+  navigate: { route: string };
+}
+
+export type Unlisten = () => void;
+
+export interface Bridge {
+  readonly native: boolean;
+  on<K extends keyof BridgeEvents>(event: K, handler: (payload: BridgeEvents[K]) => void): Unlisten;
+
+  dictation: {
+    /** For practice in onboarding and the in-app try-it box. */
+    start(options?: { handsFree?: boolean; command?: boolean }): Promise<void>;
+    stop(): Promise<void>;
+    cancel(): Promise<void>;
+    snapshot(): Promise<BubbleSnapshot>;
+    /** Run text through the full Scribe pipeline without audio (used by tests and the playground). */
+    process(raw: string, appBundleId?: string): Promise<{ text: string; edits: string[] }>;
+  };
+  history: {
+    list(q?: HistoryQuery): Promise<HistoryEntry[]>;
+    remove(id: string): Promise<void>;
+    clear(): Promise<void>;
+    copy(id: string): Promise<void>;
+  };
+  dictionary: {
+    list(): Promise<DictionaryEntry[]>;
+    upsert(entry: Omit<DictionaryEntry, 'id' | 'createdAt'> & { id?: string }): Promise<DictionaryEntry>;
+    remove(id: string): Promise<void>;
+  };
+  snippets: {
+    list(): Promise<Snippet[]>;
+    upsert(snippet: Omit<Snippet, 'id' | 'createdAt'> & { id?: string }): Promise<Snippet>;
+    remove(id: string): Promise<void>;
+  };
+  settings: {
+    get(): Promise<Settings>;
+    set(patch: Partial<Settings>): Promise<Settings>;
+  };
+  system: {
+    info(): Promise<SystemInfo>;
+    permissions(): Promise<PermissionStatus>;
+    requestPermission(kind: PermissionKind): Promise<PermissionState>;
+    openSettingsPane(pane: PermissionKind | 'keyboard'): Promise<void>;
+    completeOnboarding(): Promise<void>;
+    onboardingDone(): Promise<boolean>;
+  };
+  models: {
+    list(): Promise<ModelInfo[]>;
+    download(id: string): Promise<void>;
+    cancel(id: string): Promise<void>;
+    remove(id: string): Promise<void>;
+  };
+  agent: {
+    plan(request: string): Promise<AgentPlan>;
+    approve(planId: string, stepId: string): Promise<PlanStep>;
+    deny(planId: string, stepId: string): Promise<PlanStep>;
+    run(planId: string): Promise<AgentPlan>;
+    log(): Promise<ActionLogEntry[]>;
+    undo(entryId: string): Promise<ActionLogEntry>;
+  };
+  code: {
+    keys(): Promise<ProviderKeyStatus[]>;
+    /** Stores the key in the macOS Keychain. The key never comes back to the UI. */
+    saveKey(key: string, options?: { baseUrl?: string; model?: string }): Promise<ProviderKeyStatus>;
+    removeKey(provider: ProviderId): Promise<void>;
+    shapeTask(spoken: string): Promise<StructuredTask>;
+    start(task: StructuredTask | string, projectDir: string): Promise<{ sessionId: string }>;
+    respond(sessionId: string, requestId: string, allow: boolean): Promise<void>;
+    stop(sessionId: string): Promise<void>;
+    pickProject(): Promise<string | null>;
+  };
+}
