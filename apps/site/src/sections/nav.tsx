@@ -16,7 +16,7 @@
  * neighbor's menu if one was open), Home and End jump, Esc closes and returns
  * to the trigger, Tab out closes.
  *
- * Below 768 px the links fold into a menu (recipe 10): a dithered veil, the
+ * Below 1024 px the links fold into a menu (recipe 10): a dithered veil, the
  * panel revealed top to bottom in four steps, focus kept inside, the page
  * held still; it closes at once and returns focus to the Menu button.
  */
@@ -253,7 +253,7 @@ function MenuBar() {
   };
 
   return (
-    <ul ref={barRef} className="ml-4 hidden items-center gap-5 md:flex lg:gap-7">
+    <ul ref={barRef} className="ml-4 hidden items-center gap-5 lg:flex xl:gap-7">
       {TOP.map((t, index) => {
         const dim = openId !== null && !(t.kind === 'menu' && t.id === openId);
         if (t.kind === 'link') {
@@ -414,9 +414,9 @@ export function Nav() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Close the phone menu when the layout grows past the phone breakpoint.
+  // Close the compact menu when the layout grows wide enough for the menu bar.
   useEffect(() => {
-    const mq = window.matchMedia('(min-width: 768px)');
+    const mq = window.matchMedia('(min-width: 1024px)');
     const onChange = () => mq.matches && setOpen(false);
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
@@ -424,7 +424,7 @@ export function Nav() {
 
   return (
     <>
-      {open && <div aria-hidden="true" className="site-veil z-30 md:hidden" onClick={() => closeMenu()} />}
+      {open && <div aria-hidden="true" className="site-veil z-30 lg:hidden" onClick={() => closeMenu()} />}
       <header className="sticky top-0 z-40 border-b border-ink bg-paper">
         <span className="skip-link px-btn-wrap px-btn-wrap--shadow">
           <a href="#main" className="px-frame px-btn px-btn--primary px-btn--sm">
@@ -437,13 +437,14 @@ export function Nav() {
           </a>
           <MenuBar />
           <div className="ml-auto flex items-center gap-2 sm:gap-3">
-            <SoundToggle />
-            <MotionToggle />
+            {/* On phones these two live in the menu, so the bar keeps room for the logo. */}
+            <SoundToggle className="hidden sm:inline-flex" />
+            <MotionToggle className="hidden sm:inline-flex" />
             <PxLink href="#download" onClick={() => play('tick')} size="sm" wrapClassName="hidden lg:inline-flex">
               <Icon name="download" />
               Get {brand.name}
             </PxLink>
-            <span className="px-btn-wrap md:hidden">
+            <span className="px-btn-wrap lg:hidden">
               <button
                 ref={buttonRef}
                 type="button"
@@ -466,7 +467,7 @@ export function Nav() {
             </span>
           </div>
         </nav>
-        <div ref={panelRef} id={menuId} hidden={!open} className="absolute inset-x-0 top-full px-2 pt-2 md:hidden">
+        <div ref={panelRef} id={menuId} hidden={!open} className="absolute inset-x-0 top-full px-2 pt-2 lg:hidden">
           <div className={cn('px-shadow', animate && 'site-wipe-down')}>
             <ul className="px-frame-lg grid px-3 py-2">
               {FLAT.map((l) => (
@@ -486,6 +487,11 @@ export function Nav() {
                   </a>
                 </li>
               ))}
+              <li className="flex items-center gap-3 border-t border-dotted border-rule py-4 sm:hidden">
+                <SoundToggle />
+                <MotionToggle />
+                <span className="label-px text-ink-muted">Sound and motion</span>
+              </li>
             </ul>
           </div>
         </div>

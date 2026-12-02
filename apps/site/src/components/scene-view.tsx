@@ -3,17 +3,28 @@
  * integer scale so every art pixel is a whole number of CSS pixels, and
  * cropped around a focal point (like object-fit: cover, but never blurry).
  *
- * The scene is painted by the art package's pure renderer (render.ts) into a
- * canvas at native size. Motion is stepped at the scene's own fps, pauses off
- * screen and in hidden tabs, and shows the scene's `still` frame when the
- * visitor prefers reduced motion or switches motion off. The palette follows
- * the theme: day for light, dusk for dark.
+ * Flat mode paints the scene with the art package's pure renderer (render.ts)
+ * into one canvas at native size. Parallax mode paints the scene's depth
+ * layers (renderLayers) into one canvas each, and moves each canvas by the
+ * offsets from useScrollParallax: far layers lag as the page scrolls, clouds
+ * part sideways over the first 1,200 px, and a few layers lean up to 2 art
+ * pixels toward a fine pointer, always in whole art pixels. Layer images
+ * carry their own edge padding, so no gap ever shows, and with no offsets the
+ * stacked layers are exactly the flat frame.
+ *
+ * Motion is stepped at the scene's own fps, starts about 100 ms after mount
+ * from the still frame, pauses off screen and in hidden tabs, and holds the
+ * still frame (with every layer at rest) when the visitor prefers reduced
+ * motion or switches motion off. The palette follows the theme: day for
+ * light, dusk for dark.
  *
  * A scene that does not exist yet renders as a calm block of the expected
  * aspect ratio, so the page keeps its shape while the art is being drawn.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { indexedToRgba, renderIndexed } from '@art/render.ts';
+import { LAYER_PAD, parallaxLayers, renderLayers, type LayerFrame } from '@art/layers.ts';
+import { useScrollParallax } from '@art/useScrollParallax.ts';
 import { Raster } from '@art/raster.ts';
 import { scenes, type SceneId } from '@art/scenes/index.ts';
 import type { Rect, Scene } from '@art/scene.ts';
@@ -65,6 +76,13 @@ export interface SceneViewProps {
    * - 'cover': the className sizes the container, and the scene covers it.
    */
   fit?: 'aspect' | 'width' | 'cover';
+  /** Draw the scene's depth layers and move them with the page's scroll (and a fine pointer). */
+  parallax?: boolean;
+  /**
+   * How far the layers travel, from 0 to 1 (default 1, the art's own depths).
+   * Small scenes in windows use a fraction, so the drift stays a few art pixels.
+   */
+  parallaxStrength?: number;
   /** Called whenever the scale or crop changes (the hero uses it to place copy in the scene's calm space). */
   onLayout?: (layout: SceneLayout) => void;
   /** Called with each frame number as it is painted (overlays use it to move with the art). */
@@ -84,6 +102,8 @@ export function SceneView({
   placeholderSize = [256, 160],
   decorative,
   fit = 'aspect',
+  parallax = false,
+  parallaxStrength = 1,
   onLayout,
   onFrame,
   children,
@@ -93,6 +113,7 @@ export function SceneView({
   const scene = lookup(id);
   const boxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const layerCanvases = useRef<(HTMLCanvasElement | null)[]>([]);
   const [layout, setLayout] = useState<SceneLayout | null>(null);
   const layoutRef = useRef<SceneLayout | null>(null);
   const [failed, setFailed] = useState(false);
@@ -108,6 +129,15 @@ export function SceneView({
   const height = scene?.height ?? placeholderSize[1];
   const fx = focus?.[0] ?? width / 2;
   const fy = focus?.[1] ?? height / 2;
+
+  // Parallax: the plan is fixed per scene; the offsets come from the page's scroll.
+  const layered = parallax && Boolean(scene);
+  const plan = layered ? parallaxLayers(id as SceneId) : [];
+  // The hook turns CSS travel into art pixels with `scale`; a weaker strength reads the same scroll as less travel.
+  const strength = Math.min(1, Math.max(0.01, parallaxStrength));
+  const offsets = useScrollParallax(boxRef, (scene ? id : 'hero') as SceneId, (layout?.scale ?? 0) / strength, {
+    enabled: layered && animate,
+  });
 
   // Scale and crop, recomputed whenever the container or the screen density
   // changes. The scale steps by whole device pixels per art pixel (as
@@ -158,13 +188,47 @@ export function SceneView({
 
   // Stepped playback.
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!scene || !canvas || failed) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const raster = new Raster(scene.width, scene.height);
-    const image = ctx.createImageData(scene.width, scene.height);
+    if (!scene || failed) return;
     const palette = dark ? 'dusk' : 'day';
+
+    // One painter per mode: the flat canvas, or one canvas per depth layer.
+    let paintFrame: (frame: number) => void;
+    let watched: Element | null;
+    if (layered) {
+      const canvases = layerCanvases.current;
+      const contexts = canvases.map((c) => c?.getContext('2d') ?? null);
+      if (contexts.length !== plan.length || contexts.some((c) => !c)) return;
+      let frameData: LayerFrame | undefined;
+      const images: (ImageData | undefined)[] = [];
+      paintFrame = (frame) => {
+        const next = renderLayers(id as SceneId, frame, palette, frameData);
+        next.layers.forEach((l, i) => {
+          // Each ImageData wraps its layer's buffer (renderLayers reuses buffers between frames).
+          let image = images[i];
+          const wrapped = image !== undefined && image.data === l.rgba;
+          if (!wrapped) {
+            image = new ImageData(l.rgba as Uint8ClampedArray<ArrayBuffer>, next.width, next.height);
+            images[i] = image;
+          }
+          if (!wrapped || l.changed) contexts[i]?.putImageData(image as ImageData, 0, 0);
+        });
+        frameData = next;
+      };
+      watched = boxRef.current;
+    } else {
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (!canvas || !ctx) return;
+      const raster = new Raster(scene.width, scene.height);
+      const image = ctx.createImageData(scene.width, scene.height);
+      paintFrame = (frame) => {
+        renderIndexed(id as SceneId, frame, raster);
+        indexedToRgba(raster.data, palette, image.data);
+        ctx.putImageData(image, 0, 0);
+      };
+      watched = canvas;
+    }
+
     let raf = 0;
     let visible = true;
     let lastFrame = -1;
@@ -172,9 +236,7 @@ export function SceneView({
 
     const paint = (frame: number) => {
       try {
-        renderIndexed(id as SceneId, frame, raster);
-        indexedToRgba(raster.data, palette, image.data);
-        ctx.putImageData(image, 0, 0);
+        paintFrame(frame);
         onFrameRef.current?.(frame);
       } catch (err) {
         console.warn(`[site] scene "${id}" failed to draw; showing a placeholder.`, err);
@@ -224,7 +286,7 @@ export function SceneView({
       if (visible) resume();
       else pause();
     });
-    io.observe(canvas);
+    if (watched) io.observe(watched);
     const onVis = () => {
       visible = !document.hidden;
       if (visible) resume();
@@ -237,30 +299,61 @@ export function SceneView({
       io.disconnect();
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [id, scene, dark, animate, failed]);
+    // plan is fixed per scene id
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, scene, dark, animate, failed, layered]);
 
   const showArt = Boolean(scene) && !failed;
+  const pad = LAYER_PAD;
+  const s = layout?.scale ?? 0;
+  const hidden: CSSProperties = { left: 0, top: 0, width: '100%', height: '100%', visibility: 'hidden' };
+  const label = showArt && !decorative ? { role: 'img', 'aria-label': scene?.alt } : { 'aria-hidden': true };
+
   return (
     <div
       ref={boxRef}
       className={cn('relative overflow-hidden', className)}
       style={{ ...(fit === 'aspect' ? { aspectRatio: `${width} / ${height}` } : null), ...style }}
     >
-      {showArt ? (
+      {!showArt ? (
+        <div aria-hidden="true" className="absolute inset-0 bg-paper-sunken" />
+      ) : layered ? (
+        <div {...label} className="absolute inset-0">
+          {plan.map((layer, i) => {
+            const o = offsets[i] ?? { x: 0, y: 0 };
+            return (
+              <canvas
+                key={layer.id}
+                ref={(el) => {
+                  layerCanvases.current[i] = el;
+                }}
+                width={width + 2 * pad}
+                height={height + 2 * pad}
+                aria-hidden="true"
+                className="px-crisp absolute block max-w-none"
+                style={
+                  layout
+                    ? {
+                        left: layout.left + (o.x - pad) * s,
+                        top: layout.top + (o.y - pad) * s,
+                        width: (width + 2 * pad) * s,
+                        height: (height + 2 * pad) * s,
+                      }
+                    : hidden
+                }
+              />
+            );
+          })}
+        </div>
+      ) : (
         <canvas
           ref={canvasRef}
           width={width}
           height={height}
-          {...(decorative ? { 'aria-hidden': true } : { role: 'img', 'aria-label': scene?.alt })}
+          {...label}
           className="px-crisp absolute block max-w-none"
-          style={
-            layout
-              ? { left: layout.left, top: layout.top, width: width * layout.scale, height: height * layout.scale }
-              : { left: 0, top: 0, width: '100%', height: '100%', visibility: 'hidden' }
-          }
+          style={layout ? { left: layout.left, top: layout.top, width: width * s, height: height * s } : hidden}
         />
-      ) : (
-        <div aria-hidden="true" className="absolute inset-0 bg-paper-sunken" />
       )}
       {children}
     </div>

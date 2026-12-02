@@ -9,8 +9,8 @@ import { C } from '../palette.ts';
 import { Raster, dither4, hash, layer } from '../raster.ts';
 import type { Sprite } from '../raster.ts';
 import { bands, roundRect } from '../kit.ts';
-import { mod, once } from '../scene.ts';
-import type { Scene } from '../scene.ts';
+import { drawLayers, mod, once, splitSteps } from '../scene.ts';
+import type { Scene, SceneLayer } from '../scene.ts';
 
 const W = 320;
 const H = 144;
@@ -49,10 +49,9 @@ function cartX(f: number): number {
   return home;
 }
 
-/* ---------- backdrop ---------- */
+/* ---------- backdrop: built once, in the steps that become its depth layers ---------- */
 
-const backdrop = once(() => {
-  const fb = new Raster(W, H, C.paper);
+function drawSky(fb: Raster): void {
   bands(
     fb,
     0,
@@ -66,6 +65,9 @@ const backdrop = once(() => {
     ],
     HZ,
   );
+}
+
+function drawShore(fb: Raster): void {
   // a low rock with the lighthouse at the harbour mouth
   fb.polygon(
     [
@@ -92,7 +94,9 @@ const backdrop = once(() => {
   fb.vline(lx + 2, 65, 68, C.ink);
   fb.hline(lx - 2, lx + 2, 64, C.umber);
   fb.set(lx, 63, C.umber);
-  // sea
+}
+
+function drawSea(fb: Raster): void {
   bands(
     fb,
     0,
@@ -119,10 +123,10 @@ const backdrop = once(() => {
       fb.hline(x, x + len - 1, y, c);
     }
   }
-  drawShip(fb);
-  drawPier(fb);
-  return fb;
-});
+}
+
+/** The backdrop's steps as sprites: sky, shore, sea, ship, pier. */
+const backdrop = once(() => splitSteps(W, H, C.paper, [drawSky, drawShore, drawSea, drawShip, drawPier]));
 
 function drawShip(fb: Raster): void {
   const { bow, stern, rail, mast } = SHIP;
@@ -424,6 +428,55 @@ function drawPennant(fb: Raster, f: number): void {
   for (const [dx, dy] of shapes[pose] ?? []) fb.set(x + dx, dy, C.mark);
 }
 
+/**
+ * Back to front. The sky lags most; the lighthouse rock with its turning beam
+ * rides with the sea it stands in; the ship comes forward a step; the pier
+ * and its cargo move with the page.
+ */
+const LAYERS: readonly SceneLayer[] = [
+  {
+    id: 'sky',
+    depth: 0.15,
+    draw(fb, frame) {
+      fb.blit(backdrop()[0] as Sprite, 0, 0);
+      drawDuskStars(fb, frame);
+    },
+  },
+  {
+    id: 'shore',
+    depth: 0.06,
+    draw(fb, frame) {
+      fb.blit(backdrop()[1] as Sprite, 0, 0);
+      drawBeam(fb, frame);
+    },
+  },
+  {
+    id: 'sea',
+    depth: 0.06,
+    draw(fb) {
+      fb.blit(backdrop()[2] as Sprite, 0, 0);
+    },
+  },
+  {
+    id: 'ship',
+    depth: 0.03,
+    draw(fb, frame) {
+      fb.blit(backdrop()[3] as Sprite, 0, 0);
+      drawPennant(fb, frame);
+    },
+  },
+  {
+    id: 'pier',
+    depth: 0,
+    draw(fb, frame) {
+      fb.blit(backdrop()[4] as Sprite, 0, 0);
+      drawCart(fb, frame);
+      drawLoad(fb, frame);
+      drawLantern(fb, frame);
+    },
+  },
+];
+
 export const download: Scene = {
   id: 'download',
   width: W,
@@ -433,14 +486,8 @@ export const download: Scene = {
   still: 24,
   alt: 'A ship with a speech-bubble sail has come in to a wooden pier. A crate stamped with a down-arrow is lowered onto a cart on the dock while a lighthouse beam turns and a lantern burns on the end post.',
   copySpace: { x: 0, y: 0, w: CALM, h: H },
+  layers: LAYERS,
   draw(fb, frame) {
-    const f = mod(frame, FRAMES);
-    fb.copyFrom(backdrop());
-    drawDuskStars(fb, f);
-    drawBeam(fb, f);
-    drawPennant(fb, f);
-    drawCart(fb, f);
-    drawLoad(fb, f);
-    drawLantern(fb, f);
+    drawLayers(LAYERS, fb, mod(frame, FRAMES));
   },
 };

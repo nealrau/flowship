@@ -35,6 +35,12 @@ export type { LogoDrawing, LogoImage, LogoSize } from './logo.ts';
 export { renderScene, renderIndexed, indexedToRgba } from './render.ts';
 export type { RenderedFrame } from './render.ts';
 
+export { DISPERSE_SPAN, LAYER_PAD, MAX_LEAN, ParallaxTracker, parallaxLayers, parallaxOffsets, renderLayers, scrollTravel } from './layers.ts';
+export type { LayerFrame, LayerImage, LayerOffset, ParallaxInput, ParallaxLayer } from './layers.ts';
+export { useScrollParallax } from './useScrollParallax.ts';
+export type { ScrollParallaxOptions } from './useScrollParallax.ts';
+export { motionAllowed, watchMotion } from './motion.ts';
+
 export { scenes, sceneIds, getScene } from './scenes/index.ts';
 export type { SceneId } from './scenes/index.ts';
 export type { Scene, Rect } from './scene.ts';

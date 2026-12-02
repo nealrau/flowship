@@ -19,7 +19,7 @@ import { cn } from '@ui/lib/utils';
 import { brand } from '@site/brand';
 import { useSound } from '@site/lib/sound';
 import { useDarkTheme } from '@site/lib/media';
-import { SceneArt } from '@site/components/framed-scene';
+import { WindowScene } from '@site/components/framed-scene';
 import { Desk, Window } from '@site/components/desk';
 import { Typed, Typing, useSegmentStarted, useTypingDone } from '@site/components/typing';
 import { Icon } from '@site/components/icon';
@@ -100,7 +100,7 @@ function ScribePanel() {
 
       <Desk label="Scribe windows">
         <Window id="scribe-scene" title="logbook.png" at={{ x: 0, y: 0, w: 514 }} launcherIcon="file">
-          <SceneArt id="scribe" />
+          <WindowScene id="scribe" />
         </Window>
         <Window id="scribe-demo" title="Hold to talk" at={{ x: 'right', y: 96, w: 672 }} launcherIcon="mic" bodyClassName="p-4 sm:p-6">
           <ScribeDemo />
@@ -191,7 +191,7 @@ function AgentPanel() {
       </div>
       <Desk label="Agent windows">
         <Window id="agent-scene" title="deckhand.png" at={{ x: 0, y: 0, w: 514 }} launcherIcon="file">
-          <SceneArt id="agent" />
+          <WindowScene id="agent" />
         </Window>
         <Window id="agent-plan" title={`${brand.assistantName}’s plan`} at={{ x: 'right', y: 120, w: 520 }} launcherIcon="check">
           <PlanBody />
@@ -282,7 +282,7 @@ function CodePanel() {
       </div>
       <Desk label="Code windows">
         <Window id="code-scene" title="chartroom.png" at={{ x: 0, y: 0, w: 514 }} launcherIcon="file">
-          <SceneArt id="code" />
+          <WindowScene id="code" />
         </Window>
         <Window id="code-terminal" title="Code: ~/notes" at={{ x: 'right', y: 88, w: 608 }} launcherIcon="terminal">
           <TerminalBody />

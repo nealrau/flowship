@@ -5,9 +5,10 @@
  */
 import { C } from '../palette.ts';
 import { Raster, dither4, hash } from '../raster.ts';
+import type { Sprite } from '../raster.ts';
 import { arc } from '../kit.ts';
-import { mod } from '../scene.ts';
-import type { Scene } from '../scene.ts';
+import { drawLayers, mod, splitSteps } from '../scene.ts';
+import type { Scene, SceneLayer } from '../scene.ts';
 
 const W = 256;
 const H = 160;
@@ -45,7 +46,7 @@ const DESK = [C.umber, C.sepia, C.woodLight, C.woodLight];
 const DESK_GRAIN = [C.umberDark, C.umber, C.sepia, C.sepia];
 const FRONT = [C.umberDark, C.umberDark, C.umber, C.umber];
 
-function drawRoom(fb: Raster, flick: number): void {
+function drawWall(fb: Raster, flick: number): void {
   // wall planks
   fb.paint(0, 0, W, DESK_TOP, (x, y) => {
     const lv = light(x, y, flick);
@@ -63,6 +64,9 @@ function drawRoom(fb: Raster, flick: number): void {
     if (y === 0) return C.umberDark;
     return hash(x >> 3, y, 4) < 0.2 ? (WALL_SEAM[lv] as number) : (WALL[lv] as number);
   });
+}
+
+function drawDesk(fb: Raster, flick: number): void {
   // desk top, lip and front
   fb.paint(0, DESK_TOP, W, DESK_LIP - DESK_TOP, (x, y) => {
     const lv = light(x, y - 18, flick);
@@ -520,20 +524,70 @@ function drawBookStack(fb: Raster): void {
 
 /* ---------- scene ---------- */
 
-const roomCache = new Map<number, Raster>();
+/** The lamp-lit room for one flicker step, as its two depth layers: the wall (with porthole and tube) and the desk. */
+const roomCache = new Map<number, readonly Sprite[]>();
 
-function room(flick: number): Raster {
+function room(flick: number): readonly Sprite[] {
   let r = roomCache.get(flick);
   if (!r) {
-    r = new Raster(W, H, C.ink);
-    drawRoom(r, flick);
-    drawPorthole(r, 0);
-    drawTube(r);
-    drawBookStack(r);
+    r = splitSteps(W, H, C.ink, [
+      (fb) => {
+        drawWall(fb, flick);
+        drawPorthole(fb, 0);
+        drawTube(fb);
+      },
+      (fb) => {
+        drawDesk(fb, flick);
+        drawBookStack(fb);
+      },
+    ]);
     roomCache.set(flick, r);
   }
   return r;
 }
+
+function flickAt(frame: number): number {
+  return [0, 1, 0, -1, 2, 0, 1, -1][Math.floor(hash(Math.floor(frame / 2), 7, 13) * 8)] ?? 0;
+}
+
+/**
+ * Back to front. The wall with its porthole and speaking tube lags most; the
+ * desk, the book and the inkwell a little less; the voice ripples ride with
+ * the tube they come from; the hanging lamp moves with the page.
+ */
+const LAYERS: readonly SceneLayer[] = [
+  {
+    id: 'wall',
+    depth: 0.04,
+    draw(fb, frame) {
+      fb.blit(room(flickAt(frame))[0] as Sprite, 0, 0);
+      drawPorthole(fb, frame);
+    },
+  },
+  {
+    id: 'desk',
+    depth: 0.02,
+    draw(fb, frame) {
+      fb.blit(room(flickAt(frame))[1] as Sprite, 0, 0);
+      drawBook(fb, frame);
+      drawInkwell(fb);
+    },
+  },
+  {
+    id: 'voice',
+    depth: 0.04,
+    draw(fb, frame) {
+      drawRipples(fb, frame);
+    },
+  },
+  {
+    id: 'lamp',
+    depth: 0,
+    draw(fb, frame) {
+      drawLamp(fb, frame);
+    },
+  },
+];
 
 export const scribe: Scene = {
   id: 'scribe',
@@ -543,14 +597,8 @@ export const scribe: Scene = {
   fps: 6,
   still: 40,
   alt: 'A lamplit cabin desk at night beside a porthole. Sound ripples flow from a brass speaking tube with a small red recording light, and an open logbook writes itself line by line, its quill resting in the inkwell.',
+  layers: LAYERS,
   draw(fb, frame) {
-    frame = mod(frame, FRAMES);
-    const flick = [0, 1, 0, -1, 2, 0, 1, -1][Math.floor(hash(Math.floor(frame / 2), 7, 13) * 8)] ?? 0;
-    fb.copyFrom(room(flick));
-    drawPorthole(fb, frame);
-    drawRipples(fb, frame);
-    drawBook(fb, frame);
-    drawInkwell(fb);
-    drawLamp(fb, frame);
+    drawLayers(LAYERS, fb, mod(frame, FRAMES));
   },
 };

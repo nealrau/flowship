@@ -1,4 +1,5 @@
-import type { Raster } from './raster.ts';
+import { CLEAR, Raster } from './raster.ts';
+import type { Sprite } from './raster.ts';
 
 export interface Rect {
   readonly x: number;
@@ -89,4 +90,30 @@ export function once<T>(build: () => T): () => T {
     }
     return value as T;
   };
+}
+
+/**
+ * Build a static picture in steps on one raster and lift each step out as a
+ * sprite of the pixels it painted, as they stood when the step finished
+ * (CLEAR elsewhere). A step can read what earlier steps drew. Blitting the
+ * sprites in order rebuilds the picture exactly, so a cached backdrop can be
+ * split across parallax layers. The initial fill belongs to the first step.
+ */
+export function splitSteps(width: number, height: number, fill: number, steps: ReadonlyArray<(fb: Raster) => void>): Sprite[] {
+  const fb = new Raster(width, height, fill);
+  const owner = new Uint8Array(width * height);
+  fb.track(owner);
+  const out: Sprite[] = [];
+  try {
+    steps.forEach((step, i) => {
+      fb.setLayer(i);
+      step(fb);
+      const px = new Uint8Array(width * height).fill(CLEAR);
+      for (let p = 0; p < px.length; p++) if (owner[p] === i) px[p] = fb.data[p] as number;
+      out.push({ w: width, h: height, px });
+    });
+  } finally {
+    fb.track(null);
+  }
+  return out;
 }

@@ -100,7 +100,15 @@ export function Download() {
           )}
           <div className="px-shadow">
             <div className="px-frame p-px [--frame-fill:var(--ink)]">
-              <SceneView id="download" fit="width" minScale={2} focus={wide ? WIDE_FOCUS : NARROW_FOCUS} onLayout={setLayout} placeholderSize={[320, 144]} />
+              <SceneView
+                id="download"
+                fit="width"
+                parallax
+                minScale={2}
+                focus={wide ? WIDE_FOCUS : NARROW_FOCUS}
+                onLayout={setLayout}
+                placeholderSize={[320, 144]}
+              />
             </div>
           </div>
         </div>

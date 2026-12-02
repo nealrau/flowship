@@ -6,9 +6,10 @@
  */
 import { C } from '../palette.ts';
 import { Raster, dither4, hash } from '../raster.ts';
+import type { Sprite } from '../raster.ts';
 import { arc } from '../kit.ts';
-import { mod, once } from '../scene.ts';
-import type { Scene } from '../scene.ts';
+import { drawLayers, mod, once, splitSteps } from '../scene.ts';
+import type { Scene, SceneLayer } from '../scene.ts';
 
 const W = 256;
 const H = 128;
@@ -31,20 +32,29 @@ function ground(x: number): number {
   return Math.round(Math.min(98 + a * a * 40, 112 + b * b * 10));
 }
 
-const scene = once(() => {
-  const fb = new Raster(W, H, C.seaDeep);
+function drawSky(fb: Raster): void {
   // night sky: flat, with one stepped band low down
   fb.paint(0, 0, W, H, (x, y) => {
     if (y < 70) return C.seaDeep;
     if (y < 82) return dither4(x, y, (y - 70) / 16) ? C.slate : C.seaDeep;
     return C.slate;
   });
+  // a crescent moon, high and clear of the hills
+  fb.fillCircle(212, 22, 6, C.paperRaised);
+  fb.fillCircle(215, 20, 5, C.seaDeep);
+  fb.set(207, 24, C.paperSunken);
+}
+
+function drawHills(fb: Raster): void {
   // far hills
   fb.paint(0, 80, W, H - 80, (x, y) => {
     const u = (x - 40) / 90;
     const far = 92 + Math.round(u * u * 3) - (x > 180 ? Math.round((x - 180) / 10) : 0);
     return y >= Math.min(far, 104) ? C.sea4 : -1;
   });
+}
+
+function drawLand(fb: Raster): void {
   // the near hill
   fb.paint(0, 70, W, H - 70, (x, y) => {
     const g = ground(x);
@@ -53,14 +63,12 @@ const scene = once(() => {
     if (y === g + 1) return hash(x, 1, 201) < 0.5 ? C.moss : C.mossDark;
     return hash(x >> 1, y >> 1, 202) < 0.08 ? C.moss : C.mossDark;
   });
-  // a crescent moon
-  fb.fillCircle(212, 22, 6, C.paperRaised);
-  fb.fillCircle(215, 20, 5, C.seaDeep);
-  fb.set(207, 24, C.paperSunken);
   drawHouse(fb);
   drawGarden(fb);
-  return fb;
-});
+}
+
+/** The still picture in the steps that become its depth layers: sky, far hills, land. */
+const backdrop = once(() => splitSteps(W, H, C.seaDeep, [drawSky, drawHills, drawLand]));
 
 function drawHouse(fb: Raster): void {
   const { x, w, wall, base } = HOUSE;
@@ -245,6 +253,33 @@ function drawStars(fb: Raster, f: number): void {
   }
 }
 
+/** Back to front: the sky and its stars lag most, the far hills less, the cottage and its hill move with the page. */
+const LAYERS: readonly SceneLayer[] = [
+  {
+    id: 'sky',
+    depth: 0.15,
+    draw(fb, frame) {
+      fb.blit(backdrop()[0] as Sprite, 0, 0);
+      drawStars(fb, frame);
+    },
+  },
+  {
+    id: 'hills',
+    depth: 0.08,
+    draw(fb) {
+      fb.blit(backdrop()[1] as Sprite, 0, 0);
+    },
+  },
+  {
+    id: 'land',
+    depth: 0,
+    draw(fb, frame) {
+      fb.blit(backdrop()[2] as Sprite, 0, 0);
+      for (const win of WINDOWS) drawWindowInterior(fb, win, frame);
+    },
+  },
+];
+
 export const local: Scene = {
   id: 'local',
   width: W,
@@ -253,10 +288,8 @@ export const local: Scene = {
   fps: 6,
   still: 14,
   alt: 'A small cottage on a hill at night with warm lit windows. Inside one window a voice ripple pulses, in another a page fills with lines, and in the attic a little gear turns. No wires or aerials leave the house.',
+  layers: LAYERS,
   draw(fb, frame) {
-    const f = mod(frame, FRAMES);
-    fb.copyFrom(scene());
-    drawStars(fb, f);
-    for (const win of WINDOWS) drawWindowInterior(fb, win, f);
+    drawLayers(LAYERS, fb, mod(frame, FRAMES));
   },
 };

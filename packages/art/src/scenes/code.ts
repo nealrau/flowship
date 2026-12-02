@@ -5,10 +5,11 @@
  * brass compass keeps its heading on the desk.
  */
 import { C } from '../palette.ts';
-import { Raster, dither4, hash } from '../raster.ts';
+import { CLEAR, Raster, dither4, hash } from '../raster.ts';
+import type { Sprite } from '../raster.ts';
 import { roundRect } from '../kit.ts';
-import { mod, once } from '../scene.ts';
-import type { Scene } from '../scene.ts';
+import { drawLayers, mod, once, splitSteps } from '../scene.ts';
+import type { Scene, SceneLayer } from '../scene.ts';
 
 const W = 256;
 const H = 160;
@@ -102,10 +103,35 @@ function drawLineNumber(fb: Raster, x: number, y: number, n: number): void {
 
 /* ---------- the room ---------- */
 
-const room = once(() => {
-  const fb = new Raster(W, H, C.umberDark);
-  // dark panelled walls
+/** Inside the round window's glass: the night shows through here, and the wall leaves it unpainted. */
+function inGlass(x: number, y: number): boolean {
+  const dx = x - WIN.x;
+  const dy = y - WIN.y;
+  const ri = WIN.r - 5;
+  return dx * dx + dy * dy <= ri * ri + ri;
+}
+
+/** The night beyond the window, painted wider than the glass so it can slide behind the frame. */
+function drawNight(fb: Raster): void {
+  const { x: cx, y: cy } = WIN;
+  const ro = WIN.r - 5 + 24;
+  // the night sky, with the Milky Way as a stepped diagonal band
+  fb.paint(cx - ro, cy - ro, ro * 2 + 1, ro * 2 + 1, (x, y) => {
+    const dx = x - cx;
+    const dy = y - cy;
+    if (dx * dx + dy * dy > ro * ro + ro) return -1;
+    const band = Math.abs(dx * 0.55 + dy * 0.85 + 4);
+    if (band < 3) return dither4(x, y, 0.5) ? C.sea4 : C.slate;
+    if (band < 7) return dither4(x, y, 0.5) ? C.slate : C.seaDeep;
+    if (band < 11) return dither4(x, y, 0.25) ? C.slate : C.seaDeep;
+    return C.seaDeep;
+  });
+}
+
+function drawWall(fb: Raster): void {
+  // dark panelled walls, around the window's glass
   fb.paint(0, 0, W, DESK, (x, y) => {
+    if (inGlass(x, y)) return -1;
     const px = mod(x - 6, 40);
     const py = mod(y - 10, 48);
     if (px === 0 || py === 0) return C.ink;
@@ -115,14 +141,22 @@ const room = once(() => {
   });
   drawWindow(fb);
   drawStarChart(fb);
+}
+
+function drawCabin(fb: Raster): void {
   drawConsole(fb);
   drawDesk(fb);
-  return fb;
-});
+}
+
+/** The room in the steps that become its depth layers: the night beyond the window, the wall, the console and desk. */
+const room = once(() => splitSteps(W, H, C.umberDark, [drawNight, drawWall, drawCabin]));
 
 function drawWindow(fb: Raster): void {
   const { x: cx, y: cy, r } = WIN;
-  fb.fillCircle(cx, cy, r + 1, C.ink);
+  // the frame's dark backing, everywhere but the glass
+  const disc = new Raster(W, H, CLEAR);
+  disc.fillCircle(cx, cy, r + 1, C.ink);
+  fb.paint(cx - r - 1, cy - r - 1, r * 2 + 3, r * 2 + 3, (x, y) => (disc.get(x, y) === C.ink && !inGlass(x, y) ? C.ink : -1));
   fb.paint(cx - r, cy - r, r * 2 + 1, r * 2 + 1, (x, y) => {
     const dx = x - cx;
     const dy = y - cy;
@@ -135,18 +169,7 @@ function drawWindow(fb: Raster): void {
     return C.brass;
   });
   fb.circle(cx, cy, r - 4, C.ink);
-  // the night sky, with the Milky Way as a stepped diagonal band
   const ri = r - 5;
-  fb.paint(cx - ri, cy - ri, ri * 2 + 1, ri * 2 + 1, (x, y) => {
-    const dx = x - cx;
-    const dy = y - cy;
-    if (dx * dx + dy * dy > ri * ri + ri) return -1;
-    const band = Math.abs(dx * 0.55 + dy * 0.85 + 4);
-    if (band < 3) return dither4(x, y, 0.5) ? C.sea4 : C.slate;
-    if (band < 7) return dither4(x, y, 0.5) ? C.slate : C.seaDeep;
-    if (band < 11) return dither4(x, y, 0.25) ? C.slate : C.seaDeep;
-    return C.seaDeep;
-  });
   // cross bars of the window frame
   fb.hline(cx - ri, cx + ri, cy, C.umberDark);
   fb.vline(cx, cy - ri, cy + ri, C.umberDark);
@@ -325,7 +348,8 @@ function drawStars(fb: Raster, f: number): void {
     const dx = sx - cx;
     const dy = sy - cy;
     if (dx * dx + dy * dy > (ri - 1) * (ri - 1)) continue;
-    if (fb.get(sx, sy) === C.umberDark || fb.get(sx, sy) === C.ink) continue;
+    // no star sits on the window's cross bars (they are drawn in front, on the wall layer)
+    if (dx === 0 || dx === 1 || dy === 0 || dy === 1) continue;
     const tier = hash(i, 3, 131);
     const period = [12, 16, 24, 36, 48][Math.floor(hash(i, 4, 131) * 5)] ?? 24;
     const ph = mod(f + Math.floor(hash(i, 5, 131) * period), period);
@@ -383,6 +407,39 @@ function drawSteam(fb: Raster, f: number): void {
   for (const [dx, dy] of wisps[t] ?? []) fb.set(mx + dx, my + dy, dy < -3 ? C.inkMuted : C.paperSunken);
 }
 
+/**
+ * Back to front: the night and its stars beyond the window lag most and
+ * slide behind the frame, the panelled wall less, the console and the desk
+ * move with the page.
+ */
+const LAYERS: readonly SceneLayer[] = [
+  {
+    id: 'night',
+    depth: 0.12,
+    draw(fb, frame) {
+      fb.blit(room()[0] as Sprite, 0, 0);
+      drawStars(fb, frame);
+    },
+  },
+  {
+    id: 'wall',
+    depth: 0.04,
+    draw(fb) {
+      fb.blit(room()[1] as Sprite, 0, 0);
+    },
+  },
+  {
+    id: 'console',
+    depth: 0,
+    draw(fb, frame) {
+      fb.blit(room()[2] as Sprite, 0, 0);
+      drawScreen(fb, frame);
+      drawCompassNeedle(fb, frame);
+      drawSteam(fb, frame);
+    },
+  },
+];
+
 export const code: Scene = {
   id: 'code',
   width: W,
@@ -391,12 +448,8 @@ export const code: Scene = {
   fps: 6,
   still: 30,
   alt: 'A ship chart room at night. A brass console screen with a faint grid fills with lines of tiny glyphs behind a blinking block cursor, beside a round window full of stars, a pinned star chart, a compass, a brass key, and a mug of tea.',
+  layers: LAYERS,
   draw(fb, frame) {
-    const f = mod(frame, FRAMES);
-    fb.copyFrom(room());
-    drawStars(fb, f);
-    drawScreen(fb, f);
-    drawCompassNeedle(fb, f);
-    drawSteam(fb, f);
+    drawLayers(LAYERS, fb, mod(frame, FRAMES));
   },
 };

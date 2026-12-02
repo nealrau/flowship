@@ -8,8 +8,8 @@ import { C } from '../palette.ts';
 import { Raster, hash, layer, sprite } from '../raster.ts';
 import type { Sprite } from '../raster.ts';
 import { bands, cloudSprite } from '../kit.ts';
-import { mod, once, sway } from '../scene.ts';
-import type { Scene } from '../scene.ts';
+import { drawLayers, mod, once, splitSteps, sway } from '../scene.ts';
+import type { Scene, SceneLayer } from '../scene.ts';
 
 const W = 256;
 const H = 160;
@@ -73,10 +73,9 @@ function pose(f: number): Pose {
   return 'rest';
 }
 
-/* ---------- static backdrop ---------- */
+/* ---------- static backdrop, in the steps that become its depth layers ---------- */
 
-const backdrop = once(() => {
-  const fb = new Raster(W, H, C.paper);
+function drawSky(fb: Raster): void {
   bands(
     fb,
     0,
@@ -89,7 +88,24 @@ const backdrop = once(() => {
     ],
     HORIZON,
   );
-  // a far headland with the lighthouse from the hero, small on the horizon
+  // two clouds, clear of the headland and the sea
+  const cloud = cloudSprite(
+    52,
+    18,
+    [
+      { x: 10, y: 12, r: 5 },
+      { x: 21, y: 8, r: 7 },
+      { x: 34, y: 9, r: 6 },
+      { x: 43, y: 12, r: 4 },
+    ],
+    { lit: C.cloudLit, mid: C.cloudMid, shade: C.cloudShade, lx: -0.4, ly: 0.9, base: 15 },
+  );
+  fb.blit(cloud, 160, 22);
+  fb.blit(cloudSprite(30, 12, [{ x: 8, y: 8, r: 4 }, { x: 16, y: 6, r: 5 }, { x: 23, y: 8, r: 3 }], { lit: C.cloudLit, mid: C.cloudMid, shade: C.cloudShade, lx: -0.4, ly: 0.9, base: 10 }), 18, 34);
+}
+
+function drawSea(fb: Raster): void {
+  // a far headland with the lighthouse from the hero, small on the horizon: it rides with the sea
   fb.polygon(
     [
       [198, HORIZON],
@@ -106,7 +122,6 @@ const backdrop = once(() => {
   fb.hline(228, 232, 57, C.inkMuted);
   fb.rect(229, 55, 3, 2, C.mark);
   fb.set(230, 54, C.inkMuted);
-  // sea
   bands(
     fb,
     0,
@@ -126,26 +141,18 @@ const backdrop = once(() => {
       fb.hline(x, x + len, y, hash(k, y, 63) < 0.5 ? C.sea1 : C.sea4);
     }
   }
-  const cloud = cloudSprite(
-    52,
-    18,
-    [
-      { x: 10, y: 12, r: 5 },
-      { x: 21, y: 8, r: 7 },
-      { x: 34, y: 9, r: 6 },
-      { x: 43, y: 12, r: 4 },
-    ],
-    { lit: C.cloudLit, mid: C.cloudMid, shade: C.cloudShade, lx: -0.4, ly: 0.9, base: 15 },
-  );
-  fb.blit(cloud, 160, 22);
-  fb.blit(cloudSprite(30, 12, [{ x: 8, y: 8, r: 4 }, { x: 16, y: 6, r: 5 }, { x: 23, y: 8, r: 3 }], { lit: C.cloudLit, mid: C.cloudMid, shade: C.cloudShade, lx: -0.4, ly: 0.9, base: 10 }), 18, 34);
+}
+
+function drawShip(fb: Raster): void {
   drawRail(fb);
   drawDeck(fb);
   drawMapTable(fb);
   drawMast(fb);
   drawCoil(fb, 116, 136);
-  return fb;
-});
+}
+
+/** The backdrop's steps as sprites: sky (with its clouds), sea (with the far headland), ship. */
+const backdrop = once(() => splitSteps(W, H, C.paper, [drawSky, drawSea, drawShip]));
 
 function drawRail(fb: Raster): void {
   fb.hline(0, W - 1, RAIL_TOP, C.ink);
@@ -558,6 +565,33 @@ function drawChecklist(fb: Raster, f: number): void {
 
 /* ---------- scene ---------- */
 
+/** Back to front: the sky and its clouds lag most, the sea and the far headland less, the ship and its work move with the page. */
+const LAYERS: readonly SceneLayer[] = [
+  {
+    id: 'sky',
+    depth: 0.12,
+    draw(fb) {
+      fb.blit(backdrop()[0] as Sprite, 0, 0);
+    },
+  },
+  {
+    id: 'sea',
+    depth: 0.06,
+    draw(fb, frame) {
+      fb.blit(backdrop()[1] as Sprite, 0, 0);
+      drawSwell(fb, frame);
+    },
+  },
+  {
+    id: 'deck',
+    depth: 0,
+    draw(fb, frame) {
+      fb.blit(backdrop()[2] as Sprite, 0, 0);
+      drawWork(fb, frame);
+    },
+  },
+];
+
 export const agent: Scene = {
   id: 'agent',
   width: W,
@@ -566,37 +600,44 @@ export const agent: Scene = {
   fps: 6,
   still: 46,
   alt: 'A small brass deckhand with a round porthole face works on deck: it opens a hatch, hauls a crate up on a pulley, and ticks a checklist pinned to the mast, beside a tidy map table.',
+  layers: LAYERS,
   draw(fb, frame) {
-    const f = mod(frame, FRAMES);
-    fb.copyFrom(backdrop());
-    // gentle swell on the far water
-    const tw = Math.floor(f / 6);
-    for (let k = 0; k < 10; k++) {
-      const x = Math.floor(hash(k, tw % 8, 64) * W);
-      const y = HORIZON + 3 + Math.floor(hash(k, 3, 65) * 5);
-      if (fb.get(x, y) === C.sea2 || fb.get(x, y) === C.sea3) fb.hline(x, x + 2, y, C.sea1);
-    }
-    drawHatch(fb, lidState(f));
-    const top = crateTop(f);
-    const hanging = f >= T.hoistEnd && f < T.lowerStart;
-    const swing = hanging ? sway(f - T.hoistEnd, 12, 1) : 0;
-    // the crate only shows above the front coaming
-    fb.clip(0, 0, W, HATCH.front - 1);
-    drawCrate(fb, top, swing);
-    fb.unclip();
-    if (top > HATCH.front - 18) {
-      // the front coaming covers the bottom of the crate while it is in the hatch
-      fb.rect(HATCH.x0, HATCH.front - 1, HATCH.x1 - HATCH.x0 + 1, 2, C.woodLight);
-      fb.hline(HATCH.x0, HATCH.x1, HATCH.front + 1, C.umber);
-    }
-    const moving = (f >= T.hoistStart && f < T.hoistEnd) || (f >= T.lowerStart && f < T.lowerEnd);
-    const spin = f < T.hoistEnd ? Math.max(0, f - T.hoistStart) : f >= T.lowerStart ? -(f - T.lowerStart) : 28;
-    drawSheave(fb, moving ? spin : 0);
-    drawHaulLine(fb, f);
-    drawChecklist(fb, f);
-    drawBot(fb, f);
-    // the lantern's flame breathes a little
-    if (mod(f, 12) < 6) fb.set(MAST_X + 8, 47, C.paperRaised);
+    drawLayers(LAYERS, fb, mod(frame, FRAMES));
   },
 };
+
+/** Gentle swell on the far water. */
+function drawSwell(fb: Raster, f: number): void {
+  const tw = Math.floor(f / 6);
+  for (let k = 0; k < 10; k++) {
+    const x = Math.floor(hash(k, tw % 8, 64) * W);
+    const y = HORIZON + 3 + Math.floor(hash(k, 3, 65) * 5);
+    if (fb.get(x, y) === C.sea2 || fb.get(x, y) === C.sea3) fb.hline(x, x + 2, y, C.sea1);
+  }
+}
+
+/** Everything on deck: the hatch, the crate on its line, the sheave, the checklist, the deckhand, the lantern. */
+function drawWork(fb: Raster, f: number): void {
+  drawHatch(fb, lidState(f));
+  const top = crateTop(f);
+  const hanging = f >= T.hoistEnd && f < T.lowerStart;
+  const swing = hanging ? sway(f - T.hoistEnd, 12, 1) : 0;
+  // the crate only shows above the front coaming
+  fb.clip(0, 0, W, HATCH.front - 1);
+  drawCrate(fb, top, swing);
+  fb.unclip();
+  if (top > HATCH.front - 18) {
+    // the front coaming covers the bottom of the crate while it is in the hatch
+    fb.rect(HATCH.x0, HATCH.front - 1, HATCH.x1 - HATCH.x0 + 1, 2, C.woodLight);
+    fb.hline(HATCH.x0, HATCH.x1, HATCH.front + 1, C.umber);
+  }
+  const moving = (f >= T.hoistStart && f < T.hoistEnd) || (f >= T.lowerStart && f < T.lowerEnd);
+  const spin = f < T.hoistEnd ? Math.max(0, f - T.hoistStart) : f >= T.lowerStart ? -(f - T.lowerStart) : 28;
+  drawSheave(fb, moving ? spin : 0);
+  drawHaulLine(fb, f);
+  drawChecklist(fb, f);
+  drawBot(fb, f);
+  // the lantern's flame breathes a little
+  if (mod(f, 12) < 6) fb.set(MAST_X + 8, 47, C.paperRaised);
+}
 

@@ -57,7 +57,6 @@ function HeroCopy({ big }: { big: boolean }) {
           </span>
         </a>
       </div>
-      <p className="text-[16px] leading-6 text-ink-muted">Free. Apple Silicon, macOS 26 or later.</p>
     </div>
   );
 }
@@ -80,7 +79,16 @@ export function Hero() {
       <div className={wide ? 'absolute z-10' : 'mx-auto max-w-6xl px-4 pb-10 pt-10 sm:px-6 sm:pt-16'} style={wide ? copyStyle : undefined}>
         <HeroCopy big={wide && (layout?.scale ?? 0) >= 5} />
       </div>
-      <SceneView id="hero" fit="width" minScale={2} focus={wide ? WIDE_FOCUS : BOAT} onLayout={setLayout} onFrame={setFrame} placeholderSize={[384, 216]}>
+      <SceneView
+        id="hero"
+        fit="width"
+        parallax
+        minScale={2}
+        focus={wide ? WIDE_FOCUS : BOAT}
+        onLayout={setLayout}
+        onFrame={setFrame}
+        placeholderSize={[384, 216]}
+      >
         <HeroFlow layout={layout} frame={frame} copySpace={space} copyOver={wide} />
       </SceneView>
     </section>

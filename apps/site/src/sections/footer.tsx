@@ -55,7 +55,6 @@ export function Footer() {
             <a href="#top" onClick={tick} className="w-fit text-ink" aria-label={`${brand.name}, back to top`}>
               <LogoBadge size="lg" animated />
             </a>
-            <p className="max-w-[34ch] text-[16px] leading-6 text-ink-muted">{brand.tagline}</p>
             <a href={links.source} rel="noopener" onClick={tick} className="label-px inline-flex w-fit items-center gap-2 py-2 text-ink underline underline-offset-4">
               <Icon name="github" />
               {brand.name} on GitHub
@@ -85,7 +84,7 @@ export function Footer() {
         </div>
         <div className="px-rule mt-14" aria-hidden="true" />
         <div className="flex flex-wrap items-center justify-between gap-4 py-6">
-          <p className="text-[16px] leading-6 text-ink-muted">Code: MIT OR Apache-2.0. Fonts: OFL-1.1. No telemetry.</p>
+          <p className="text-[16px] leading-6 text-ink-muted">Code: MIT OR Apache-2.0. Fonts: OFL-1.1.</p>
           <a href="#top" onClick={tick} className="label-px inline-flex items-center gap-2 py-2 text-ink underline underline-offset-4">
             Back to top
             <span className="site-nudge site-nudge--up">

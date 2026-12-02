@@ -70,19 +70,28 @@ export function useMotion(): boolean {
   return useSyncExternalStore(subscribe, motionAllowed, () => false);
 }
 
+/** The visitor's own choice on this page, or null while motion follows the OS. */
+export function motionChoice(): 'on' | 'off' | null {
+  return pref;
+}
+
 /**
- * Mirrors the switch onto <html data-motion="off"> while the site is mounted,
- * so CSS can treat "off" exactly like reduced motion. Removed on unmount, so
- * other surfaces sharing the document are not affected.
+ * Mirrors the switch onto <html data-motion> while the site is mounted: "off"
+ * whenever motion is not allowed, so CSS treats it exactly like reduced
+ * motion; "on" when the visitor turned motion on themselves, which the art
+ * package reads as overriding the OS setting; no attribute otherwise. Removed
+ * on unmount, so other surfaces sharing the document are not affected.
  */
 export function useMotionAttribute(): void {
   const allowed = useMotion();
+  const choice = useSyncExternalStore(subscribe, motionChoice, () => null);
   useEffect(() => {
     const root = document.documentElement;
-    if (allowed) root.removeAttribute('data-motion');
-    else root.setAttribute('data-motion', 'off');
+    if (!allowed) root.setAttribute('data-motion', 'off');
+    else if (choice === 'on') root.setAttribute('data-motion', 'on');
+    else root.removeAttribute('data-motion');
     return () => root.removeAttribute('data-motion');
-  }, [allowed]);
+  }, [allowed, choice]);
 }
 
 /* ------------------------------------------------------- outline frames */

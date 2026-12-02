@@ -15,7 +15,10 @@
     "./ShipLogo": "./src/ShipLogo.tsx",
     "./LogoBadge": "./src/LogoBadge.tsx",
     "./badge": "./src/badge.ts",
-    "./wordmark": "./src/wordmark.ts"
+    "./wordmark": "./src/wordmark.ts",
+    "./layers": "./src/layers.ts",
+    "./useScrollParallax": "./src/useScrollParallax.ts",
+    "./motion": "./src/motion.ts"
   },
   "files": [
     "src"
@@ -39,6 +42,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2"
   }
 }

@@ -1,9 +1,13 @@
 /**
  * Steps an animation at a fixed fps with requestAnimationFrame. Playback
  * pauses while the target is off screen or the tab is hidden and resumes
- * where it left off. When the reader prefers reduced motion (watched for
- * changes), it shows the still frame and stops. Browser only.
+ * where it left off. When motion is not allowed (see motion.ts: the page's
+ * html[data-motion="off"], or prefers-reduced-motion without a data-motion
+ * "on" override; both watched for changes), it shows the still frame and
+ * stops. Browser only.
  */
+import { motionAllowed, watchMotion } from './motion.ts';
+
 export interface PlayerOptions {
   /** Element whose visibility gates playback. */
   readonly target: Element;
@@ -24,8 +28,7 @@ export interface Player {
 }
 
 export function play(o: PlayerOptions): Player {
-  const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  let reduced = motion.matches;
+  let reduced = !motionAllowed();
   let onScreen = true;
   let tabHidden = document.visibilityState === 'hidden';
   let frame = reduced || !o.animate ? o.still : 0;
@@ -60,8 +63,9 @@ export function play(o: PlayerOptions): Player {
     }
   };
   const onMotion = (): void => {
-    reduced = motion.matches;
-    if (reduced) {
+    const was = reduced;
+    reduced = !motionAllowed();
+    if (reduced && !was) {
       frame = o.still;
       o.paint(frame);
     }
@@ -82,7 +86,7 @@ export function play(o: PlayerOptions): Player {
     { rootMargin: o.rootMargin ?? '64px' },
   );
   intersect.observe(o.target);
-  motion.addEventListener('change', onMotion);
+  const unwatchMotion = watchMotion(onMotion);
   document.addEventListener('visibilitychange', onVisibility);
 
   o.paint(frame);
@@ -94,7 +98,7 @@ export function play(o: PlayerOptions): Player {
       if (raf !== 0) window.cancelAnimationFrame(raf);
       raf = 0;
       intersect.disconnect();
-      motion.removeEventListener('change', onMotion);
+      unwatchMotion();
       document.removeEventListener('visibilitychange', onVisibility);
     },
   };
