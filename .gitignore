@@ -1,0 +1,27 @@
+# Dependencies and build outputs
+node_modules/
+dist/
+target/
+*.tsbuildinfo
+.vite/
+
+# Generated previews and caches
+preview/
+coverage/
+.DS_Store
+
+# Local secrets and signing material (never commit)
+.env
+.env.*
+!.env.example
+*.p12
+*.key
+*.keychain-db
+apps/desktop/src-tauri/binaries/
+.signing/
+
+# Editor and tool state
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.claude/settings.local.json

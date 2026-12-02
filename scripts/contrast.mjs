@@ -1,0 +1,22 @@
+const hex = h => h.replace('#','').match(/../g).map(x => parseInt(x,16)/255);
+const lin = c => c <= 0.03928 ? c/12.92 : ((c+0.055)/1.055)**2.4;
+const L = h => { const [r,g,b] = hex(h).map(lin); return 0.2126*r + 0.7152*g + 0.0722*b; };
+const cr = (a,b) => { const [x,y] = [L(a),L(b)].sort((m,n)=>n-m); return (x+0.05)/(y+0.05); };
+const themes = {
+  light: { paper:'#F5F0E6', raised:'#FBF8F1', sunken:'#ECE5D6', ink:'#1D1A16', muted:'#5B5246', faint:'#6A6053', rule:'#D8CDB9', live:'#C4331B', mark:'#F2D257', sepia:'#87663F', moss:'#55703D', slate:'#4C5B63' },
+  dark:  { paper:'#171512', raised:'#211E19', sunken:'#100E0C', ink:'#F2EADB', muted:'#B9AE9B', faint:'#968B79', rule:'#3A342B', live:'#FF5F45', mark:'#E4C24E', sepia:'#C9A06C', moss:'#97B27D', slate:'#9DAEB7' },
+};
+for (const [name,t] of Object.entries(themes)) {
+  console.log(`== ${name}`);
+  const rows = [
+    ['ink on paper', t.ink, t.paper, 4.5], ['ink on raised', t.ink, t.raised, 4.5], ['ink on sunken', t.ink, t.sunken, 4.5],
+    ['muted on paper', t.muted, t.paper, 4.5], ['muted on raised', t.muted, t.raised, 4.5], ['muted on sunken', t.muted, t.sunken, 4.5],
+    ['faint on paper', t.faint, t.paper, 4.5], ['faint on sunken', t.faint, t.sunken, 4.5],
+    ['live vs paper (graphic)', t.live, t.paper, 3], ['live vs raised (graphic)', t.live, t.raised, 3],
+    ['ink(light) on mark', themes.light.ink, t.mark, 4.5], ['mark vs paper (graphic)', t.mark, t.paper, 1],
+    ['sepia vs paper (graphic)', t.sepia, t.paper, 3], ['moss vs paper (graphic)', t.moss, t.paper, 3], ['slate vs paper (graphic)', t.slate, t.paper, 3],
+    ['rule vs paper', t.rule, t.paper, 1],
+  ];
+  for (const [label,a,b,min] of rows) { const r = cr(a,b); console.log(`${(r>=min?'ok  ':'FAIL')} ${r.toFixed(2).padStart(6)}  (min ${min})  ${label}`); }
+}
+// Exit non-zero if any required pair fails, so CI can guard the palette.

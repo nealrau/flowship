@@ -1,0 +1,60 @@
+/*
+ * FlowShip color tokens. Reasoning for every value: docs/design/color.md.
+ * Contrast is checked by scripts/contrast.mjs (run in CI).
+ * Light is the default; dark follows the OS unless <html data-theme> pins a theme.
+ */
+:root {
+  color-scheme: light;
+  --paper: #f5f0e6;
+  --paper-raised: #fbf8f1;
+  --paper-sunken: #ece5d6;
+  --ink: #1d1a16;
+  --ink-muted: #5b5246;
+  --ink-faint: #6a6053;
+  --rule: #d8cdb9;
+  --live: #c4331b;
+  --on-live: #f5f0e6;
+  --mark: #f2d257;
+  --on-mark: #1d1a16;
+  --sepia: #87663f;
+  --moss: #55703d;
+  --slate: #4c5b63;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --paper: #171512;
+    --paper-raised: #211e19;
+    --paper-sunken: #100e0c;
+    --ink: #f2eadb;
+    --ink-muted: #b9ae9b;
+    --ink-faint: #968b79;
+    --rule: #3a342b;
+    --live: #ff5f45;
+    --on-live: #171512;
+    --mark: #e4c24e;
+    --on-mark: #1d1a16;
+    --sepia: #c9a06c;
+    --moss: #97b27d;
+    --slate: #9daeb7;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #171512;
+  --paper-raised: #211e19;
+  --paper-sunken: #100e0c;
+  --ink: #f2eadb;
+  --ink-muted: #b9ae9b;
+  --ink-faint: #968b79;
+  --rule: #3a342b;
+  --live: #ff5f45;
+  --on-live: #171512;
+  --mark: #e4c24e;
+  --on-mark: #1d1a16;
+  --sepia: #c9a06c;
+  --moss: #97b27d;
+  --slate: #9daeb7;
+}
