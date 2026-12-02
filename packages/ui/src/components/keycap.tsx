@@ -72,7 +72,7 @@ export function Keycap({ k, children, pressed = false, size = 'md', className, .
           'px-frame pointer-events-none absolute inset-0 -z-10',
           pressed
             ? '[--frame-fill:var(--paper-sunken)]'
-            : '[box-shadow:inset_0_0_0_1px_var(--frame-color),inset_0_-2px_0_var(--frame-color)]',
+            : 'before:[box-shadow:inset_0_0_0_1px_var(--frame-color),inset_0_-2px_0_var(--frame-color)]',
         )}
       />
       {key ? (

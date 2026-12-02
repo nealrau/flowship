@@ -96,7 +96,7 @@ export const Switch = forwardRef<HTMLButtonElement, SwitchProps>(function Switch
       <span
         aria-hidden
         className={cn(
-          'absolute block transition-[translate,width] duration-150 ease-[steps(4,end)]',
+          'absolute block transition-[translate,width] duration-200 ease-[steps(4,end)]',
           g.thumb,
           checked ? cn('bg-paper', g.on) : 'bg-ink group-disabled/sw:bg-ink-faint',
           g.livePressed,

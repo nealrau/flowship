@@ -17,13 +17,19 @@
  * stepped frames on a hard shadow over a plain well; cards can carry one
  * action (Undo, Open); useToasts adds timers that pause while the stack is
  * hovered or focused.
+ *
+ * Motion (docs/design/motion.md, recipe 12): a new front card rises 8 px in
+ * four 2 px steps; cards behind shift in four steps, 8 px apart; removal is
+ * instant and the gap closes in four steps; nothing moves while idle. With
+ * reduced motion or the motion switch off, cards appear and leave at once.
  */
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { cn } from './cn';
 import { PixelIcon, type IconName } from '../icons/PixelIcon';
 import { Button } from './button';
 import { FrameLayer } from './pixel';
-import { useReducedMotion } from './hooks';
+import { useMotionAllowed } from './hooks';
+import { riseIn } from './motion';
 
 export type ToastKind = 'info' | 'success' | 'warning';
 
@@ -38,7 +44,7 @@ export interface ToastItem {
 
 const TOAST_H = 64;
 const GAP = 8;
-const STACK = 6;
+const STACK = 8;
 const SHOWN_COLLAPSED = 3;
 
 const ICON: Record<ToastKind, IconName> = { info: 'info', success: 'check', warning: 'warning' };
@@ -56,16 +62,29 @@ function Toast({
   index,
   expanded,
   now,
+  fresh,
   onDismiss,
 }: {
   item: ToastItem;
   index: number;
   expanded: boolean;
   now: number;
+  /** Arrived after the stack first rendered: rises in. */
+  fresh: boolean;
   onDismiss: (id: string) => void;
 }) {
   const kind = item.kind ?? 'info';
-  const reduced = useReducedMotion();
+  const allowed = useMotionAllowed();
+  const card = useRef<HTMLDivElement | null>(null);
+
+  // A new front card rises 8 px in four 2 px steps (motion.md recipe 12). Nothing moves after that.
+  useLayoutEffect(() => {
+    if (!fresh) return;
+    const rise = riseIn(card.current);
+    return () => rise?.cancel();
+    // Only on arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [dx, setDx] = useState(0);
   const [dragging, setDragging] = useState(false);
   const drag = useRef<{ x: number; t: number } | null>(null);
@@ -94,7 +113,7 @@ function Toast({
     const speed = Math.abs(raw) / Math.max(1, performance.now() - start.t);
     if (Math.abs(raw) > 90 || speed > 0.6) {
       leaving.current = true;
-      if (reduced) {
+      if (!allowed) {
         onDismiss(item.id);
         return;
       }
@@ -109,13 +128,16 @@ function Toast({
       style={{ zIndex: 50 - index, translate: `0 ${y}px`, left: inset, right: inset, pointerEvents: visible ? 'auto' : 'none' }}
     >
       <div
+        ref={card}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
         onKeyDown={(event) => {
-          if (event.key === 'Delete' || event.key === 'Backspace') {
+          // Escape, Delete or Backspace while focus is inside a card dismisses it.
+          if (event.key === 'Escape' || event.key === 'Delete' || event.key === 'Backspace') {
             event.preventDefault();
+            event.stopPropagation();
             onDismiss(item.id);
           }
         }}
@@ -177,11 +199,24 @@ export function ToastStack({ items, onDismiss, onClearAll, onHoldChange, title =
   const [clock, setClock] = useState(() => Date.now());
   const now = nowProp ?? clock;
 
+  // Rest when idle: the relative times only tick while there are cards and the page is visible.
+  const hasItems = items.length > 0;
   useEffect(() => {
-    if (nowProp !== undefined) return;
-    const id = window.setInterval(() => setClock(Date.now()), 15_000);
+    if (nowProp !== undefined || !hasItems) return;
+    setClock(Date.now());
+    const id = window.setInterval(() => {
+      if (!document.hidden) setClock(Date.now());
+    }, 15_000);
     return () => window.clearInterval(id);
-  }, [nowProp]);
+  }, [nowProp, hasItems]);
+
+  // Cards present at first render are not new; anything after that rises in.
+  const seen = useRef<Set<string> | null>(null);
+  if (seen.current === null) seen.current = new Set(items.map((t) => t.id));
+  const known = seen.current;
+  useEffect(() => {
+    for (const t of items) known.add(t.id);
+  }, [items, known]);
 
   const held = hovered || focused;
   useEffect(() => onHoldChange?.(held), [held, onHoldChange]);
@@ -221,7 +256,7 @@ export function ToastStack({ items, onDismiss, onClearAll, onHoldChange, title =
       >
         <ol aria-live="polite" aria-relevant="additions" className="relative transition-[height] duration-200 ease-[steps(4,end)]" style={{ height: height + 2 }}>
           {items.map((item, i) => (
-            <Toast key={item.id} item={item} index={i} expanded={expanded} now={now} onDismiss={onDismiss} />
+            <Toast key={item.id} item={item} index={i} expanded={expanded} now={now} fresh={!known.has(item.id)} onDismiss={onDismiss} />
           ))}
         </ol>
         {n === 0 && (

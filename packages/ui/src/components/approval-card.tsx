@@ -14,7 +14,7 @@ import { useId, useRef, type ReactNode, type Ref } from 'react';
 import { cn } from './cn';
 import { PixelIcon } from '../icons/PixelIcon';
 import { Button } from './button';
-import { Dialog } from './dialog';
+import { Dialog, type DialogProps } from './dialog';
 import { Keycap } from './keycap';
 import { FrameLayer, MODE_LABEL, ModeMark } from './pixel';
 
@@ -136,6 +136,8 @@ export function ApprovalDetail({ children, label }: { children: ReactNode; label
 }
 
 export interface ApprovalDialogProps extends Omit<ApprovalCardProps, 'decision' | 'titleId' | 'descriptionId' | 'denyRef' | 'keyHints'> {
+  /** What opened the prompt, if the person did: outlines grow from it. Without it the prompt drops in. */
+  origin?: DialogProps['origin'];
   open: boolean;
   /** Escape and the backdrop count as Deny. */
   onDecide: (decision: ApprovalDecision) => void;
@@ -144,7 +146,7 @@ export interface ApprovalDialogProps extends Omit<ApprovalCardProps, 'decision' 
 }
 
 /** The card as an alertdialog: focus starts on Deny, Escape denies, focus is trapped until answered. */
-export function ApprovalDialog({ open, onDecide, inline = false, className, ...card }: ApprovalDialogProps) {
+export function ApprovalDialog({ open, onDecide, inline = false, origin, className, ...card }: ApprovalDialogProps) {
   const ids = useId();
   const denyRef = useRef<HTMLButtonElement | null>(null);
   return (
@@ -157,6 +159,7 @@ export function ApprovalDialog({ open, onDecide, inline = false, className, ...c
       aria-labelledby={`${ids}title`}
       aria-describedby={card.description ? `${ids}desc` : undefined}
       initialFocus={denyRef}
+      origin={origin}
       inline={inline}
       className={cn('w-[min(520px,100%)]', className)}
     >

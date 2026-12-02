@@ -51,7 +51,7 @@ const SPOKEN: Record<StepStatus, string> = {
 
 const MARKER: Record<StepStatus, string> = {
   complete: '[--frame-fill:var(--ink)]',
-  current: '[box-shadow:inset_0_0_0_1px_var(--ink),inset_0_0_0_2px_var(--paper-raised),inset_0_0_0_3px_var(--ink)]',
+  current: 'before:[box-shadow:inset_0_0_0_1px_var(--ink),inset_0_0_0_2px_var(--paper-raised),inset_0_0_0_3px_var(--ink)]',
   upcoming: '[--frame-fill:var(--paper-sunken)] [--frame-color:var(--ink-faint)]',
   error: '[--frame-fill:var(--mark)]',
 };

@@ -90,6 +90,9 @@ export type StyleTone = 'formal' | 'casual' | 'very-casual' | 'excited';
 
 /* ---------- Settings ---------- */
 
+/** How Agent runs: Watch takes the foreground with a yellow screen ring; Ninja works in the background. */
+export type AgentExecution = 'watch' | 'ninja';
+
 export type PushKey = 'fn' | 'right-option' | 'right-command' | 'f19' | 'ctrl-win';
 export type UpdateChannel = 'stable' | 'dev';
 export type CleanupLevel = 'none' | 'light' | 'medium';
@@ -118,6 +121,8 @@ export interface Settings {
   theme: 'system' | 'light' | 'dark';
   checkForUpdates: boolean;
   updateChannel: UpdateChannel;
+  /** Agent execution mode. Watch: apps come forward, Flow's pixel cursor shows each step, a yellow ring marks the screen, Esc stops. Ninja: work happens in the background, Flow's cursor moves on its own, your mouse and keyboard stay yours. */
+  agentExecution: AgentExecution;
 }
 
 /* ---------- Permissions and system ---------- */
@@ -199,6 +204,17 @@ export interface ActionLogEntry {
   undoable: boolean;
 }
 
+/** Drives the Agent overlay (route /overlay): Flow's pixel cursor and, in Watch mode, the yellow screen ring. Screen coordinates in points, origin top-left of the main display. */
+export interface AgentVisual {
+  active: boolean;
+  mode: AgentExecution;
+  /** Short status near the cursor ("Opening the App Store"). */
+  label?: string;
+  cursor?: { x: number; y: number; action: 'move' | 'point' | 'click' | 'think' };
+  /** The window or element Flow is working on, when known. */
+  target?: { x: number; y: number; width: number; height: number };
+}
+
 /* ---------- Code ---------- */
 
 export type ProviderId = 'anthropic' | 'openai' | 'openrouter' | 'groq' | 'xai' | 'google' | 'mistral' | 'deepseek' | 'custom';
@@ -249,6 +265,7 @@ export interface BridgeEvents {
   'learned-word': DictionaryEntry;
   'agent-plan': AgentPlan;
   'code-event': { sessionId: string; event: CodeEvent };
+  'agent-visual': AgentVisual;
   navigate: { route: string };
   update: UpdateStatus;
 }
@@ -311,6 +328,8 @@ export interface Bridge {
     approve(planId: string, stepId: string): Promise<PlanStep>;
     deny(planId: string, stepId: string): Promise<PlanStep>;
     run(planId: string): Promise<AgentPlan>;
+    /** Stops a running plan (Esc in Watch mode, the Stop button anywhere). */
+    stop(planId: string): Promise<void>;
     log(): Promise<ActionLogEntry[]>;
     undo(entryId: string): Promise<ActionLogEntry>;
   };

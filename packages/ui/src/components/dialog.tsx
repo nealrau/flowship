@@ -1,6 +1,6 @@
 /*
- * Dialog: a modal window with a focus trap, for the command palette and the
- * Agent and Code permission prompts.
+ * Dialog: a modal window with a focus trap, for the command palette, the
+ * Agent and Code permission prompts, and confirmations.
  *
  * Behavior follows the WAI-ARIA dialog pattern and the open/close handling in
  * lumesec's px-command on 21st.dev (https://21st.dev/@lumesec/components/px-command):
@@ -8,17 +8,73 @@
  * purpose), Escape closes, a press that starts and ends on the backdrop
  * closes, and the page underneath does not scroll. Changed for FlowShip: a
  * reusable component instead of palette-only code; role dialog or alertdialog;
- * Tab and Shift+Tab cycle inside; focus that escapes is brought back; the dark
- * translucent backdrop becomes a 1-in-4 ink dither (no blur, no alpha); the
- * panel is a stepped .px-frame-lg on a hard shadow; the pop-in spring is a
- * two-step drop (none under reduced motion); an `inline` mode renders the
- * panel in place, without a backdrop or trap, for galleries and screenshots.
+ * Tab and Shift+Tab cycle inside; focus that escapes is brought back; the
+ * translucent scrim becomes the dithered veil (motion.tsx); the panel is a
+ * stepped .px-frame-lg on a hard shadow; an `inline` mode renders the panel in
+ * place for galleries and screenshots.
+ *
+ * Motion (docs/design/motion.md, recipe 2): when the dialog knows what opened
+ * it (`origin`), four 1 px outlines travel from that element to the panel, one
+ * per 50 ms frame, and the panel appears whole at 200 ms, then takes focus.
+ * Without an origin it drops in over two frames (-4, -2, 0 px). Closing is
+ * instant. With reduced motion or the motion switch off it simply appears.
  */
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { cn } from './cn';
-import { DITHER_25, FrameLayer, maskStyle } from './pixel';
-import { focusableIn, useReducedMotion } from './hooks';
+import { FrameLayer } from './pixel';
+import { DitherVeil, dropIn, outlineFrames, rectOf, zoomRects } from './motion';
+import { focusableIn, motionAllowed } from './hooks';
+
+/** Locks page scroll while `active`. */
+export function useScrollLock(active: boolean): void {
+  useLayoutEffect(() => {
+    if (!active) return;
+    const root = document.documentElement;
+    const overflow = root.style.overflow;
+    root.style.overflow = 'hidden';
+    return () => {
+      root.style.overflow = overflow;
+    };
+  }, [active]);
+}
+
+/**
+ * Keeps keyboard focus inside `ref` while `active`: Tab and Shift+Tab cycle
+ * through its focusable elements, and focus that lands outside is brought back.
+ */
+export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean): void {
+  useEffect(() => {
+    if (!active) return;
+    const onFocusIn = (event: FocusEvent) => {
+      const box = ref.current;
+      if (box && event.target instanceof Node && !box.contains(event.target)) (focusableIn(box)[0] ?? box).focus({ preventScroll: true });
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const box = ref.current;
+      if (event.key !== 'Tab' || !box || event.defaultPrevented) return;
+      const items = focusableIn(box);
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!first || !last) {
+        event.preventDefault();
+        box.focus();
+      } else if (event.shiftKey && (document.activeElement === first || document.activeElement === box)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [ref, active]);
+}
 
 export interface DialogProps {
   open: boolean;
@@ -31,11 +87,16 @@ export interface DialogProps {
   'aria-describedby'?: string;
   /** Receives focus on open. Defaults to the first focusable element, then the panel. */
   initialFocus?: RefObject<HTMLElement | null>;
+  /**
+   * What opened the dialog (a trigger element, a ref to one, or a rectangle).
+   * When set, outlines travel from it to the panel before the panel shows.
+   */
+  origin?: Element | DOMRect | RefObject<Element | null> | null;
   /** Escape and backdrop presses close. Default true. */
   dismissible?: boolean;
   /** Centered, or near the top like a command palette. */
   placement?: 'center' | 'top';
-  /** Render in place: no portal, backdrop, trap or scroll lock. */
+  /** Render in place: no portal, veil, trap, scroll lock or motion. */
   inline?: boolean;
   /** Classes for the panel (width, padding). */
   className?: string;
@@ -47,6 +108,7 @@ export function Dialog({
   children,
   role = 'dialog',
   initialFocus,
+  origin,
   dismissible = true,
   placement = 'center',
   inline = false,
@@ -55,41 +117,49 @@ export function Dialog({
 }: DialogProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const pressOnBackdrop = useRef(false);
-  const reduced = useReducedMotion();
   const modal = open && !inline;
+  const [revealed, setRevealed] = useState(false);
 
-  // Move focus in, lock scroll, keep focus inside; give it back on close.
+  // Open: remember where focus was, then outline from the origin or drop in. Close: give focus back.
   useLayoutEffect(() => {
     if (!modal) return;
     const panel = panelRef.current;
     const returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const target = initialFocus?.current ?? focusableIn(panel)[0] ?? panel;
-    target?.focus({ preventScroll: true });
-    const root = document.documentElement;
-    const overflow = root.style.overflow;
-    root.style.overflow = 'hidden';
-    const onFocusIn = (event: FocusEvent) => {
-      if (panel && event.target instanceof Node && !panel.contains(event.target)) (focusableIn(panel)[0] ?? panel).focus({ preventScroll: true });
-    };
-    document.addEventListener('focusin', onFocusIn);
+    const from = rectOf(origin);
+    let cancelled = false;
+    if (from && panel && motionAllowed()) {
+      setRevealed(false);
+      void outlineFrames(zoomRects(from, panel.getBoundingClientRect())).then(() => {
+        if (!cancelled) setRevealed(true);
+      });
+    } else {
+      setRevealed(true);
+      dropIn(panel);
+    }
     return () => {
-      document.removeEventListener('focusin', onFocusIn);
-      root.style.overflow = overflow;
+      cancelled = true;
+      setRevealed(false);
       // A command that moved focus somewhere on purpose keeps it there.
       const now = document.activeElement;
       const lost = !now || now === document.body || (panel?.contains(now) ?? false) || !now.isConnected;
       if (lost && returnTo?.isConnected && returnTo !== document.body) returnTo.focus({ preventScroll: true });
     };
-    // initialFocus is read once per opening.
+    // origin is read once per opening.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modal]);
 
-  // Two-step drop on open.
-  useEffect(() => {
-    if (!modal || reduced || !panelRef.current) return;
-    const animation = panelRef.current.animate([{ transform: 'translateY(-4px)' }, { transform: 'translateY(0)' }], { duration: 120, easing: 'steps(2, end)' });
-    return () => animation.cancel();
-  }, [modal, reduced]);
+  // Focus moves in once the panel is showing.
+  useLayoutEffect(() => {
+    if (!modal || !revealed) return;
+    const panel = panelRef.current;
+    const target = initialFocus?.current ?? focusableIn(panel)[0] ?? panel;
+    target?.focus({ preventScroll: true });
+    // initialFocus is read once per opening.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modal, revealed]);
+
+  useScrollLock(modal);
+  useFocusTrap(panelRef, modal && revealed);
 
   if (!open) return null;
 
@@ -98,23 +168,6 @@ export function Dialog({
       event.preventDefault();
       event.stopPropagation();
       onOpenChange(false);
-      return;
-    }
-    if (event.key !== 'Tab' || inline) return;
-    const items = focusableIn(panelRef.current);
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (!first || !last) {
-      event.preventDefault();
-      panelRef.current?.focus();
-      return;
-    }
-    if (event.shiftKey && (document.activeElement === first || document.activeElement === panelRef.current)) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
     }
   };
 
@@ -126,6 +179,7 @@ export function Dialog({
       tabIndex={-1}
       onKeyDown={onKeyDown}
       className={cn('relative isolate w-[min(480px,100%)] text-ink outline-none', className)}
+      style={modal && !revealed ? { visibility: 'hidden' } : undefined}
       {...aria}
     >
       <FrameLayer lg shadow />
@@ -147,7 +201,7 @@ export function Dialog({
         pressOnBackdrop.current = false;
       }}
     >
-      <span aria-hidden className="pointer-events-none absolute inset-0 bg-ink" style={maskStyle(DITHER_25, '2px 2px')} />
+      <DitherVeil />
       {panel}
     </div>,
     document.body,

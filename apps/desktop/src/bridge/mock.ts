@@ -85,6 +85,7 @@ let settings: Settings = {
   theme: 'system',
   checkForUpdates: true,
   updateChannel: 'stable',
+  agentExecution: 'watch',
 };
 
 let permissions: PermissionStatus = {
@@ -124,6 +125,7 @@ let models: ModelInfo[] = [
 ];
 
 let actionLog: ActionLogEntry[] = [];
+const stoppedPlans = new Set<string>();
 const plans = new Map<string, AgentPlan>();
 let keys: ProviderKeyStatus[] = [];
 let onboarded = false;
@@ -434,8 +436,13 @@ export const mockBridge: Bridge = {
     async run(planId) {
       const plan = plans.get(planId);
       if (!plan) throw new Error('unknown plan');
-      for (const step of plan.steps) {
+      stoppedPlans.delete(planId);
+      const mode = settings.agentExecution;
+      const spot = (i: number) => ({ x: Math.round(window.innerWidth * (0.25 + 0.17 * (i % 4))), y: Math.round(window.innerHeight * (0.3 + 0.12 * (i % 3))) });
+      for (const [i, step] of plan.steps.entries()) {
+        if (stoppedPlans.has(planId)) break;
         if (step.status !== 'pending') continue;
+        emit('agent-visual', { active: true, mode, label: step.title, cursor: { ...spot(i), action: step.needsApproval ? 'think' : 'move' } });
         if (step.needsApproval) {
           step.status = 'waiting-approval';
           emit('agent-plan', { ...plan });
@@ -452,8 +459,11 @@ export const mockBridge: Bridge = {
           : 'Done';
         const undoable = step.tool.startsWith('files.') && step.tool !== 'files.list';
         actionLog = [{ id: id(), at: new Date().toISOString(), planId, stepId: step.id, description: step.result, outcome: 'done', undoable }, ...actionLog];
+        emit('agent-visual', { active: true, mode, label: step.title, cursor: { ...spot(i), action: 'click' } });
         emit('agent-plan', { ...plan });
       }
+      const waiting = plan.steps.some((s) => s.status === 'waiting-approval');
+      if (!waiting) emit('agent-visual', { active: false, mode });
       return plan;
     },
     async approve(planId, stepId) {
@@ -470,6 +480,10 @@ export const mockBridge: Bridge = {
       step.status = 'skipped';
       actionLog = [{ id: id(), at: new Date().toISOString(), planId, stepId, description: `You said no to: ${step.title}`, outcome: 'denied', undoable: false }, ...actionLog];
       return step;
+    },
+    async stop(planId) {
+      stoppedPlans.add(planId);
+      emit('agent-visual', { active: false, mode: settings.agentExecution });
     },
     async log() {
       return actionLog;

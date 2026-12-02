@@ -10,10 +10,19 @@
  * selection that follows focus. Changed for FlowShip: radiogroup becomes a
  * choice between tabs (tablist, tab, aria-selected, aria-controls) and radio;
  * disabled options are skipped by the keyboard; the frosted, blurred, rounded
- * track becomes a stepped paper-sunken frame; the indicator is a raised
- * paper tile with an ink frame and a hard shadow that moves in four steps
- * instead of an emphasized ease; labels are Inkstep Mono; options can carry a
- * mark; the theme and accent contexts are removed in favor of tokens.
+ * track becomes a stepped pixel frame; labels are Inkstep Mono; options can
+ * carry a mark; the theme and accent contexts are removed in favor of tokens.
+ *
+ * Two looks. `indented` (the default): unselected segments sit flat on a
+ * paper-raised track; the selected one is pressed in, a paper-sunken well with
+ * a classic pressed bevel (2 px ink edge on top, 1 px ink on the left, 1 px
+ * paper-raised on the bottom and right) and its label and mark nudged 1 px
+ * down and right. Hovering a flat segment lifts it 1 px (an ink edge under
+ * and right of it, the label up and left); pressing shows the indent on the
+ * same frame. These are state changes, so they are instant and identical
+ * under reduced motion; there is no travelling thumb. `raised`: the earlier
+ * look, a raised paper tile on a hard shadow that slides in four steps over a
+ * paper-sunken track.
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { cn } from './cn';
@@ -41,8 +50,22 @@ export interface SegmentedControlProps<V extends string = string> extends Omit<H
   kind?: 'tabs' | 'radio';
   size?: 'sm' | 'md';
   disabled?: boolean;
+  /** indented (default): the selected segment is pressed into a flat track. raised: a raised tile slides between segments. */
+  appearance?: 'indented' | 'raised';
+  /** Pins hover, press or focus on one option, for the gallery and screenshots. */
+  demo?: { hover?: V; press?: V; focus?: V };
   ref?: Ref<HTMLDivElement>;
 }
+
+// Whole class strings, so Tailwind's scanner sees every one.
+const BEVEL = '[box-shadow:inset_1px_0_0_var(--ink),inset_0_2px_0_var(--ink),inset_-1px_-1px_0_var(--paper-raised)]';
+const BEVEL_FAINT = '[box-shadow:inset_1px_0_0_var(--ink-faint),inset_0_2px_0_var(--ink-faint),inset_-1px_-1px_0_var(--paper-raised)]';
+const PRESS = 'active:bg-paper-sunken active:[box-shadow:inset_1px_0_0_var(--ink),inset_0_2px_0_var(--ink),inset_-1px_-1px_0_var(--paper-raised)]';
+const LIFT = 'hover:text-ink hover:[box-shadow:inset_-1px_-1px_0_var(--ink)]';
+const LIFT_PINNED = 'text-ink [box-shadow:inset_-1px_-1px_0_var(--ink)]';
+const NUDGE_IN = 'translate-x-px translate-y-px';
+const NUDGE_OUT = '-translate-x-px -translate-y-px';
+const NUDGE_LIVE = 'group-hover/seg:-translate-x-px group-hover/seg:-translate-y-px group-active/seg:translate-x-px group-active/seg:translate-y-px';
 
 export function SegmentedControl<V extends string = string>({
   options,
@@ -52,10 +75,13 @@ export function SegmentedControl<V extends string = string>({
   kind = 'tabs',
   size = 'md',
   disabled = false,
+  appearance = 'indented',
+  demo,
   className,
   ref,
   ...props
 }: SegmentedControlProps<V>) {
+  const raised = appearance === 'raised';
   const firstEnabled = options.find((o) => !o.disabled)?.value;
   const [value, setValue] = useControllableState<V | undefined>({
     value: valueProp,
@@ -71,6 +97,7 @@ export function SegmentedControl<V extends string = string>({
   const [animate, setAnimate] = useState(false);
 
   useLayoutEffect(() => {
+    if (!raised) return;
     const measure = () => {
       const button = value === undefined ? undefined : buttons.current.get(value);
       setIndicator(button ? { left: button.offsetLeft, width: button.offsetWidth } : null);
@@ -79,7 +106,7 @@ export function SegmentedControl<V extends string = string>({
     const observer = new ResizeObserver(measure);
     if (containerRef.current) observer.observe(containerRef.current);
     return () => observer.disconnect();
-  }, [value, options]);
+  }, [value, options, raised]);
 
   // Slide only after the first placement, so the tile does not fly in from the edge.
   useEffect(() => {
@@ -122,8 +149,8 @@ export function SegmentedControl<V extends string = string>({
       className={cn('relative isolate inline-flex items-stretch p-[3px]', className)}
       {...props}
     >
-      <FrameLayer className="[--frame-fill:var(--paper-sunken)]" />
-      {indicator && (
+      <FrameLayer className={raised ? '[--frame-fill:var(--paper-sunken)]' : disabled ? '[--frame-color:var(--ink-faint)]' : undefined} />
+      {raised && indicator && (
         <span
           aria-hidden
           className={cn('absolute isolate top-[3px] bottom-[3px] block', animate && 'transition-[left,width] duration-200 ease-[steps(4,end)]')}
@@ -135,6 +162,8 @@ export function SegmentedControl<V extends string = string>({
       {options.map((option) => {
         const selected = option.value === value;
         const off = disabled || option.disabled;
+        const pressed = !raised && !off && (selected || demo?.press === option.value);
+        const lifted = !raised && !off && !selected && demo?.hover === option.value;
         return (
           <button
             key={option.value}
@@ -152,14 +181,28 @@ export function SegmentedControl<V extends string = string>({
             disabled={off}
             onClick={() => setValue(option.value)}
             className={cn(
-              'relative inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap font-pixel text-px-1',
+              'group/seg relative inline-flex cursor-pointer items-center justify-center whitespace-nowrap font-pixel text-px-1',
               size === 'sm' ? 'h-6 px-2' : 'h-7 px-3',
-              selected ? 'text-ink' : 'text-ink-muted hover:text-ink',
-              off && 'cursor-not-allowed text-ink-faint hover:text-ink-faint',
+              selected ? 'text-ink' : 'text-ink-muted',
+              raised && !selected && !off && 'hover:text-ink',
+              // Indented: the selected segment is pressed in; flat ones lift on hover and press in at once.
+              pressed && cn('bg-paper-sunken text-ink', BEVEL),
+              !raised && selected && disabled && cn('bg-paper-sunken', BEVEL_FAINT),
+              !raised && !selected && !off && cn(LIFT, PRESS),
+              lifted && LIFT_PINNED,
+              demo?.focus === option.value && 'outline-2 outline-offset-2 outline-ink outline-solid',
+              off && 'cursor-not-allowed text-ink-faint',
             )}
           >
-            {option.mark}
-            {option.label}
+            <span
+              className={cn(
+                'inline-flex items-center gap-2',
+                !raised && (selected || pressed ? NUDGE_IN : lifted ? NUDGE_OUT : !off && NUDGE_LIVE),
+              )}
+            >
+              {option.mark}
+              {option.label}
+            </span>
           </button>
         );
       })}

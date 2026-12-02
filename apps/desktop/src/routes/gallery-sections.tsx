@@ -4,7 +4,7 @@
  * EXTRA_SECTIONS. Interface components from 21st.dev, restyled to the pixel
  * system, follow the sound section; see docs/design/components-app.md.
  */
-import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { SOUNDS, playSound, useSoundPreference, type SoundName } from '@ui/sound/sfx';
 import { Button, type ButtonProps } from '@ui/components/button';
 import { Keycap, Shortcut } from '@ui/components/keycap';
@@ -26,6 +26,8 @@ import { Terminal } from '@ui/components/terminal';
 import { DiffView } from '@ui/components/diff-view';
 import { ApprovalCard, ApprovalDetail, ApprovalDialog, type ApprovalDecision } from '@ui/components/approval-card';
 import { UpdateButton, type UpdateState } from '@ui/components/update-button';
+import { Tooltip } from '@ui/components/tooltip';
+import { PixelWindow, PixelWindowStack } from '@ui/components/pixel-window';
 import { Section, Specimen } from './gallery-kit';
 
 function SoundSection() {
@@ -106,7 +108,7 @@ function ButtonSection() {
     <Section
       id="button"
       title="Button and keycap"
-      note="Built on the shadcn/ui Button pattern. Primary stands on a hard pixel shadow and presses into it. Danger is a quiet mark highlighter, because red only ever means the microphone is live. Keycaps show shortcuts in Inkstep Mono."
+      note="Built on the shadcn/ui Button pattern. Primary stands on a hard pixel shadow, lifts 1 px on hover while the shadow holds still, and presses 2 px into it, all instant. Danger is a quiet mark highlighter, because red only ever means the microphone is live. Keycaps show shortcuts in Inkstep Mono."
     >
       <Wide label="every role in every state">
         <StateGrid
@@ -293,8 +295,29 @@ function SegmentedSection() {
     <Section
       id="segmented"
       title="Segmented control"
-      note="Adapted from Segmented Control (halaska-studio). The mode switcher is a tablist; each tab carries its orb's shape in its pigment. The raised tile steps between options in four moves."
+      note="Adapted from Segmented Control (halaska-studio). The mode switcher is a tablist; each tab carries its orb's shape in its pigment. The selected segment is pressed into the track: a sunken well with a dark top and left edge and a light bottom and right edge, its label nudged 1 px down and right. Flat segments lift 1 px on hover and press in at once."
     >
+      <Wide label="before: raised tile" className="w-fit">
+        <ModeSwitcher appearance="raised" defaultValue="agent" aria-label="Mode, before" />
+      </Wide>
+      <Wide label="after: indented" className="w-fit">
+        <ModeSwitcher defaultValue="agent" aria-label="Mode, after" />
+      </Wide>
+      <Wide label="small, as in the sidebar: before and after" className="w-fit">
+        <span className="flex flex-col items-start gap-3">
+          <ModeSwitcher size="sm" appearance="raised" defaultValue="scribe" aria-label="Mode, small, before" />
+          <ModeSwitcher size="sm" defaultValue="scribe" aria-label="Mode, small, after" />
+        </span>
+      </Wide>
+      <Wide label="hovering Code: it lifts 1 px" className="w-fit">
+        <ModeSwitcher defaultValue="agent" demo={{ hover: 'code' }} aria-label="Mode, hovering Code" />
+      </Wide>
+      <Wide label="pressing Code: it indents at once" className="w-fit">
+        <ModeSwitcher defaultValue="agent" demo={{ press: 'code' }} aria-label="Mode, pressing Code" />
+      </Wide>
+      <Wide label="keyboard focus on the selected segment" className="w-fit">
+        <ModeSwitcher defaultValue="agent" demo={{ focus: 'agent' }} aria-label="Mode, focused" />
+      </Wide>
       <Wide label="mode switcher, live, with its panel" className="w-96">
         <ModeSwitcherDemo />
       </Wide>
@@ -687,7 +710,7 @@ function ToastSection() {
     <Section
       id="toast"
       title="Toasts"
-      note="Adapted from Notification Stack (emiralbayrak038). Hover or tab in to spread the stack; swipe a card sideways to dismiss it. Timers pause while you look. Warnings sit on mark; red never appears."
+      note="Adapted from Notification Stack (emiralbayrak038). New cards rise 8 px in four steps, then nothing moves. Hover or tab in to spread the stack; swipe a card sideways or press Escape on it to dismiss it. Timers pause while you look. Warnings sit on mark; red never appears."
     >
       <Wide label="live: add a few, hover, swipe" className="w-96">
         <LiveToasts />
@@ -947,9 +970,11 @@ const DECISION_WORD: Record<ApprovalDecision, string> = { 'allow-once': 'Allow o
 function LiveApproval() {
   const [open, setOpen] = useState(false);
   const [decision, setDecision] = useState<ApprovalDecision | null>(null);
+  const ask = useRef<HTMLButtonElement | null>(null);
   return (
     <div className="flex flex-col items-start gap-2">
       <Button
+        ref={ask}
         variant="primary"
         onClick={() => {
           setDecision(null);
@@ -963,6 +988,7 @@ function LiveApproval() {
       </span>
       <ApprovalDialog
         open={open}
+        origin={ask}
         mode="code"
         title="Edit task-shaper.ts"
         description="Code wants to change one function so reminders read in sentence case."
@@ -978,21 +1004,29 @@ function LiveApproval() {
 }
 
 function PlainDialogDemo() {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<'button' | 'system' | null>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
   return (
     <>
-      <Button onClick={() => setOpen(true)}>Open a dialog</Button>
-      <Dialog open={open} onOpenChange={setOpen} aria-labelledby="gallery-dialog-title">
+      <span className="flex flex-wrap gap-2">
+        <Button ref={opener} onClick={() => setOpen('button')}>
+          Open from here
+        </Button>
+        <Button variant="ghost" onClick={() => window.setTimeout(() => setOpen('system'), 300)}>
+          Open as the system
+        </Button>
+      </span>
+      <Dialog open={open !== null} onOpenChange={(next) => setOpen(next ? open : null)} origin={open === 'button' ? opener : null} aria-labelledby="gallery-dialog-title">
         <div className="flex flex-col gap-3 p-4">
           <h3 id="gallery-dialog-title" className="font-display text-disp-1 text-ink">
             Clear all history?
           </h3>
           <p className="text-[14px] leading-5 text-ink-muted">Everything you dictated on this Mac goes away. Tab stays inside this window; Escape closes it.</p>
           <span className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setOpen(false)}>
+            <Button variant="ghost" onClick={() => setOpen(null)}>
               Keep it
             </Button>
-            <Button variant="danger" onClick={() => setOpen(false)}>
+            <Button variant="danger" onClick={() => setOpen(null)}>
               Clear history
             </Button>
           </span>
@@ -1012,7 +1046,7 @@ function ApprovalSection() {
       <Wide label="live: the Code prompt as a modal" className="w-80">
         <LiveApproval />
       </Wide>
-      <Wide label="live: a plain dialog" className="w-48">
+      <Wide label="live: from a button, outlines grow from it; as the system, it drops in" className="w-80">
         <PlainDialogDemo />
       </Wide>
       <Wide label="Agent prompt with a risk" className="w-[480px]">
@@ -1115,6 +1149,183 @@ function UpdateSection() {
   );
 }
 
+/* ---------------------------------------------------------------- tooltip */
+
+function TooltipSection() {
+  return (
+    <Section
+      id="tooltip"
+      title="Tooltip"
+      note="New for FlowShip, from the motion spec. Hover waits 400 ms; the next one within 800 ms shows at once; keyboard focus shows it at once. It stays while you move onto it; Escape, a press or scrolling dismisses it. It arrives in two frames, a 50 percent dither, then solid."
+    >
+      <Wide label="live: hover one, then slide to the next" className="w-fit">
+        <span className="flex gap-2">
+          <Tooltip content="Copy">
+            <Button size="icon" aria-label="Copy">
+              <PixelIcon name="copy" />
+            </Button>
+          </Tooltip>
+          <Tooltip content="Search history">
+            <Button size="icon" aria-label="Search">
+              <PixelIcon name="search" />
+            </Button>
+          </Tooltip>
+          <Tooltip content="Move to trash">
+            <Button size="icon" variant="danger" aria-label="Delete">
+              <PixelIcon name="trash" />
+            </Button>
+          </Tooltip>
+          <Tooltip content="Settings" side="bottom">
+            <Button size="icon" variant="ghost" aria-label="Settings">
+              <PixelIcon name="settings" />
+            </Button>
+          </Tooltip>
+        </span>
+      </Wide>
+      <Wide label="a truncated title shows its full text" className="w-48">
+        <Tooltip content="Hey Ashlee, can we move the sync to 4">
+          <button type="button" className="block w-full cursor-pointer truncate text-left text-[14px] leading-5 text-ink">
+            Hey Ashlee, can we move the sync to 4
+          </button>
+        </Tooltip>
+      </Wide>
+      <Wide label="pinned open, above" className="w-fit">
+        <div className="pt-10">
+          <Tooltip content="Copy" open>
+            <Button size="icon" aria-label="Copy, pinned tooltip">
+              <PixelIcon name="copy" />
+            </Button>
+          </Tooltip>
+        </div>
+      </Wide>
+      <Wide label="pinned open, below" className="w-fit">
+        <div className="pb-10">
+          <Tooltip content="Paste last transcript" side="bottom" open>
+            <Button size="icon" aria-label="Paste, pinned tooltip">
+              <PixelIcon name="clipboard" />
+            </Button>
+          </Tooltip>
+        </div>
+      </Wide>
+      <Wide label="disabled: never shows" className="w-fit">
+        <Tooltip content="Nothing" disabled>
+          <Button size="icon" aria-label="No tooltip">
+            <PixelIcon name="help" />
+          </Button>
+        </Tooltip>
+      </Wide>
+    </Section>
+  );
+}
+
+/* ----------------------------------------------------------------- window */
+
+function MotionToggle() {
+  const [on, setOn] = useState(() => document.documentElement.getAttribute('data-motion') !== 'off');
+  return (
+    <Switch
+      label="Motion"
+      description="Off sets data-motion=off on this page; every recipe falls back to its still state, as with reduced motion."
+      checked={on}
+      onCheckedChange={(next) => {
+        setOn(next);
+        if (next) document.documentElement.removeAttribute('data-motion');
+        else document.documentElement.setAttribute('data-motion', 'off');
+      }}
+    />
+  );
+}
+
+function WindowPlayground() {
+  return (
+    <PixelWindowStack className="isolate h-[340px] w-full overflow-hidden">
+      <FrameLayer className="[--frame-fill:var(--paper-sunken)]" />
+      <PixelWindow title="scribe.log" draggable maximizable defaultPosition={{ x: 24, y: 24 }} width={300}>
+        <p className="text-ink-muted">Drag me by the title bar. Double-click the title to shade me. With the title focused, the arrow keys move me 8 px, Shift 32 px.</p>
+      </PixelWindow>
+      <PixelWindow title="deckhand.txt" draggable defaultPosition={{ x: 220, y: 120 }} width={280}>
+        <p className="text-ink-muted">Press anywhere in a window to bring it forward. The front one carries the shadow and the stripes.</p>
+      </PixelWindow>
+    </PixelWindowStack>
+  );
+}
+
+function LaunchDemo() {
+  const [open, setOpen] = useState(false);
+  const [popped, setPopped] = useState(false);
+  const launcher = useRef<HTMLButtonElement | null>(null);
+  return (
+    <div className="flex flex-col items-start gap-3">
+      <span className="flex flex-wrap gap-2">
+        <Button ref={launcher} onClick={() => setOpen(true)} disabled={open}>
+          Open notes.txt
+        </Button>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            setPopped(false);
+            window.setTimeout(() => setPopped(true), 50);
+          }}
+        >
+          Pop a notice
+        </Button>
+      </span>
+      <div className="flex min-h-[150px] w-full flex-wrap items-start gap-4">
+        {open && (
+          <PixelWindow role="dialog" title="notes.txt" openFrom={launcher} onClose={() => setOpen(false)} width={260}>
+            <p className="text-ink-muted">You opened me, so outlines grew from the button and focus moved in. Escape closes me and focus goes back.</p>
+          </PixelWindow>
+        )}
+        {popped && (
+          <PixelWindow title="update" pop onClose={() => setPopped(false)} width={200} shadeable={false}>
+            <p className="text-ink-muted">The system opened me: I dropped in and left your focus alone.</p>
+          </PixelWindow>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function WindowSection() {
+  return (
+    <Section
+      id="window"
+      title="Pixel window"
+      note="New for FlowShip, after the retro windows on vega.io. A 24 px title bar with stripes while focused, a hard shadow on the front window, shade in four steps, optional drag with a 4 px threshold that keeps 48 px of the bar in view, and maximize that draws four outlines over the dithered veil. For the app and the site."
+    >
+      <Wide label="the motion switch, for checking every fallback" className="w-80">
+        <MotionToggle />
+      </Wide>
+      <Wide label="live: two windows in a stack; scribe.log can maximize (Escape or the veil restores)">
+        <WindowPlayground />
+      </Wide>
+      <Wide label="live: opened by you, and opened by the system" className="w-[560px]">
+        <LaunchDemo />
+      </Wide>
+      <Wide label="focused" className="w-64">
+        <PixelWindow title="deckhand.txt" focused width={240}>
+          <p className="text-ink-muted">Shadow, stripes and an ink title.</p>
+        </PixelWindow>
+      </Wide>
+      <Wide label="unfocused" className="w-64">
+        <PixelWindow title="scribe.log" focused={false} width={240}>
+          <p className="text-ink-muted">No shadow, no stripes, a muted title. The body is never dimmed.</p>
+        </PixelWindow>
+      </Wide>
+      <Wide label="shaded to its title bar" className="w-64">
+        <PixelWindow title="notes.txt" defaultShaded width={240}>
+          <p className="text-ink-muted">Hidden while shaded.</p>
+        </PixelWindow>
+      </Wide>
+      <Wide label="every control, as a dialog" className="w-72">
+        <PixelWindow title="settings" role="dialog" maximizable onClose={() => {}} width={280}>
+          <p className="text-ink-muted">Collapse, maximize and close, each named after the window for screen readers.</p>
+        </PixelWindow>
+      </Wide>
+    </Section>
+  );
+}
+
 export const EXTRA_SECTIONS: ComponentType[] = [
   SoundSection,
   ButtonSection,
@@ -1131,4 +1342,6 @@ export const EXTRA_SECTIONS: ComponentType[] = [
   TerminalSection,
   ApprovalSection,
   UpdateSection,
+  TooltipSection,
+  WindowSection,
 ];

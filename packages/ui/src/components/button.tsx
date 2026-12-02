@@ -7,8 +7,10 @@
  * and size props, the icon sizes, `type` defaulting to "button". Changed for
  * FlowShip: no asChild (no Radix Slot), no rounded corners or rings; the
  * stepped .px-frame is a layer behind the label, so the theme's 2 px focus
- * outline is never clipped; primary buttons stand on a hard .px-shadow and
- * press down into it; labels are Inkstep Mono at 16 px; the destructive role is
+ * outline is never clipped; primary buttons stand on a hard .px-shadow, lift
+ * 1 px on hover while the shadow holds still (its offset grows to 3 px), and
+ * press 2 px down into it, all instant (docs/design/motion.md, recipe 7);
+ * labels are Inkstep Mono at 16 px; the destructive role is
  * a quiet `mark` highlighter, because red is reserved for the live microphone;
  * `loading` shows the stepped pixel spinner, sets aria-busy and aria-disabled,
  * and keeps focus on the button; `demoState` pins hover, press or focus for the
@@ -97,7 +99,12 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       onClick={loading ? (event) => event.preventDefault() : onClick}
       className={cn(
         buttonVariants({ variant: v, size }),
-        !loading && (lifted ? 'enabled:active:translate-x-[2px] enabled:active:translate-y-[2px]' : 'enabled:active:translate-y-px'),
+        // Raised: lift 1 px on hover (pointer devices only), press 2 px into the shadow. Flat: 1 px press. All instant.
+        !loading &&
+          (lifted
+            ? 'enabled:hover:-translate-x-px enabled:hover:-translate-y-px enabled:active:translate-x-[2px] enabled:active:translate-y-[2px]'
+            : 'enabled:active:translate-y-px'),
+        demoState === 'hover' && lifted && '-translate-x-px -translate-y-px',
         demoState === 'active' && (lifted ? 'translate-x-[2px] translate-y-[2px]' : 'translate-y-px'),
         demoState === 'focus' && 'outline-2 outline-offset-2 outline-ink outline-solid',
         pinned && v === 'danger' && 'text-on-mark',
@@ -109,7 +116,13 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       <FrameLayer
         shadow={lifted}
         className={cn(FRAME[v], v !== 'ghost' && FRAME_DISABLED, pinned && FRAME_HOVER[v])}
-        shadowClassName={cn('group-disabled/btn:[filter:none]', !loading && 'group-active/btn:[filter:none]', demoState === 'active' && '[filter:none]')}
+        // While lifted the shadow's offset grows to 3 px, so the shadow itself stays where it was.
+        shadowClassName={cn(
+          !loading && 'group-hover/btn:[filter:drop-shadow(3px_3px_0_var(--ink))] group-active/btn:[filter:none]',
+          'group-disabled/btn:[filter:none]',
+          demoState === 'hover' && '[filter:drop-shadow(3px_3px_0_var(--ink))]',
+          demoState === 'active' && '[filter:none]',
+        )}
       />
       {loading ? <PixelSpinner /> : icon}
       {label}

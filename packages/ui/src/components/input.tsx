@@ -99,7 +99,8 @@ export function Field({ label, hint, error, required, disabled, id: idProp, clas
 
 /* ------------------------------------------------------------------- well */
 
-const INVALID = '[box-shadow:inset_0_0_0_1px_var(--frame-color),inset_0_-3px_0_var(--mark)]';
+// The frame paints on ::before (theme.css), so the underline must too.
+const INVALID = 'before:[box-shadow:inset_0_0_0_1px_var(--frame-color),inset_0_-3px_0_var(--mark)]';
 const FOCUS_RING = 'outline-2 outline-offset-2 outline-ink outline-solid';
 
 function wellFrame({ invalid, disabled, readOnly }: { invalid?: boolean; disabled?: boolean; readOnly?: boolean }) {

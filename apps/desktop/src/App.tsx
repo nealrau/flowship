@@ -6,6 +6,7 @@ import { Playground } from '@/routes/playground';
 import { MainWindow } from '@/routes/main';
 import { Onboarding } from '@/routes/onboarding';
 import { PreviewMenu } from '@/components/preview-menu';
+import { AgentOverlay } from '@/components/agent-overlay';
 import { lazy, Suspense } from 'react';
 
 // The marketing site is only part of the local preview (pnpm dev). Production
@@ -20,6 +21,7 @@ const SiteApp = import.meta.env.DEV ? lazy(() => import('@site/App').then((m) =>
 export function App() {
   const route = useRoute();
   if (route.startsWith('/bubble')) return <BubbleRoute />;
+  if (route.startsWith('/overlay')) return <AgentOverlay />;
 
   let page;
   if (route.startsWith('/gallery')) page = <Gallery />;

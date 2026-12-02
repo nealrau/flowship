@@ -9,9 +9,10 @@ export * from './orb/voice-orb';
 export * from './dot-flow';
 export * from './waveform';
 
-// Pixel primitives shared by everything below.
+// Pixel primitives and motion helpers shared by everything below.
 export * from './pixel';
 export * from './fuzzy';
+export * from './motion';
 
 // Interface components.
 export * from './button';
@@ -31,3 +32,5 @@ export * from './terminal';
 export * from './diff-view';
 export * from './approval-card';
 export * from './update-button';
+export * from './tooltip';
+export * from './pixel-window';

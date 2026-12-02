@@ -369,7 +369,8 @@ function Caret({ activity }: { activity: unknown }) {
     const id = window.setTimeout(() => setIdle(true), 600);
     return () => window.clearTimeout(id);
   }, [activity]);
-  return <span aria-hidden className={cn('ml-px inline-block h-4 w-2 bg-ink align-[-3px]', idle && 'animate-blink')} />;
+  // Solid while output flows; once it pauses, five hard blinks, then it rests solid (motion.md recipe 6).
+  return <span aria-hidden className={cn('ml-px inline-block h-4 w-2 bg-ink align-[-3px]', idle && '[animation:px-blink_1s_steps(1,end)_5]')} />;
 }
 
 const Line = memo(function Line({ line, caret, activity }: { line: AnsiLine; caret?: boolean; activity?: unknown }) {

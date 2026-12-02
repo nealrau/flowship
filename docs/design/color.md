@@ -50,3 +50,7 @@ Text on `mark` is always the light-theme `ink` (`#1D1A16`) in both themes, becau
 ## Addendum: the Code terminal and diffs
 
 Inside the Code terminal and the diff view, the three pigments double as ANSI-like token colors (sepia for warnings and paths, moss for additions and success, slate for metadata), always next to a textual marker (+, -, !, $) so color never carries meaning alone. Each passes 4.5:1 on `paper-sunken` in both themes. Vermilion stays reserved for the live microphone; errors in the terminal use `mark` highlights.
+
+## Addendum: Watch mode
+
+While Flow controls the Mac in Watch mode, a ring in `mark` yellow frames the screen edge (stepped, dithered inward, never a gradient). It means "Flow is in control; press Esc to stop". Flow's pixel cursor uses ink outline, paper fill, and the Agent pigment `moss`, so it never reads as the user's own cursor and never borrows `live`.

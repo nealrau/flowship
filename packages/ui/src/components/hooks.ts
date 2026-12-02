@@ -21,6 +21,34 @@ export function useReducedMotion(): boolean {
   );
 }
 
+/**
+ * Whether motion may play right now: the OS does not ask for reduced motion
+ * and the page's motion switch is not off (`<html data-motion="off">`,
+ * docs/design/motion.md C5). Read live, so a change applies without a reload.
+ */
+export function motionAllowed(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.matchMedia?.(REDUCED).matches) return false;
+  return document.documentElement.getAttribute('data-motion') !== 'off';
+}
+
+function subscribeMotion(callback: () => void) {
+  if (typeof window === 'undefined') return () => {};
+  const query = window.matchMedia?.(REDUCED);
+  query?.addEventListener('change', callback);
+  const observer = new MutationObserver(callback);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-motion'] });
+  return () => {
+    query?.removeEventListener('change', callback);
+    observer.disconnect();
+  };
+}
+
+/** motionAllowed() as a hook that re-renders when the OS setting or the motion switch changes. */
+export function useMotionAllowed(): boolean {
+  return useSyncExternalStore(subscribeMotion, motionAllowed, () => false);
+}
+
 /** Controlled when `value` is set, uncontrolled otherwise, the way native inputs behave. */
 export function useControllableState<T>({
   value,

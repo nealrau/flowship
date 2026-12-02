@@ -247,6 +247,8 @@ export function CommandPalette({ items, open: openProp, defaultOpen = false, onO
   const [lastRun, setLastRun] = useState<string | null>(null);
   const apple = useSyncExternalStore(subscribeNever, isApple, () => true);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  // Outlines grow from the trigger when it was clicked; Command K has no source, so the panel drops in.
+  const [fromTrigger, setFromTrigger] = useState(false);
 
   useEffect(() => {
     if (!hotkey) return;
@@ -254,7 +256,10 @@ export function CommandPalette({ items, open: openProp, defaultOpen = false, onO
       if (!isPaletteShortcut(event) || event.defaultPrevented) return;
       event.preventDefault();
       // Holding the keys must not flicker the palette open and closed.
-      if (!event.repeat) setOpen((current) => !current);
+      if (!event.repeat) {
+        setFromTrigger(false);
+        setOpen((current) => !current);
+      }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
@@ -276,7 +281,10 @@ export function CommandPalette({ items, open: openProp, defaultOpen = false, onO
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-keyshortcuts={hotkey ? 'Meta+K Control+K' : undefined}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setFromTrigger(true);
+          setOpen(true);
+        }}
         className="group/trigger relative isolate flex h-8 w-full cursor-pointer items-center gap-2 px-2 text-left text-[14px] leading-5 text-ink-muted hover:text-ink"
       >
         <FrameLayer className="[--frame-fill:var(--paper-sunken)] group-hover/trigger:[--frame-fill:var(--paper-raised)]" />
@@ -287,7 +295,7 @@ export function CommandPalette({ items, open: openProp, defaultOpen = false, onO
       <span aria-live="polite" className="min-h-5 text-[13px] leading-5 text-ink-muted">
         {status}
       </span>
-      <Dialog open={open} onOpenChange={setOpen} aria-label="Command menu" placement="top" className="w-[min(560px,100%)]">
+      <Dialog open={open} onOpenChange={setOpen} aria-label="Command menu" placement="top" origin={fromTrigger ? triggerRef : null} className="w-[min(560px,100%)]">
         <CommandPanel items={items} onRun={run} onClose={() => setOpen(false)} autoFocus />
       </Dialog>
     </div>

@@ -12,7 +12,7 @@
 import type { CSSProperties, SVGProps } from 'react';
 import { PixelIcon } from '../icons/PixelIcon';
 import { cn } from './cn';
-import { useReducedMotion, useStepClock } from './hooks';
+import { useMotionAllowed, useStepClock } from './hooks';
 
 export type GlyphGrid = readonly string[];
 
@@ -161,11 +161,12 @@ export interface PixelSpinnerProps {
 /**
  * A stepped spinner that tells its cells apart by shape, not by tint, so it
  * works in currentColor on any surface: the lead cell is solid, the trail is a
- * plus, the rest are single pixels. Static under reduced motion.
+ * plus, the rest are single pixels. Static under reduced motion or with the
+ * motion switch off.
  */
 export function PixelSpinner({ label, className, fps = 8 }: PixelSpinnerProps) {
-  const reduced = useReducedMotion();
-  const frame = useStepClock(fps, !reduced);
+  const allowed = useMotionAllowed();
+  const frame = useStepClock(fps, allowed);
   const lead = frame % 8;
   const trail = (lead + 7) % 8;
   return (
@@ -184,7 +185,7 @@ export function PixelSpinner({ label, className, fps = 8 }: PixelSpinnerProps) {
         const x = cx * 4;
         const y = cy * 4;
         if (i === lead) return <rect key={i} x={x} y={y} width={3} height={3} fill="currentColor" />;
-        if (i === trail && !reduced)
+        if (i === trail && allowed)
           return (
             <g key={i} fill="currentColor">
               <rect x={x + 1} y={y} width={1} height={3} />
@@ -208,6 +209,10 @@ function svgUrl(width: number, height: number, body: string): string {
 export const DITHER_25 = svgUrl(2, 2, "<rect width='1' height='1'/>");
 /** A checkerboard: one pixel in two. */
 export const DITHER_50 = svgUrl(2, 2, "<rect width='1' height='1'/><rect x='1' y='1' width='1' height='1'/>");
+/** Three pixels in four: the checkerboard plus the top-right pixel, so stepping 25, 50, 75 only ever adds pixels. */
+export const DITHER_75 = svgUrl(2, 2, "<rect width='1' height='1'/><rect x='1' y='1' width='1' height='1'/><rect x='1' width='1' height='1'/>");
+/** Horizontal 1 px lines every 2 px, for focused window title bars. */
+export const STRIPES = svgUrl(1, 2, "<rect width='1' height='1'/>");
 
 /** Mask style for an element whose background is a token color: shows the color only where the pattern is. */
 export function maskStyle(image: string, size: string, repeat: 'repeat' | 'repeat-x' | 'repeat-y' = 'repeat'): CSSProperties {

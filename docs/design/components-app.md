@@ -6,15 +6,31 @@ Sources were retrieved on 2026-12-02 with the 21st.dev MCP `get_component` tool.
 
 ## Rules every component follows
 
-- **The frame is a layer.** `.px-frame` and `.px-frame-lg` cut their corners with `clip-path`, which also clips anything outside the box, including the theme's 2 px focus outline and any popover. So components draw the frame on a decorative layer behind their content (`FrameLayer` in `pixel.tsx`, host `relative isolate`, layer `absolute inset-0 -z-10`). The focusable element itself carries no clip-path, and the outline from `theme.css` always shows.
+- **The frame is a layer.** `theme.css` now draws `.px-frame` and `.px-frame-lg` on a `::before` layer, so an element carrying the class keeps its focus outline. Components still draw frames through `FrameLayer` (`pixel.tsx`), which adds the `.px-shadow` wrapper and recolors through `--frame-fill` and `--frame-color`. Custom rings on a frame (the keycap's bottom lip, the invalid input's mark underline, the stepper's current double frame) target `::before` (`before:[box-shadow:...]`), because a box-shadow on the element itself would paint under the frame's fill.
 - **Hard shadows** come from a `.px-shadow` wrapper around that layer. Raised controls press into their shadow: the control moves 2 px right and down and the shadow switches off.
-- **Motion is stepped.** CSS transitions use `steps()` timing; JavaScript motion (the spinner, the progress runner, the dialog drop, toast swipe-out) checks `prefers-reduced-motion` and stops. The theme's global reduced-motion rule neutralizes every CSS transition and animation. No easing curves, springs, blur or scale transforms (scaling would put edges between pixels).
+- **Motion follows `docs/design/motion.md`.** One interface frame is 50 ms, offsets are whole pixels, timing is `steps()`, and nothing eases, springs, blurs or scales. Openings get a small stepped flourish; closings are instant. Every JavaScript motion asks `motionAllowed()` (in `hooks.ts`, re-exported by `motion.tsx`): false when the OS asks for reduced motion or the page's motion switch sets `<html data-motion="off">`, read live. CSS transitions and animations stop under both: the theme's reduced-motion rule, plus a matching `data-motion="off"` rule that `motion.tsx` injects. Each recipe's fallback is its finished state.
 - **Type:** labels, keys, times and terminal text are Inkstep Mono at 16 px (`font-pixel text-px-1`); body copy and text entry are the system font at 13 to 15 px.
 - **Color is tokens only.** `live` never appears: it means the microphone is open. Errors, warnings and the destructive button use `mark` as a highlighter with `on-mark` text, always next to a glyph or a word, never as the only signal. Mode pigments (sepia, moss, slate) mark the three modes; see the terminal and diff note below for the one place they also color text.
 - **Icons** come from the shared set (`PixelIcon`, `packages/ui/src/icons`). Five small glyphs are drawn inline in `pixel.tsx` because the set has no equivalent or the spot needs something smaller than its 16 px grid: the 4 px active-row caret, wrap, clear (a ban circle), a bare "!" for markers that draw their own frame, and the unread dot. No icon libraries.
 - **No new dependencies.** Everything Radix, Base UI, framer-motion, gsap, lucide and react-icons did in the sources is reimplemented with React 19 and WAI-ARIA patterns: switch, slider, tablist and radiogroup, select-only combobox, combobox with listbox, dialog and alertdialog with a focus trap, roving tabindex, live regions.
 - **Class merging:** components use `components/cn.ts`, a tailwind-merge taught the pixel type sizes. The stock `cn` in `lib/utils.ts` reads `text-px-1` as a text color and silently drops it when a color such as `text-ink` follows (see "Findings" below).
-- **Gallery pins:** `demoState` props on Button, Switch, Slider, Input, Textarea and Select pin hover, press, focus or dragging so the gallery and screenshots can show those states without a pointer.
+- **Gallery pins:** `demoState` props on Button, Switch, Slider, Input, Textarea and Select, `demo` on SegmentedControl and `open` on Tooltip pin hover, press, focus, dragging or open so the gallery and screenshots can show those states without a pointer.
+
+## Motion helpers
+
+`motion.tsx` holds the shared pieces the motion spec names (C1, C2, C5), for the app and the site:
+
+| Helper | What it does |
+|---|---|
+| `FRAME_MS` | The interface frame, 50 ms. |
+| `motionAllowed()`, `useMotionAllowed()` | False under reduced motion or with the motion switch off; read live. |
+| `useDitherFade(visible, { inLevels, outLevels })` | Appear through 25, 50, 75 percent dithers and leave through 50, 25, one frame each (defaults as in the spec's `px-dither-in` and `px-dither-out`); returns `mounted` and a mask `style`. Driven by timers writing inline masks, so WebKit never cross-fades between masks. |
+| `ditherStyle(level)`, `DITHER_75` (in `pixel.tsx`) | One dither level as a mask; the 75 percent tile only adds pixels to the 50. |
+| `DitherVeil` | The dithered backdrop: 25 percent ink in light, 75 percent paper-sunken in dark (two theme tokens, `--px-veil-color` and `--px-veil-mask`, injected once). Used by Dialog and by PixelWindow's maximize. |
+| `outlineFrames(rects)`, `zoomRects(from, to)`, `rectOf(source)` | The zoom effect: 1 px ink outlines, one per frame, newest three kept, between two rectangles. Resolves at once when motion is not allowed. |
+| `dropIn(el)`, `riseIn(el)` | The 2-frame drop (-4, -2, 0 px over 100 ms) and the 4-frame rise (8, 6, 4, 2, 0 px over 200 ms), as stepped Web Animations on `transform`. |
+
+The spec suggests putting tokens and keyframes in `theme.css`. They live in `motion.tsx` instead, so this pass did not edit the shared stylesheet while the site was implementing the same spec; they can move into `theme.css` later without changing any component.
 
 ## Components
 
@@ -24,7 +40,7 @@ Sources were retrieved on 2026-12-02 with the 21st.dev MCP `get_component` tool.
 - **License:** MIT (shadcn/ui).
 - **File:** `button.tsx` (`Button`, `buttonVariants`).
 - **FlowShip uses it:** everywhere: onboarding, settings, prompts, toasts, the terminal header, the history row actions.
-- **Changed:** four roles: primary (ink fill on a hard shadow), secondary (framed paper), ghost (frame appears as a sunken fill on hover), danger (a quiet `mark` highlighter behind the label; hover fills the frame with mark). Sizes sm 24, md 32, lg 40, plus 24 and 32 px icon-only. `loading` shows the stepped spinner and sets aria-busy and aria-disabled while keeping focus. No asChild (no Radix Slot), no rounded corners or rings.
+- **Changed:** four roles: primary (ink fill on a hard shadow), secondary (framed paper), ghost (frame appears as a sunken fill on hover), danger (a quiet `mark` highlighter behind the label; hover fills the frame with mark). Raised buttons lift 1 px up and left on hover while the shadow wrapper's offset grows to 3 px, so the shadow holds still; pressing moves the face 2 px onto the shadow and drops it; press and disabled win over hover; all instant, and hover applies only where the pointer can hover (motion.md recipe 7). Sizes sm 24, md 32, lg 40, plus 24 and 32 px icon-only. `loading` shows the stepped spinner and sets aria-busy and aria-disabled while keeping focus. No asChild (no Radix Slot), no rounded corners or rings.
 
 ### Keycap and Shortcut
 
@@ -41,7 +57,7 @@ Sources were retrieved on 2026-12-02 with the 21st.dev MCP `get_component` tool.
 - **File:** `switch.tsx` (`Switch`).
 - **FlowShip uses it:** settings rows (launch at login, interface sounds, smart formatting).
 - **Kept:** native button with role="switch" and aria-checked, the wrapping label so the text toggles it, aria-label for label-less rows, the SpringToggle press feedback where the thumb widens while held.
-- **Changed:** square track on a stepped frame, square thumb moving in four 4 px steps (no spring curve, no soft shadow); on inverts the track to ink so state reads from position and fill; description wired with aria-describedby; controlled or uncontrolled; hidden input for forms; two sizes; Halaska theme context removed.
+- **Changed:** square track on a stepped frame, square thumb moving in four 4 px steps over 200 ms (no spring curve, no soft shadow); on inverts the track to ink so state reads from position and fill; description wired with aria-describedby; controlled or uncontrolled; hidden input for forms; two sizes; Halaska theme context removed.
 
 ### Slider
 
@@ -58,8 +74,8 @@ Sources were retrieved on 2026-12-02 with the 21st.dev MCP `get_component` tool.
 - **License:** MIT (21st.dev page; the file header reads "(c) Halaska, https://ui.halaska.com, MIT License").
 - **File:** `segmented-control.tsx` (`SegmentedControl`, `ModeSwitcher`, `modeTabIds`).
 - **FlowShip uses it:** the Scribe / Agent / Code switcher in the main window; small settings choices (after dictation: insert, copy or both; theme).
-- **Kept:** the sliding indicator measured from the selected option and re-measured on resize, roving tabindex, arrow keys that wrap, Home and End, selection that follows focus.
-- **Changed:** a choice of tablist (tab, aria-selected, aria-controls; the mode switcher) or radiogroup; disabled options are skipped; the frosted, blurred, rounded track becomes a paper-sunken stepped frame and the indicator a raised paper tile with an ink frame and hard shadow, stepping in four moves only after first placement. Each mode tab carries its mark from the icon set (`scribe` nib, `agent` star, `code` prompt) in its pigment (sepia, moss, slate). The tile is paper, not ink, because slate measures 2.46:1 against light ink.
+- **Kept:** roving tabindex, arrow keys that wrap, Home and End, selection that follows focus; and, in the `raised` look, the sliding indicator measured from the selected option and re-measured on resize.
+- **Changed:** a choice of tablist (tab, aria-selected, aria-controls; the mode switcher) or radiogroup; disabled options are skipped; the frosted, blurred, rounded track becomes a stepped frame. Two looks, chosen with `appearance`. `indented` (the default, at the user's request): unselected segments sit flat on a paper-raised track; the selected one is pressed in, a paper-sunken well with a classic pressed bevel (2 px ink edge on top, 1 px ink on the left, 1 px paper-raised on the bottom and right) and its label and mark nudged 1 px down and right; hovering a flat segment lifts it 1 px (an ink edge under and right of it, the label up and left) and pressing shows the indent on the same frame. Because the press and the selection are the same state, there is no travelling thumb in this look (a thumb would leave the pressed segment blank between release and arrival). `raised`: the earlier look, a raised paper tile with an ink frame and hard shadow sliding in four steps over a paper-sunken track. Each mode tab carries its mark from the icon set (`scribe` nib, `agent` star, `code` prompt) in its pigment (sepia, moss, slate). Contrast: selected label ink on paper-sunken 13.82:1 light, 16.11:1 dark; unselected ink-muted on paper-raised 7.23:1 and 7.59:1; marks at least 4.18:1 against the well.
 
 ### Field, Input, Textarea, Select
 
@@ -95,7 +111,8 @@ Sources were retrieved on 2026-12-02 with the 21st.dev MCP `get_component` tool.
 - **File:** `dialog.tsx` (`Dialog`).
 - **FlowShip uses it:** the command palette, Agent and Code permission prompts, confirmations.
 - **Kept:** focus moves in on open and returns on close unless a command moved it on purpose; Escape closes; a press that starts and ends on the backdrop closes; the page does not scroll underneath.
-- **Changed:** reusable, role dialog or alertdialog, a Tab trap, focus that escapes is pulled back; the dark scrim becomes a 1-in-4 ink dither (a masked token color, no alpha, no blur); the panel is `.px-frame-lg` on a hard shadow; a two-step drop instead of a spring; an `inline` mode for previews.
+- **Changed:** reusable, role dialog or alertdialog, a Tab trap, focus that escapes is pulled back; the dark scrim becomes the dithered veil (`DitherVeil`: no alpha, no blur); the panel is `.px-frame-lg` on a hard shadow; an `inline` mode for previews. `useFocusTrap` and `useScrollLock` are exported for other modal surfaces (PixelWindow's maximize uses them).
+- **Motion (recipe 2):** given an `origin` (the trigger element, a ref to it, or a rectangle), four 1 px outlines travel from it to the panel, one per frame, the panel shows whole at 200 ms and then takes focus. Without an origin it drops in over two frames (-4, -2, 0 px in 100 ms). Closing is instant and focus returns. Reduced motion or the motion switch off: it simply appears.
 
 ### Command palette
 
@@ -104,7 +121,7 @@ Sources were retrieved on 2026-12-02 with the 21st.dev MCP `get_component` tool.
 - **File:** `command-palette.tsx` (`CommandPalette`, `CommandPanel`).
 - **FlowShip uses it:** Command K in the main window: start dictation, switch modes, go to history or settings, models, help.
 - **Kept:** the trigger (aria-haspopup, aria-expanded, aria-keyshortcuts), Command K or Control K anywhere without Shift or Alt and ignoring key repeat, controlled or uncontrolled open, the status line naming the command that ran, grouped commands whose headings hide while searching, fuzzy search with matched letters emphasized, a combobox input with aria-activedescendant over a listbox with labelled groups, wrapping arrows, Enter, Escape, Tab kept in the input, IME safety, hover moves the highlight, the empty line, the key-hint footer.
-- **Changed:** the spring-animated canvas highlight becomes an inverted ink row with a 4 px caret that jumps; matched letters are underlined instead of colored; shortcuts render with the Keycap symbols; the search glyph is the pixel search icon; the fuzzy matcher is our own (`fuzzy.tsx`, written from the matcher's description, no code copied); `CommandPanel` renders inline for previews.
+- **Changed:** the spring-animated canvas highlight becomes an inverted ink row with a 4 px caret that jumps; matched letters are underlined instead of colored; shortcuts render with the Keycap symbols; the search glyph is the pixel search icon; the fuzzy matcher is our own (`fuzzy.tsx`, written from the matcher's description, no code copied); `CommandPanel` renders inline for previews. Opened by clicking its trigger, outlines grow from the trigger; opened with Command K, it drops in (there is no source to grow from).
 
 ### Toasts
 
@@ -113,7 +130,7 @@ Sources were retrieved on 2026-12-02 with the 21st.dev MCP `get_component` tool.
 - **File:** `toast.tsx` (`ToastStack`, `useToasts`).
 - **FlowShip uses it:** notices in the main window: inserted, copied, model ready, microphone busy, accessibility off, an Undo after deleting history.
 - **Kept:** newest-first stack showing three cards collapsed and spreading out on hover or keyboard focus, a pinned Expand or Collapse (aria-pressed), Clear all, a named dismiss button per card, swipe to dismiss by distance or speed with snap back, relative times refreshed every 15 s, a cap, the empty state, a polite live region.
-- **Changed:** no framer-motion or lucide; cards move on stepped transitions and the swipe snaps to 4 px; collapsed cards narrow by whole pixels instead of scaling; success, error and info become success, info and warning, told apart by icons, with warning on mark; the dotted radial-gradient backdrop is removed; one optional action per card; `useToasts` adds timers that pause while the stack is hovered or focused.
+- **Changed:** no framer-motion or lucide; cards move on stepped transitions and the swipe snaps to 4 px; collapsed cards narrow by whole pixels instead of scaling; success, error and info become success, info and warning, told apart by icons, with warning on mark; the dotted radial-gradient backdrop is removed; one optional action per card; `useToasts` adds timers that pause while the stack is hovered or focused. Motion (recipe 12): a card that arrives after the stack first rendered rises 8 px in four 2 px steps; cards behind shift in four steps, now 8 px apart; Escape on a focused card dismisses it; removal is instant and the gap closes in four steps; at rest nothing moves, and the relative-time clock ticks only while there are cards and the page is visible. Reduced motion or the motion switch off: cards appear and leave at once.
 
 ### History list
 
@@ -140,7 +157,7 @@ Sources were retrieved on 2026-12-02 with the 21st.dev MCP `get_component` tool.
 - **File:** `terminal.tsx` (`Terminal`, `AnsiParser`).
 - **FlowShip uses it:** Code mode: command output, test runs, an optional input line.
 - **Kept, nearly line for line:** the incremental ANSI parser (SGR styles, 16, 256 and truecolor, erase in line, carriage-return rewind, backspace, OSC 8 links, split escape sequences), parsing only appended text, follow mode (any upward wheel, touch, key or scrollbar drag stops it; the bottom resumes it; a ResizeObserver keeps the pin), the header (command, cwd, running, elapsed, duration, exit code), wrap, follow, clear and copy, "show earlier lines", the jump to latest output with an unseen count, Control C to interrupt, the input line with history, Control C and Control L, the end-of-command announcement.
-- **Changed:** ANSI hues map to tokens: red becomes a mark highlight, green moss, yellow sepia, blue, magenta and cyan slate, grays the ink tones; text is Inkstep Mono 16 px on 20 px rows; bold is ink and italic is dropped (pixel fonts are not synthesized); output sits on paper, not paper-sunken, because sepia and moss text measure 4.18 and 4.44 on paper-sunken in light but 4.62 and 4.90 on paper; tooltips become title attributes; the caret is a square block that blinks on steps once output pauses; the exit code is a word plus an icon.
+- **Changed:** ANSI hues map to tokens: red becomes a mark highlight, green moss, yellow sepia, blue, magenta and cyan slate, grays the ink tones; text is Inkstep Mono 16 px on 20 px rows; bold is ink and italic is dropped (pixel fonts are not synthesized); output sits on paper, not paper-sunken, because sepia and moss text measure 4.18 and 4.44 on paper-sunken in light but 4.62 and 4.90 on paper; tooltips become title attributes; the caret is a square block, solid while output flows, that blinks five times on hard steps once output pauses and then rests solid (recipe 6); the exit code is a word plus an icon.
 
 ### Approval card and dialog
 
@@ -148,7 +165,7 @@ Sources were retrieved on 2026-12-02 with the 21st.dev MCP `get_component` tool.
 - **License:** FlowShip's own.
 - **File:** `approval-card.tsx` (`ApprovalCard`, `ApprovalDialog`, `ApprovalDetail`).
 - **FlowShip uses it:** Agent and Code permission prompts.
-- **Design:** names who asks (mode mark and word), says what will happen in plain words, shows the exact command or diff, calls out risk on a mark highlight with the warning icon, then Allow once, Always allow (scoped, such as "in this folder") and Deny. As an alertdialog it focuses Deny first (the least destructive answer) and treats Escape as Deny. Answered prompts collapse to one line: Allowed once, Always allowed, Denied.
+- **Design:** names who asks (the mode mark in the title, then an "Agent asks before it acts" or "Code asks before it acts" line under it, never above), says what will happen in plain words, shows the exact command or diff, calls out risk on a mark highlight with the warning icon, then Allow once, Always allow (scoped, such as "in this folder") and Deny. As an alertdialog it focuses Deny first (the least destructive answer) and treats Escape as Deny. Answered prompts collapse to one line: Allowed once, Always allowed, Denied. `ApprovalDialog` takes an optional `origin`, passed to Dialog.
 
 ### Diff view
 
@@ -165,6 +182,28 @@ Sources were retrieved on 2026-12-02 with the 21st.dev MCP `get_component` tool.
 - **File:** `update-button.tsx` (`UpdateButton`).
 - **FlowShip uses it:** the main window's title bar.
 - **Design:** renders nothing until there is news. Ready shows the `download` icon (an arrow into a tray) and a square ink ready dot; pressing it relaunches. Checking and downloading are quiet text with a stepped progress line; relaunching is busy; failed is a mark highlight and pressing it retries. The dot is ink, never red.
+
+### Tooltip
+
+- **Source:** none; new for FlowShip (motion.md recipe 11; vega.io has no custom tooltips).
+- **License:** FlowShip's own.
+- **File:** `tooltip.tsx` (`Tooltip`).
+- **FlowShip uses it:** icon-only controls and truncated labels. Never essential instructions.
+- **Design:** wraps one focusable element and gives it `aria-describedby` pointing at a `role="tooltip"` element that stays in the document (hidden when closed). Shows after 400 ms of hover, at once if another tooltip closed less than 800 ms ago, and at once on keyboard focus (`:focus-visible`). Hoverable: it hides 100 ms after the pointer leaves both the target and the tooltip. Escape (the first press only closes the tooltip), blur, a press and scrolling hide it at once (WCAG 1.4.13). A stepped frame on paper-raised, Inkstep Mono 16 px, 24 px tall, 8 px from the target with a 3-step pixel notch toward it; prefers the top, flips below near the edge, stays inside the viewport on whole pixels. It arrives in two frames, the 50 percent dither then solid. Touch input never opens it. `open` pins it for screenshots. Reduced motion or motion off: it appears and hides at once.
+
+### Pixel window
+
+- **Source:** none; new for FlowShip, after the retro windows measured on vega.io (motion.md A4, recipes 1 to 4). No code from vega.
+- **License:** FlowShip's own.
+- **File:** `pixel-window.tsx` (`PixelWindow`, `PixelWindowStack`).
+- **FlowShip uses it:** popups and windows on the app and the site: decorative compositions, story popups, demo windows, a placed notice.
+- **Anatomy:** `.px-frame-lg` on paper-raised; a 24 px title bar with the title in Inkstep Mono and a rule after it, 1 px `ink-muted` stripes every 2 px (12 px tall) while focused, and 24 px controls from the icon set (`minus` to collapse, `app-window` to maximize, `close`), each named after the window ("Close deckhand.txt"). Focused: hard shadow, stripes, ink title. Unfocused: no shadow, no stripes, ink-muted title, ink-faint controls; the body is never dimmed. `role="dialog"` for windows the person opens, `group` for decorative ones, labelled by the title. Widths and heights round to even numbers.
+- **Focus and stacking:** a press (capture phase) or focus entering a window raises it in the same frame. Inside a `PixelWindowStack`, z-order follows how recently each was focused and the front window carries the focused look; a lone window goes quiet when the person presses or focuses elsewhere.
+- **Shade:** the collapse control or a double-click on the title clips the window from the bottom in four steps (75, 50, 25, 0 percent of the body) over 200 ms, then shows only the bar; expanding runs the steps back. The control carries `aria-expanded`; the hidden body is `inert`.
+- **Drag (opt-in):** by the title bar minus its controls; pointer capture; moves only after 4 px of travel; whole pixels; at least 48 px of the bar stays inside the container and the bar never leaves its top; `grabbing` is set on the page while dragging; Escape snaps back. The title is focusable and the arrow keys move the window 8 px (Shift 32 px), with the hint in `aria-describedby`.
+- **Maximize (opt-in):** the veil appears, four outlines travel from the window toward the maximized box, then the window shows fixed (inset 16 px below 768 px wide, 48 px above, at most 1,280 px wide, centered) while a placeholder keeps its old space. Focus is trapped and the page does not scroll (Dialog's `useFocusTrap` and `useScrollLock`). Escape, a click on the veil or the same control (now "Restore") restores it at once; focus stays on the control.
+- **Open and close:** with `openFrom`, outlines travel from the source and the window shows and takes focus at 200 ms; with `pop`, the system opened it, so it drops in over two frames and leaves focus alone. Closing is the parent removing it, at once; if focus was inside, it returns to the opener. Escape inside a window restores it if maximized, otherwise calls `onClose`.
+- **Reduced motion or motion off:** the same states with no outlines, drops or clip steps. Note that a maximized window is fixed to the viewport only if no ancestor has a transform or filter.
 
 ## Adapted earlier
 
@@ -229,5 +268,5 @@ These four were restyled before this pass and are re-exported from `index.ts` un
 ## Findings for other owners
 
 - **`cn` in `lib/utils.ts` drops pixel type sizes.** tailwind-merge does not know `text-px-*` or `text-disp-*`, reads them as text colors, and removes them when a color class follows: `cn('font-pixel text-px-1 text-ink')` returns `font-pixel text-ink`. The components here use `components/cn.ts`, which extends tailwind-merge's `text` theme with the pixel sizes; `lib/utils.ts` could do the same.
-- **`.px-frame` on a focusable element hides its focus ring.** `clip-path` clips the outline. The gallery's theme switch and sound buttons and the speech bubble's key buttons put the frame on the button itself, so their focus outline is invisible. Drawing the frame as a layer (as here) fixes it.
+- **`.px-frame` on a focusable element used to hide its focus ring.** `clip-path` clipped the outline. `theme.css` has since moved the frame onto a `::before` layer, which fixes it for every element that carries the class.
 - **Pigment text in Code surfaces.** color.md reserves sepia, moss and slate for the orbs and the switcher ticks. The terminal (ANSI green, yellow, blue) and the diff (+ and - markers, bars, counts) also use them, because the brief asks for ANSI-like token colors and the palette has no other hues. Where they color text they meet 4.5:1 in both themes: terminal text sits on paper, ANSI background fills on paper-raised, and diff markers on raised rows. If the color owner prefers, the terminal can fall back to ink tones only.

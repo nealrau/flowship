@@ -21,7 +21,7 @@ import { useEffect, useId, useRef, type HTMLAttributes, type ReactNode } from 'r
 import { cn } from './cn';
 import { PixelIcon } from '../icons/PixelIcon';
 import { FrameLayer, dottedRule } from './pixel';
-import { useElementWidth, useReducedMotion } from './hooks';
+import { useElementWidth, useMotionAllowed } from './hooks';
 
 const BLOCK = 4;
 const GAP = 2;
@@ -43,7 +43,7 @@ export interface ProgressBarProps extends Omit<HTMLAttributes<HTMLDivElement>, '
 export function ProgressBar({ value, max = 100, valueText, quiet = false, className, ...props }: ProgressBarProps) {
   const [measure, width] = useElementWidth<HTMLDivElement>();
   const runner = useRef<HTMLSpanElement | null>(null);
-  const reduced = useReducedMotion();
+  const allowed = useMotionAllowed();
   const inner = Math.max(0, width - INSET * 2);
   const count = Math.max(1, Math.floor((inner + GAP) / PITCH));
   const used = count * PITCH - GAP;
@@ -56,7 +56,7 @@ export function ProgressBar({ value, max = 100, valueText, quiet = false, classN
 
   useEffect(() => {
     const el = runner.current;
-    if (!indeterminate || !el || reduced || lanes <= 0) return;
+    if (!indeterminate || !el || !allowed || lanes <= 0) return;
     const animation = el.animate([{ transform: 'translateX(0px)' }, { transform: `translateX(${lanes * PITCH}px)` }], {
       duration: lanes * 70,
       iterations: Infinity,
@@ -64,7 +64,7 @@ export function ProgressBar({ value, max = 100, valueText, quiet = false, classN
       easing: `steps(${lanes}, end)`,
     });
     return () => animation.cancel();
-  }, [indeterminate, reduced, lanes]);
+  }, [indeterminate, allowed, lanes]);
 
   return (
     <div
