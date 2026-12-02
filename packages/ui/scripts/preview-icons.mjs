@@ -1,0 +1,205 @@
+#!/usr/bin/env node
+// Contact sheet for the FlowShip pixel icons, app icon, and menu bar icons.
+//
+//   node packages/ui/scripts/preview-icons.mjs
+//
+// Writes PNGs to packages/ui/preview/ (gitignored, review only):
+//   icons-light.png   every icon at 4x, 2x and 1x, ink on paper
+//   icons-dark.png    the same, ivory on night
+//   brand.png         app icon, favicon, and menu bar icons
+//   contact-sheet.png all of the above stacked in one image
+//
+// Tone 2 is shown in the live vermilion of each theme, so it is easy to see
+// which pixels a stylesheet can recolor. The inner 14 x 14 live area of each
+// 4x tile is shaded, so a pixel that breaks the 1 px padding stands out.
+// Node built-ins only.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { encodePng } from '../../../scripts/lib/png.mjs';
+import { icons, iconNames } from '../src/icons/icons.ts';
+import { appIcon, appIconPalette, favicon } from '../src/icons/app-icon.ts';
+import { tray, trayStates } from '../src/icons/tray.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const outDir = join(here, '..', 'preview');
+
+const rgb = (hex) => {
+  const h = hex.replace('#', '');
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 255];
+};
+
+const THEMES = {
+  light: { name: 'ink on paper', bg: rgb('#F5F0E6'), well: rgb('#ECE5D6'), tone1: rgb('#1D1A16'), tone2: rgb('#C4331B'), label: rgb('#5B5246') },
+  dark: { name: 'ivory on night', bg: rgb('#171512'), well: rgb('#211E19'), tone1: rgb('#F2EADB'), tone2: rgb('#FF5F45'), label: rgb('#B9AE9B') },
+};
+
+// --- tiny canvas -----------------------------------------------------------
+class Canvas {
+  constructor(width, height, fill) {
+    this.width = width;
+    this.height = height;
+    this.rgba = new Uint8Array(width * height * 4);
+    this.rect(0, 0, width, height, fill);
+  }
+  put(x, y, c) {
+    if (x < 0 || y < 0 || x >= this.width || y >= this.height) return;
+    const i = (y * this.width + x) * 4;
+    const a = c[3] / 255;
+    for (let k = 0; k < 3; k++) this.rgba[i + k] = Math.round(c[k] * a + this.rgba[i + k] * (1 - a));
+    this.rgba[i + 3] = 255;
+  }
+  rect(x, y, w, h, c) {
+    for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) this.put(xx, yy, c);
+  }
+  blit(src, x, y) {
+    for (let yy = 0; yy < src.height; yy++) {
+      for (let xx = 0; xx < src.width; xx++) {
+        const i = (yy * src.width + xx) * 4;
+        const a = src.rgba[i + 3];
+        if (a) this.put(x + xx, y + yy, [src.rgba[i], src.rgba[i + 1], src.rgba[i + 2], a]);
+      }
+    }
+  }
+  png() {
+    return encodePng(this.width, this.height, this.rgba);
+  }
+}
+
+// --- 3 x 5 label font (uppercase only, review use) ------------------------
+const FONT = {
+  A: '010101111101101', B: '110101110101110', C: '011100100100011', D: '110101101101110',
+  E: '111100110100111', F: '111100110100100', G: '011100101101011', H: '101101111101101',
+  I: '111010010010111', J: '001001001101010', K: '101101110101101', L: '100100100100111',
+  M: '101111111101101', N: '110101101101101', O: '010101101101010', P: '110101110100100',
+  Q: '010101101110011', R: '110101110101101', S: '011100010001110', T: '111010010010010',
+  U: '101101101101111', V: '101101101101010', W: '101101111111101', X: '101101010101101',
+  Y: '101101010010010', Z: '111001010100111', 0: '111101101101111', 1: '010110010010111',
+  2: '110001010100111', 3: '110001010001110', 4: '101101111001001', 5: '111100110001110',
+  6: '011100111101111', 7: '111001010010010', 8: '111101111101111', 9: '111101111001110',
+  '-': '000000111000000', '.': '000000000000010', '@': '010101111100011', '(': '001010010010001',
+  ')': '100010010010100', '/': '001001010100100', ':': '000010000010000', ' ': '000000000000000',
+  ',': '000000000010100', '+': '000010111010000',
+};
+
+function text(canvas, str, x, y, color, scale = 2) {
+  let cx = x;
+  for (const ch of str.toUpperCase()) {
+    const g = FONT[ch] ?? FONT[' '];
+    for (let i = 0; i < 15; i++) {
+      if (g[i] === '1') canvas.rect(cx + (i % 3) * scale, y + Math.floor(i / 3) * scale, scale, scale, color);
+    }
+    cx += 4 * scale;
+  }
+  return cx;
+}
+
+// --- icon drawing -----------------------------------------------------------
+function drawGrid(canvas, grid, x, y, scale, colors) {
+  grid.forEach((row, gy) => {
+    [...row].forEach((ch, gx) => {
+      const c = colors[ch];
+      if (c) canvas.rect(x + gx * scale, y + gy * scale, scale, scale, c);
+    });
+  });
+}
+
+const COLS = 10;
+const CELL_W = 140;
+const CELL_H = 96;
+const MARGIN = 24;
+const HEADER = 34;
+
+function iconPanel(themeKey) {
+  const t = THEMES[themeKey];
+  const rows = Math.ceil(iconNames.length / COLS);
+  const width = MARGIN * 2 + COLS * CELL_W;
+  const height = MARGIN + HEADER + rows * CELL_H + MARGIN;
+  const c = new Canvas(width, height, t.bg);
+  text(c, `FlowShip pixel icons: ${iconNames.length} icons, ${t.name}. 4x, 2x, 1x`, MARGIN, MARGIN, t.tone1, 2);
+  const colors = { 1: t.tone1, 2: t.tone2 };
+  iconNames.forEach((name, i) => {
+    const x = MARGIN + (i % COLS) * CELL_W;
+    const y = MARGIN + HEADER + Math.floor(i / COLS) * CELL_H;
+    // 4x tile: shaded live area, padding ring left as background.
+    c.rect(x + 4, y + 4, 56, 56, t.well);
+    drawGrid(c, icons[name], x, y, 4, colors);
+    drawGrid(c, icons[name], x + 72, y + 8, 2, colors);
+    drawGrid(c, icons[name], x + 112, y + 16, 1, colors);
+    text(c, name, x, y + 70, t.label, 2);
+  });
+  return c;
+}
+
+// --- brand panel: app icon, favicon, tray -----------------------------------
+function paletteColors(palette) {
+  const out = {};
+  for (const [k, v] of Object.entries(palette)) if (v) out[k] = rgb(v);
+  return out;
+}
+
+function brandPanel() {
+  const width = MARGIN * 2 + COLS * CELL_W;
+  const height = 760;
+  const c = new Canvas(width, height, THEMES.light.bg);
+  const half = Math.floor(width / 2);
+  c.rect(half, 0, width - half, height, THEMES.dark.bg);
+  const pal = paletteColors(appIconPalette);
+
+  for (const [side, t] of [[0, THEMES.light], [half, THEMES.dark]]) {
+    let x = side + MARGIN;
+    text(c, 'App icon 32 x 32 at 8x, 4x, 2x, 1x', x, MARGIN, t.tone1, 2);
+    drawGrid(c, appIcon, x, MARGIN + 24, 8, pal);
+    drawGrid(c, appIcon, x + 272, MARGIN + 24, 4, pal);
+    drawGrid(c, appIcon, x + 416, MARGIN + 24, 2, pal);
+    drawGrid(c, appIcon, x + 488, MARGIN + 24, 1, pal);
+    drawGrid(c, appIcon, x + 528, MARGIN + 24, 1, pal);
+
+    const fy = MARGIN + 300;
+    text(c, 'Favicon 16 x 16 at 8x, 2x, 1x', x, fy, t.tone1, 2);
+    drawGrid(c, favicon, x, fy + 24, 8, pal);
+    drawGrid(c, favicon, x + 144, fy + 24, 2, pal);
+    drawGrid(c, favicon, x + 184, fy + 24, 1, pal);
+
+    const ty = MARGIN + 470;
+    text(c, 'Menu bar template icons 18 x 18 at 8x, 2x, 1x', x, ty, t.tone1, 2);
+    const bar = side === 0 ? rgb('#E6E2DA') : rgb('#2C2924');
+    const glyph = side === 0 ? [0, 0, 0, 255] : [255, 255, 255, 255];
+    trayStates.forEach((state, i) => {
+      const bx = x + i * 330;
+      c.rect(bx, ty + 24, 318, 200, bar);
+      drawGrid(c, tray[state], bx + 8, ty + 32, 8, { 1: glyph });
+      drawGrid(c, tray[state], bx + 168, ty + 32, 2, { 1: glyph });
+      drawGrid(c, tray[state], bx + 216, ty + 32, 1, { 1: glyph });
+      text(c, state, bx + 168, ty + 90, side === 0 ? [0, 0, 0, 255] : [255, 255, 255, 255], 2);
+    });
+  }
+  return c;
+}
+
+function stack(canvases, bg) {
+  const width = Math.max(...canvases.map((c) => c.width));
+  const height = canvases.reduce((s, c) => s + c.height, 0);
+  const out = new Canvas(width, height, bg);
+  let y = 0;
+  for (const c of canvases) {
+    out.blit(c, 0, y);
+    y += c.height;
+  }
+  return out;
+}
+
+mkdirSync(outDir, { recursive: true });
+const light = iconPanel('light');
+const dark = iconPanel('dark');
+const brand = brandPanel();
+const outputs = {
+  'icons-light.png': light,
+  'icons-dark.png': dark,
+  'brand.png': brand,
+  'contact-sheet.png': stack([light, dark, brand], THEMES.light.bg),
+};
+for (const [file, canvas] of Object.entries(outputs)) {
+  writeFileSync(join(outDir, file), canvas.png());
+  console.log(`wrote ${join('packages/ui/preview', file)} (${canvas.width} x ${canvas.height})`);
+}

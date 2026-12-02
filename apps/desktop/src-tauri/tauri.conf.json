@@ -18,8 +18,18 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "dmg", "nsis"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "targets": [
+      "app",
+      "dmg",
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
     "category": "Productivity",
     "copyright": "Copyright 2026 The FlowShip Authors",
     "license": "MIT OR Apache-2.0",
@@ -27,14 +37,20 @@
     "longDescription": "Free, local, open-source dictation with an on-device assistant and a coding terminal that uses your own API key.",
     "createUpdaterArtifacts": true,
     "windows": {
-      "nsis": { "installMode": "currentUser" }
+      "nsis": {
+        "installMode": "currentUser"
+      }
     }
   },
   "plugins": {
     "updater": {
-      "pubkey": "UPDATER_PUBKEY_PLACEHOLDER",
-      "endpoints": ["https://github.com/nealrau/flowship/releases/latest/download/latest.json"],
-      "windows": { "installMode": "passive" }
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY2RUU0MTgzMTdBMzQ0RkIKUldUN1JLTVhnMEh1OWtES0UzWU5YcXIrdUtRVGkzbzdhYnZKNnhTM2swUHExMHRrM2t4SWYrVDEK",
+      "endpoints": [
+        "https://github.com/nealrau/flowship/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

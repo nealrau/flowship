@@ -12,7 +12,11 @@
     "./*": "./src/*"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:assets": "node scripts/build-icons.mjs",
+    "build:icons": "node scripts/build-icons.mjs",
+    "preview:icons": "node scripts/preview-icons.mjs",
+    "test": "node --test scripts/icons.test.mjs"
   },
   "peerDependencies": {
     "react": "^19.0.0",

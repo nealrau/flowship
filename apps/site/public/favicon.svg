@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges">
+  <title>FlowShip</title>
+  <path fill="#1D1A16" d="M5 1h1v1h-1zM5 2h8v1h-8zM5 3h1v6h-1zM13 3h1v1h-1zM14 4h1v3h-1zM7 5h1v1h-1zM9 5h1v1h-1zM11 5h1v1h-1zM13 7h1v1h-1zM7 8h6v1h-6zM5 9h2v1h-2zM5 10h1v1h-1zM1 11h14v1h-14zM2 12h1v1h-1zM13 12h1v1h-1zM3 13h10v1h-10z"/>
+  <path fill="#F5F0E6" d="M2 0h12v1h-12zM1 1h4v1h-4zM6 1h9v1h-9zM0 2h5v9h-5zM13 2h3v1h-3zM14 3h2v1h-2zM15 4h1v3h-1zM14 7h2v1h-2zM13 8h3v1h-3zM7 9h9v1h-9zM6 10h10v1h-10zM0 11h1v1h-1zM15 11h1v1h-1z"/>
+  <path fill="#FBF8F1" d="M6 3h7v1h-7zM6 4h8v1h-8zM6 5h1v1h-1zM8 5h1v1h-1zM10 5h1v1h-1zM12 5h2v1h-2zM6 6h8v1h-8zM6 7h7v1h-7zM6 8h1v1h-1z"/>
+  <path fill="#87663F" d="M3 12h10v1h-10z"/>
+  <path fill="#4C5B63" d="M0 13h3v1h-3zM13 13h3v1h-3zM1 14h14v1h-14zM2 15h12v1h-12z"/>
+  <path fill="#9DAEB7" d="M0 12h2v1h-2zM14 12h2v1h-2z"/>
+</svg>
