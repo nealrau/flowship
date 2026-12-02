@@ -134,6 +134,7 @@ let onboarded = false;
 
 let bubble: BubbleSnapshot = { state: 'hidden' };
 let dictationToken = 0;
+let learnedDemoShown = false;
 let levelTimer: ReturnType<typeof setInterval> | undefined;
 let startedAt = 0;
 const SAMPLE = 'hey ashlee um can we move the sync to three actually four';
@@ -204,6 +205,15 @@ async function finishDictation() {
   };
   history = [entry, ...history];
   emit('history', entry);
+  // Simulate learning from a correction a few seconds after the first dictation.
+  if (!learnedDemoShown && settings.learnCorrections) {
+    learnedDemoShown = true;
+    setTimeout(() => {
+      const learned: DictionaryEntry = { id: id(), term: 'Priya', heardAs: 'pre', source: 'learned', createdAt: new Date().toISOString() };
+      dictionary = [learned, ...dictionary];
+      emit('learned-word', learned);
+    }, 4000);
+  }
   setBubble({ state: 'inserted', message: text });
   await wait(1200);
   setBubble({ state: 'hidden' });
@@ -407,6 +417,7 @@ export const mockBridge: Bridge = {
     },
     async remove(modelId) {
       models = models.map((m) => (m.id === modelId ? { ...m, status: 'available', progress: undefined } : m));
+      emit('model-progress', { id: modelId, progress: 0, status: 'available' });
     },
   },
   agent: {
