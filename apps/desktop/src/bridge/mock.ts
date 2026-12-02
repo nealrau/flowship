@@ -131,6 +131,7 @@ let onboarded = false;
 /* ---------- Dictation simulation ---------- */
 
 let bubble: BubbleSnapshot = { state: 'hidden' };
+let dictationToken = 0;
 let levelTimer: ReturnType<typeof setInterval> | undefined;
 let startedAt = 0;
 const SAMPLE = 'hey ashlee um can we move the sync to three actually four';
@@ -276,6 +277,7 @@ export const mockBridge: Bridge = {
   },
   dictation: {
     async start(options) {
+      dictationToken++;
       startedAt = Date.now();
       setBubble({ state: options?.command ? 'command' : options?.handsFree ? 'handsfree' : 'listening', partial: '', elapsedMs: 0 });
       startLevels();
@@ -285,9 +287,10 @@ export const mockBridge: Bridge = {
     },
     async cancel() {
       stopLevels();
+      const token = ++dictationToken;
       setBubble({ state: 'cancelled' });
       await wait(700);
-      setBubble({ state: 'hidden' });
+      if (token === dictationToken && bubble.state === 'cancelled') setBubble({ state: 'hidden' });
     },
     async undo() {
       if (bubble.state !== 'cancelled') return;
@@ -409,6 +412,16 @@ export const mockBridge: Bridge = {
       await wait(900);
       const plan = /ad ?block/i.test(request)
         ? adBlockerPlan(request)
+        : /tidy|organi[sz]e|screenshots/i.test(request)
+        ? {
+            id: id(), request, model: 'Apple on-device language model', createdAt: new Date().toISOString(),
+            summary: 'Move screenshots from Downloads into a Screenshots folder.',
+            steps: [
+              { id: 's1', title: 'List files in Downloads', tool: 'files.list', risk: 'read' as const, needsApproval: false, status: 'pending' as const },
+              { id: 's2', title: 'Make a Screenshots folder', tool: 'files.make_folder', risk: 'change' as const, needsApproval: true, status: 'pending' as const },
+              { id: 's3', title: 'Move 4 screenshots into it', tool: 'files.move', risk: 'change' as const, needsApproval: true, status: 'pending' as const },
+            ],
+          }
         : {
             id: id(), request, model: 'Apple on-device language model', createdAt: new Date().toISOString(),
             summary: `Help with: ${request}`,
@@ -437,7 +450,8 @@ export const mockBridge: Bridge = {
           : step.tool === 'knowledge.extensions' ? 'uBlock Origin Lite: free and open source, from the author of uBlock Origin, and its declarative rules use no CPU while you browse.'
           : step.tool === 'open.url' ? 'Opened the App Store page for uBlock Origin Lite.'
           : 'Done';
-        actionLog = [{ id: id(), at: new Date().toISOString(), planId, stepId: step.id, description: step.result, outcome: 'done', undoable: false }, ...actionLog];
+        const undoable = step.tool.startsWith('files.') && step.tool !== 'files.list';
+        actionLog = [{ id: id(), at: new Date().toISOString(), planId, stepId: step.id, description: step.result, outcome: 'done', undoable }, ...actionLog];
         emit('agent-plan', { ...plan });
       }
       return plan;
@@ -446,13 +460,15 @@ export const mockBridge: Bridge = {
       const step = plans.get(planId)?.steps.find((s) => s.id === stepId);
       if (!step) throw new Error('unknown step');
       step.status = 'done';
-      step.result = 'Handed to you in the store. FlowShip will not click Install for you.';
+      step.result = 'Opened the store page. Click Install there yourself; FlowShip never installs on its own.';
+      actionLog = [{ id: id(), at: new Date().toISOString(), planId, stepId, description: step.result, outcome: 'done', undoable: false }, ...actionLog];
       return step;
     },
     async deny(planId, stepId) {
       const step = plans.get(planId)?.steps.find((s) => s.id === stepId);
       if (!step) throw new Error('unknown step');
       step.status = 'skipped';
+      actionLog = [{ id: id(), at: new Date().toISOString(), planId, stepId, description: `You said no to: ${step.title}`, outcome: 'denied', undoable: false }, ...actionLog];
       return step;
     },
     async log() {
@@ -481,7 +497,7 @@ export const mockBridge: Bridge = {
       return keys;
     },
     async saveKey(key, options) {
-      const provider: ProviderId = detectProvider(key).provider;
+      const provider: ProviderId = options?.provider ?? detectProvider(key).provider;
       const status: ProviderKeyStatus = { provider, hint: maskKey(key), baseUrl: options?.baseUrl, model: options?.model, verified: true };
       keys = [status, ...keys.filter((k) => k.provider !== provider)];
       return status;
@@ -499,10 +515,13 @@ export const mockBridge: Bridge = {
     },
     async respond(sessionId, requestId, allow) {
       emit('code-event', { sessionId, event: { kind: 'tool-result', id: requestId, ok: allow, output: allow ? 'Edited src/api/client.ts' : 'Denied by you.' } });
+      await wait(400);
       if (allow) {
-        await wait(400);
         emit('code-event', { sessionId, event: { kind: 'assistant-text', text: 'Done. fetchProfile now retries 3 times with 250, 500, and 1000 ms waits.' } });
         emit('code-event', { sessionId, event: { kind: 'done', usage: { inputTokens: 1840, outputTokens: 212 } } });
+      } else {
+        emit('code-event', { sessionId, event: { kind: 'assistant-text', text: 'Understood, I left the file unchanged. Tell me what you would like instead.' } });
+        emit('code-event', { sessionId, event: { kind: 'done', usage: { inputTokens: 1840, outputTokens: 64 } } });
       }
     },
     async stop() {},

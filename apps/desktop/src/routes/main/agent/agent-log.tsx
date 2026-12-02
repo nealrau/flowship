@@ -1,0 +1,73 @@
+/*
+ * What Flow did, newest first, from the native action log, with Undo on every
+ * entry the executor can reverse.
+ */
+import type { ActionLogEntry } from '@/bridge/types';
+import { ActionLog, type ActionLogItem } from '@ui/components/action-log';
+import { PixelIcon } from '@ui/icons/PixelIcon';
+import { FLOW } from './flow';
+import { Panel } from './panel';
+
+/** The place a tool acts in, for the log's app column and filter. */
+function placeOf(tool: string | undefined): string | undefined {
+  if (!tool) return undefined;
+  if (tool === 'open.url') return 'Browser';
+  if (tool === 'open.settings' || tool.startsWith('settings.')) return 'System Settings';
+  if (tool === 'open.app' || tool === 'open.folder' || tool.startsWith('files.')) return 'Finder';
+  if (tool.startsWith('system.')) return 'macOS';
+  if (tool.startsWith('knowledge.')) return FLOW;
+  if (tool.startsWith('handoff.')) return 'You';
+  return undefined;
+}
+
+function toItem(entry: ActionLogEntry, toolOf: (planId: string, stepId: string) => string | undefined): ActionLogItem {
+  const at = new Date(entry.at);
+  const timestamp = Number.isNaN(at.getTime()) ? '' : at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const app = placeOf(toolOf(entry.planId, entry.stepId));
+  switch (entry.outcome) {
+    case 'denied':
+      // The log component has no "denied" status: show it as not having happened, with a cross and the reason.
+      return { id: entry.id, title: entry.description, detail: 'You said no, so this did not happen.', timestamp, app, status: 'undone', icon: <PixelIcon name="close" /> };
+    case 'failed':
+      return { id: entry.id, title: entry.description, timestamp, app, status: 'failed' };
+    case 'undone':
+      return { id: entry.id, title: entry.description, timestamp, app, status: 'undone', undoable: false };
+    default:
+      return { id: entry.id, title: entry.description, timestamp, app, status: 'done', undoable: entry.undoable };
+  }
+}
+
+export function AgentLog({
+  log,
+  toolOf,
+  undoing,
+  onUndo,
+}: {
+  log: ActionLogEntry[];
+  toolOf: (planId: string, stepId: string) => string | undefined;
+  undoing: string[];
+  onUndo: (entryId: string) => void;
+}) {
+  const items = log.map((entry) => toItem(entry, toolOf));
+  const reversible = items.some((i) => i.undoable);
+
+  return (
+    <Panel className="flex flex-col gap-3 p-5">
+      <ActionLog
+        title={`What ${FLOW} did`}
+        items={items}
+        filters={items.length > 5}
+        pending={undoing}
+        onUndo={(item) => onUndo(item.id)}
+        onUndoLast={reversible ? (item) => onUndo(item.id) : undefined}
+      />
+      <p className="text-[13px] leading-5 text-ink-muted">
+        {items.length === 0
+          ? `Everything ${FLOW} does on your Mac is listed here, newest first.`
+          : reversible
+            ? 'Undo appears on every action that can be reversed.'
+            : `No action here can be undone from ${FLOW}.`}
+      </p>
+    </Panel>
+  );
+}

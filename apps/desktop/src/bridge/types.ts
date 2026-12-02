@@ -323,7 +323,7 @@ export interface Bridge {
   code: {
     keys(): Promise<ProviderKeyStatus[]>;
     /** Stores the key in the macOS Keychain. The key never comes back to the UI. */
-    saveKey(key: string, options?: { baseUrl?: string; model?: string }): Promise<ProviderKeyStatus>;
+    saveKey(key: string, options?: { baseUrl?: string; model?: string; provider?: ProviderId }): Promise<ProviderKeyStatus>;
     removeKey(provider: ProviderId): Promise<void>;
     shapeTask(spoken: string): Promise<StructuredTask>;
     start(task: StructuredTask | string, projectDir: string): Promise<{ sessionId: string }>;

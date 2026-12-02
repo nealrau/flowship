@@ -80,7 +80,7 @@ export const tauriBridge: Bridge = {
   },
   code: {
     keys: () => call('code_keys'),
-    saveKey: (key, options) => call('code_save_key', { key, baseUrl: options?.baseUrl ?? null, model: options?.model ?? null }),
+    saveKey: (key, options) => call('code_save_key', { key, baseUrl: options?.baseUrl ?? null, model: options?.model ?? null, provider: options?.provider ?? null }),
     removeKey: (provider) => call('code_remove_key', { provider }),
     shapeTask: (spoken) => call('code_shape_task', { spoken }),
     start: (task, projectDir) => call('code_start', { task, projectDir }),
