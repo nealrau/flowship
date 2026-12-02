@@ -32,8 +32,8 @@ use ::windows::Win32::System::Threading::{
 };
 use ::windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextRange,
-    IUIAutomationValuePattern, TextPatternRangeEndpoint_End,
-    TextPatternRangeEndpoint_Start, TextUnit_Character, UIA_TextPatternId, UIA_ValuePatternId,
+    IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
+    TextUnit_Character, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetWindowTextLengthW, GetWindowTextW,
@@ -94,7 +94,9 @@ pub(crate) fn capture_context(max_chars: usize) -> FieldContext {
     };
     match ask_uia(Want::Context { max_chars }) {
         Some(reply) => {
-            ctx.editable = reply.editable.unwrap_or_else(|| caret_exists(front.thread_id));
+            ctx.editable = reply
+                .editable
+                .unwrap_or_else(|| caret_exists(front.thread_id));
             ctx.secure = reply.secure;
             if !reply.secure {
                 ctx.before_cursor = reply.before;
@@ -130,15 +132,27 @@ fn foreground() -> Foreground {
     // SAFETY: plain query; may return a null handle.
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.is_invalid() {
-        return Foreground { app: AppInfo::default(), title: String::new(), thread_id: 0 };
+        return Foreground {
+            app: AppInfo::default(),
+            title: String::new(),
+            thread_id: 0,
+        };
     }
     let title = window_text(hwnd);
     let mut pid = 0u32;
     // SAFETY: `hwnd` came from the system; `pid` is a valid out pointer.
     let thread_id = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     let path = process_image_path(pid);
-    let name = if path.is_empty() { String::new() } else { file_stem(&path) };
-    Foreground { app: AppInfo { id: path, name }, title, thread_id }
+    let name = if path.is_empty() {
+        String::new()
+    } else {
+        file_stem(&path)
+    };
+    Foreground {
+        app: AppInfo { id: path, name },
+        title,
+        thread_id,
+    }
 }
 
 fn window_text(hwnd: HWND) -> String {
@@ -159,14 +173,20 @@ fn process_image_path(pid: u32) -> String {
         return String::new();
     }
     // SAFETY: opening a process handle with the least access that allows the query.
-    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+    else {
         return String::new();
     };
     let mut buffer = vec![0u16; 1024];
     let mut size = buffer.len() as u32;
     // SAFETY: `buffer` holds `size` UTF-16 units; `process` is a live handle.
     let ok = unsafe {
-        QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut size)
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut size,
+        )
     }
     .is_ok();
     // SAFETY: closing the handle opened above.
@@ -182,7 +202,10 @@ fn caret_exists(thread_id: u32) -> bool {
     if thread_id == 0 {
         return false;
     }
-    let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
     // SAFETY: `info` is a properly sized GUITHREADINFO with cbSize set.
     let ok = unsafe { GetGUIThreadInfo(thread_id, &mut info) }.is_ok();
     ok && !info.hwndCaret.is_invalid()
@@ -224,7 +247,12 @@ fn ask_uia(want: Want) -> Option<UiaReply> {
         })
         .as_ref()?;
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    sender.send(UiaRequest { want, reply: reply_tx }).ok()?;
+    sender
+        .send(UiaRequest {
+            want,
+            reply: reply_tx,
+        })
+        .ok()?;
     reply_rx.recv_timeout(UIA_TIMEOUT).ok()
 }
 
@@ -237,26 +265,38 @@ fn uia_worker(requests: Receiver<UiaRequest>) {
     for request in requests {
         let reply = automation
             .as_ref()
-            .and_then(|automation| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| query(automation, &request.want))).ok())
+            .and_then(|automation| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    query(automation, &request.want)
+                }))
+                .ok()
+            })
             .unwrap_or_default();
         let _ = request.reply.try_send(reply);
     }
 }
 
 fn query(automation: &IUIAutomation, want: &Want) -> UiaReply {
-    // SAFETY (all UIA calls below): COM calls on live interface pointers owned
-    // by this thread; failures come back as `Err` and are ignored.
+    // SAFETY: COM call on a live interface owned by this (MTA) thread; errors
+    // come back as `Err`. The same holds for every UIA call in this function.
     let Ok(element) = (unsafe { automation.GetFocusedElement() }) else {
         return UiaReply::default();
     };
+    // SAFETY: as above, on the focused element.
     let control = unsafe { element.CurrentControlType() }.ok().map(|c| c.0);
-    let secure = unsafe { element.CurrentIsPassword() }.map(|b| b.as_bool()).unwrap_or(false);
+    // SAFETY: as above.
+    let secure = unsafe { element.CurrentIsPassword() }
+        .map(|b| b.as_bool())
+        .unwrap_or(false);
+    // SAFETY: as above; the pattern is returned as an owned interface or `Err`.
     let value: Option<IUIAutomationValuePattern> =
         unsafe { element.GetCurrentPatternAs(UIA_ValuePatternId) }.ok();
     let read_only = value
         .as_ref()
+        // SAFETY: as above, on the live value pattern.
         .and_then(|v| unsafe { v.CurrentIsReadOnly() }.ok())
         .map(|b| b.as_bool());
+    // SAFETY: as above; the pattern is returned as an owned interface or `Err`.
     let text: Option<IUIAutomationTextPattern> =
         unsafe { element.GetCurrentPatternAs(UIA_TextPatternId) }.ok();
 
@@ -273,10 +313,12 @@ fn query(automation: &IUIAutomation, want: &Want) -> UiaReply {
             let max = i32::try_from(*max_chars).unwrap_or(i32::MAX);
             if let Some(text) = &text {
                 fill_from_text_pattern(text, max, &mut reply);
-            } else if let Some(value) = &value {
-                if let Ok(current) = unsafe { value.CurrentValue() } {
-                    reply.before = last_chars(&current.to_string(), *max_chars);
-                }
+            } else if let Some(value) = &value
+                // SAFETY: COM call on the live value pattern owned by this thread.
+                && let Ok(current) = unsafe { value.CurrentValue() }
+            {
+                // No caret position without a TextPattern: assume it is at the end.
+                reply.before = last_chars(&current.to_string(), *max_chars);
             }
         }
         Want::Text => {
@@ -287,12 +329,19 @@ fn query(automation: &IUIAutomation, want: &Want) -> UiaReply {
 }
 
 fn fill_from_text_pattern(text: &IUIAutomationTextPattern, max: i32, reply: &mut UiaReply) {
-    // SAFETY (all calls): COM calls on live interfaces owned by this thread.
-    let Ok(ranges) = (unsafe { text.GetSelection() }) else { return };
+    // SAFETY: COM call on a live interface owned by this thread.
+    let Ok(ranges) = (unsafe { text.GetSelection() }) else {
+        return;
+    };
+    // SAFETY: as above, on the returned range array.
     if unsafe { ranges.Length() }.unwrap_or(0) < 1 {
         return;
     }
-    let Ok(selection) = (unsafe { ranges.GetElement(0) }) else { return };
+    // SAFETY: as above; index 0 exists (length checked).
+    let Ok(selection) = (unsafe { ranges.GetElement(0) }) else {
+        return;
+    };
+    // SAFETY: as above, on the selection range; the length is capped.
     if let Ok(selected) = unsafe { selection.GetText(MAX_SELECTION_CHARS) } {
         let selected = selected.to_string();
         if !selected.is_empty() {
@@ -312,12 +361,28 @@ fn range_beside(range: &IUIAutomationTextRange, before: bool, max: i32) -> Optio
         let probe = range.Clone().ok()?;
         if before {
             // Collapse to the start, then extend the start backward.
-            probe.MoveEndpointByRange(TextPatternRangeEndpoint_End, &probe, TextPatternRangeEndpoint_Start).ok()?;
-            probe.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -max).ok()?;
+            probe
+                .MoveEndpointByRange(
+                    TextPatternRangeEndpoint_End,
+                    &probe,
+                    TextPatternRangeEndpoint_Start,
+                )
+                .ok()?;
+            probe
+                .MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -max)
+                .ok()?;
         } else {
             // Collapse to the end, then extend the end forward.
-            probe.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &probe, TextPatternRangeEndpoint_End).ok()?;
-            probe.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, max).ok()?;
+            probe
+                .MoveEndpointByRange(
+                    TextPatternRangeEndpoint_Start,
+                    &probe,
+                    TextPatternRangeEndpoint_End,
+                )
+                .ok()?;
+            probe
+                .MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, max)
+                .ok()?;
         }
         Some(probe.GetText(max.saturating_add(16)).ok()?.to_string())
     }
@@ -347,14 +412,20 @@ fn full_text(
 /* ------------------------------------------------- pure, unit-tested logic */
 
 /// Whether a UIA control takes typed text. `None` when unknown.
-pub(crate) fn uia_editable(control: Option<i32>, read_only: Option<bool>, has_text_pattern: bool) -> Option<bool> {
+pub(crate) fn uia_editable(
+    control: Option<i32>,
+    read_only: Option<bool>,
+    has_text_pattern: bool,
+) -> Option<bool> {
     use control_type::*;
     let control = control?;
     match control {
         EDIT | DOCUMENT | COMBO_BOX => Some(read_only != Some(true)),
         BUTTON | CHECK_BOX | HYPERLINK | IMAGE | LIST_ITEM | LIST | MENU | MENU_BAR | MENU_ITEM
-        | PROGRESS_BAR | RADIO_BUTTON | SCROLL_BAR | SLIDER | SPINNER | TAB | TAB_ITEM | TOOL_BAR
-        | TREE | TREE_ITEM | THUMB | SPLIT_BUTTON | HEADER_ITEM | TITLE_BAR => Some(false),
+        | PROGRESS_BAR | RADIO_BUTTON | SCROLL_BAR | SLIDER | SPINNER | TAB | TAB_ITEM
+        | TOOL_BAR | TREE | TREE_ITEM | THUMB | SPLIT_BUTTON | HEADER_ITEM | TITLE_BAR => {
+            Some(false)
+        }
         _ if read_only == Some(false) => Some(true),
         _ if has_text_pattern => Some(read_only != Some(true)),
         // Panes, groups, custom controls: do not block a paste.
@@ -387,7 +458,10 @@ mod tests {
     #[test]
     fn controls_and_unknowns() {
         assert_eq!(uia_editable(Some(BUTTON), None, false), Some(false));
-        assert_eq!(uia_editable(Some(TREE_ITEM), Some(false), false), Some(false));
+        assert_eq!(
+            uia_editable(Some(TREE_ITEM), Some(false), false),
+            Some(false)
+        );
         // A pane with a writable value pattern.
         assert_eq!(uia_editable(Some(50033), Some(false), false), Some(true));
         // Unknown custom control: do not block the paste.

@@ -18,10 +18,10 @@ use std::time::{Duration, Instant};
 use accessibility_sys::{
     AXUIElementCopyAttributeValue, AXUIElementCopyAttributeValues,
     AXUIElementCopyParameterizedAttributeValue, AXUIElementCreateApplication,
-    AXUIElementCreateSystemWide, AXUIElementGetTypeID,
-    AXUIElementIsAttributeSettable, AXUIElementRef, AXUIElementSetAttributeValue,
-    AXUIElementSetMessagingTimeout, AXValueCreate, AXValueGetTypeID, AXValueGetValue,
-    AXValueRef, kAXErrorCannotComplete, kAXErrorSuccess, kAXValueTypeCFRange,
+    AXUIElementCreateSystemWide, AXUIElementGetTypeID, AXUIElementIsAttributeSettable,
+    AXUIElementRef, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, AXValueCreate,
+    AXValueGetTypeID, AXValueGetValue, AXValueRef, kAXErrorCannotComplete, kAXErrorSuccess,
+    kAXValueTypeCFRange,
 };
 use core_foundation::array::{CFArrayGetCount, CFArrayGetValueAtIndex, CFArrayRef};
 use core_foundation::base::{
@@ -136,7 +136,10 @@ pub(crate) struct AxReader {
 
 impl AxReader {
     pub(crate) fn new(budget: Duration) -> Self {
-        Self { deadline: Instant::now() + budget, dead: Cell::new(false) }
+        Self {
+            deadline: Instant::now() + budget,
+            dead: Cell::new(false),
+        }
     }
 
     pub(crate) fn alive(&self) -> bool {
@@ -176,11 +179,18 @@ impl AxReader {
     }
 
     pub(crate) fn string(&self, element: &AxElement, attribute: &str) -> Option<String> {
-        self.copy(element, attribute)?.downcast::<CFString>().map(|s| s.to_string())
+        self.copy(element, attribute)?
+            .downcast::<CFString>()
+            .map(|s| s.to_string())
     }
 
     /// The attribute as UTF-16 code units, if it is a string of at most `cap` units.
-    pub(crate) fn utf16(&self, element: &AxElement, attribute: &str, cap: usize) -> Option<Vec<u16>> {
+    pub(crate) fn utf16(
+        &self,
+        element: &AxElement,
+        attribute: &str,
+        cap: usize,
+    ) -> Option<Vec<u16>> {
         let value = self.copy(element, attribute)?.downcast::<CFString>()?;
         cfstring_utf16(&value, cap)
     }
@@ -198,11 +208,17 @@ impl AxReader {
         if let Some(b) = value.downcast::<CFBoolean>() {
             return Some(bool::from(b));
         }
-        value.downcast::<CFNumber>().and_then(|n| n.to_i64()).map(|n| n != 0)
+        value
+            .downcast::<CFNumber>()
+            .and_then(|n| n.to_i64())
+            .map(|n| n != 0)
     }
 
     pub(crate) fn count(&self, element: &AxElement, attribute: &str) -> Option<usize> {
-        let n = self.copy(element, attribute)?.downcast::<CFNumber>()?.to_i64()?;
+        let n = self
+            .copy(element, attribute)?
+            .downcast::<CFNumber>()?
+            .to_i64()?;
         usize::try_from(n).ok()
     }
 
@@ -226,7 +242,10 @@ impl AxReader {
         if unsafe { CFGetTypeID(raw) != AXValueGetTypeID() } {
             return None;
         }
-        let mut range = CFRange { location: 0, length: 0 };
+        let mut range = CFRange {
+            location: 0,
+            length: 0,
+        };
         // SAFETY: `raw` is an AXValue; `range` is a properly sized out buffer.
         let ok = unsafe {
             AXValueGetValue(
@@ -238,7 +257,10 @@ impl AxReader {
         if !ok {
             return None;
         }
-        Some((usize::try_from(range.location).ok()?, usize::try_from(range.length).ok()?))
+        Some((
+            usize::try_from(range.location).ok()?,
+            usize::try_from(range.length).ok()?,
+        ))
     }
 
     /// A URL-valued attribute (`AXURL`, `AXDocument`) as a string.
@@ -343,7 +365,10 @@ fn cfstring_utf16(string: &CFString, cap: usize) -> Option<Vec<u16>> {
     }
     let mut units = vec![0u16; length];
     if length > 0 {
-        let range = CFRange { location: 0, length: isize::try_from(length).ok()? };
+        let range = CFRange {
+            location: 0,
+            length: isize::try_from(length).ok()?,
+        };
         // SAFETY: `units` holds exactly `length` code units.
         unsafe { CFStringGetCharacters(raw, range, units.as_mut_ptr()) };
     }

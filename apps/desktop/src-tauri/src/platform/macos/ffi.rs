@@ -176,8 +176,10 @@ unsafe extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     /// Copy rule: the caller releases the returned value (may be NULL).
-    pub(crate) fn CFPreferencesCopyAppValue(key: CFStringRef, application_id: CFStringRef)
-    -> CFTypeRef;
+    pub(crate) fn CFPreferencesCopyAppValue(
+        key: CFStringRef,
+        application_id: CFStringRef,
+    ) -> CFTypeRef;
     pub(crate) fn CFPreferencesAppSynchronize(application_id: CFStringRef) -> u8;
 }
 

@@ -63,11 +63,18 @@ pub(crate) fn request_permission(kind: PermissionKind) -> PermissionState {
 
 fn accessibility(prompt: bool) -> PermissionState {
     // SAFETY: reading an immutable CFString constant exported by HIServices.
-    let key = unsafe { CFString::wrap_under_get_rule(accessibility_sys::kAXTrustedCheckOptionPrompt) };
-    let options = CFDictionary::from_CFType_pairs(&[(key.as_CFType(), CFBoolean::from(prompt).as_CFType())]);
+    let key =
+        unsafe { CFString::wrap_under_get_rule(accessibility_sys::kAXTrustedCheckOptionPrompt) };
+    let options =
+        CFDictionary::from_CFType_pairs(&[(key.as_CFType(), CFBoolean::from(prompt).as_CFType())]);
     // SAFETY: `options` is a live CFDictionary for the duration of the call.
-    let trusted = unsafe { accessibility_sys::AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) };
-    if trusted { PermissionState::Granted } else { PermissionState::NotDetermined }
+    let trusted =
+        unsafe { accessibility_sys::AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) };
+    if trusted {
+        PermissionState::Granted
+    } else {
+        PermissionState::NotDetermined
+    }
 }
 
 fn input_monitoring() -> PermissionState {
@@ -212,8 +219,12 @@ pub(crate) fn open_settings_pane(pane: SettingsPane) -> Result<(), PlatformError
     // Fallback: the `open` tool exits as soon as the URL is handed off.
     match Command::new("/usr/bin/open").arg(url).status() {
         Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(PlatformError::Other(format!("could not open System Settings ({status})"))),
-        Err(error) => Err(PlatformError::Other(format!("could not open System Settings: {error}"))),
+        Ok(status) => Err(PlatformError::Other(format!(
+            "could not open System Settings ({status})"
+        ))),
+        Err(error) => Err(PlatformError::Other(format!(
+            "could not open System Settings: {error}"
+        ))),
     }
 }
 

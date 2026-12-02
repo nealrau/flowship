@@ -68,12 +68,17 @@ use panel_class::FlowShipOverlayPanel;
 static PANELS: Mutex<Vec<(String, PanelHandle<tauri::Wry>)>> = Mutex::new(Vec::new());
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /* ------------------------------------------------------------- public API */
 
-pub(crate) fn make_overlay(window: &tauri::WebviewWindow, interactive: bool) -> Result<(), PlatformError> {
+pub(crate) fn make_overlay(
+    window: &tauri::WebviewWindow,
+    interactive: bool,
+) -> Result<(), PlatformError> {
     let target = window.clone();
     run_on_main_and_wait(window, move || configure(&target, interactive))
 }
@@ -96,16 +101,22 @@ pub(crate) fn hide_overlay(window: &tauri::WebviewWindow) -> Result<(), Platform
 
 pub(crate) fn bubble_position(width: f64, height: f64) -> (f64, f64) {
     let (width, height) = (positive_or_zero(width), positive_or_zero(height));
-    main_thread::run_on_main(POSITION_TIMEOUT, move || appkit_bubble_position(width, height))
-        .flatten()
-        .unwrap_or_else(|| display_bubble_position(width, height))
+    main_thread::run_on_main(POSITION_TIMEOUT, move || {
+        appkit_bubble_position(width, height)
+    })
+    .flatten()
+    .unwrap_or_else(|| display_bubble_position(width, height))
 }
 
 /* ---------------------------------------------------------- panel set-up */
 
 fn configure(window: &tauri::WebviewWindow, interactive: bool) -> Result<(), PlatformError> {
     let panel = panel_for(window)?;
-    panel.set_level(PanelLevel::Status.value());
+    // `setFloatingPanel:` also resets the level to NSFloatingWindowLevel, so it
+    // must come before `set_level`.
+    panel.set_floating_panel(true);
+    panel.set_hides_on_deactivate(false);
+    panel.set_works_when_modal(true);
     if let Err(error) = panel.add_style_mask(NSWindowStyleMask::NonactivatingPanel) {
         log::warn!("bubble panel: {error}");
     }
@@ -117,15 +128,15 @@ fn configure(window: &tauri::WebviewWindow, interactive: bool) -> Result<(), Pla
             .ignores_cycle()
             .value(),
     );
-    panel.set_floating_panel(true);
-    panel.set_hides_on_deactivate(false);
-    panel.set_works_when_modal(true);
+    panel.set_level(PanelLevel::Status.value());
     panel.set_ignores_mouse_events(!interactive);
     Ok(())
 }
 
 fn plugin_registered(window: &tauri::WebviewWindow) -> bool {
-    window.try_state::<WebviewPanelManager<tauri::Wry>>().is_some()
+    window
+        .try_state::<WebviewPanelManager<tauri::Wry>>()
+        .is_some()
 }
 
 /// The panel for this window, if one was already made (by us or through the plugin).
@@ -146,7 +157,9 @@ fn panel_for(window: &tauri::WebviewWindow) -> Result<PanelHandle<tauri::Wry>, P
         return Ok(panel);
     }
     let converted: PanelHandle<tauri::Wry> = if plugin_registered(window) {
-        window.to_panel::<FlowShipOverlayPanel>().map_err(panel_error)?
+        window
+            .to_panel::<FlowShipOverlayPanel>()
+            .map_err(panel_error)?
     } else {
         Arc::new(FlowShipOverlayPanel::from_window(window).map_err(panel_error)?)
     };
@@ -155,12 +168,16 @@ fn panel_for(window: &tauri::WebviewWindow) -> Result<PanelHandle<tauri::Wry>, P
 }
 
 fn panel_error(error: tauri::Error) -> PlatformError {
-    PlatformError::Other(format!("could not turn the bubble window into a panel: {error}"))
+    PlatformError::Other(format!(
+        "could not turn the bubble window into a panel: {error}"
+    ))
 }
 
 /// Fallback for a window that was never made into a panel.
 fn order_native_window(window: &tauri::WebviewWindow, show: bool) {
-    let Ok(ns_window) = window.ns_window() else { return };
+    let Ok(ns_window) = window.ns_window() else {
+        return;
+    };
     if ns_window.is_null() {
         return;
     }
@@ -195,8 +212,11 @@ where
             let _ = tx.send(guarded());
         })
         .map_err(|e| PlatformError::Other(format!("could not reach the main thread: {e}")))?;
-    rx.recv_timeout(MAIN_THREAD_TIMEOUT)
-        .unwrap_or_else(|_| Err(PlatformError::Other("the main thread did not answer in time".into())))
+    rx.recv_timeout(MAIN_THREAD_TIMEOUT).unwrap_or_else(|_| {
+        Err(PlatformError::Other(
+            "the main thread did not answer in time".into(),
+        ))
+    })
 }
 
 fn run_on_main_detached<F>(window: &tauri::WebviewWindow, f: F) -> Result<(), PlatformError>
@@ -227,7 +247,11 @@ pub(crate) struct Rect {
 }
 
 fn positive_or_zero(value: f64) -> f64 {
-    if value.is_finite() && value > 0.0 { value } else { 0.0 }
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        0.0
+    }
 }
 
 /// Main thread only (NSScreen).
@@ -239,13 +263,29 @@ fn appkit_bubble_position(width: f64, height: f64) -> Option<(f64, f64)> {
         for screen in NSScreen::screens(mtm).iter() {
             let f = screen.frame();
             let v = screen.visibleFrame();
-            frames.push(Rect { x: f.origin.x, y: f.origin.y, w: f.size.width, h: f.size.height });
-            visible.push(Rect { x: v.origin.x, y: v.origin.y, w: v.size.width, h: v.size.height });
+            frames.push(Rect {
+                x: f.origin.x,
+                y: f.origin.y,
+                w: f.size.width,
+                h: f.size.height,
+            });
+            visible.push(Rect {
+                x: v.origin.x,
+                y: v.origin.y,
+                w: v.size.width,
+                h: v.size.height,
+            });
         }
         let primary_height = frames.first()?.h;
         let mouse = NSEvent::mouseLocation();
         let index = screen_index_for_point(&frames, mouse.x, mouse.y).unwrap_or(0);
-        Some(bubble_top_left(*visible.get(index)?, primary_height, width, height, BUBBLE_GAP))
+        Some(bubble_top_left(
+            *visible.get(index)?,
+            primary_height,
+            width,
+            height,
+            BUBBLE_GAP,
+        ))
     })
 }
 
@@ -266,9 +306,16 @@ fn display_bubble_position(width: f64, height: f64) -> (f64, f64) {
     let mut display = 0u32;
     let mut count = 0u32;
     // SAFETY: valid out pointers for one display id.
-    let found = unsafe { ffi::CGGetDisplaysWithPoint(cursor, 1, &mut display, &mut count) } == 0 && count > 0;
+    let found = unsafe { ffi::CGGetDisplaysWithPoint(cursor, 1, &mut display, &mut count) } == 0
+        && count > 0;
     // SAFETY: plain display queries.
-    let bounds = unsafe { ffi::CGDisplayBounds(if found { display } else { ffi::CGMainDisplayID() }) };
+    let bounds = unsafe {
+        ffi::CGDisplayBounds(if found {
+            display
+        } else {
+            ffi::CGMainDisplayID()
+        })
+    };
     let bounds = Rect {
         x: bounds.origin.x,
         y: bounds.origin.y,
@@ -288,8 +335,18 @@ pub(crate) fn screen_index_for_point(frames: &[Rect], x: f64, y: f64) -> Option<
 
 /// Bottom-centre of `visible` (Cocoa coordinates), converted to the top-left
 /// corner in Tauri coordinates.
-pub(crate) fn bubble_top_left(visible: Rect, primary_height: f64, width: f64, height: f64, gap: f64) -> (f64, f64) {
-    let x = if width >= visible.w { visible.x } else { visible.x + (visible.w - width) / 2.0 };
+pub(crate) fn bubble_top_left(
+    visible: Rect,
+    primary_height: f64,
+    width: f64,
+    height: f64,
+    gap: f64,
+) -> (f64, f64) {
+    let x = if width >= visible.w {
+        visible.x
+    } else {
+        visible.x + (visible.w - width) / 2.0
+    };
     let cocoa_top = visible.y + gap + height;
     (x, primary_height - cocoa_top)
 }
@@ -305,9 +362,19 @@ pub(crate) fn fallback_top_left(bounds: Rect, width: f64, height: f64) -> (f64, 
 mod tests {
     use super::*;
 
-    const PRIMARY: Rect = Rect { x: 0.0, y: 0.0, w: 1512.0, h: 982.0 };
+    const PRIMARY: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 1512.0,
+        h: 982.0,
+    };
     /// A second display to the right, its bottom 200 pt above the primary's.
-    const SECOND: Rect = Rect { x: 1512.0, y: 200.0, w: 1920.0, h: 1080.0 };
+    const SECOND: Rect = Rect {
+        x: 1512.0,
+        y: 200.0,
+        w: 1920.0,
+        h: 1080.0,
+    };
 
     #[test]
     fn picks_the_screen_under_the_pointer() {
@@ -322,7 +389,12 @@ mod tests {
     #[test]
     fn bottom_centre_on_the_primary_screen() {
         // Visible frame: Dock 70 pt at the bottom, menu bar 37 pt at the top.
-        let visible = Rect { x: 0.0, y: 70.0, w: 1512.0, h: 875.0 };
+        let visible = Rect {
+            x: 0.0,
+            y: 70.0,
+            w: 1512.0,
+            h: 875.0,
+        };
         let (x, y) = bubble_top_left(visible, PRIMARY.h, 200.0, 48.0, 8.0);
         assert_eq!(x, 656.0);
         // Cocoa top edge = 70 + 8 + 48 = 126, so 982 - 126 = 856 from the top.
@@ -331,7 +403,12 @@ mod tests {
 
     #[test]
     fn bottom_centre_on_a_secondary_screen() {
-        let visible = Rect { x: 1512.0, y: 200.0, w: 1920.0, h: 1055.0 };
+        let visible = Rect {
+            x: 1512.0,
+            y: 200.0,
+            w: 1920.0,
+            h: 1055.0,
+        };
         let (x, y) = bubble_top_left(visible, PRIMARY.h, 300.0, 50.0, 0.0);
         assert_eq!(x, 1512.0 + 810.0);
         // Tauri y is measured down from the primary screen's top edge.
@@ -340,13 +417,23 @@ mod tests {
 
     #[test]
     fn oversized_bubble_is_left_aligned() {
-        let visible = Rect { x: 10.0, y: 0.0, w: 100.0, h: 100.0 };
+        let visible = Rect {
+            x: 10.0,
+            y: 0.0,
+            w: 100.0,
+            h: 100.0,
+        };
         assert_eq!(bubble_top_left(visible, 100.0, 300.0, 10.0, 0.0).0, 10.0);
     }
 
     #[test]
     fn fallback_stays_on_the_display() {
-        let bounds = Rect { x: 0.0, y: 0.0, w: 1000.0, h: 800.0 };
+        let bounds = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1000.0,
+            h: 800.0,
+        };
         let (x, y) = fallback_top_left(bounds, 200.0, 50.0);
         assert_eq!(x, 400.0);
         assert_eq!(y, 800.0 - 50.0 - DOCK_ALLOWANCE - BUBBLE_GAP);

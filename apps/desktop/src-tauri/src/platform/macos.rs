@@ -28,4 +28,6 @@ pub(super) use context::{capture_context, default_browser, frontmost_app, read_f
 pub(super) use insert::{copy_to_clipboard, insert_text, replace_selection};
 pub(super) use keys::{set_capture_escape, set_trigger, start_key_listener};
 pub(super) use overlay::{bubble_position, hide_overlay, make_overlay, show_overlay};
-pub(super) use system::{globe_key_action, open_settings_pane, permission_state, request_permission};
+pub(super) use system::{
+    globe_key_action, open_settings_pane, permission_state, request_permission,
+};

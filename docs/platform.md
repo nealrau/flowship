@@ -1,0 +1,156 @@
+# Platform layer
+
+Everything that differs between macOS and Windows lives in `apps/desktop/src-tauri/src/platform/`. The contract is `platform/mod.rs`; `macos.rs` (with `macos/*.rs`) and `windows.rs` (with `windows/*.rs`) implement it. The rest of the app only calls the functions in `mod.rs`.
+
+Status:
+
+- **macOS**: compiles in the real crate (`cargo check -p flowship --offline`), 42 unit tests pass, and the read-only paths were run on macOS 27.2.1 (see "Verification"). Hold-to-talk, paste and the bubble still need a hands-on test with a signed build that has Accessibility.
+- **Windows**: experimental. Type-checked against `windows` 0.61 and its 23 unit tests pass, but it has never run on Windows. CI on `windows-latest` is the first real compile.
+
+Every function can be called from any thread and never panics. Failures come back as `PlatformError` or as empty fields.
+
+## What the app must set up
+
+- **macOS bubble**: register `tauri_nspanel::init()`, then create the bubble window hidden: `decorations(false)`, `transparent(true)`, `focusable(false)`, `focused(false)`, `accept_first_mouse(true)` for clickable controls, and `visible(false)`. Call `make_overlay` once. It also works without the plugin, but the plugin makes the panel reachable through `get_webview_panel`.
+- **Windows bubble**: call `make_overlay` while the bubble is hidden. tao rewrites the window's extended style from its own flags; after a raw show, tao thinks the window is hidden, and any later tao flag change on that window hides it again.
+- **Windows crate features**: `windows` needs `Win32_System_LibraryLoader` (`GetModuleHandleW`) and `Win32_UI_HiDpi` (`GetDpiForMonitor`). Both are now in `Cargo.toml`.
+
+## Functions
+
+| Function | macOS | Windows |
+|---|---|---|
+| `start_key_listener` | Active `CGEventTap` (session level, head insert) on the "flowship-key-tap" thread with its own CFRunLoop. Returns `MissingPermission("Accessibility")` without Accessibility. | `WH_KEYBOARD_LL` hook on the "flowship-key-hook" thread with a message loop. |
+| `set_trigger`, `set_capture_escape` | Atomics read by the tap callback; take effect on the next key event. Changing the trigger mid-press reports `TriggerUp`. | Same. |
+| `capture_context` | App from `NSWorkspace.frontmostApplication`. Focused element via Accessibility. Text around the caret via `AXSelectedTextRange` plus `AXStringForRange` (UTF-16 aware, trimmed to `max_chars` characters). Browser URL, nearby text. Budget 300 ms; each AX call is capped at 0.25 s. | App and title from the foreground window. Exe path via `QueryFullProcessImageNameW`. Focused element via UI Automation on a COM worker thread, 100 ms budget. Falls back to `GetGUIThreadInfo` (editable when a caret exists). |
+| `read_focused_text` | `AXValue` of the focused element (up to 1,000,000 UTF-16 units). `None` when secure. | TextPattern document text, else the ValuePattern value. `None` for password fields. |
+| `frontmost_app` | Bundle id and localized name. | Exe path and file stem. |
+| `default_browser` | `NSWorkspace URLForApplicationToOpenURL:` for https: bundle id and app name. | `UserChoice\ProgId` for https, mapped to a friendly name. `id` is the exe from `HKCR\<ProgId>\shell\open\command`. |
+| `insert_text` | Paste path (below). If the paste cannot be done, AX write; if that also fails, the text goes on the clipboard and `Clipboard` is returned. | Paste path (below); on failure, plain clipboard copy and `Clipboard`. |
+| `replace_selection` | AX write of `AXSelectedText` first (verified), then the paste path. | The paste path (Ctrl+V replaces the selection). |
+| `copy_to_clipboard` | Plain `public.utf8-plain-text`. Cancels any pending restore. | Plain `CF_UNICODETEXT`. Cancels any pending restore. |
+| `permission_state` | Accessibility: `AXIsProcessTrustedWithOptions`, untrusted reports `NotDetermined` (macOS cannot tell denied from never asked). Input Monitoring: `CGPreflightListenEventAccess`, plus `IOHIDCheckAccess` for denied vs not asked. Microphone: `AVCaptureDevice authorizationStatusForMediaType:` (AVFoundation loaded lazily). Automation: `NotDetermined`. | All `Granted` except Microphone, which reads the privacy switches (machine, user, desktop apps). |
+| `request_permission` | Accessibility shows the system dialog. Input Monitoring calls `CGRequestListenEventAccess` and `IOHIDRequestAccess`. Microphone and Automation only report state (the Swift engine owns the microphone prompt). | Same as `permission_state`. |
+| `globe_key_action` | `AppleFnUsageType` in `com.apple.HIToolbox`: 0 Do Nothing, 1 Input Source, 2 Emoji, 3 Dictation; other values `Unknown`; missing means `Emoji`. | `NotApplicable`. |
+| `open_settings_pane` | `NSWorkspace openURL:` with the deep links below, falling back to `/usr/bin/open`. | `ShellExecuteW` with `ms-settings:` URIs. |
+| `make_overlay` | Converts the window into an `NSPanel` subclass with tauri-nspanel 2.1: cannot become key or main, floating, does not hide on deactivate, works when modal. Adds the non-activating style mask; collection behavior canJoinAllSpaces, fullScreenAuxiliary, stationary, ignoresCycle; level `NSStatusWindowLevel` (25). Ignores mouse events unless `interactive`. Runs on the main thread and waits up to 2 s. | Sets tao's own flags (not focusable, always on top, skip taskbar, ignore cursor events unless `interactive`), then `WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW` and `WS_EX_TOPMOST`, plus `WS_EX_TRANSPARENT` and `WS_EX_LAYERED` when not interactive. |
+| `show_overlay`, `hide_overlay` | `orderFrontRegardless` (never `makeKeyAndOrderFront`) and `orderOut:`, on the main thread. | `ShowWindow(SW_SHOWNOACTIVATE)` plus the top of the topmost band (styles re-applied first), and `ShowWindow(SW_HIDE)`. |
+| `bubble_position` | Picks the screen under `NSEvent.mouseLocation` and takes the bottom centre of its `visibleFrame`, 8 pt above the Dock. Returns logical points with the origin at the top-left of the primary screen: `y = primary_height - cocoa_top_edge`, the same flip tao uses. If the main thread does not answer within 300 ms, it falls back to CoreGraphics display bounds minus a 72 pt Dock allowance. | Takes the bottom centre of the work area of the monitor under the cursor, 8 px above the taskbar. Physical pixels are divided by that monitor's scale (`GetDpiForMonitor` / 96). |
+
+### Paste path
+
+- **macOS**:
+  1. Snapshot every pasteboard item (all types, up to 64 MB). If FlowShip's previous transcript is still on the pasteboard, the older snapshot is kept instead.
+  2. Write the text plus `org.nspasteboard.TransientType`, `ConcealedType`, `AutoGeneratedType` and `org.nspasteboard.source`, then record `changeCount`.
+  3. Wait 50 ms, then post Cmd+V:
+     - the V keycode comes from the current layout (`UCKeyTranslate` over keycodes 0..127 with Command held, on the main thread; default 9);
+     - the source is `kCGEventSourceStateCombinedSessionState`, with the local-events suppression filter;
+     - the Command flag is set explicitly on both key down and key up;
+     - the events are tagged with `kCGEventSourceUserData` = `0x464C53484950` so FlowShip's own tap ignores them.
+  4. After 1 s, restore the snapshot, but only if `changeCount` is unchanged and no newer paste took over.
+
+  Pastes are serialized with a mutex. When pasteboard privacy (macOS 15.4+) is set to `AlwaysDeny`, nothing is snapshotted and the transcript stays on the clipboard.
+- **Windows**:
+  1. Save every clipboard format backed by global memory. GDI handle formats and private formats are skipped.
+  2. Write `CF_UNICODETEXT` plus `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory` = 0 and `CanUploadToCloudClipboard` = 0.
+  3. Wait 30 ms, then `SendInput` Ctrl+V.
+  4. After 1 s, restore the saved formats if `GetClipboardSequenceNumber` is unchanged.
+
+### Trigger keys
+
+| Trigger | macOS | Windows |
+|---|---|---|
+| `Fn` | fn/Globe, keycode 63: FlagsChanged with the SecondaryFn flag 0x800000. The bare fn flags change is swallowed, and so is keycode 179 (a reported Globe action code). | Same as `CtrlWin`. |
+| `RightOption` | Keycode 61, using the device flag `NX_DEVICERALTKEYMASK`. | Right Alt (`VK_RMENU`). |
+| `RightCommand` | Keycode 54, using the device flag `NX_DEVICERCMDKEYMASK`. | Right Ctrl (`VK_RCONTROL`). |
+| `F19` | Keycode 80, KeyDown and KeyUp, swallowed. | `VK_F19`, swallowed. |
+| `CtrlWin` | Treated as `Fn`. | Ctrl and Win held together; up when either is released. |
+
+While the trigger is held:
+
+- Space reports `SpaceWithTrigger`; it is swallowed together with its key-up.
+- The command modifier reports `CommandWithTrigger` and passes through. It is Control on macOS (also when Control was already held at trigger-down) and Alt on Windows.
+- Any other non-modifier key down reports `OtherWithTrigger` once and passes through. Auto-repeat never reports.
+
+Esc is swallowed and reported only while capture is on; its key-up is swallowed too. On Windows, when a trigger involving Win or Alt goes down, an unassigned key (0xE8) is injected so that releasing it opens neither Start nor the menu bar.
+
+Note: Space is always swallowed while the trigger is held, as the contract says, even if the app then treats it as a cancel.
+
+### Listener health
+
+- **macOS**:
+  - When macOS disables the tap (`kCGEventTapDisabledByTimeout`, `...ByUserInput`), the callback re-enables it and checks the hardware modifier state. If the trigger was released while the tap was off, it reports `TriggerUp`.
+  - Every 5 s, a watchdog on the tap thread re-enables the tap if needed. It also confirms Accessibility by creating and discarding a probe tap: `AXIsProcessTrusted` can stay true after the app is removed from the list.
+  - On failure it reports `ListenerLost` once and tears the tap down, so a revoked active tap can never wedge the keyboard.
+- **Windows**:
+  - If the message loop ends unexpectedly, the listener reports `ListenerLost`.
+  - Windows silently removes a low-level hook whose procedure is too slow. This hook does no I/O.
+  - Key states are re-read with `GetAsyncKeyState`, so a Win key-up lost to the lock screen (Win+L) cannot leave the chord stuck.
+
+### Settings links
+
+| Pane | macOS (verified on 27.2 unless noted) | Windows |
+|---|---|---|
+| Microphone | `x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone` | `ms-settings:privacy-microphone` |
+| Accessibility | `...PrivacySecurity.extension?Privacy_Accessibility` | `ms-settings:privacy` |
+| InputMonitoring | `...PrivacySecurity.extension?Privacy_ListenEvent` | `ms-settings:privacy` |
+| Automation | `...PrivacySecurity.extension?Privacy_Automation` | `ms-settings:privacy` |
+| Keyboard | `x-apple.systempreferences:com.apple.Keyboard-Settings.extension` | `ms-settings:keyboard` |
+| SpeechAndDictation | `x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Dictation` (anchor unverified; an unknown anchor still opens Keyboard settings) | `ms-settings:speech` |
+
+## Context details (macOS)
+
+- **Secure**: the subrole (or role) is `AXSecureTextField`, or `IsSecureEventInputEnabled()` is true. Then no value, selection, URL or nearby text is read.
+- **Editable**:
+  - Yes for `AXTextField`, `AXTextArea`, `AXComboBox` and `AXSearchField`, for a settable string `AXValue`, for `AXEditable`, and for an `AXEditableAncestor`.
+  - No for clearly non-text controls (buttons, lists, menus, images, links and similar), and for a browser's own `AXWebArea`.
+  - Anything else counts as editable: when FlowShip cannot tell, it pastes instead of blocking.
+- **Electron and Chromium**: when no useful element is focused, FlowShip sets `AXManualAccessibility = true` on that app once per process id. It never sets `AXEnhancedUserInterface`, which disturbs window managers. The tree may only appear on the next dictation.
+- **URL**: read for known browsers only (by bundle id prefix): the `AXURL` of the outermost `AXWebArea` above the focus, else the window's `AXDocument`. Only http and https.
+- **Nearby text**: the window title plus up to 40 sibling `AXStaticText` values, one or two levels up. Capped at 2,000 characters and 50 ms.
+
+## Context details (Windows)
+
+- **Editable**:
+  - Yes for Edit, Document and ComboBox, unless read-only.
+  - No for clearly non-text controls.
+  - Yes otherwise.
+  - Without UI Automation, editable only when the foreground thread has a caret. Many modern apps draw their own caret, so they count as not editable in that fallback.
+- **Before and after**: TextPattern selection range expanded by `max_chars` characters each way. With only a ValuePattern, the caret is assumed to be at the end.
+- **No URL** on Windows; nearby text is the window title.
+
+## Not tested yet
+
+macOS, needs a signed build with Accessibility and a person at the keyboard:
+
+- Swallowing the fn flags change (and keycode 179) to stop the Globe action. This is unproven on every macOS version, which is why onboarding also asks for "Do Nothing".
+- Paste timing in Electron, JetBrains, Office, terminals and remote desktop apps. Remote desktop clients may need a real Command key down/up; FlowShip sends flags only.
+- AX writes in native and web fields.
+- The `AXManualAccessibility` effect.
+- Restoring rich, file or image clipboards.
+- Behavior with the 15.4+ pasteboard privacy alert enabled.
+- The bubble over full-screen apps, in Stage Manager, on several displays and on Spaces.
+- The revocation watchdog.
+- The level-ordering fix in `make_overlay`: `setFloatingPanel:` resets the level, so the Status level is set last.
+- What the Input Monitoring request shows on macOS 26 and 27.
+
+Windows, all of it. In particular:
+
+- the low-level hook, including the AltGr fake Ctrl, the Start and menu-bar mask key, and hook removal on timeout;
+- UI Automation in Chrome, Edge, Electron, Office and UWP;
+- `SendInput` into elevated windows, which is blocked silently by UIPI;
+- clipboard owners with delayed rendering, which can stall a snapshot;
+- the interplay with tao's style rewriting;
+- `bubble_position` with mixed DPI monitors. Tauri converts a `LogicalPosition` with the scale of the monitor the window is currently on.
+
+## Verification done
+
+- `cargo check -p flowship --offline` (aarch64-apple-darwin): passes. The only warnings are dead-code warnings for `frontmost_app` and `default_browser`, which the app does not call yet.
+- macOS unit tests (key state machine, keycodes, layout V lookup, UTF-16 slicing, editability, browser ids, AX write verification, Globe mapping, settings links, permission mappings, bubble coordinates): 42 pass. They ran in a scratch harness that mounts `platform/` unchanged, because the app's own test build needs the full toolchain.
+- Read-only run on macOS 27.2.1:
+  - `frontmost_app` returned Safari, and so did `default_browser`.
+  - `globe_key_action` returned `Emoji` (the key is unset).
+  - Input Monitoring and Microphone reported `NotDetermined` with no prompt.
+  - The layout V keycode was 9.
+  - `bubble_position` returned (656, 837) through AppKit in 4 ms, and (656, 854) through the CoreGraphics fallback when the main thread was blocked.
+  - The key tap, AX reads, paste and the overlay were not run, to avoid permission prompts and changes to the clipboard.
+- Windows: type-checked and clippy-clean on macOS against the real `windows` 0.61.3 bindings. This used a scratch harness: the crate-level `cfg(windows)` gates were removed, `std` was turned off, and a stub supplied the six `tauri::WebviewWindow` methods with Tauri 2.12's exact signatures. The 23 Windows unit tests pass there. It is not the real Windows target, so CI may still find target-specific issues.

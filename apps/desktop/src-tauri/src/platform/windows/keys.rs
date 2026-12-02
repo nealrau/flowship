@@ -42,8 +42,8 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
     PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_USER,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_USER,
 };
 
 use super::super::{KeyEvent, PlatformError, Trigger};
@@ -85,21 +85,28 @@ struct HookState {
 
 /* ------------------------------------------------------------- public API */
 
-pub(crate) fn start_key_listener(trigger: Trigger, tx: Sender<KeyEvent>) -> Result<(), PlatformError> {
+pub(crate) fn start_key_listener(
+    trigger: Trigger,
+    tx: Sender<KeyEvent>,
+) -> Result<(), PlatformError> {
     set_trigger(trigger);
     stop_hook_thread();
     let (ready_tx, ready_rx) = mpsc::channel::<Result<u32, PlatformError>>();
     thread::Builder::new()
         .name("flowship-key-hook".into())
         .spawn(move || hook_thread(tx, ready_tx))
-        .map_err(|e| PlatformError::Other(format!("could not start the key listener thread: {e}")))?;
+        .map_err(|e| {
+            PlatformError::Other(format!("could not start the key listener thread: {e}"))
+        })?;
     match ready_rx.recv_timeout(Duration::from_secs(3)) {
         Ok(Ok(thread_id)) => {
             HOOK_THREAD_ID.store(thread_id, Ordering::SeqCst);
             Ok(())
         }
         Ok(Err(error)) => Err(error),
-        Err(_) => Err(PlatformError::Other("the key listener did not start in time".into())),
+        Err(_) => Err(PlatformError::Other(
+            "the key listener did not start in time".into(),
+        )),
     }
 }
 
@@ -168,7 +175,10 @@ fn is_alt(code: u32) -> bool {
 }
 
 fn is_modifier(code: u32) -> bool {
-    is_ctrl(code) || is_win(code) || is_alt(code) || matches!(code, vk::SHIFT | vk::LSHIFT | vk::RSHIFT)
+    is_ctrl(code)
+        || is_win(code)
+        || is_alt(code)
+        || matches!(code, vk::SHIFT | vk::LSHIFT | vk::RSHIFT)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -203,12 +213,23 @@ pub(crate) struct WinKeyMachine {
 
 impl WinKeyMachine {
     pub(crate) fn new() -> Self {
-        Self { down: [false; 256], swallow_up: [false; 256], held: None }
+        Self {
+            down: [false; 256],
+            swallow_up: [false; 256],
+            held: None,
+        }
     }
 
     /// Seeds the state of keys already held when the hook starts.
     pub(crate) fn seed(&mut self, physical: &dyn Fn(u32) -> Option<bool>) {
-        for code in [vk::LCONTROL, vk::RCONTROL, vk::LWIN, vk::RWIN, vk::LMENU, vk::RMENU] {
+        for code in [
+            vk::LCONTROL,
+            vk::RCONTROL,
+            vk::LWIN,
+            vk::RWIN,
+            vk::LMENU,
+            vk::RMENU,
+        ] {
             if let Some(state) = physical(code) {
                 self.down[code as usize] = state;
             }
@@ -349,10 +370,17 @@ fn hook_thread(tx: Sender<KeyEvent>, ready: mpsc::Sender<Result<u32, PlatformErr
 
     let mut machine = WinKeyMachine::new();
     machine.seed(&physical_state);
-    HOOK_STATE.with(|state| *state.borrow_mut() = Some(HookState { tx: tx.clone(), machine }));
+    HOOK_STATE.with(|state| {
+        *state.borrow_mut() = Some(HookState {
+            tx: tx.clone(),
+            machine,
+        })
+    });
 
     // SAFETY: handle of our own executable; never freed.
-    let module = unsafe { GetModuleHandleW(None) }.ok().map(|m| HINSTANCE(m.0));
+    let module = unsafe { GetModuleHandleW(None) }
+        .ok()
+        .map(|m| HINSTANCE(m.0));
     // SAFETY: `keyboard_hook` matches HOOKPROC and lives for the whole program.
     let hook = match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0) } {
         Ok(hook) => hook,
@@ -412,8 +440,12 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
 /// Returns true when the key should be swallowed.
 fn on_key(code: u32, is_down: bool) -> bool {
     HOOK_STATE.with(|cell| {
-        let Ok(mut guard) = cell.try_borrow_mut() else { return false };
-        let Some(state) = guard.as_mut() else { return false };
+        let Ok(mut guard) = cell.try_borrow_mut() else {
+            return false;
+        };
+        let Some(state) = guard.as_mut() else {
+            return false;
+        };
         let outcome = state.machine.handle(
             current_trigger(),
             CAPTURE_ESCAPE.load(Ordering::Relaxed),
@@ -434,11 +466,16 @@ fn on_key(code: u32, is_down: bool) -> bool {
 /// Sends an unassigned key down/up off the hook thread (SendInput from inside
 /// a low-level hook would re-enter it).
 fn inject_mask_key() {
-    let _ = thread::Builder::new().name("flowship-mask-key".into()).spawn(|| {
-        let inputs = [key_input(vk::MASK_KEY, false), key_input(vk::MASK_KEY, true)];
-        // SAFETY: a valid INPUT array and its element size.
-        let _ = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-    });
+    let _ = thread::Builder::new()
+        .name("flowship-mask-key".into())
+        .spawn(|| {
+            let inputs = [
+                key_input(vk::MASK_KEY, false),
+                key_input(vk::MASK_KEY, true),
+            ];
+            // SAFETY: a valid INPUT array and its element size.
+            let _ = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        });
 }
 
 /// One keyboard `INPUT` for `SendInput`.
@@ -449,7 +486,11 @@ pub(crate) fn key_input(code: u32, up: bool) -> INPUT {
             ki: KEYBDINPUT {
                 wVk: VIRTUAL_KEY(code as u16),
                 wScan: 0,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
                 time: 0,
                 dwExtraInfo: 0,
             },
@@ -476,7 +517,13 @@ mod tests {
         assert_eq!(win_trigger(Trigger::RightOption), WinTrigger::Key(0xA5));
         assert_eq!(win_trigger(Trigger::RightCommand), WinTrigger::Key(0xA3));
         assert_eq!(win_trigger(Trigger::F19), WinTrigger::Key(0x82));
-        for t in [Trigger::Fn, Trigger::RightOption, Trigger::RightCommand, Trigger::F19, Trigger::CtrlWin] {
+        for t in [
+            Trigger::Fn,
+            Trigger::RightOption,
+            Trigger::RightCommand,
+            Trigger::F19,
+            Trigger::CtrlWin,
+        ] {
             assert_eq!(decode_trigger(encode_trigger(t)), t);
         }
     }
@@ -484,17 +531,32 @@ mod tests {
     #[test]
     fn ctrl_win_chord_down_and_up_once() {
         let mut m = WinKeyMachine::new();
-        assert_eq!(press(&mut m, Trigger::CtrlWin, vk::LCONTROL, true).reported(), vec![]);
+        assert_eq!(
+            press(&mut m, Trigger::CtrlWin, vk::LCONTROL, true).reported(),
+            vec![]
+        );
         let o = press(&mut m, Trigger::CtrlWin, vk::LWIN, true);
         assert_eq!(o.reported(), vec![KeyEvent::TriggerDown]);
         assert!(o.mask_menu);
         assert!(!o.swallow);
         // Auto-repeat of either key reports nothing.
-        assert_eq!(press(&mut m, Trigger::CtrlWin, vk::LWIN, true).reported(), vec![]);
-        assert_eq!(press(&mut m, Trigger::CtrlWin, vk::LCONTROL, true).reported(), vec![]);
+        assert_eq!(
+            press(&mut m, Trigger::CtrlWin, vk::LWIN, true).reported(),
+            vec![]
+        );
+        assert_eq!(
+            press(&mut m, Trigger::CtrlWin, vk::LCONTROL, true).reported(),
+            vec![]
+        );
         // Releasing either key ends the press.
-        assert_eq!(press(&mut m, Trigger::CtrlWin, vk::LCONTROL, false).reported(), vec![KeyEvent::TriggerUp]);
-        assert_eq!(press(&mut m, Trigger::CtrlWin, vk::LWIN, false).reported(), vec![]);
+        assert_eq!(
+            press(&mut m, Trigger::CtrlWin, vk::LCONTROL, false).reported(),
+            vec![KeyEvent::TriggerUp]
+        );
+        assert_eq!(
+            press(&mut m, Trigger::CtrlWin, vk::LWIN, false).reported(),
+            vec![]
+        );
     }
 
     #[test]
@@ -524,7 +586,10 @@ mod tests {
         assert!(!o.swallow);
         assert_eq!(o.reported(), vec![KeyEvent::OtherWithTrigger]);
         // Shift is a modifier, not an accidental chord.
-        assert_eq!(press(&mut m, Trigger::CtrlWin, vk::LSHIFT, true).reported(), vec![]);
+        assert_eq!(
+            press(&mut m, Trigger::CtrlWin, vk::LSHIFT, true).reported(),
+            vec![]
+        );
     }
 
     #[test]
@@ -543,7 +608,10 @@ mod tests {
         let o = m.handle(Trigger::CtrlWin, true, vk::ESCAPE, true, &tracked);
         assert!(o.swallow);
         assert_eq!(o.reported(), vec![KeyEvent::Escape]);
-        assert!(m.handle(Trigger::CtrlWin, false, vk::ESCAPE, false, &tracked).swallow);
+        assert!(
+            m.handle(Trigger::CtrlWin, false, vk::ESCAPE, false, &tracked)
+                .swallow
+        );
     }
 
     #[test]
@@ -553,7 +621,10 @@ mod tests {
         assert!(o.swallow);
         assert_eq!(o.reported(), vec![KeyEvent::TriggerDown]);
         assert!(!o.mask_menu);
-        assert_eq!(press(&mut m, Trigger::F19, vk::F19, true).reported(), vec![]);
+        assert_eq!(
+            press(&mut m, Trigger::F19, vk::F19, true).reported(),
+            vec![]
+        );
         let o = press(&mut m, Trigger::F19, vk::F19, false);
         assert!(o.swallow);
         assert_eq!(o.reported(), vec![KeyEvent::TriggerUp]);
@@ -564,8 +635,14 @@ mod tests {
         assert!(o.mask_menu);
         assert!(!o.swallow);
         // Left Alt while Right Alt is the trigger is the command modifier.
-        assert_eq!(press(&mut m, Trigger::RightOption, vk::LMENU, true).reported(), vec![KeyEvent::CommandWithTrigger]);
-        assert_eq!(press(&mut m, Trigger::RightOption, vk::RMENU, false).reported(), vec![KeyEvent::TriggerUp]);
+        assert_eq!(
+            press(&mut m, Trigger::RightOption, vk::LMENU, true).reported(),
+            vec![KeyEvent::CommandWithTrigger]
+        );
+        assert_eq!(
+            press(&mut m, Trigger::RightOption, vk::RMENU, false).reported(),
+            vec![KeyEvent::TriggerUp]
+        );
     }
 
     #[test]

@@ -76,7 +76,10 @@ mod tests {
 
     #[test]
     fn stems() {
-        assert_eq!(file_stem(r"C:\Program Files\Google\Chrome\Application\chrome.exe"), "chrome");
+        assert_eq!(
+            file_stem(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            "chrome"
+        );
         assert_eq!(file_stem("C:/x/My.App.exe"), "My.App");
         assert_eq!(file_stem("notepad"), "notepad");
         assert_eq!(file_stem(""), "");

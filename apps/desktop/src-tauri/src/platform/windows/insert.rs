@@ -27,7 +27,9 @@ use ::windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
     GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
-use ::windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
+use ::windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, SendInput};
 use ::windows::core::w;
 
@@ -39,7 +41,10 @@ const PRE_PASTE_DELAY: Duration = Duration::from_millis(30);
 const RESTORE_DELAY: Duration = Duration::from_millis(1000);
 const SNAPSHOT_CAP_BYTES: usize = 64 * 1024 * 1024;
 
-static PASTE: Mutex<PasteState> = Mutex::new(PasteState { generation: 0, pending: None });
+static PASTE: Mutex<PasteState> = Mutex::new(PasteState {
+    generation: 0,
+    pending: None,
+});
 
 type Snapshot = Vec<(u32, Vec<u8>)>;
 
@@ -54,7 +59,9 @@ struct PendingRestore {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /* ------------------------------------------------------------- public API */
@@ -77,7 +84,10 @@ pub(crate) fn insert_text(text: &str, ctx: &FieldContext) -> Result<InsertMethod
     }
 }
 
-pub(crate) fn replace_selection(text: &str, ctx: &FieldContext) -> Result<InsertMethod, PlatformError> {
+pub(crate) fn replace_selection(
+    text: &str,
+    ctx: &FieldContext,
+) -> Result<InsertMethod, PlatformError> {
     insert_text(text, ctx)
 }
 
@@ -110,7 +120,10 @@ fn paste(text: &str) -> Result<(), PlatformError> {
     }
     // SAFETY: plain query.
     let our_sequence = unsafe { GetClipboardSequenceNumber() };
-    state.pending = Some(PendingRestore { saved, our_sequence });
+    state.pending = Some(PendingRestore {
+        saved,
+        our_sequence,
+    });
 
     thread::sleep(PRE_PASTE_DELAY);
     if let Err(error) = send_ctrl_v() {
@@ -164,7 +177,9 @@ fn send_ctrl_v() -> Result<(), PlatformError> {
     if sent as usize == inputs.len() {
         Ok(())
     } else {
-        Err(PlatformError::Other("the paste keystroke was blocked".into()))
+        Err(PlatformError::Other(
+            "the paste keystroke was blocked".into(),
+        ))
     }
 }
 
@@ -232,7 +247,9 @@ fn snapshot() -> Option<Snapshot> {
             continue;
         }
         // SAFETY: the clipboard is open; the handle stays owned by the clipboard.
-        let Ok(handle) = (unsafe { GetClipboardData(format) }) else { continue };
+        let Ok(handle) = (unsafe { GetClipboardData(format) }) else {
+            continue;
+        };
         let memory = HGLOBAL(handle.0);
         // SAFETY: global memory handle from the clipboard.
         let size = unsafe { GlobalSize(memory) };
@@ -256,7 +273,9 @@ fn snapshot() -> Option<Snapshot> {
 }
 
 fn restore(saved: &Snapshot) {
-    let Some(_open) = OpenedClipboard::open() else { return };
+    let Some(_open) = OpenedClipboard::open() else {
+        return;
+    };
     // SAFETY: the clipboard is open.
     if unsafe { EmptyClipboard() }.is_err() {
         return;
@@ -303,13 +322,17 @@ fn set_data(format: u32, bytes: &[u8]) -> Result<(), PlatformError> {
         let pointer = GlobalLock(memory);
         if pointer.is_null() {
             let _ = GlobalFree(Some(memory));
-            return Err(PlatformError::Other("could not lock clipboard memory".into()));
+            return Err(PlatformError::Other(
+                "could not lock clipboard memory".into(),
+            ));
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast::<u8>(), bytes.len());
         let _ = GlobalUnlock(memory);
         if let Err(error) = SetClipboardData(format, Some(HANDLE(memory.0))) {
             let _ = GlobalFree(Some(memory));
-            return Err(PlatformError::Other(format!("could not set clipboard data: {error}")));
+            return Err(PlatformError::Other(format!(
+                "could not set clipboard data: {error}"
+            )));
         }
     }
     Ok(())

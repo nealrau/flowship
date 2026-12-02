@@ -60,7 +60,10 @@ const LAYOUT_LOOKUP_TIMEOUT: Duration = Duration::from_millis(150);
 const ANSI_V: u16 = 9;
 
 static LAST_V_KEYCODE: AtomicU16 = AtomicU16::new(ANSI_V);
-static PASTE: Mutex<PasteState> = Mutex::new(PasteState { generation: 0, pending: None });
+static PASTE: Mutex<PasteState> = Mutex::new(PasteState {
+    generation: 0,
+    pending: None,
+});
 
 /// Each saved item is a list of (type identifier, data).
 type Snapshot = Vec<Vec<(String, Vec<u8>)>>;
@@ -78,7 +81,9 @@ struct PendingRestore {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /* ------------------------------------------------------------- public API */
@@ -97,7 +102,10 @@ pub(crate) fn insert_text(text: &str, ctx: &FieldContext) -> Result<InsertMethod
     paste_with_fallbacks(text)
 }
 
-pub(crate) fn replace_selection(text: &str, ctx: &FieldContext) -> Result<InsertMethod, PlatformError> {
+pub(crate) fn replace_selection(
+    text: &str,
+    ctx: &FieldContext,
+) -> Result<InsertMethod, PlatformError> {
     if !ctx.editable {
         copy_to_clipboard(text)?;
         return Ok(InsertMethod::Clipboard);
@@ -126,7 +134,9 @@ pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), PlatformError> {
     if written {
         Ok(())
     } else {
-        Err(PlatformError::Other("could not write to the clipboard".into()))
+        Err(PlatformError::Other(
+            "could not write to the clipboard".into(),
+        ))
     }
 }
 
@@ -163,16 +173,23 @@ fn paste(text: &str) -> Result<(), PlatformError> {
         let pasteboard = NSPasteboard::generalPasteboard();
         let saved = match previous {
             // Our last transcript is still there: keep the snapshot from before it.
-            Some(previous) if previous.our_change_count == pasteboard.changeCount() => previous.saved,
+            Some(previous) if previous.our_change_count == pasteboard.changeCount() => {
+                previous.saved
+            }
             _ => snapshot(&pasteboard),
         };
         if write_transient(&pasteboard, text) {
-            Ok(PendingRestore { saved, our_change_count: pasteboard.changeCount() })
+            Ok(PendingRestore {
+                saved,
+                our_change_count: pasteboard.changeCount(),
+            })
         } else {
             if let Some(saved) = &saved {
                 restore(&pasteboard, saved);
             }
-            Err(PlatformError::Other("could not write to the clipboard".into()))
+            Err(PlatformError::Other(
+                "could not write to the clipboard".into(),
+            ))
         }
     })?;
     let our_change_count = written.our_change_count;
@@ -241,7 +258,9 @@ fn snapshot(pasteboard: &NSPasteboard) -> Option<Snapshot> {
         for item in items.iter() {
             let mut types = Vec::new();
             for kind in item.types().iter() {
-                let Some(data) = item.dataForType(&kind) else { continue };
+                let Some(data) = item.dataForType(&kind) else {
+                    continue;
+                };
                 let length = data.len();
                 if total.saturating_add(length) > SNAPSHOT_CAP_BYTES {
                     continue;
@@ -289,7 +308,8 @@ fn write_transient(pasteboard: &NSPasteboard, text: &str) -> bool {
         item.setData_forType(&source, &NSString::from_str(MARKER_SOURCE));
     }
     pasteboard.clearContents();
-    let item: Retained<ProtocolObject<dyn NSPasteboardWriting>> = ProtocolObject::from_retained(item);
+    let item: Retained<ProtocolObject<dyn NSPasteboardWriting>> =
+        ProtocolObject::from_retained(item);
     pasteboard.writeObjects(&NSArray::from_retained_slice(&[item]))
 }
 
@@ -319,7 +339,9 @@ fn post_command_v(keycode: u16) -> Result<(), PlatformError> {
         )
     };
     let result = if down.is_null() || up.is_null() {
-        Err(PlatformError::Other("could not create the paste keystroke".into()))
+        Err(PlatformError::Other(
+            "could not create the paste keystroke".into(),
+        ))
     } else {
         for event in [down, up] {
             // SAFETY: `event` is a live CGEvent we own. Explicit flags keep a
@@ -369,8 +391,9 @@ fn layout_keycode_for_v() -> Option<u16> {
         return None;
     }
     // SAFETY: get rule: the CFData is owned by `source`, which outlives its use below.
-    let data = unsafe { ffi::TISGetInputSourceProperty(source, ffi::kTISPropertyUnicodeKeyLayoutData) }
-        as CFDataRef;
+    let data =
+        unsafe { ffi::TISGetInputSourceProperty(source, ffi::kTISPropertyUnicodeKeyLayoutData) }
+            as CFDataRef;
     let found = if data.is_null() {
         None
     } else {
@@ -378,7 +401,8 @@ fn layout_keycode_for_v() -> Option<u16> {
         let layout = unsafe { CFDataGetBytePtr(data) }.cast::<c_void>();
         // SAFETY: plain query (main thread).
         let keyboard_type = u32::from(unsafe { ffi::LMGetKbdType() });
-        let translate = |code: u16, modifiers: u32| translate_key(layout, keyboard_type, code, modifiers);
+        let translate =
+            |code: u16, modifiers: u32| translate_key(layout, keyboard_type, code, modifiers);
         find_keycode_for_char('v', |code| translate(code, ffi::UC_COMMAND_MODIFIER))
             .or_else(|| find_keycode_for_char('v', |code| translate(code, 0)))
     };
@@ -387,7 +411,12 @@ fn layout_keycode_for_v() -> Option<u16> {
     found
 }
 
-fn translate_key(layout: *const c_void, keyboard_type: u32, code: u16, modifiers: u32) -> Option<char> {
+fn translate_key(
+    layout: *const c_void,
+    keyboard_type: u32,
+    code: u16,
+    modifiers: u32,
+) -> Option<char> {
     if layout.is_null() {
         return None;
     }
@@ -417,7 +446,10 @@ fn translate_key(layout: *const c_void, keyboard_type: u32, code: u16, modifiers
 }
 
 /// The first virtual keycode (0..127) whose character is `target`, ignoring case.
-pub(crate) fn find_keycode_for_char(target: char, translate: impl Fn(u16) -> Option<char>) -> Option<u16> {
+pub(crate) fn find_keycode_for_char(
+    target: char,
+    translate: impl Fn(u16) -> Option<char>,
+) -> Option<u16> {
     (0u16..128).find(|&code| translate(code).is_some_and(|c| c.eq_ignore_ascii_case(&target)))
 }
 
@@ -459,7 +491,10 @@ mod tests {
 
     #[test]
     fn uppercase_output_still_matches() {
-        assert_eq!(find_keycode_for_char('v', |code| (code == 30).then_some('V')), Some(30));
+        assert_eq!(
+            find_keycode_for_char('v', |code| (code == 30).then_some('V')),
+            Some(30)
+        );
     }
 
     #[test]
