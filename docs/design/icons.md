@@ -6,7 +6,7 @@ FlowShip draws every icon itself, by hand, on a pixel grid. There is no icon fon
 
 | Path | What it is |
 |---|---|
-| `packages/ui/src/icons/icons.ts` | The 103 icon grids: a typed record of name to 16 strings of 16 characters. |
+| `packages/ui/src/icons/icons.ts` | The 109 icon grids: a typed record of name to 16 strings of 16 characters. |
 | `packages/ui/src/icons/PixelIcon.tsx` | `PixelIcon`, the React component. |
 | `packages/ui/src/icons/paths.ts` | Grid to SVG path data (pixel runs merged into rectangles). Shared by the component and the scripts. |
 | `packages/ui/src/icons/app-icon.ts` | 32 x 32 app icon and 16 x 16 favicon, with their indexed palette. |
@@ -36,7 +36,7 @@ mic: [
 - `.` is empty, `1` is tone 1, `2` is tone 2.
 - **Padding.** The outer ring of pixels stays empty, so the live area is the inner 14 x 14. The test suite fails if any pixel touches the edge.
 - **Stroke.** 1 px. 2 px only for emphasis: the glyphs inside `warning`, `info`, `error`, and `help`, the `search` handle, and the 2 x 2 tips of the `agent` star.
-- **Solid glyphs.** Media transport is solid so it reads at a glance inside a button: `play`, `pause`, and `stop` share an 8 x 8 box, and the `record` dot is a 10 px circle because a circle looks smaller than a square of the same width. The `code` cursor and the `mic-live` capsule are solid on purpose. `github` is solid because GitHub's mark is: a disc with the cat cut out, so the page color shows through in both themes.
+- **Solid glyphs.** Media transport is solid so it reads at a glance inside a button: `play`, `pause`, and `stop` share an 8 x 8 box, and the `record` dot is a 10 px circle because a circle looks smaller than a square of the same width. The `code` cursor and the `mic-live` capsule are solid on purpose. `github` is solid because GitHub's mark is: a disc with the cat cut out, so the page color shows through in both themes. The `mode-ninja` hood is solid so it reads as a mask, not a no-entry sign.
 - **Stepped corners.** Boxes drop their corner pixel (a 1 px stepped radius), matching the stepped focus ring in `color.md`. Square corners are kept only where the object is square in life: `stop`, the `chip` body, the `shortcut` keys.
 - **Circles** use symmetric step patterns, read as runs from the top edge toward the side: 14 px is 6, 2, 2, 6; 12 px is 4, 2, 2, 4; 10 px is 4, 1, 1, 4; 11 px (odd, for a center pixel) is 5, 2, 1, 5.
 - **Diagonals** are either clean 45 degree single-pixel steps or a constant run length along the whole edge (2:1 on `play`, the `warning` triangle, `send`, and the `scribe` nib). Never mixed runs on a straight edge. Parallel 45 degree lines sit at least three diagonals apart, or their corners touch and the pair reads as a smear.
@@ -51,7 +51,11 @@ mic: [
 | 1 | `1` | `currentColor` |
 | 2 | `2` | `var(--pixel-icon-2, currentColor)` |
 
-Two tones at most. Without the variable, tone 2 falls back to `currentColor`, so every icon is correct in one color. Today only `mic-live` (the capsule) and `record` (the dot) use tone 2, and the only color it should ever receive is `live`, while the microphone is open. That follows rule 1 of `color.md`: if something is vermilion, the mic is open.
+Two tones at most. Without the variable, tone 2 falls back to `currentColor`, so every icon is correct in one color. Four icons use tone 2:
+
+- `mic-live` (the capsule) and `record` (the dot) take `live`, and only while the microphone is open. That follows rule 1 of `color.md`: if something is vermilion, the mic is open.
+- `mode-watch` (the screen ring) can take `mark`, matching the yellow ring drawn around the screen in Watch mode.
+- `mode-rogue` (the crossed bones) can take any accent except `live`.
 
 ```css
 .dictation-pill[data-state="listening"] {
@@ -75,7 +79,7 @@ Everything is exported from the barrel `packages/ui/src/icons/index.ts`, which t
 - `size` is in CSS pixels and must be a multiple of 16. Anything else is rounded to the nearest multiple (minimum 16) with one console warning per size, so pixels never blur.
 - The SVG has `viewBox="0 0 16 16"` and `shape-rendering="crispEdges"`.
 - **Accessibility.** Without `title` the icon is decorative: `aria-hidden="true"`. With `title` it becomes `role="img"`, labelled by a `<title>` element. For icon-only buttons, prefer an `aria-label` on the button itself and leave the icon decorative.
-- **DOM size.** One `<path>` per tone. Each run of pixels in a row becomes a rectangle, and identical runs on consecutive rows merge into taller rectangles. Across the set that averages 12.8 subpaths per icon, with at most two elements.
+- **DOM size.** One `<path>` per tone. Each run of pixels in a row becomes a rectangle, and identical runs on consecutive rows merge into taller rectangles. Across the set that averages 13.0 subpaths per icon, with at most two elements.
 - Other props (`style`, `data-*`, `ref`) pass through to the `<svg>`.
 - Outside React, use `pixelIconPaths(name)` or `gridPath(grid, '1')` from `paths.ts`.
 
@@ -91,6 +95,17 @@ The three modes are told apart by silhouette first and pigment second, like thei
 
 The test suite checks that no two marks share more than 35 percent of their pixels.
 
+## Agent modes
+
+Agent mode has four permission modes and two execution modes, one icon each:
+
+- `mode-manual`: an open raised palm. Manual mode: Flow asks before every action.
+- `mode-auto`: a ship's helm wheel (rim, spokes, handles past the rim), tying autopilot to the ship mark. Auto mode: a classifier runs safe steps and pauses unsafe ones.
+- `mode-rogue`: a pirate flag on a pole, its crossed bones in tone 2. Rogue mode: never pauses, like bypassing permissions.
+- `mode-custom`: a rule list with two switch toggles, one on and one off. Custom mode. It reads as toggles, unlike the knobs on lines in `sliders`.
+- `mode-watch`: an eye inside a square screen ring, with the ring in tone 2 so it can take the Watch mode yellow. Watch execution: Flow works on screen while you watch.
+- `mode-ninja`: a ninja hood with an open eye band and two slits. Ninja execution: Flow works in the background. It is solid by design: at 16 px an outlined head with a band read as a no-entry sign.
+
 ## The icons
 
 | Group | Icons |
@@ -99,6 +114,7 @@ The test suite checks that no two marks share more than 35 percent of their pixe
 | Playback | `play` `pause` `stop` |
 | Status | `check` `cancel` `warning` `info` `error` `help` `spinner` |
 | Mode marks | `scribe` `agent` `code` |
+| Agent modes | `mode-manual` `mode-auto` `mode-rogue` `mode-custom` `mode-watch` `mode-ninja` |
 | Brand | `ship` (the FlowShip mark: a ship whose sail is a speech bubble) |
 | Keys | `keyboard` `fn-key` `escape-key` `command-key` `shift-key` `option-key` `control-key` `return-key` `shortcut` |
 | Writing | `style` (feather pen) `polish` (broom, instead of a magic wand) `edit` `text-cursor` `dictionary` `snippet` `language` `bubble` |
