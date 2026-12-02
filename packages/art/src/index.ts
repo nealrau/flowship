@@ -1,0 +1,20 @@
+/**
+ * @flowship/art: original pixel scenes for the FlowShip site, authored as
+ * palette-indexed code. Import the React component from here, or the pure
+ * renderer from "@flowship/art/render" when React is not around.
+ */
+export { PixelScene } from './PixelScene.tsx';
+export type { PixelSceneFit, PixelSceneProps, PixelSceneTheme } from './PixelScene.tsx';
+
+export { renderScene, renderIndexed, indexedToRgba } from './render.ts';
+export type { RenderedFrame } from './render.ts';
+
+export { scenes, sceneIds, getScene } from './scenes/index.ts';
+export type { SceneId } from './scenes/index.ts';
+export type { Scene, Rect } from './scene.ts';
+
+export { C, PALETTE, PALETTE_SIZE, UI_COLORS, palettes, paletteRgba } from './palette.ts';
+export type { ColorName, PaletteEntry, PaletteName } from './palette.ts';
+
+export { CLEAR, Raster, bayer2, bayer4, dither2, dither4, hash, layer, rng, sprite } from './raster.ts';
+export type { Point, Sprite } from './raster.ts';
