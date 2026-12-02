@@ -6,7 +6,11 @@ import { Playground } from '@/routes/playground';
 import { MainWindow } from '@/routes/main';
 import { Onboarding } from '@/routes/onboarding';
 import { PreviewMenu } from '@/components/preview-menu';
-import { App as SiteApp } from '@site/App';
+import { lazy, Suspense } from 'react';
+
+// The marketing site is only part of the local preview (pnpm dev). Production
+// builds of the native app drop this import entirely.
+const SiteApp = import.meta.env.DEV ? lazy(() => import('@site/App').then((m) => ({ default: m.App }))) : null;
 
 /*
  * One dev server, every surface. In the native app, windows load hash routes
@@ -22,7 +26,13 @@ export function App() {
   else if (route.startsWith('/onboarding')) page = <Onboarding />;
   else if (route.startsWith('/playground')) page = <Playground />;
   else if (route.startsWith('/app') || isNative) page = <MainWindow />;
-  else page = <SiteApp />;
+  else page = SiteApp ? (
+    <Suspense fallback={null}>
+      <SiteApp />
+    </Suspense>
+  ) : (
+    <MainWindow />
+  );
 
   return (
     <>

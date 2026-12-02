@@ -9,7 +9,8 @@
     "build": "pnpm typecheck && vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "bundle:dev": "tauri build --debug --bundles app && sh ../../scripts/sign-dev.sh ../../target/debug/bundle/macos/FlowShip.app"
   },
   "dependencies": {
     "@flowship/ui": "workspace:*",
