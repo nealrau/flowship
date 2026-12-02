@@ -125,6 +125,7 @@ let models: ModelInfo[] = [
 ];
 
 let actionLog: ActionLogEntry[] = [];
+const downloadTimers = new Map<string, ReturnType<typeof setInterval>>();
 const stoppedPlans = new Set<string>();
 const plans = new Map<string, AgentPlan>();
 let keys: ProviderKeyStatus[] = [];
@@ -402,16 +403,23 @@ export const mockBridge: Bridge = {
     },
     async download(modelId) {
       models = models.map((m) => (m.id === modelId ? { ...m, status: 'downloading', progress: 0 } : m));
+      clearInterval(downloadTimers.get(modelId));
       let p = 0;
       const timer = setInterval(() => {
         p = Math.min(1, p + 0.04 + Math.random() * 0.05);
         const status = p >= 1 ? 'ready' : 'downloading';
         models = models.map((m) => (m.id === modelId ? { ...m, status, progress: p } : m));
         emit('model-progress', { id: modelId, progress: p, status });
-        if (p >= 1) clearInterval(timer);
+        if (p >= 1) {
+          clearInterval(timer);
+          downloadTimers.delete(modelId);
+        }
       }, 180);
+      downloadTimers.set(modelId, timer);
     },
     async cancel(modelId) {
+      clearInterval(downloadTimers.get(modelId));
+      downloadTimers.delete(modelId);
       models = models.map((m) => (m.id === modelId ? { ...m, status: 'available', progress: undefined } : m));
       emit('model-progress', { id: modelId, progress: 0, status: 'available' });
     },

@@ -32,6 +32,8 @@ export interface ApprovalCardProps {
   risk?: ReactNode;
   /** Scope of "Always allow", such as "Always allow in this folder". */
   alwaysLabel?: string;
+  /** Offer "Always allow". Off for anything that installs, deletes, sends, spends, or changes settings. Default true. */
+  allowAlways?: boolean;
   /** Answered state. Collapses the card to its outcome. */
   decision?: ApprovalDecision | null;
   onDecide?: (decision: ApprovalDecision) => void;
@@ -60,6 +62,7 @@ export function ApprovalCard({
   detail,
   risk,
   alwaysLabel = 'Always allow',
+  allowAlways = true,
   decision = null,
   onDecide,
   busy = false,
@@ -113,9 +116,11 @@ export function ApprovalCard({
         <Button variant="primary" disabled={busy} onClick={() => onDecide?.('allow-once')}>
           Allow once
         </Button>
-        <Button disabled={busy} onClick={() => onDecide?.('always-allow')}>
-          {alwaysLabel}
-        </Button>
+        {allowAlways && (
+          <Button disabled={busy} onClick={() => onDecide?.('always-allow')}>
+            {alwaysLabel}
+          </Button>
+        )}
         <span className="flex-1" />
         <Button ref={denyRef} variant="ghost" disabled={busy} onClick={() => onDecide?.('deny')} trailing={keyHints ? <Keycap k="esc" size="sm" /> : undefined}>
           Deny

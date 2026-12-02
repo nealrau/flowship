@@ -1,0 +1,331 @@
+/*
+ * First launch onboarding. Flow, the assistant, introduces itself and sets
+ * FlowShip up with the person in seven steps: hello, permissions, the talk
+ * key, the speech model, practice, one task per mode, and ready.
+ *
+ * Layout: a rail with the stepper beside the step (a 760 x 600 window in the
+ * app), or the stepper on top on narrow screens; Back and Continue are always
+ * in the footer, and every visited step can be revisited from the stepper.
+ * A visited step that still needs something (a permission, the Globe key, a
+ * model) is marked "needs attention" instead of done.
+ *
+ * In the browser preview everything comes from the mock bridge, and each step
+ * says what is simulated. The browser preview also shows the speech bubble in
+ * the window; in the app the real bubble panel appears at the bottom of the
+ * screen. Preview extras: /onboarding/<step> opens a step directly, and
+ * ?platform=windows shows the Windows wording.
+ */
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { bridge } from '@/bridge';
+import type { PermissionStatus } from '@/bridge/types';
+import { SpeechBubble } from '@/components/speech-bubble';
+import { currentRoute, navigate } from '@/lib/router';
+import { useModels, useSettings, useSystemInfo } from '@/lib/use-bridge';
+import { LogoLockup } from '@art/ShipLogo';
+import { Button } from '@ui/components/button';
+import { cn } from '@ui/components/cn';
+import { useReducedMotion } from '@ui/components/hooks';
+import { Stepper, type StepItem } from '@ui/components/stepper';
+import { PixelIcon } from '@ui/icons/PixelIcon';
+import { initialMemory, OnboardingContext, type Memory, type OnboardingEnv, type Remember } from './context';
+import { Problem, useMediaQuery } from './kit';
+import { HelloStep } from './step-hello';
+import { KeyStep } from './step-key';
+import { ModelsStep } from './step-models';
+import { ModesStep } from './step-modes';
+import { PermissionsStep } from './step-permissions';
+import { PracticeStep } from './step-practice';
+import { ReadyStep } from './step-ready';
+import { usePractice } from './use-practice';
+import { APP, appendText, copyPlan, keyOk, permissionsOk, speechOk, stepFromRoute, STEPS, stepTitle, type Platform, type StepId } from './steps';
+
+/** Permissions from the bridge, re-checked whenever the window comes back to the front (after System Settings). */
+function useLivePermissions(): PermissionStatus | null {
+  const [status, setStatus] = useState<PermissionStatus | null>(null);
+  useEffect(() => {
+    let live = true;
+    const refresh = () => {
+      bridge.system
+        .permissions()
+        .then((next) => {
+          if (live) setStatus(next);
+        })
+        .catch(() => {});
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    refresh();
+    const off = bridge.on('permissions', setStatus);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      live = false;
+      off();
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+  return status;
+}
+
+/** Browser preview only: ?platform=windows previews the Windows wording. */
+function previewPlatform(): Platform | null {
+  if (bridge.native) return null;
+  const value = new URLSearchParams(window.location.search).get('platform');
+  return value === 'windows' || value === 'macos' ? value : null;
+}
+
+function StepView({ step }: { step: StepId }): ReactNode {
+  switch (step) {
+    case 'hello':
+      return <HelloStep />;
+    case 'permissions':
+      return <PermissionsStep />;
+    case 'key':
+      return <KeyStep />;
+    case 'models':
+      return <ModelsStep />;
+    case 'practice':
+      return <PracticeStep />;
+    case 'modes':
+      return <ModesStep />;
+    case 'ready':
+      return <ReadyStep />;
+  }
+}
+
+export function Onboarding() {
+  const native = bridge.native;
+  const info = useSystemInfo();
+  const permissions = useLivePermissions();
+  const { settings, update: updateSettings } = useSettings();
+  const models = useModels();
+  const reduced = useReducedMotion();
+  const wide = useMediaQuery('(min-width: 640px)');
+  const [override] = useState(previewPlatform);
+  const platform: Platform = override ?? info?.platform ?? 'macos';
+
+  const [index, setIndex] = useState(() => Math.max(0, STEPS.indexOf(stepFromRoute(currentRoute()) ?? 'hello')));
+  const [furthest, setFurthest] = useState(index);
+  const [memory, setMemory] = useState<Memory>(initialMemory);
+  const [message, setMessage] = useState('');
+  const [finishing, setFinishing] = useState(false);
+  const [finishProblem, setFinishProblem] = useState<string | null>(null);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const shownIndex = useRef(index);
+  const step: StepId = STEPS[index] ?? 'hello';
+  const last = index === STEPS.length - 1;
+
+  const remember = useCallback(<K extends keyof Memory>(key: K, patch: Partial<Memory[K]> | ((previous: Memory[K]) => Memory[K])) => {
+    setMemory((m) => {
+      const next = typeof patch === 'function' ? (patch as (previous: Memory[K]) => Memory[K])(m[key]) : { ...m[key], ...patch };
+      return { ...m, [key]: next };
+    });
+  }, []) as Remember;
+
+  const announce = useCallback((text: string) => {
+    // Clear first so the same words are announced again.
+    setMessage('');
+    window.setTimeout(() => setMessage(text), 40);
+  }, []);
+
+  const goToIndex = useCallback((i: number) => {
+    const next = Math.min(STEPS.length - 1, Math.max(0, i));
+    setIndex(next);
+    setFurthest((f) => Math.max(f, next));
+  }, []);
+  const goTo = useCallback((id: StepId) => goToIndex(STEPS.indexOf(id)), [goToIndex]);
+
+  // The practice microphone is open for business on the Practice step and the Scribe task.
+  const practiceOn = step === 'practice' || (step === 'modes' && memory.modes.tab === 'scribe');
+  const practice = usePractice(practiceOn, {
+    onHistory: (entry) => {
+      if (step === 'practice') {
+        setMemory((m) => ({
+          ...m,
+          practice: {
+            ...m.practice,
+            entry,
+            // In the app the words are pasted into the focused field; the preview writes them in itself.
+            text: native ? m.practice.text : appendText(m.practice.text, entry.text),
+            lessons: { ...m.practice.lessons, talk: true },
+          },
+        }));
+      } else {
+        setMemory((m) => ({ ...m, scribe: { entry, text: native ? m.scribe.text : appendText(m.scribe.text, entry.text) } }));
+      }
+      announce(`Typed: ${entry.text}`);
+    },
+    onHandsFree: () => {
+      if (step !== 'practice') return;
+      setMemory((m) => ({ ...m, practice: { ...m.practice, lessons: { ...m.practice.lessons, handsFree: true } } }));
+      announce('Hands-free is on. Tap again to finish.');
+    },
+    onCancelled: () => {
+      if (step !== 'practice') return;
+      setMemory((m) => ({ ...m, practice: { ...m.practice, lessons: { ...m.practice.lessons, cancel: true } } }));
+      announce('Cancelled. Nothing was typed.');
+    },
+  });
+
+  // Agent progress arrives as events while a plan runs.
+  useEffect(
+    () =>
+      bridge.on('agent-plan', (plan) => {
+        setMemory((m) => (m.agent.plan?.id === plan.id ? { ...m, agent: { ...m.agent, plan: copyPlan(plan) } } : m));
+      }),
+    [],
+  );
+
+  // Keep the address on the current step in the browser preview, so a reload stays put.
+  useEffect(() => {
+    if (native || window.location.hash.startsWith('#/')) return;
+    const path = index === 0 ? '/onboarding' : `/onboarding/${step}`;
+    if (window.location.pathname !== path) window.history.replaceState(window.history.state, '', `${path}${window.location.search}`);
+  }, [native, index, step]);
+
+  // A new step: start at its top, move focus to its heading, and drop it in with a two-step move.
+  useEffect(() => {
+    if (shownIndex.current === index) return;
+    shownIndex.current = index;
+    scrollRef.current?.scrollTo({ top: 0 });
+    headingRef.current?.focus({ preventScroll: true });
+    if (!reduced) {
+      stageRef.current?.animate([{ transform: 'translateY(8px)' }, { transform: 'translateY(0)' }], { duration: 120, easing: 'steps(2, end)' });
+    }
+  }, [index, reduced]);
+
+  useEffect(() => {
+    const previous = document.title;
+    document.title = `Welcome to ${APP}`;
+    return () => {
+      document.title = previous;
+    };
+  }, []);
+
+  const finish = async () => {
+    setFinishing(true);
+    setFinishProblem(null);
+    try {
+      await bridge.system.completeOnboarding();
+      navigate('/app');
+    } catch (error) {
+      setFinishing(false);
+      setFinishProblem(error instanceof Error && error.message ? error.message : `${APP} could not save that setup is done. Try again.`);
+    }
+  };
+
+  const attention: Record<StepId, boolean | null> = {
+    hello: true,
+    permissions: permissionsOk(permissions, platform),
+    key: keyOk(permissions, settings, platform),
+    models: speechOk(models, settings),
+    practice: true,
+    modes: true,
+    ready: true,
+  };
+  const items: StepItem[] = STEPS.map((id, i) => {
+    const title = stepTitle(id, platform);
+    return {
+      title: wide ? title : <span className="sr-only">{title}</span>,
+      status: i === index || i > furthest ? undefined : attention[id] === false ? 'error' : 'complete',
+    };
+  });
+
+  const env: OnboardingEnv = {
+    native,
+    platform,
+    info,
+    permissions,
+    settings,
+    updateSettings,
+    models,
+    reduced,
+    practice,
+    memory,
+    remember,
+    announce,
+    goTo,
+    headingRef,
+  };
+
+  const stepper = (
+    <Stepper
+      items={items}
+      current={index}
+      orientation={wide ? 'vertical' : 'horizontal'}
+      clickable
+      onStepChange={goToIndex}
+      aria-label="Setup steps"
+    />
+  );
+
+  return (
+    <OnboardingContext.Provider value={env}>
+      <div className="mx-auto flex h-dvh min-h-[440px] w-full max-w-[1040px] flex-col bg-paper text-ink sm:flex-row">
+        {wide ? (
+          <aside className="flex w-48 shrink-0 flex-col gap-8 overflow-y-auto border-r border-rule px-5 pt-6 pb-16">
+            <LogoLockup />
+            <nav aria-label="Onboarding">{stepper}</nav>
+          </aside>
+        ) : (
+          <nav aria-label="Onboarding" className="shrink-0 border-b border-rule px-4 pt-4 pb-3">
+            {stepper}
+          </nav>
+        )}
+
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
+            <div ref={stageRef} className="mx-auto w-full max-w-[640px] px-4 pt-6 pb-4 sm:px-8">
+              <StepView step={step} />
+            </div>
+          </div>
+
+          <footer className={cn('flex shrink-0 flex-col gap-2 border-t border-rule px-4 py-3 sm:px-8 sm:py-4', !native && 'max-sm:pb-12')}>
+            {finishProblem && <Problem>{finishProblem}</Problem>}
+            <div className="flex items-center gap-3">
+              <Button onClick={() => goToIndex(index - 1)} disabled={index === 0} icon={<PixelIcon name="arrow-left" />}>
+                Back
+              </Button>
+              <span aria-hidden className="font-pixel text-px-1 text-ink-faint sm:hidden">
+                {index + 1} of {STEPS.length}
+              </span>
+              <span className="flex-1" />
+              {last ? (
+                <Button variant="primary" loading={finishing} onClick={() => void finish()} trailing={<PixelIcon name="arrow-right" />}>
+                  Open {APP}
+                </Button>
+              ) : (
+                <Button variant="primary" onClick={() => goToIndex(index + 1)} trailing={<PixelIcon name="arrow-right" />}>
+                  Continue
+                </Button>
+              )}
+            </div>
+          </footer>
+        </main>
+      </div>
+
+      {/* Browser preview: the bubble that the app shows as its own panel at the bottom of the screen. */}
+      {!native && practice.snapshot.state !== 'hidden' && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-24 z-50 flex justify-center sm:left-48">
+          <div className="pointer-events-auto">
+            <SpeechBubble
+              snapshot={practice.snapshot}
+              getLevel={practice.getLevel}
+              onStop={practice.stop}
+              onCancel={practice.cancel}
+              onUndo={() => void bridge.dictation.undo()}
+            />
+          </div>
+        </div>
+      )}
+
+      <p aria-live="polite" className="sr-only">
+        {message}
+      </p>
+    </OnboardingContext.Provider>
+  );
+}
