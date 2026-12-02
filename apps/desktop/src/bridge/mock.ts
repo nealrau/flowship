@@ -7,11 +7,12 @@ import type {
   UpdateStatus,
   ActionLogEntry, AgentPlan, Bridge, BridgeEvents, BubbleSnapshot, CodeEvent, DictionaryEntry, HistoryEntry,
   ModelInfo, PermissionKind, PermissionState, PermissionStatus, PlanStep, ProviderId, ProviderKeyStatus, Settings,
-  Snippet, StructuredTask, SystemInfo,
+  Snippet, SpeechState, StructuredTask, SystemInfo, VoiceInfo,
 } from './types';
 import { detectProvider, maskKey } from '@/lib/providers';
 import { shapeSpokenTask } from '@/lib/task-shaper';
 import { applyPermissions, DEFAULT_CUSTOM_RULES } from '@/lib/permissions';
+import { APPLE_VOICE, DEFAULT_VOICE, PHONON_VOICES, SAMPLE_LINE, VOICE_MODEL_BYTES, VOICE_MODEL_ID, effectiveVoice, forSpeech } from '@/lib/voices';
 
 type Handler<K extends keyof BridgeEvents> = (payload: BridgeEvents[K]) => void;
 const listeners = new Map<keyof BridgeEvents, Set<Handler<never>>>();
@@ -89,6 +90,10 @@ let settings: Settings = {
   agentExecution: 'watch',
   agentPermission: 'auto',
   agentCustomRules: DEFAULT_CUSTOM_RULES,
+  agentFolders: ['~/Desktop', '~/Documents', '~/Downloads'],
+  speakReplies: true,
+  agentVoice: DEFAULT_VOICE,
+  voicePace: 1,
 };
 
 let permissions: PermissionStatus = {
@@ -124,6 +129,11 @@ let models: ModelInfo[] = [
     id: 'apple-foundation', kind: 'language', name: 'Apple on-device language model', source: 'built-into-macos', sizeBytes: 0,
     languages: 'Apple Intelligence languages', license: 'Part of macOS', status: 'ready', recommended: true,
     note: 'Used for polish, voice edits, and Agent. Requires Apple Intelligence.',
+  },
+  {
+    id: VOICE_MODEL_ID, kind: 'voice', name: 'Phonon 31M voices', source: 'download', sizeBytes: VOICE_MODEL_BYTES,
+    languages: 'English (US and UK)', license: 'Apache-2.0', status: 'available', recommended: true,
+    note: 'Five voices for Agent replies: Hadley, Preston, Hugh, Bryony, and Zoey. Runs on your Mac. Until it is here, Flow uses the Mac voice.',
   },
 ];
 
@@ -236,6 +246,7 @@ function adBlockerPlan(request: string): AgentPlan {
     id: id(), request, model: 'Apple on-device language model', createdAt: new Date().toISOString(),
     summary: 'Install a trusted ad blocker in your default browser.',
     reasoning: 'Your default browser decides which store to use. Installing software changes your Mac, so the last step waits for you.',
+    reply: "Here's my plan: find your default browser, pick a trusted ad blocker for it, and open its store page. You'll click Install yourself.",
     steps,
   };
 }
@@ -278,6 +289,88 @@ async function simulateUpdateCheck(): Promise<UpdateStatus> {
   setUpdate({ ...update, state: 'ready', version, progress: 1, notes: settings.updateChannel === 'dev' ? 'Unstable build from the dev branch.' : 'Faster cleanup, better names from context, and fixes.' });
   return update;
 }
+
+/* ---------- Voice simulation ---------- */
+
+// Speaks with the browser's on-device voices only (never network voices), so the preview can be
+// heard. Without one, captions still advance at a natural pace in silence.
+let speaking: SpeechState | null = null;
+let speechTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** A little pitch spread so the five voices are told apart in the preview. */
+const PREVIEW_PITCH: Record<string, number> = {
+  'phonon-hadley': 1, 'phonon-preston': 0.8, 'phonon-hugh': 0.9, 'phonon-bryony': 1.05, 'phonon-zoey': 1.2, 'apple-system': 1,
+};
+
+function voiceList(): VoiceInfo[] {
+  const modelReady = models.some((m) => m.id === VOICE_MODEL_ID && m.status === 'ready');
+  return [...PHONON_VOICES.map((v) => ({ ...v, ready: modelReady })), { ...APPLE_VOICE, ready: true }];
+}
+
+function browserVoice(locale: string): SpeechSynthesisVoice | undefined {
+  if (typeof speechSynthesis === 'undefined') return undefined;
+  const local = speechSynthesis.getVoices().filter((v) => v.localService);
+  const want = locale === 'system' ? navigator.language : locale;
+  return local.find((v) => v.lang.replace('_', '-') === want) ?? local.find((v) => v.lang.startsWith('en'));
+}
+
+function stopSpeech() {
+  clearTimeout(speechTimer);
+  if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
+  if (speaking) emit('speech', { ...speaking, state: 'stopped', range: undefined });
+  speaking = null;
+}
+
+function speakText(speechId: string, raw: string, chosen: string) {
+  stopSpeech();
+  const text = forSpeech(raw);
+  if (!text) return;
+  const voice = effectiveVoice(chosen, voiceList());
+  const state: SpeechState = { id: speechId, text, state: 'speaking', voiceId: voice.id };
+  speaking = state;
+  emit('speech', state);
+  const words = [...text.matchAll(/\S+/g)].map((m) => [m.index ?? 0, (m.index ?? 0) + m[0].length] as [number, number]);
+  const finish = () => {
+    if (speaking !== state) return;
+    speaking = null;
+    emit('speech', { ...state, state: 'done', range: undefined });
+  };
+  const local = browserVoice(voice.locale);
+  if (local) {
+    const u = new SpeechSynthesisUtterance(text);
+    u.voice = local;
+    u.rate = settings.voicePace;
+    u.pitch = PREVIEW_PITCH[voice.id] ?? 1;
+    u.onboundary = (e) => {
+      if (speaking !== state || e.name !== 'word') return;
+      const w = words.find(([start, end]) => e.charIndex >= start && e.charIndex < end) ?? words.find(([start]) => start >= e.charIndex);
+      if (w) emit('speech', { ...state, range: w });
+    };
+    u.onend = finish;
+    u.onerror = finish;
+    speechSynthesis.speak(u);
+    return;
+  }
+  let i = 0;
+  const msPerWord = 60_000 / (165 * settings.voicePace);
+  const tick = () => {
+    if (speaking !== state) return;
+    const w = words[i++];
+    if (!w) return finish();
+    emit('speech', { ...state, range: w });
+    speechTimer = setTimeout(tick, msPerWord);
+  };
+  tick();
+}
+
+/** Sets what Flow says about a plan, shows it, and speaks it when spoken replies are on. */
+function sayAboutPlan(plan: AgentPlan, reply: string) {
+  plan.reply = reply;
+  emit('agent-plan', { ...plan });
+  if (settings.speakReplies) speakText(plan.id, reply, settings.agentVoice);
+}
+
+const lowerFirst = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
 
 /* ---------- The mock bridge ---------- */
 
@@ -440,6 +533,7 @@ export const mockBridge: Bridge = {
         ? {
             id: id(), request, model: 'Apple on-device language model', createdAt: new Date().toISOString(),
             summary: 'Move screenshots from Downloads into a Screenshots folder.',
+            reply: "I'll make a Screenshots folder in Downloads and move your four screenshots into it.",
             steps: [
               { id: 's1', title: 'List files in Downloads', tool: 'files.list', risk: 'read' as const, needsApproval: false, status: 'pending' as const, args: { path: '~/Downloads' } },
               { id: 's2', title: 'Make a Screenshots folder', tool: 'files.make_folder', risk: 'change' as const, needsApproval: true, status: 'pending' as const, args: { folder: '~/Downloads/Screenshots' } },
@@ -453,7 +547,7 @@ export const mockBridge: Bridge = {
           };
       plan.steps = applyPermissions(plan.steps, settings.agentPermission, settings.agentCustomRules);
       plans.set(plan.id, plan);
-      emit('agent-plan', plan);
+      sayAboutPlan(plan, plan.reply ?? plan.summary);
       return plan;
     },
     async run(planId) {
@@ -481,7 +575,7 @@ export const mockBridge: Bridge = {
         emit('agent-visual', { active: true, mode, label: step.title, cursor: { ...spot(i), action: step.needsApproval ? 'think' : 'move' } });
         if (step.needsApproval) {
           step.status = 'waiting-approval';
-          emit('agent-plan', { ...plan });
+          sayAboutPlan(plan, `I need your OK to ${lowerFirst(step.title)}. ${step.reason ?? ''}`.trim());
           break;
         }
         step.status = 'running';
@@ -500,7 +594,15 @@ export const mockBridge: Bridge = {
         emit('agent-plan', { ...plan });
       }
       const waiting = plan.steps.some((s) => s.status === 'waiting-approval');
-      if (!waiting) emit('agent-visual', { active: false, mode });
+      if (!waiting) {
+        emit('agent-visual', { active: false, mode });
+        if (!stoppedPlans.has(planId)) {
+          const last = [...plan.steps].reverse().find((s) => s.status === 'done');
+          const blocked = plan.steps.some((s) => s.verdict === 'block');
+          const outcome = last?.result && last.result !== 'Done' ? last.result : 'All done.';
+          sayAboutPlan(plan, blocked ? `${outcome} I skipped a step I'm never allowed to do.` : outcome);
+        }
+      }
       return plan;
     },
     async approve(planId, stepId) {
@@ -521,6 +623,7 @@ export const mockBridge: Bridge = {
     },
     async stop(planId) {
       stoppedPlans.add(planId);
+      stopSpeech();
       emit('agent-visual', { active: false, mode: settings.agentExecution });
     },
     async log() {
@@ -531,6 +634,20 @@ export const mockBridge: Bridge = {
       if (!entry) throw new Error('unknown entry');
       entry.outcome = 'undone';
       return entry;
+    },
+  },
+  voice: {
+    async list() {
+      return voiceList();
+    },
+    async preview(voiceId) {
+      speakText('preview', SAMPLE_LINE, voiceId);
+    },
+    async speak(text, options) {
+      speakText(options?.id ?? id(), text, options?.voiceId ?? settings.agentVoice);
+    },
+    async stop() {
+      stopSpeech();
     },
   },
   updates: {

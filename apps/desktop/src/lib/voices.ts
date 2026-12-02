@@ -1,0 +1,52 @@
+/**
+ * Flow's voices for spoken Agent replies (decision D70).
+ *
+ * Five stock voices from Phonon's catalogue (gradium/phonon-voices, Apache-2.0) run on one shared
+ * local model, Phonon 31M English (gradium/phonon-31m-en, Apache-2.0). They were picked to run
+ * from calm to playful; the descriptions paraphrase the catalogue's own. The Mac's built-in voice
+ * is the instant fallback while the voice model downloads, and whenever it is not available.
+ * Pinned download URLs and hashes live in the native models module.
+ */
+import type { VoiceInfo } from '@/bridge/types';
+
+export const VOICE_MODEL_ID = 'phonon-31m-en';
+
+/** Bytes for the model, its tokenizer and config, and the five voice files. */
+export const VOICE_MODEL_BYTES = 64_512_352 + 277_967 + 4_634 + 5 * 256_136;
+
+export const PHONON_VOICES: readonly Omit<VoiceInfo, 'ready'>[] = [
+  { id: 'phonon-hadley', name: 'Hadley', locale: 'en-US', engine: 'phonon', modelId: VOICE_MODEL_ID, description: 'Settled, even, and kind.' },
+  { id: 'phonon-preston', name: 'Preston', locale: 'en-US', engine: 'phonon', modelId: VOICE_MODEL_ID, description: 'Steady and focused, with a low, calm core.' },
+  { id: 'phonon-hugh', name: 'Hugh', locale: 'en-GB', engine: 'phonon', modelId: VOICE_MODEL_ID, description: 'Soft and close, with lively pitch.' },
+  { id: 'phonon-bryony', name: 'Bryony', locale: 'en-GB', engine: 'phonon', modelId: VOICE_MODEL_ID, description: 'Warm and brisk, with a light lift.' },
+  { id: 'phonon-zoey', name: 'Zoey', locale: 'en-US', engine: 'phonon', modelId: VOICE_MODEL_ID, description: 'Playful and upbeat.' },
+];
+
+export const APPLE_VOICE: Omit<VoiceInfo, 'ready'> = {
+  id: 'apple-system',
+  name: 'Mac voice',
+  locale: 'system',
+  engine: 'apple',
+  description: 'The spoken content voice from System Settings. Ready now, nothing to download.',
+};
+
+export const DEFAULT_VOICE = 'phonon-hadley';
+
+export const SAMPLE_LINE = "Hi, I'm Flow. I'll tell you what I'm doing as I go, and you can stop me any time with Escape.";
+
+/** Resolves the voice that will actually speak: the chosen one if ready, otherwise the Mac voice. */
+export function effectiveVoice(chosen: string, voices: VoiceInfo[]): VoiceInfo {
+  const pick = voices.find((v) => v.id === chosen && v.ready);
+  return pick ?? { ...APPLE_VOICE, ready: true };
+}
+
+/** Writes a reply the way it should be heard: no markdown, no code, no URLs read out letter by letter. */
+export function forSpeech(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/https?:\/\/(?:www\.)?([^/\s]+)\S*/g, '$1')
+    .replace(/[*_#>]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}

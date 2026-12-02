@@ -74,6 +74,12 @@ export const tauriBridge: Bridge = {
     log: () => call('agent_log'),
     undo: (entryId) => call('agent_undo', { entryId }),
   },
+  voice: {
+    list: () => call('voice_list'),
+    preview: (voiceId) => call('voice_preview', { voiceId }),
+    speak: (text, options) => call('voice_speak', { text, id: options?.id ?? null, voiceId: options?.voiceId ?? null }),
+    stop: () => call('voice_stop'),
+  },
   updates: {
     status: () => call('updates_status'),
     check: () => call('updates_check'),

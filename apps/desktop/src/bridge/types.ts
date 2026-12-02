@@ -147,6 +147,14 @@ export interface Settings {
   agentPermission: AgentPermission;
   /** Rules used when agentPermission is 'custom'. */
   agentCustomRules: AgentCustomRules;
+  /** Folders Agent's file tools may touch. Anything outside them is refused in every mode. */
+  agentFolders: string[];
+  /** Agent says its replies out loud. Replies are always shown on screen as text too. */
+  speakReplies: boolean;
+  /** Voice id from voice.list(). */
+  agentVoice: string;
+  /** Speaking pace from 0.8 to 1.2; 1 is the voice's natural pace. */
+  voicePace: number;
 }
 
 /* ---------- Permissions and system ---------- */
@@ -175,7 +183,7 @@ export interface SystemInfo {
 
 /* ---------- Models ---------- */
 
-export type ModelKind = 'speech' | 'language';
+export type ModelKind = 'speech' | 'language' | 'voice';
 
 export interface ModelInfo {
   id: string;
@@ -219,6 +227,8 @@ export interface AgentPlan {
   request: string;
   summary: string;
   reasoning?: string;
+  /** What Flow says about the plan right now, in one breath: the plan, a question for you, or the outcome. Spoken when speakReplies is on, always shown. */
+  reply?: string;
   steps: PlanStep[];
   model: string;
   createdAt: string;
@@ -243,6 +253,33 @@ export interface AgentVisual {
   cursor?: { x: number; y: number; action: 'move' | 'point' | 'click' | 'think' };
   /** The window or element Flow is working on, when known. */
   target?: { x: number; y: number; width: number; height: number };
+}
+
+/* ---------- Voice (Agent speaks) ---------- */
+
+export interface VoiceInfo {
+  /** 'phonon-hadley' and friends, or 'apple-system' for the Mac's own voice. */
+  id: string;
+  name: string;
+  /** One line on how the voice sounds. */
+  description: string;
+  /** BCP 47, for example 'en-US' or 'en-GB'. */
+  locale: string;
+  engine: 'phonon' | 'apple';
+  /** The ModelInfo id this voice needs (one shared download for all five). Apple voices need none. */
+  modelId?: string;
+  ready: boolean;
+}
+
+/** Live state of a spoken reply. The same text is on screen the whole time. */
+export interface SpeechState {
+  /** What is being spoken: a plan id or a reply id. */
+  id: string;
+  text: string;
+  state: 'speaking' | 'done' | 'stopped';
+  /** Character range of the word being spoken now, for the caption highlight. */
+  range?: [number, number];
+  voiceId: string;
 }
 
 /* ---------- Code ---------- */
@@ -296,6 +333,7 @@ export interface BridgeEvents {
   'agent-plan': AgentPlan;
   'code-event': { sessionId: string; event: CodeEvent };
   'agent-visual': AgentVisual;
+  speech: SpeechState;
   navigate: { route: string };
   update: UpdateStatus;
 }
@@ -362,6 +400,15 @@ export interface Bridge {
     stop(planId: string): Promise<void>;
     log(): Promise<ActionLogEntry[]>;
     undo(entryId: string): Promise<ActionLogEntry>;
+  };
+  voice: {
+    list(): Promise<VoiceInfo[]>;
+    /** Says a short sample line in that voice. */
+    preview(voiceId: string): Promise<void>;
+    /** Says text in the chosen voice (or the one given). Progress arrives as 'speech' events. */
+    speak(text: string, options?: { id?: string; voiceId?: string }): Promise<void>;
+    /** Stops at once: Esc, the Stop button, or when you start talking. */
+    stop(): Promise<void>;
   };
   updates: {
     status(): Promise<UpdateStatus>;
