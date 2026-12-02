@@ -345,7 +345,7 @@ mod tests {
             for i in 0..n {
                 s.push_str(&format!("line {}", self.next() % alphabet));
                 // Occasionally leave the last line without a newline.
-                if i + 1 < n || self.next() % 4 != 0 {
+                if i + 1 < n || !self.next().is_multiple_of(4) {
                     s.push('\n');
                 }
             }

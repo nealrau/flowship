@@ -143,6 +143,111 @@ pub enum Theme {
     Dark,
 }
 
+/// How Agent runs a plan (D66). Watch: apps come forward and Flow's cursor
+/// shows each step. Ninja: work stays in the background where the system
+/// allows. Neither mode moves the user's real cursor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentExecution {
+    #[default]
+    Watch,
+    Ninja,
+}
+
+/// When Agent pauses for the user's OK (`flowship_core::permissions`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentPermission {
+    Manual,
+    #[default]
+    Auto,
+    Rogue,
+    Custom,
+}
+
+impl AgentPermission {
+    pub fn core(self) -> flowship_core::permissions::PermissionMode {
+        use flowship_core::permissions::PermissionMode;
+        match self {
+            AgentPermission::Manual => PermissionMode::Manual,
+            AgentPermission::Auto => PermissionMode::Auto,
+            AgentPermission::Rogue => PermissionMode::Rogue,
+            AgentPermission::Custom => PermissionMode::Custom,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuleChoice {
+    #[default]
+    Ask,
+    Allow,
+}
+
+impl RuleChoice {
+    fn core(self) -> flowship_core::permissions::Rule {
+        match self {
+            RuleChoice::Ask => flowship_core::permissions::Rule::Ask,
+            RuleChoice::Allow => flowship_core::permissions::Rule::Allow,
+        }
+    }
+}
+
+/// Custom mode's rule for each kind of step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RiskRules {
+    pub read: RuleChoice,
+    pub change: RuleChoice,
+    pub install: RuleChoice,
+    pub delete: RuleChoice,
+    pub send: RuleChoice,
+    pub spend: RuleChoice,
+    pub settings: RuleChoice,
+}
+
+impl Default for RiskRules {
+    fn default() -> Self {
+        RiskRules {
+            read: RuleChoice::Allow,
+            change: RuleChoice::Ask,
+            install: RuleChoice::Ask,
+            delete: RuleChoice::Ask,
+            send: RuleChoice::Ask,
+            spend: RuleChoice::Ask,
+            settings: RuleChoice::Ask,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AgentCustomRules {
+    pub by_risk: RiskRules,
+    pub trusted_folders: Vec<String>,
+    pub trusted_sites: Vec<String>,
+    pub always_ask_tools: Vec<String>,
+}
+
+impl AgentCustomRules {
+    pub fn core(&self) -> flowship_core::permissions::CustomRules {
+        let r = &self.by_risk;
+        flowship_core::permissions::CustomRules {
+            read: r.read.core(),
+            change: r.change.core(),
+            install: r.install.core(),
+            delete: r.delete.core(),
+            send: r.send.core(),
+            spend: r.spend.core(),
+            settings: r.settings.core(),
+            trusted_folders: self.trusted_folders.clone(),
+            trusted_sites: self.trusted_sites.clone(),
+            always_ask_tools: self.always_ask_tools.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UpdateChannel {
@@ -202,6 +307,9 @@ pub struct Settings {
     pub theme: Theme,
     pub check_for_updates: bool,
     pub update_channel: UpdateChannel,
+    pub agent_execution: AgentExecution,
+    pub agent_permission: AgentPermission,
+    pub agent_custom_rules: AgentCustomRules,
 }
 
 impl Default for Settings {
@@ -230,6 +338,9 @@ impl Default for Settings {
             theme: Theme::System,
             check_for_updates: true,
             update_channel: UpdateChannel::Stable,
+            agent_execution: AgentExecution::Watch,
+            agent_permission: AgentPermission::Auto,
+            agent_custom_rules: AgentCustomRules::default(),
         }
     }
 }
@@ -390,6 +501,15 @@ mod tests {
         assert_eq!(v["launchAtLogin"], json!(true));
         assert_eq!(v["theme"], json!("system"));
         assert_eq!(v["checkForUpdates"], json!(true));
+        assert_eq!(v["agentExecution"], json!("watch"));
+        assert_eq!(v["agentPermission"], json!("auto"));
+        assert_eq!(
+            v["agentCustomRules"],
+            json!({
+                "byRisk": { "read": "allow", "change": "ask", "install": "ask", "delete": "ask", "send": "ask", "spend": "ask", "settings": "ask" },
+                "trustedFolders": [], "trustedSites": [], "alwaysAskTools": []
+            })
+        );
         if cfg!(target_os = "windows") {
             assert_eq!(v["pushKey"], json!("ctrl-win"));
         } else {
@@ -405,7 +525,7 @@ mod tests {
         let fields = [
             "pushKey", "handsFree", "commandModifier", "sounds", "soundVolume", "bubble", "cleanup", "backtrack", "spokenFormatting", "smartMode",
             "promptMode", "learnCorrections", "styles", "language", "speechEngine", "polishModel", "historyRetentionDays", "launchAtLogin", "theme",
-            "checkForUpdates", "updateChannel",
+            "checkForUpdates", "updateChannel", "agentExecution", "agentPermission", "agentCustomRules",
         ];
         let obj = v.as_object().unwrap();
         assert_eq!(obj.len(), fields.len());
@@ -463,5 +583,34 @@ mod tests {
         let s = Styles::default();
         assert_eq!(s.for_category(StyleCategory::Work), Some(StyleTone::Formal));
         assert_eq!(s.for_category(StyleCategory::None), None);
+    }
+
+    #[test]
+    fn agent_permissions_patch_and_map_to_the_core() {
+        use flowship_core::permissions::{PermissionMode, Rule};
+        let base = Settings::default();
+        let next = merge_patch(
+            &base,
+            &json!({
+                "agentExecution": "ninja",
+                "agentPermission": "custom",
+                "agentCustomRules": { "byRisk": { "change": "allow" }, "trustedSites": ["apple.com"], "alwaysAskTools": ["shell.run"] }
+            }),
+        )
+        .unwrap();
+        assert_eq!(next.agent_execution, AgentExecution::Ninja);
+        assert_eq!(next.agent_permission.core(), PermissionMode::Custom);
+        let rules = next.agent_custom_rules.core();
+        assert_eq!((rules.read, rules.change, rules.delete), (Rule::Allow, Rule::Allow, Rule::Ask), "a partial patch keeps the other rules");
+        assert_eq!(rules.trusted_sites, vec!["apple.com".to_string()]);
+        assert_eq!(rules.always_ask_tools, vec!["shell.run".to_string()]);
+        assert!(rules.trusted_folders.is_empty());
+        assert_eq!(AgentCustomRules::default().core(), flowship_core::permissions::CustomRules::default());
+        for (id, mode) in [("manual", PermissionMode::Manual), ("auto", PermissionMode::Auto), ("rogue", PermissionMode::Rogue)] {
+            let s = merge_patch(&base, &json!({ "agentPermission": id })).unwrap();
+            assert_eq!(s.agent_permission.core(), mode);
+            assert_eq!(serde_json::to_value(s.agent_permission).unwrap(), json!(id));
+        }
+        assert!(merge_patch(&base, &json!({ "agentPermission": "yolo" })).is_err());
     }
 }

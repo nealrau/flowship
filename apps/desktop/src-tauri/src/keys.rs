@@ -50,7 +50,6 @@ fn entry(provider_id: &str) -> Result<keyring::Entry, String> {
 }
 
 /// The stored key for a provider, for the Code mode runtime only. Never send it to the UI.
-#[allow(dead_code)] // Used by the Code mode runtime (src/code), which is built in a later step.
 pub fn load_secret(provider_id: &str) -> Result<Option<String>, String> {
     match entry(provider_id)?.get_password() {
         Ok(key) => Ok(Some(key)),
@@ -75,7 +74,9 @@ fn clean(s: Option<String>) -> Option<String> {
 }
 
 /// Detects the provider and builds the status to store. Pure, so it can be tested.
-pub fn describe(key: &str, base_url: Option<String>, model: Option<String>) -> Result<ProviderKeyStatus, String> {
+/// `provider` is the user's pick for a key whose shape fits several services;
+/// it wins over detection. Subscription tokens are refused either way.
+pub fn describe(key: &str, base_url: Option<String>, model: Option<String>, provider: Option<String>) -> Result<ProviderKeyStatus, String> {
     let key = key.trim();
     if key.is_empty() {
         return Err("Paste an API key first.".into());
@@ -83,11 +84,17 @@ pub fn describe(key: &str, base_url: Option<String>, model: Option<String>) -> R
     if key.chars().any(char::is_whitespace) {
         return Err("That does not look like an API key. Paste only the key.".into());
     }
-    let provider = match providers::detect(key) {
+    let detected = match providers::detect(key) {
         Detection::Refused { reason } => return Err(reason.to_string()),
         Detection::Key { provider, .. } => provider,
     };
-    let (id, implied_url) = ui_provider(provider);
+    let (id, implied_url) = match clean(provider).map(|p| p.to_ascii_lowercase()) {
+        Some(picked) => match KNOWN.iter().find(|k| **k == picked) {
+            Some(id) => (*id, None),
+            None => return Err("Unknown provider.".into()),
+        },
+        None => ui_provider(detected),
+    };
     let base_url = clean(base_url).or(implied_url.map(str::to_string)).or_else(|| default_base_url(id));
     if id == "custom" && base_url.is_none() {
         return Err("FlowShip could not tell which service this key is for. Add the service's base URL.".into());
@@ -101,8 +108,14 @@ pub async fn code_keys(state: State<'_, AppState>) -> Result<Vec<ProviderKeyStat
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn code_save_key(state: State<'_, AppState>, key: String, base_url: Option<String>, model: Option<String>) -> Result<ProviderKeyStatus, String> {
-    let status = describe(&key, base_url, model)?;
+pub async fn code_save_key(
+    state: State<'_, AppState>,
+    key: String,
+    base_url: Option<String>,
+    model: Option<String>,
+    provider: Option<String>,
+) -> Result<ProviderKeyStatus, String> {
+    let status = describe(&key, base_url, model, provider)?;
     let provider = status.provider.clone();
     // Keychain calls can block on a system prompt; keep them off the async workers.
     tauri::async_runtime::spawn_blocking(move || save_secret(&provider, key.trim()))
@@ -131,7 +144,7 @@ mod tests {
 
     #[test]
     fn describes_keys_without_keeping_them() {
-        let s = describe("sk-ant-api03-SECRETSECRET7Qxz", None, Some(" claude-sonnet ".into())).unwrap();
+        let s = describe("sk-ant-api03-SECRETSECRET7Qxz", None, Some(" claude-sonnet ".into()), None).unwrap();
         assert_eq!(s.provider, "anthropic");
         assert_eq!(s.hint, "sk-ant-...7Qxz");
         assert_eq!(s.base_url.as_deref(), Some("https://api.anthropic.com"));
@@ -142,16 +155,31 @@ mod tests {
 
     #[test]
     fn refuses_subscription_tokens_and_unknown_keys() {
-        assert!(describe("sk-ant-oat01-abc", None, None).is_err());
-        assert!(describe("", None, None).is_err());
-        assert!(describe("totally-unknown-format-key-123", None, None).is_err());
-        let custom = describe("totally-unknown-format-key-123", Some("http://localhost:11434/v1".into()), None).unwrap();
+        assert!(describe("sk-ant-oat01-abc", None, None, None).is_err());
+        assert!(describe("", None, None, None).is_err());
+        assert!(describe("totally-unknown-format-key-123", None, None, None).is_err());
+        let custom = describe("totally-unknown-format-key-123", Some("http://localhost:11434/v1".into()), None, None).unwrap();
         assert_eq!(custom.provider, "custom");
     }
 
     #[test]
+    fn the_users_provider_pick_wins_over_detection() {
+        // A bare "sk-" key with 32 characters is detected as DeepSeek; the user says OpenAI.
+        let key = "sk-0123456789abcdef0123456789abcdef";
+        assert_eq!(describe(key, None, None, None).unwrap().provider, "deepseek");
+        let picked = describe(key, None, None, Some(" OpenAI ".into())).unwrap();
+        assert_eq!(picked.provider, "openai");
+        assert_eq!(picked.base_url.as_deref(), Some("https://api.openai.com/v1"));
+        let custom = describe(key, Some("https://llm.example.com/v1".into()), Some("m".into()), Some("custom".into())).unwrap();
+        assert_eq!((custom.provider.as_str(), custom.base_url.as_deref()), ("custom", Some("https://llm.example.com/v1")));
+        assert!(describe(key, None, None, Some("custom".into())).is_err(), "custom still needs a base URL");
+        assert!(describe(key, None, None, Some("acme".into())).is_err());
+        assert!(describe("sk-ant-oat01-abc", None, None, Some("anthropic".into())).is_err(), "subscription tokens stay refused");
+    }
+
+    #[test]
     fn maps_extra_providers_to_custom_with_their_url() {
-        let s = describe("pplx-abcdef", None, None).unwrap();
+        let s = describe("pplx-abcdef", None, None, None).unwrap();
         assert_eq!(s.provider, "custom");
         assert_eq!(s.base_url.as_deref(), Some("https://api.perplexity.ai"));
     }

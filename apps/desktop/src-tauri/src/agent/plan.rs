@@ -1,0 +1,323 @@
+//! Planning: the context Flow plans with, the engine's `llm.plan` request,
+//! reading its answer, and the built-in plans used when the on-device model
+//! is unavailable, slow, or proposes something invalid. Every plan goes
+//! through `flowship_core::agent::validate`, and each step's risk and approval
+//! rule come from the tool catalog, never from the model.
+
+use super::tools::describe;
+use super::types::{AgentPlan, Args, PlanStep, StepStatus};
+use crate::platform::AppInfo;
+use flowship_core::agent::{StepDraft, TOOLS, fallback_plan, validate};
+use serde_json::{Map, Value, json};
+
+/// The engine's deadline for a plan; the Rust side waits a little longer.
+pub const ENGINE_TIMEOUT_MS: u64 = 7500;
+pub const ENGINE_WAIT_MS: u64 = 8000;
+const MAX_STEPS: usize = 8;
+const ON_DEVICE: &str = "Apple on-device language model";
+
+#[derive(Clone, Debug, Default)]
+pub struct Context {
+    pub default_browser: Option<AppInfo>,
+    pub frontmost_app: Option<AppInfo>,
+    /// Approved folders as the user wrote them (for example `~/Downloads`).
+    pub approved_folders: Vec<String>,
+    pub windows: bool,
+}
+
+/// A plan ready to store: what the UI sees plus each step's arguments.
+#[derive(Clone, Debug)]
+pub struct BuiltPlan {
+    pub plan: AgentPlan,
+    pub args: Vec<Args>,
+}
+
+/// The catalog tools available on this system, in the engine's format.
+pub fn engine_tools(windows: bool) -> Vec<Value> {
+    TOOLS
+        .iter()
+        .filter(|t| if windows { t.windows } else { t.macos })
+        .filter_map(|t| {
+            let parameters: Value = serde_json::from_str(t.parameters).ok()?;
+            Some(json!({ "name": t.name, "description": t.description, "parameters": parameters }))
+        })
+        .collect()
+}
+
+pub fn engine_params(request: &str, ctx: &Context) -> Value {
+    let mut context = Map::new();
+    if let Some(b) = &ctx.default_browser {
+        context.insert("defaultBrowser".into(), json!(b.name));
+    }
+    if let Some(a) = ctx.frontmost_app.as_ref().filter(|a| !a.name.is_empty()) {
+        context.insert("frontmostApp".into(), json!(a.name));
+    }
+    context.insert("approvedFolders".into(), json!(ctx.approved_folders));
+    let system = if ctx.windows { "Windows" } else { "macOS" };
+    context.insert(
+        "extra".into(),
+        json!(format!(
+            "The computer runs {system}. A later step can use an earlier step's result: write {{default_browser}} for the default browser's name, \
+             and {{recommendation.url}} or {{recommendation.name}} for the extension that knowledge.extensions picked. \
+             Never install anything directly: use handoff.install so the user clicks Install."
+        )),
+    );
+    json!({
+        "request": request,
+        "tools": engine_tools(ctx.windows),
+        "context": Value::Object(context),
+        "maxSteps": MAX_STEPS,
+        "timeoutMs": ENGINE_TIMEOUT_MS,
+    })
+}
+
+/// The engine's answer, read loosely: unknown fields are ignored and values
+/// that are not strings become text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EngineAnswer {
+    pub summary: String,
+    pub reasoning: Option<String>,
+    pub steps: Vec<(StepDraft, Option<String>)>,
+}
+
+fn text(v: Option<&Value>) -> Option<String> {
+    v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+pub fn read_engine_answer(result: &Value) -> Result<EngineAnswer, String> {
+    let steps = result.get("steps").and_then(Value::as_array).ok_or("The plan had no steps list.")?;
+    let mut drafts = Vec::new();
+    for step in steps.iter().take(MAX_STEPS) {
+        let tool = text(step.get("tool")).ok_or("A step had no tool.")?;
+        let title = text(step.get("title")).unwrap_or_else(|| tool.clone());
+        let args = match step.get("args") {
+            Some(Value::Object(map)) => map
+                .iter()
+                .filter_map(|(k, v)| {
+                    let value = match v {
+                        Value::Null => return None,
+                        Value::String(s) => s.clone(),
+                        // Numbers, booleans, lists, and objects as JSON text.
+                        other => other.to_string(),
+                    };
+                    Some((k.clone(), value))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        drafts.push((StepDraft { title: clip_title(&title), tool, args }, text(step.get("detail"))));
+    }
+    Ok(EngineAnswer {
+        summary: text(result.get("summary")).unwrap_or_default(),
+        reasoning: text(result.get("reasoning")),
+        steps: drafts,
+    })
+}
+
+fn clip_title(title: &str) -> String {
+    super::tools::clip(title.lines().next().unwrap_or(title), 120)
+}
+
+/// Builds the plan from the engine's outcome, falling back to the built-in
+/// plans when the engine failed, timed out, or proposed an invalid plan.
+pub fn build_plan(request: &str, engine: Result<Value, String>, windows: bool, id: String, created_at: String) -> Result<BuiltPlan, String> {
+    let answered = engine.is_ok();
+    let answer = engine.and_then(|v| read_engine_answer(&v));
+    let engine_reason = match answer {
+        Ok(answer) if !answer.steps.is_empty() => {
+            let drafts: Vec<StepDraft> = answer.steps.iter().map(|(d, _)| d.clone()).collect();
+            match validate(&drafts, windows) {
+                Ok(_) => {
+                    let details = answer.steps.iter().map(|(_, detail)| detail.clone()).collect();
+                    let summary = if answer.summary.is_empty() { request.to_string() } else { answer.summary };
+                    return Ok(assemble(request, &drafts, details, summary, answer.reasoning, ON_DEVICE.into(), windows, id, created_at));
+                }
+                Err(e) => format!("the on-device plan was not valid ({e:?})"),
+            }
+        }
+        Ok(answer) => {
+            // The model says its tools cannot do this. A built-in plan may still fit.
+            if fallback_plan(request).is_none() {
+                let summary = if answer.summary.is_empty() { "Flow's tools cannot do that yet.".to_string() } else { answer.summary };
+                return Ok(BuiltPlan {
+                    plan: AgentPlan {
+                        id,
+                        request: request.into(),
+                        summary,
+                        reasoning: answer.reasoning,
+                        steps: Vec::new(),
+                        model: ON_DEVICE.into(),
+                        created_at,
+                    },
+                    args: Vec::new(),
+                });
+            }
+            "the on-device model found no steps".to_string()
+        }
+        Err(e) => e,
+    };
+    log::info!("agent: using a built-in plan because {engine_reason}");
+    let drafts = fallback_plan(request).ok_or_else(|| {
+        if answered {
+            "Flow could not make a safe plan for that with its tools.".to_string()
+        } else {
+            format!(
+                "Flow could not make a plan for that. The on-device model is not available right now, and {} has no built-in plan for this request.",
+                crate::brand::app_name()
+            )
+        }
+    })?;
+    validate(&drafts, windows).map_err(|e| format!("Flow could not make a safe plan for that ({e:?})."))?;
+    let (summary, reasoning) = builtin_summary(&drafts);
+    let details = vec![None; drafts.len()];
+    let model = format!("{} built-in plan", crate::brand::app_name());
+    Ok(assemble(request, &drafts, details, summary, reasoning, model, windows, id, created_at))
+}
+
+fn builtin_summary(drafts: &[StepDraft]) -> (String, Option<String>) {
+    if drafts.iter().any(|d| d.tool == "handoff.install") {
+        return (
+            "Install a well-regarded ad blocker in your default browser.".into(),
+            Some("Your default browser decides which store to use. Installing software changes your computer, so the last step waits for your OK.".into()),
+        );
+    }
+    let titles: Vec<&str> = drafts.iter().map(|d| d.title.as_str()).collect();
+    (format!("{}.", titles.join(", then ")), None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble(
+    request: &str,
+    drafts: &[StepDraft],
+    details: Vec<Option<String>>,
+    summary: String,
+    reasoning: Option<String>,
+    model: String,
+    windows: bool,
+    id: String,
+    created_at: String,
+) -> BuiltPlan {
+    let valid = validate(drafts, windows).unwrap_or_default();
+    let steps = valid
+        .iter()
+        .zip(details)
+        .enumerate()
+        .map(|(i, (v, detail))| PlanStep {
+            id: format!("s{}", i + 1),
+            title: v.title.clone(),
+            // The exact address, script, or paths when they are already known.
+            detail: describe(v.tool, &v.args, windows).or(detail).or_else(|| (v.tool == "handoff.install").then(handoff_preview)),
+            tool: v.tool.to_string(),
+            risk: v.risk.id().to_string(),
+            // The catalog's default until the permission mode decides (Runtime::insert).
+            needs_approval: v.needs_approval,
+            status: StepStatus::Pending,
+            result: None,
+            verdict: None,
+            reason: None,
+            args: Some(v.args.iter().cloned().collect()),
+        })
+        .collect();
+    BuiltPlan {
+        plan: AgentPlan { id, request: request.into(), summary, reasoning, steps, model, created_at },
+        args: valid.into_iter().map(|v| v.args).collect(),
+    }
+}
+
+/// Before the store page is known: what the install step will ask of the user.
+fn handoff_preview() -> String {
+    format!("You click Install in the store. {} never installs on its own.", crate::brand::app_name())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build(request: &str, engine: Result<Value, String>) -> Result<BuiltPlan, String> {
+        build_plan(request, engine, false, "p1".into(), "2026-12-02T10:00:00.000Z".into())
+    }
+
+    #[test]
+    fn engine_params_follow_the_protocol() {
+        let ctx = Context {
+            default_browser: Some(AppInfo { id: "com.apple.Safari".into(), name: "Safari".into() }),
+            frontmost_app: None,
+            approved_folders: vec!["~/Downloads".into()],
+            windows: false,
+        };
+        let p = engine_params("install an ad blocker", &ctx);
+        assert_eq!(p["request"], "install an ad blocker");
+        assert_eq!(p["context"]["defaultBrowser"], "Safari");
+        assert!(p["context"].get("frontmostApp").is_none(), "unknown values are left out, not null");
+        assert_eq!(p["context"]["approvedFolders"][0], "~/Downloads");
+        let tools = p["tools"].as_array().unwrap();
+        assert!(tools.iter().all(|t| t["parameters"]["type"] == "object"), "schemas are JSON objects, not strings");
+        assert!(tools.iter().any(|t| t["name"] == "script.applescript"));
+        let windows = engine_tools(true);
+        assert!(!windows.iter().any(|t| t["name"] == "script.applescript" || t["name"] == "shortcuts.run"));
+    }
+
+    #[test]
+    fn a_valid_engine_plan_keeps_catalog_risk() {
+        let answer = json!({
+            "summary": "Tidy your downloads.",
+            "reasoning": "List first, then trash the installer.",
+            "steps": [
+                {"title": "Look in Downloads", "tool": "files.list", "args": {"folder": "~/Downloads"}},
+                {"title": "Remove the old installer", "tool": "files.trash", "args": {"path": "~/Downloads/setup.dmg"}, "detail": "It is 2 GB."},
+                {"title": "Open the docs", "tool": "open.url", "args": {"url": "https://example.com", "ignored": null, "count": 3}}
+            ],
+            "latencyMs": 900
+        });
+        let built = build("tidy my downloads", Ok(answer)).unwrap();
+        let plan = &built.plan;
+        assert_eq!(plan.model, ON_DEVICE);
+        assert_eq!(plan.summary, "Tidy your downloads.");
+        assert_eq!(plan.steps.len(), 3);
+        assert_eq!((plan.steps[0].risk.as_str(), plan.steps[0].needs_approval), ("read", false));
+        assert_eq!((plan.steps[1].risk.as_str(), plan.steps[1].needs_approval), ("delete", true));
+        assert_eq!(plan.steps[1].detail.as_deref(), Some("Moves ~/Downloads/setup.dmg to the Trash."));
+        let mut args = built.args[2].clone();
+        args.sort();
+        assert_eq!(args, vec![("count".to_string(), "3".to_string()), ("url".to_string(), "https://example.com".to_string())]);
+        assert!(plan.steps.iter().all(|s| s.status == StepStatus::Pending));
+    }
+
+    #[test]
+    fn invalid_engine_plans_fall_back() {
+        let invented = json!({"summary": "x", "steps": [{"title": "Install", "tool": "brew.install", "args": {"name": "ublock"}}]});
+        let built = build("install the best ad blocker extension", Ok(invented)).unwrap();
+        assert!(built.plan.model.contains("built-in"));
+        assert_eq!(built.plan.steps.len(), 4);
+
+        let unsafe_shell = json!({"steps": [{"title": "Clean", "tool": "shell.run", "args": {"command": "rm -rf ~/Downloads"}}]});
+        let err = build("clean my downloads", Ok(unsafe_shell)).unwrap_err();
+        assert!(err.contains("could not make a safe plan"), "{err}");
+        let err = build("clean my downloads", Err("unavailable".into())).unwrap_err();
+        assert!(err.contains("not available"), "{err}");
+
+        let garbage = json!({"oops": true});
+        assert!(build("open github.com", Ok(garbage)).unwrap().plan.steps[0].tool == "open.url");
+        assert!(build("open github.com", Err("timeout".into())).unwrap().plan.model.contains("built-in"));
+    }
+
+    #[test]
+    fn an_empty_engine_plan_explains_why() {
+        let none = json!({"summary": "There is no tool for ordering food.", "steps": []});
+        let built = build("order me a pizza", Ok(none)).unwrap();
+        assert!(built.plan.steps.is_empty());
+        assert_eq!(built.plan.summary, "There is no tool for ordering food.");
+    }
+
+    #[test]
+    fn the_ad_blocker_plan_shows_its_handoff() {
+        let built = build("Use my settings and install an extension that is the best ad blocker", Err("unavailable".into())).unwrap();
+        let steps = &built.plan.steps;
+        assert_eq!(steps.iter().map(|s| s.tool.as_str()).collect::<Vec<_>>(), ["system.default_browser", "knowledge.extensions", "open.url", "handoff.install"]);
+        assert_eq!(steps[3].risk, "install");
+        assert!(steps[3].needs_approval);
+        assert_eq!(steps[2].detail, None, "the store address is not known until the recommendation runs");
+        assert_eq!(steps[3].detail.as_deref(), Some("You click Install in the store. FlowShip never installs on its own.".replace("FlowShip", crate::brand::app_name()).as_str()));
+        assert!(built.plan.reasoning.is_some());
+    }
+}

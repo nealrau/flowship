@@ -1,40 +1,353 @@
-//! Code mode (experimental): placeholder commands so the UI's invoke calls
-//! resolve. The native runtime (FlowShip's provider-neutral tool loop with
-//! permission prompts, see docs/decisions.md D32) is built in a later step.
+//! Code mode (experimental): FlowShip's own provider-neutral tool loop (D32),
+//! run with the user's own API key from the Keychain (D33).
 //!
-//! Key storage is already real: `code_keys`, `code_save_key`, and
-//! `code_remove_key` live in `crate::keys`, and the runtime reads a key with
-//! `crate::keys::load_secret`.
+//! | Module | What it does |
+//! |---|---|
+//! | `session` | the loop, permission answers, stop, the system prompt |
+//! | `tools` | read_file, list_dir, glob, grep, write_file, edit_file, run_command |
+//! | `anthropic` | Anthropic's Messages API (streamed) |
+//! | `openai` | OpenAI-compatible Chat Completions |
+//! | `net` | HTTP, retries, plain error messages |
+//! | `sse` | the stream reader |
+//! | `events` | the 'code-event' shapes |
+//!
+//! The key never leaves Rust: it is read from the Keychain when a session
+//! starts and sent only to the chosen provider. Nothing is logged except
+//! which provider and model a session used.
 
-use serde_json::Value;
+mod anthropic;
+mod events;
+mod net;
+mod openai;
+mod session;
+mod sse;
+mod tools;
 
-const NOT_BUILT: &str = "Code mode native runtime is not built yet.";
+use crate::db::{ProviderKeyStatus, new_id};
+use crate::state::AppState;
+use events::CodeEvent;
+use flowship_core::task::{self, StructuredTask};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use session::{Broker, Conversation, Session};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+/// The OpenAI default when the key has no model: the GPT-6.x model that
+/// still calls tools through Chat Completions (with reasoning set to none).
+const OPENAI_DEFAULT: &str = "gpt-6.1-terra";
+
+/// Managed state for Code mode: running sessions and one HTTP client.
+pub struct CodeState {
+    sessions: Mutex<HashMap<String, Arc<Broker>>>,
+    http: Result<reqwest::Client, String>,
+}
+
+impl Default for CodeState {
+    fn default() -> CodeState {
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(30))
+            .user_agent(format!("{}/{}", crate::brand::app_name(), env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| format!("The network client could not start: {e}"));
+        CodeState { sessions: Mutex::default(), http }
+    }
+}
+
+impl CodeState {
+    fn sessions(&self) -> MutexGuard<'_, HashMap<String, Arc<Broker>>> {
+        self.sessions.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// `StructuredTask` in bridge/types.ts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TaskView {
+    pub goal: String,
+    pub context: String,
+    pub constraints: Vec<String>,
+    pub done_when: Vec<String>,
+}
+
+impl From<StructuredTask> for TaskView {
+    fn from(t: StructuredTask) -> TaskView {
+        TaskView { goal: t.goal, context: t.context, constraints: t.constraints, done_when: t.done_when }
+    }
+}
+
+impl From<TaskView> for StructuredTask {
+    fn from(t: TaskView) -> StructuredTask {
+        StructuredTask { goal: t.goal, context: t.context, constraints: t.constraints, done_when: t.done_when }
+    }
+}
+
+/// The engine's `llm.shapeTask` answer, if it is usable.
+fn read_shaped(v: &Value) -> Option<TaskView> {
+    let list = |key: &str| -> Vec<String> {
+        v.get(key)
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect())
+            .unwrap_or_default()
+    };
+    let goal = v.get("goal").and_then(Value::as_str).map(str::trim).filter(|g| !g.is_empty())?.to_string();
+    let context = v.get("context").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    Some(TaskView { goal, context, constraints: list("constraints"), done_when: list("doneWhen") })
+}
+
+/// The prompt for the model: a structured task or plain text.
+fn task_prompt(task: &Value) -> Result<String, String> {
+    match task {
+        Value::String(text) if !text.trim().is_empty() => Ok(text.trim().to_string()),
+        Value::Object(_) => {
+            let view: TaskView = serde_json::from_value(task.clone()).map_err(|_| "That task could not be read.".to_string())?;
+            if view.goal.trim().is_empty() {
+                return Err("Say what you want done first.".into());
+            }
+            Ok(task::to_prompt(&view.into()))
+        }
+        _ => Err("Say what you want done first.".into()),
+    }
+}
+
+/// The project folder, resolved. Not the whole disk or the home folder itself.
+fn project_root(dir: &str) -> Result<PathBuf, String> {
+    let dir = dir.trim();
+    if dir.is_empty() {
+        return Err("Choose a project folder first.".into());
+    }
+    let root = std::fs::canonicalize(dir).map_err(|_| "That project folder does not exist.".to_string())?;
+    if !root.is_dir() {
+        return Err("Choose a folder, not a file.".into());
+    }
+    let home = std::env::var_os(if cfg!(target_os = "windows") { "USERPROFILE" } else { "HOME" }).and_then(|h| std::fs::canonicalize(h).ok());
+    if root.parent().is_none() || home.as_deref() == Some(root.as_path()) {
+        return Err("Choose a project folder, not the whole disk or your home folder.".into());
+    }
+    Ok(root)
+}
+
+/// Which service a session uses, and how.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub provider: String,
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+    /// Extra request fields for the default OpenAI model.
+    pub extra: Map<String, Value>,
+}
+
+fn provider_name(provider: &str, base_url: &str) -> String {
+    match provider {
+        "anthropic" => "Anthropic".into(),
+        "openai" => "OpenAI".into(),
+        "openrouter" => "OpenRouter".into(),
+        "groq" => "Groq".into(),
+        "xai" => "xAI".into(),
+        "google" => "Google Gemini".into(),
+        "mistral" => "Mistral".into(),
+        "deepseek" => "DeepSeek".into(),
+        _ => base_url
+            .split("://")
+            .nth(1)
+            .and_then(|rest| rest.split('/').next())
+            .filter(|host| !host.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| "your provider".into()),
+    }
+}
+
+/// Best-known defaults for keys saved without a model. Only Anthropic's comes
+/// from its own reference; the others should be checked and exposed in settings.
+fn default_model(provider: &str) -> Option<&'static str> {
+    match provider {
+        "anthropic" => Some(anthropic::DEFAULT_MODEL),
+        "openai" => Some(OPENAI_DEFAULT),
+        "openrouter" => Some("openrouter/auto"),
+        "groq" => Some("openai/gpt-oss-120b"),
+        "xai" => Some("grok-4"),
+        "google" => Some("gemini-flash-latest"),
+        "mistral" => Some("mistral-large-latest"),
+        "deepseek" => Some("deepseek-chat"),
+        _ => None,
+    }
+}
+
+/// Anthropic first when there is an Anthropic key, otherwise the most recently saved key.
+pub fn choose(keys: &[ProviderKeyStatus]) -> Result<Choice, String> {
+    let key = keys.iter().find(|k| k.provider == "anthropic").or_else(|| keys.first()).ok_or("Add an API key for a model provider in Code settings first.")?;
+    let base_url = key
+        .base_url
+        .clone()
+        .filter(|u| !u.trim().is_empty())
+        .or_else(|| (key.provider == "anthropic").then(|| "https://api.anthropic.com".to_string()))
+        .ok_or("This key has no service address. Add the key again with its base URL.")?;
+    net::check_base_url(&base_url)?;
+    let name = provider_name(&key.provider, &base_url);
+    let model = key
+        .model
+        .clone()
+        .filter(|m| !m.trim().is_empty())
+        .or_else(|| default_model(&key.provider).map(str::to_string))
+        .ok_or_else(|| format!("Add the model name for your {name} key in Code settings."))?;
+    let mut extra = Map::new();
+    if key.provider == "openai" && model == OPENAI_DEFAULT {
+        // Chat Completions only calls tools on GPT-5.4 and later with reasoning set to none.
+        extra.insert("reasoning_effort".into(), json!("none"));
+    }
+    Ok(Choice { provider: key.provider.clone(), name, base_url, model, extra })
+}
 
 #[tauri::command]
-pub async fn code_shape_task(spoken: String) -> Result<Value, String> {
-    let _ = spoken;
-    Err(NOT_BUILT.into())
+pub async fn code_shape_task(state: State<'_, AppState>, spoken: String) -> Result<TaskView, String> {
+    let spoken = spoken.trim().to_string();
+    if spoken.is_empty() {
+        return Err("Say what you want built or fixed first.".into());
+    }
+    let params = json!({ "spoken": spoken, "timeoutMs": 5500 });
+    match state.engine.request("llm.shapeTask", params, Duration::from_secs(6)).await {
+        Ok(v) => {
+            if let Some(shaped) = read_shaped(&v) {
+                return Ok(shaped);
+            }
+            log::info!("code: the on-device model's task was empty; using the built-in shaper");
+        }
+        Err(e) => log::info!("code: the on-device model did not shape the task ({})", e.code()),
+    }
+    Ok(task::shape(&spoken).into())
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn code_start(task: Value, project_dir: String) -> Result<Value, String> {
-    let _ = (task, project_dir);
-    Err(NOT_BUILT.into())
+pub async fn code_start(app: AppHandle, state: State<'_, AppState>, code: State<'_, CodeState>, task: Value, project_dir: String) -> Result<Value, String> {
+    let prompt = task_prompt(&task)?;
+    let root = project_root(&project_dir)?;
+    let choice = choose(&state.db.keys_list()?)?;
+    let http = code.http.clone()?;
+    let provider = choice.provider.clone();
+    let key = tauri::async_runtime::spawn_blocking(move || crate::keys::load_secret(&provider))
+        .await
+        .map_err(|_| "The keychain did not answer.".to_string())??
+        .ok_or_else(|| format!("The {} key is missing from the Keychain. Add it again in Code settings.", choice.name))?;
+
+    let windows = cfg!(target_os = "windows");
+    let project = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into());
+    let system = session::system_prompt(&project, windows);
+    let mut conversation: Box<dyn Conversation> = if choice.provider == "anthropic" {
+        Box::new(anthropic::AnthropicConversation::new(http, key, &choice.base_url, &choice.model, system, tools::specs(), &prompt))
+    } else {
+        Box::new(openai::OpenAiConversation::new(http, key, &choice.base_url, &choice.model, &choice.name, system, &tools::specs(), &prompt, choice.extra.clone()))
+    };
+
+    let session_id = new_id();
+    let broker = Arc::new(Broker::default());
+    code.sessions().insert(session_id.clone(), broker.clone());
+    let emit_app = app.clone();
+    let emit_id = session_id.clone();
+    let emit: Arc<dyn Fn(CodeEvent) + Send + Sync> = Arc::new(move |event: CodeEvent| {
+        if let Err(e) = emit_app.emit("code-event", json!({ "sessionId": emit_id, "event": event })) {
+            log::warn!("code: could not send an event to the window: {e}");
+        }
+    });
+    let session = Session { root, windows, broker, emit, max_tool_calls: session::MAX_TOOL_CALLS, command_timeout: session::COMMAND_TIMEOUT };
+    log::info!("code: session started with {} ({})", choice.name, choice.model);
+    let done_id = session_id.clone();
+    tauri::async_runtime::spawn(async move {
+        let end = session::run(conversation.as_mut(), &session).await;
+        match &end {
+            session::End::Done(usage) => log::info!("code: session done ({} tokens in, {} out)", usage.input_tokens, usage.output_tokens),
+            session::End::Failed(_) => log::info!("code: session ended with an error"),
+            session::End::Stopped => log::info!("code: session stopped"),
+        }
+        if let Some(state) = app.try_state::<CodeState>() {
+            state.sessions().remove(&done_id);
+        }
+    });
+    Ok(json!({ "sessionId": session_id }))
+}
+
+/// The user's answer to one request (one-time; nothing is remembered).
+#[tauri::command(rename_all = "camelCase")]
+pub async fn code_respond(code: State<'_, CodeState>, session_id: String, request_id: String, allow: bool) -> Result<(), String> {
+    let broker = code.sessions().get(&session_id).cloned().ok_or("That session has ended.")?;
+    broker.respond(&request_id, allow)
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn code_respond(session_id: String, request_id: String, allow: bool) -> Result<(), String> {
-    let _ = (session_id, request_id, allow);
-    Err(NOT_BUILT.into())
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn code_stop(session_id: String) -> Result<(), String> {
-    let _ = session_id;
-    Err(NOT_BUILT.into())
+pub async fn code_stop(code: State<'_, CodeState>, session_id: String) -> Result<(), String> {
+    // A session that already ended needs nothing more.
+    if let Some(broker) = code.sessions().remove(&session_id) {
+        broker.stop();
+    }
+    Ok(())
 }
 
 #[tauri::command]
-pub async fn code_pick_project() -> Result<Option<String>, String> {
-    Err(NOT_BUILT.into())
+pub async fn code_pick_project(app: AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    // The blocking picker must not run on the main thread.
+    let picked = tauri::async_runtime::spawn_blocking(move || app.dialog().file().set_title("Choose a project folder").blocking_pick_folder())
+        .await
+        .map_err(|_| "The folder picker closed unexpectedly.".to_string())?;
+    match picked {
+        None => Ok(None),
+        Some(path) => path.into_path().map(|p| Some(p.to_string_lossy().into_owned())).map_err(|_| "That folder cannot be used.".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(provider: &str, base_url: Option<&str>, model: Option<&str>) -> ProviderKeyStatus {
+        ProviderKeyStatus { provider: provider.into(), hint: "x...1234".into(), base_url: base_url.map(str::to_string), model: model.map(str::to_string), verified: false }
+    }
+
+    #[test]
+    fn anthropic_comes_first_and_defaults_fill_in() {
+        let keys = vec![key("openai", Some("https://api.openai.com/v1"), None), key("anthropic", Some("https://api.anthropic.com"), None)];
+        let c = choose(&keys).unwrap();
+        assert_eq!((c.provider.as_str(), c.model.as_str(), c.name.as_str()), ("anthropic", "claude-opus-5-5", "Anthropic"));
+        assert!(c.extra.is_empty());
+        let c = choose(&keys[..1]).unwrap();
+        assert_eq!((c.model.as_str(), c.extra.get("reasoning_effort")), ("gpt-6.1-terra", Some(&json!("none"))));
+        let own = choose(&[key("openai", Some("https://api.openai.com/v1"), Some("gpt-6.2-sol"))]).unwrap();
+        assert!(own.extra.is_empty(), "a chosen model gets no extra settings");
+        let local = choose(&[key("custom", Some("http://localhost:11434/v1"), Some("qwen3-coder"))]).unwrap();
+        assert_eq!(local.name, "localhost:11434");
+        assert!(choose(&[key("custom", Some("http://localhost:11434/v1"), None)]).unwrap_err().contains("model name"));
+        assert!(choose(&[key("custom", Some("http://llm.example.com/v1"), Some("m"))]).unwrap_err().contains("https"));
+        assert!(choose(&[]).unwrap_err().contains("Add an API key"));
+    }
+
+    #[test]
+    fn tasks_become_prompts() {
+        let structured = json!({"goal": "Add a retry to fetchProfile.", "context": "The profile page is flaky.", "constraints": ["Don't touch auth."], "doneWhen": ["Profile tests pass."]});
+        let prompt = task_prompt(&structured).unwrap();
+        assert!(prompt.starts_with("Goal: Add a retry"));
+        assert!(prompt.contains("Constraints:\n- Don't touch auth.") && prompt.contains("Done when:\n- Profile tests pass."));
+        assert_eq!(task_prompt(&json!("  fix the build  ")).unwrap(), "fix the build");
+        assert!(task_prompt(&json!({"goal": " "})).is_err());
+        assert!(task_prompt(&json!(42)).is_err());
+        let shaped = read_shaped(&json!({"goal": "Fix it.", "context": "", "constraints": ["Keep it small.", " "], "doneWhen": [], "latencyMs": 300})).unwrap();
+        assert_eq!(shaped, TaskView { goal: "Fix it.".into(), context: String::new(), constraints: vec!["Keep it small.".into()], done_when: vec![] });
+        assert!(read_shaped(&json!({"goal": ""})).is_none());
+        assert_eq!(serde_json::to_value(&shaped).unwrap()["doneWhen"], json!([]));
+    }
+
+    #[test]
+    fn projects_are_folders_but_not_the_disk_or_home() {
+        assert!(project_root("/").is_err());
+        assert!(project_root("").is_err());
+        if let Some(home) = std::env::var_os("HOME") {
+            assert!(project_root(&home.to_string_lossy()).is_err());
+        }
+        let dir = std::env::temp_dir().join(format!("flowship-code-project-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(project_root(&dir.to_string_lossy()).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

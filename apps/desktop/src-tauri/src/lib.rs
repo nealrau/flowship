@@ -93,6 +93,7 @@ pub fn run() {
             agent::agent_approve,
             agent::agent_deny,
             agent::agent_run,
+            agent::agent_stop,
             agent::agent_log,
             agent::agent_undo,
             keys::code_keys,
@@ -142,6 +143,8 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     let speech = speech::Speech::new(engine.clone(), paths.models(), paths.audio(), sink);
     let models = Arc::new(models::Models::new(paths.models()));
     let updates = updater::Updates::new(app.package_info().version.to_string(), current.update_channel);
+    app.manage(agent::AgentState::new(handle.clone(), db.clone()));
+    app.manage(code::CodeState::default());
     app.manage(AppState::new(paths, settings, db, engine, speech.clone(), bubble, dictation.clone(), models, updates));
 
     if let Err(e) = ui::create_bubble(&handle) {
