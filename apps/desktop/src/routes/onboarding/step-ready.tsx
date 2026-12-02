@@ -137,7 +137,7 @@ export function ReadyStep() {
       </section>
 
       <p className="flex items-start gap-3 text-[14px] leading-5 text-ink-muted">
-        <PixelIcon name="ship" className="mt-[2px] shrink-0 text-ink" />
+        <PixelIcon name="ship" className="mt-[2px] shrink-0 text-ink [--pixel-icon-2:var(--ink-muted)]" />
         <span>
           Find {APP} in the {windows ? 'system tray' : 'menu bar'}. Change any of this in Settings.
         </span>

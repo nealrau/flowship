@@ -909,7 +909,7 @@ export function AboutSection() {
     <SettingsSectionFrame id="about" title="About">
       <Panel tone="quiet" className="flex flex-col gap-4 px-4 py-4">
         <div className="flex items-center gap-3">
-          <PixelIcon name="ship" size={32} className="shrink-0 text-ink" />
+          <PixelIcon name="ship" size={32} className="shrink-0 text-ink [--pixel-icon-2:var(--ink-muted)]" />
           <div className="flex flex-col gap-1">
             <p className="font-display text-disp-1 text-ink">{brand.name}</p>
             <p className="text-[13px] leading-5 text-ink-muted">
