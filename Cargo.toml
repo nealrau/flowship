@@ -24,6 +24,11 @@ debug = false
 [profile.dev.package.libsqlite3-sys]
 opt-level = 2
 
+# transcribe.cpp (ggml) builds its C++ in Debug at opt-level 0, which makes
+# speech recognition far too slow to use; optimize it even in dev builds.
+[profile.dev.package.transcribe-cpp-sys]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = "thin"
