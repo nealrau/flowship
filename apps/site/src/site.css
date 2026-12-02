@@ -47,6 +47,16 @@
     line-height: 16px;
   }
 
+  /* Pixel faces never smooth and never synthesize bold or italic (as .font-display and .font-pixel in theme.css). */
+  .h-disp-1,
+  .h-disp-2,
+  .h-disp-3,
+  .label-px {
+    -webkit-font-smoothing: none;
+    font-synthesis: none;
+    letter-spacing: 0;
+  }
+
   /* Body copy: the system stack, comfortable measure. */
   .prose-body {
     font-family: var(--font-body);

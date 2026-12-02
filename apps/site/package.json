@@ -5,10 +5,11 @@
   "type": "module",
   "license": "MIT",
   "scripts": {
-    "dev": "vite --port 4321 --strictPort",
-    "build": "pnpm typecheck && vite build",
+    "dev": "node scripts/fonts.mjs && vite --port 4321 --strictPort",
+    "build": "node scripts/fonts.mjs && pnpm typecheck && vite build",
     "preview": "vite preview --port 4322",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "fonts": "node scripts/fonts.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",

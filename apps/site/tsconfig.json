@@ -1,12 +1,37 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
+    "allowImportingTsExtensions": true,
     "paths": {
-      "@site/*": ["./src/*"],
-      "@ui/*": ["../../packages/ui/src/*"],
-      "@art/*": ["../../packages/art/src/*"]
+      "@site/*": [
+        "./src/*"
+      ],
+      "@ui/*": [
+        "../../packages/ui/src/*"
+      ],
+      "@art/*": [
+        "../../packages/art/src/*"
+      ],
+      "react": [
+        "./node_modules/@types/react"
+      ],
+      "react/*": [
+        "./node_modules/@types/react/*"
+      ],
+      "react-dom": [
+        "./node_modules/@types/react-dom"
+      ],
+      "react-dom/*": [
+        "./node_modules/@types/react-dom/*"
+      ]
     },
-    "types": ["vite/client"]
+    "types": [
+      "vite/client"
+    ]
   },
-  "include": ["src", "../../packages/ui/src", "../../packages/art/src"]
+  "include": [
+    "src",
+    "../../packages/ui/src",
+    "../../packages/art/src"
+  ]
 }

@@ -1,8 +1,27 @@
+import '@site/fonts';
+import { SoundProvider } from '@site/lib/sound';
+import { Nav } from '@site/sections/nav';
+import { Hero } from '@site/sections/hero';
+import { Modes } from '@site/sections/modes';
+import { Local } from '@site/sections/local';
+import { Specs } from '@site/sections/specs';
+import { OpenSource } from '@site/sections/open-source';
+import { Download } from '@site/sections/download';
+import { Footer } from '@site/sections/footer';
+
 export function App() {
   return (
-    <main className="mx-auto max-w-5xl px-6 py-24">
-      <h1 className="font-display text-disp-3 text-ink">FlowShip</h1>
-      <p className="mt-4 text-ink-muted">The marketing site is being built. Sections land here as they are finished.</p>
-    </main>
+    <SoundProvider>
+      <Nav />
+      <main id="main" tabIndex={-1} className="outline-none">
+        <Hero />
+        <Modes />
+        <Local />
+        <Specs />
+        <OpenSource />
+        <Download />
+      </main>
+      <Footer />
+    </SoundProvider>
   );
 }
