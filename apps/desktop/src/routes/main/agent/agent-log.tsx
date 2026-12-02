@@ -2,7 +2,7 @@
  * What Flow did, newest first, from the native action log, with Undo on every
  * entry the executor can reverse.
  */
-import type { ActionLogEntry } from '@/bridge/types';
+import type { ActionLogEntry, PlanStep } from '@/bridge/types';
 import { ActionLog, type ActionLogItem } from '@ui/components/action-log';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from './flow';
@@ -20,12 +20,17 @@ function placeOf(tool: string | undefined): string | undefined {
   return undefined;
 }
 
-function toItem(entry: ActionLogEntry, toolOf: (planId: string, stepId: string) => string | undefined): ActionLogItem {
+type Lookup<T> = (planId: string, stepId: string) => T;
+
+function toItem(entry: ActionLogEntry, toolOf: Lookup<string | undefined>, verdictOf: Lookup<PlanStep['verdict']>): ActionLogItem {
   const at = new Date(entry.at);
   const timestamp = Number.isNaN(at.getTime()) ? '' : at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const app = placeOf(toolOf(entry.planId, entry.stepId));
   switch (entry.outcome) {
     case 'denied':
+      // A hard limit, not a no from the user (D69).
+      if (verdictOf(entry.planId, entry.stepId) === 'block')
+        return { id: entry.id, title: entry.description, detail: 'A hard limit stopped this step, so it did not run.', timestamp, app, status: 'undone', icon: <PixelIcon name="lock" /> };
       // The log component has no "denied" status: show it as not having happened, with a cross and the reason.
       return { id: entry.id, title: entry.description, detail: 'You said no, so this did not happen.', timestamp, app, status: 'undone', icon: <PixelIcon name="close" /> };
     case 'failed':
@@ -40,15 +45,17 @@ function toItem(entry: ActionLogEntry, toolOf: (planId: string, stepId: string) 
 export function AgentLog({
   log,
   toolOf,
+  verdictOf,
   undoing,
   onUndo,
 }: {
   log: ActionLogEntry[];
-  toolOf: (planId: string, stepId: string) => string | undefined;
+  toolOf: Lookup<string | undefined>;
+  verdictOf: Lookup<PlanStep['verdict']>;
   undoing: string[];
   onUndo: (entryId: string) => void;
 }) {
-  const items = log.map((entry) => toItem(entry, toolOf));
+  const items = log.map((entry) => toItem(entry, toolOf, verdictOf));
   const reversible = items.some((i) => i.undoable);
 
   return (

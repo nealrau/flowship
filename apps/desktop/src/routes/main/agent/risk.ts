@@ -38,6 +38,13 @@ export const RISK_MEANING: Record<RiskLevel, string> = {
 
 const ALWAYS_ASKS = new Set<RiskLevel>(['install', 'delete', 'send', 'spend', 'settings']);
 
-export function needsOk(step: Pick<PlanStep, 'risk' | 'needsApproval'>): boolean {
+/**
+ * Whether the step stops for the user's OK. A step judged by a permission mode
+ * (D69) carries its verdict, and that decides (Rogue runs risky steps on
+ * purpose). A step without one falls back to the old rule: anything that
+ * installs, deletes, sends, spends, or changes settings asks.
+ */
+export function needsOk(step: Pick<PlanStep, 'risk' | 'needsApproval' | 'verdict'>): boolean {
+  if (step.verdict) return step.verdict === 'pause';
   return step.needsApproval || ALWAYS_ASKS.has(step.risk);
 }

@@ -5,7 +5,7 @@
  * live; a step that waits for approval shows an ApprovalCard; results show
  * under the step that produced them.
  */
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { AgentPlan, PlanStep, RiskLevel } from '@/bridge/types';
 import { ApprovalCard, ApprovalDetail } from '@ui/components/approval-card';
 import { Button } from '@ui/components/button';
@@ -18,6 +18,9 @@ import { Panel, Tag } from './panel';
 import { RISK_ICON, RISK_MEANING, RISK_WORD, needsOk } from './risk';
 import { planStage, unguardedStep, type AgentController, type Answer, type PlanStage } from './use-agent';
 import { EXECUTION_LINE, ExecutionPicker, HONEST_NOTE, useAgentExecution } from './execution';
+import { CustomRulesDialog } from './custom-rules';
+import { PermissionLine, PermissionPicker, useAgentPermission } from './permission';
+import { decide } from '@/lib/permissions';
 
 /*
  * Flow's prompts offer two answers only: Allow once and Deny. The shared card
@@ -57,8 +60,15 @@ function StepNumber({ n, status }: { n: number; status: PlanStep['status'] }) {
   );
 }
 
-function StepStatus({ status, quiet }: { status: PlanStep['status']; quiet: boolean }) {
+function StepStatus({ status, quiet, blocked }: { status: PlanStep['status']; quiet: boolean; blocked: boolean }) {
   const base = 'flex shrink-0 items-center gap-1.5 font-pixel text-px-1';
+  if (blocked && (status === 'skipped' || status === 'pending'))
+    return (
+      <span className={cn(base, 'text-ink')}>
+        <PixelIcon name="lock" />
+        blocked
+      </span>
+    );
   switch (status) {
     case 'running':
       return (
@@ -124,6 +134,26 @@ function NeedsOk() {
   );
 }
 
+/**
+ * Why the permission mode decided what it did (D69). A paused step says why it
+ * waits; a blocked step says which hard limit stopped it. A step that runs on
+ * its own shows nothing extra.
+ */
+function VerdictLine({ step }: { step: PlanStep }) {
+  if (!step.reason || !step.verdict || step.verdict === 'run') return null;
+  if (step.verdict === 'block')
+    return (
+      <p className="flex items-start gap-2 text-[13px] leading-5 text-ink">
+        <PixelIcon name="lock" className="mt-[2px] shrink-0" />
+        <span>
+          <span className="mr-1.5 font-pixel text-px-1">Blocked</span>
+          {step.reason}
+        </span>
+      </p>
+    );
+  return <p className="text-[13px] leading-5 text-ink-muted">{step.reason}</p>;
+}
+
 /** "Name: reason" results (the chosen extension) split into what and why. */
 function splitChoice(result: string): { name: string; why: string } | null {
   const m = /^([^:]{2,80}):\s+(.+)$/s.exec(result.trim());
@@ -170,7 +200,8 @@ function stageLine(plan: AgentPlan, stage: PlanStage, answers: Record<string, An
   const at = plan.steps.findIndex((s) => s.status === 'running' || s.status === 'waiting-approval');
   const step = plan.steps[at];
   const done = plan.steps.filter((s) => s.status === 'done').length;
-  const skipped = plan.steps.filter((s) => s.status === 'skipped').length;
+  const blocked = plan.steps.filter((s) => s.status === 'skipped' && s.verdict === 'block').length;
+  const skipped = plan.steps.filter((s) => s.status === 'skipped' && s.verdict !== 'block').length;
   const failed = plan.steps.filter((s) => s.status === 'failed').length;
   switch (stage) {
     case 'empty':
@@ -183,7 +214,7 @@ function stageLine(plan: AgentPlan, stage: PlanStage, answers: Record<string, An
     case 'waiting':
       return { text: `Step ${at + 1} of ${total} is waiting for your OK.`, orb: 'spark' };
     case 'paused': {
-      const said = plan.steps.findIndex((s) => s.status === 'skipped');
+      const said = plan.steps.findIndex((s) => s.status === 'skipped' && s.verdict !== 'block');
       if (said >= 0) return { text: `Stopped. You said no to step ${said + 1}, so the steps after it did not run.` };
       return {
         text: stopped
@@ -194,6 +225,7 @@ function stageLine(plan: AgentPlan, stage: PlanStage, answers: Record<string, An
     case 'finished': {
       const parts = [`${done} of ${total} done`];
       if (skipped) parts.push(`${skipped} skipped`);
+      if (blocked) parts.push(`${blocked} blocked by a hard limit`);
       if (failed) parts.push(`${failed} failed`);
       const refused = plan.steps.map((s, i) => (answers[s.id] === 'denied' ? i + 1 : 0)).filter(Boolean);
       const no =
@@ -210,8 +242,25 @@ function stageLine(plan: AgentPlan, stage: PlanStage, answers: Record<string, An
 /* --------------------------------------------------------------- card */
 
 export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNewRequest: () => void }) {
-  const { plan, runInFlight, answers, answering, error, run, answer, discard, stop, stopping, stopped } = agent;
+  const { plan: raw, runInFlight, answers, answering, error, run, answer, discard, stop, stopping, stopped } = agent;
   const [execution, setExecution] = useAgentExecution();
+  const permission = useAgentPermission();
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const rulesRef = useRef<HTMLButtonElement | null>(null);
+  // Steps that have not started follow the mode as it is now (the executor
+  // re-checks them on Run), so changing the mode shows its effect at once.
+  // Plans from an engine without permission modes (no verdicts) are left alone.
+  const plan =
+    raw && permission.ready && raw.steps.some((s) => s.verdict)
+      ? {
+          ...raw,
+          steps: raw.steps.map((s) => {
+            if (s.status !== 'pending') return s;
+            const d = decide(s, permission.mode, permission.rules);
+            return { ...s, verdict: d.verdict, reason: d.reason, needsApproval: d.verdict === 'pause' };
+          }),
+        }
+      : raw;
   const headingId = useId();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
@@ -256,7 +305,8 @@ export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNe
   const guard = unguardedStep(plan);
   const line = stageLine(plan, stage, answers, stopped);
   const choosing = stage === 'ready' || stage === 'paused' || stage === 'running';
-  const askCount = plan.steps.filter(needsOk).length;
+  const askCount = plan.steps.filter((s) => s.verdict !== 'block' && needsOk(s)).length;
+  const blockCount = plan.steps.filter((s) => s.verdict === 'block').length;
   const made = new Date(plan.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
   let primary: ReactNode = null;
@@ -288,7 +338,8 @@ export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNe
           </h2>
           <p className="text-[13px] leading-5 text-ink-muted">
             {FLOW}&apos;s plan, {total} {total === 1 ? 'step' : 'steps'}
-            {askCount > 0 ? `, ${askCount} ${askCount === 1 ? 'needs' : 'need'} your OK` : ''}. Made at {made} by the {plan.model}.
+            {askCount > 0 ? `, ${askCount} ${askCount === 1 ? 'needs' : 'need'} your OK` : ''}
+            {blockCount > 0 ? `, ${blockCount} blocked by a hard limit` : ''}. Made at {made} by the {plan.model}.
           </p>
           {plan.reasoning && (
             <p className="text-[14px] leading-6 text-ink">
@@ -308,6 +359,7 @@ export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNe
             {plan.steps.map((step, i) => {
               const answered = answers[step.id];
               const waiting = step.status === 'waiting-approval';
+              const blocked = step.verdict === 'block';
               return (
                 <li key={step.id} className={cn('mx-px flex gap-3 px-5 py-4', i > 0 && 'border-t border-rule', waiting && 'bg-paper')}>
                   <StepNumber n={i + 1} status={step.status} />
@@ -320,9 +372,10 @@ export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNe
                         {step.title}
                       </p>
                       <span className="pt-1.5">
-                        <StepStatus status={step.status} quiet={stage === 'ready' || stage === 'empty'} />
+                        <StepStatus status={step.status} quiet={stage === 'ready' || stage === 'empty'} blocked={blocked} />
                       </span>
                     </div>
+                    <VerdictLine step={step} />
                     {step.detail && <p className="text-[13px] leading-5 text-ink-muted">{step.detail}</p>}
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="mr-1 font-pixel text-px-1 text-ink-muted">
@@ -330,10 +383,10 @@ export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNe
                         {step.tool}
                       </span>
                       <RiskTag risk={step.risk} />
-                      {needsOk(step) && <NeedsOk />}
+                      {!blocked && needsOk(step) && <NeedsOk />}
                     </div>
                     {answered && !waiting && <ApprovalCard mode="agent" title={step.title} decision={answered === 'allowed' ? 'allow-once' : 'deny'} />}
-                    <StepResult step={step} />
+                    {!blocked && <StepResult step={step} />}
                     {waiting && (
                       <div ref={approvalRef} tabIndex={-1} role="group" aria-label={`Step ${i + 1} needs your OK`} className="relative isolate mt-1">
                         <FrameLayer lg className="[--frame-fill:var(--paper-raised)]" />
@@ -342,7 +395,7 @@ export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNe
                           title={step.title}
                           description={step.detail ?? RISK_MEANING[step.risk]}
                           detail={<ApprovalDetail label="Tool">{step.tool}</ApprovalDetail>}
-                          risk={`${WHY_ASK[step.risk]} Nothing happens until you choose.`}
+                          risk={`${step.reason ?? WHY_ASK[step.risk]} Nothing happens until you choose.`}
                           busy={answering === step.id}
                           onDecide={(decision) => void answer(step, decision !== 'deny')}
                           className={ONCE_OR_DENY}
@@ -392,20 +445,40 @@ export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNe
                   Discard plan
                 </Button>
               )}
-              {choosing && (
-                <>
-                  <span className="flex-1" />
-                  <ExecutionPicker value={execution} onChange={setExecution} disabled={stage === 'running'} />
-                </>
-              )}
             </div>
             {choosing && (
-              <p className="text-[13px] leading-5 text-ink-muted">
-                {EXECUTION_LINE[execution]} {HONEST_NOTE}
-              </p>
+              <div className="flex flex-col gap-3 border-t border-rule pt-3">
+                <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+                  <ExecutionPicker value={execution} onChange={setExecution} disabled={stage === 'running'} />
+                  <PermissionPicker
+                    permission={permission}
+                    label="Pauses"
+                    disabled={stage === 'running'}
+                    extra={
+                      permission.mode === 'custom' ? (
+                        <Button ref={rulesRef} size="sm" variant="ghost" icon={<PixelIcon name="sliders" />} disabled={stage === 'running'} onClick={() => setRulesOpen(true)}>
+                          Edit rules
+                        </Button>
+                      ) : null
+                    }
+                  />
+                </div>
+                <p className="text-[13px] leading-5 text-ink-muted">
+                  {EXECUTION_LINE[execution]} {HONEST_NOTE}
+                </p>
+                <PermissionLine mode={permission.mode} />
+              </div>
             )}
           </footer>
         )}
+        <CustomRulesDialog
+          open={rulesOpen}
+          onOpenChange={setRulesOpen}
+          origin={rulesRef}
+          rules={permission.rules}
+          onChange={permission.setRules}
+          seenTools={agent.seenTools()}
+        />
       </div>
     </Panel>
   );

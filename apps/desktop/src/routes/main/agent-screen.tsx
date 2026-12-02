@@ -152,6 +152,7 @@ export function AgentScreen({ onOpenSettings }: AgentScreenProps = {}) {
           <AgentLog
             log={agent.log}
             toolOf={agent.toolOf}
+            verdictOf={agent.verdictOf}
             undoing={agent.undoing}
             onUndo={(id) =>
               void agent.undo(id).then((entry) => {

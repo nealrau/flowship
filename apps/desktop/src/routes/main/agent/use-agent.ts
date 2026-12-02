@@ -71,19 +71,34 @@ const store = createStore<AgentState>({
 
 const patch = (next: Partial<AgentState>) => store.set((s) => ({ ...s, ...next }));
 
-// Every step's tool, kept across plans, so the action log can name the place it acted in.
+// Every step's tool and verdict, kept across plans, so the action log can name
+// the place it acted in and tell a hard-limit block from a no.
 const tools = new Map<string, string>();
+const verdicts = new Map<string, PlanStep['verdict']>();
 // The request being planned, so a plan event that beats the promise is adopted.
 let askingFor: string | null = null;
 let ticket = 0;
 
 function setPlan(next: AgentPlan | null) {
-  if (next) for (const step of next.steps) tools.set(`${next.id}/${step.id}`, step.tool);
+  if (next)
+    for (const step of next.steps) {
+      tools.set(`${next.id}/${step.id}`, step.tool);
+      if (step.verdict) verdicts.set(`${next.id}/${step.id}`, step.verdict);
+    }
   patch({ plan: next });
 }
 
 function toolOf(planId: string, stepId: string): string | undefined {
   return tools.get(`${planId}/${stepId}`);
+}
+
+function verdictOf(planId: string, stepId: string): PlanStep['verdict'] {
+  return verdicts.get(`${planId}/${stepId}`);
+}
+
+/** Tool ids seen in plans this session, for the always-ask list. */
+function seenTools(): string[] {
+  return Array.from(new Set(tools.values()));
 }
 
 function refreshLog() {
@@ -198,7 +213,7 @@ async function undo(entryId: string) {
   }
 }
 
-const actions = { setRequest, ask, run, answer, discard, undo, stop, toolOf };
+const actions = { setRequest, ask, run, answer, discard, undo, stop, toolOf, verdictOf, seenTools };
 
 export function useAgent() {
   const state = useStore(store);

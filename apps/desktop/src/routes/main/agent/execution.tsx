@@ -71,8 +71,8 @@ export function ExecutionPicker({ value, onChange, disabled }: { value: AgentExe
         onValueChange={onChange}
         disabled={disabled}
         options={[
-          { value: 'watch', label: 'Watch', mark: <PixelIcon name="eye" /> },
-          { value: 'ninja', label: 'Ninja', mark: <PixelIcon name="eye-off" /> },
+          { value: 'watch', label: 'Watch', mark: <PixelIcon name="mode-watch" /> },
+          { value: 'ninja', label: 'Ninja', mark: <PixelIcon name="mode-ninja" /> },
         ]}
       />
     </div>

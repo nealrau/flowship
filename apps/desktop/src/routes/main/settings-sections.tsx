@@ -23,6 +23,7 @@ import { commandModifierCap, deviceWord, languageName, pushKeyCaps, pushKeyWords
 import { Keys, LinkButton, MarkNote, Note, Panel, RadioCards, Rule, Section, SettingRow } from './kit';
 import { sectionDomId, type SettingsSection } from './routes';
 import { useAgentRemoteModel } from './agent-remote';
+import { PermissionSettings } from './agent/permission-settings';
 
 /* ------------------------------------------------------------ shared */
 
@@ -778,13 +779,13 @@ const EXECUTION: { value: AgentExecution; label: string; icon: IconName; text: (
   {
     value: 'watch',
     label: 'Watch',
-    icon: 'eye',
+    icon: 'mode-watch',
     text: (name) => `Apps come forward, ${name}’s pixel cursor shows each step, and a yellow ring marks the screen while ${name} is in control. Press Esc to stop.`,
   },
   {
     value: 'ninja',
     label: 'Ninja',
-    icon: 'eye-off',
+    icon: 'mode-ninja',
     text: (name) => `${name} works in the background. Its own cursor moves on its own; your mouse and keyboard stay yours.`,
   },
 ];
@@ -832,6 +833,9 @@ export function AgentSection() {
             </div>
           ))}
         </dl>
+      </Panel>
+      <Panel tone="quiet" className="px-4 py-4">
+        <PermissionSettings />
       </Panel>
       <Panel tone="quiet" className="px-4 py-1">
         <SettingRow
