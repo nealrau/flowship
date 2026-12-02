@@ -4,6 +4,7 @@
  * Nothing here touches the network, the microphone, or the clipboard.
  */
 import type {
+  UpdateStatus,
   ActionLogEntry, AgentPlan, Bridge, BridgeEvents, BubbleSnapshot, CodeEvent, DictionaryEntry, HistoryEntry,
   ModelInfo, PermissionKind, PermissionState, PermissionStatus, PlanStep, ProviderId, ProviderKeyStatus, Settings,
   Snippet, StructuredTask, SystemInfo,
@@ -29,7 +30,7 @@ let history: HistoryEntry[] = [
     id: id(), createdAt: ago(3), mode: 'dictation', app: { name: 'Slack', bundleId: 'com.tinyspeck.slackmacgap' },
     raw: 'hey ashlee um can we move the sync to three actually four and bring the q four numbers',
     text: 'Hey Ashlee, can we move the sync to 4 and bring the Q4 numbers?',
-    durationMs: 5200, words: 13, language: 'en', insertedVia: 'paste', edits: ['filler words', 'backtrack', 'names from context', 'punctuation'],
+    durationMs: 5200, words: 13, language: 'en', insertedVia: 'paste', edits: ['filler words', 'backtrack', 'names from context', 'punctuation'], appKind: 'work-chat',
   },
   {
     id: id(), createdAt: ago(48), mode: 'dictation', app: { name: 'Mail', bundleId: 'com.apple.mail' },
@@ -72,7 +73,8 @@ let settings: Settings = {
   cleanup: 'light',
   backtrack: true,
   spokenFormatting: true,
-  useContext: true,
+  smartMode: true,
+  promptMode: true,
   learnCorrections: true,
   styles: { personal: 'casual', work: 'formal', email: 'formal', other: 'casual' },
   language: 'auto',
@@ -82,6 +84,7 @@ let settings: Settings = {
   launchAtLogin: true,
   theme: 'system',
   checkForUpdates: true,
+  updateChannel: 'stable',
 };
 
 let permissions: PermissionStatus = {
@@ -93,7 +96,8 @@ let permissions: PermissionStatus = {
 };
 
 const system: SystemInfo = {
-  appVersion: '0.1.0-preview',
+  platform: 'macos',
+  appVersion: '0.1.0',
   macOS: '27.2',
   chip: 'Apple M-series',
   memoryGb: 16,
@@ -236,6 +240,28 @@ async function runCodeSession(sessionId: string) {
   });
 }
 
+/* ---------- Updates simulation ---------- */
+
+let update: UpdateStatus = { state: 'idle', channel: 'stable', currentVersion: '0.1.0' };
+
+function setUpdate(next: UpdateStatus) {
+  update = next;
+  emit('update', next);
+}
+
+async function simulateUpdateCheck(): Promise<UpdateStatus> {
+  setUpdate({ ...update, state: 'checking', channel: settings.updateChannel });
+  await wait(600);
+  const version = settings.updateChannel === 'dev' ? '0.2.0-dev.14' : '0.1.1';
+  setUpdate({ ...update, state: 'downloading', version, progress: 0 });
+  for (let p = 0.2; p <= 1.0001; p += 0.2) {
+    await wait(200);
+    setUpdate({ ...update, state: 'downloading', version, progress: Math.min(1, p) });
+  }
+  setUpdate({ ...update, state: 'ready', version, progress: 1, notes: settings.updateChannel === 'dev' ? 'Unstable build from the dev branch.' : 'Faster cleanup, better names from context, and fixes.' });
+  return update;
+}
+
 /* ---------- The mock bridge ---------- */
 
 const permissionDelay = 700;
@@ -317,7 +343,9 @@ export const mockBridge: Bridge = {
       return settings;
     },
     async set(patch) {
+      const channelChanged = patch.updateChannel && patch.updateChannel !== settings.updateChannel;
       settings = { ...settings, ...patch };
+      if (channelChanged) void simulateUpdateCheck();
       return settings;
     },
   },
@@ -401,7 +429,7 @@ export const mockBridge: Bridge = {
         step.status = 'done';
         step.result =
           step.tool === 'system.default_browser' ? 'Safari'
-          : step.tool === 'knowledge.extensions' ? 'uBlock Origin Lite: open source, lightweight content-blocker rules, and widely recommended by privacy researchers.'
+          : step.tool === 'knowledge.extensions' ? 'uBlock Origin Lite: free and open source, from the author of uBlock Origin, and its declarative rules use no CPU while you browse.'
           : step.tool === 'open.url' ? 'Opened the App Store page for uBlock Origin Lite.'
           : 'Done';
         actionLog = [{ id: id(), at: new Date().toISOString(), planId, stepId: step.id, description: step.result, outcome: 'done', undoable: false }, ...actionLog];
@@ -430,6 +458,17 @@ export const mockBridge: Bridge = {
       if (!entry) throw new Error('unknown entry');
       entry.outcome = 'undone';
       return entry;
+    },
+  },
+  updates: {
+    async status() {
+      return update;
+    },
+    async check() {
+      return simulateUpdateCheck();
+    },
+    async installAndRelaunch() {
+      setUpdate({ state: 'idle', channel: settings.updateChannel, currentVersion: update.version ?? update.currentVersion });
     },
   },
   code: {

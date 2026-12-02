@@ -30,6 +30,8 @@ export interface BubbleSnapshot {
   elapsedMs?: number;
   /** Frontmost app the text is going to. */
   targetApp?: AppRef;
+  /** Smart mode label when Flow changed behavior for this app ("prompt", "code"). */
+  smartLabel?: string;
 }
 
 export interface AppRef {
@@ -54,6 +56,8 @@ export interface HistoryEntry {
   insertedVia: InsertMethod;
   /** Names of the edits applied, for transparency in the history view. */
   edits: string[];
+  /** Smart mode's reading of the app: ai-chat, code, terminal, email, work-chat, personal-chat, notes, browser, other. */
+  appKind?: string;
 }
 
 export interface HistoryQuery {
@@ -86,7 +90,8 @@ export type StyleTone = 'formal' | 'casual' | 'very-casual' | 'excited';
 
 /* ---------- Settings ---------- */
 
-export type PushKey = 'fn' | 'right-option' | 'right-command' | 'f19';
+export type PushKey = 'fn' | 'right-option' | 'right-command' | 'f19' | 'ctrl-win';
+export type UpdateChannel = 'stable' | 'dev';
 export type CleanupLevel = 'none' | 'light' | 'medium';
 
 export interface Settings {
@@ -99,7 +104,10 @@ export interface Settings {
   cleanup: CleanupLevel;
   backtrack: boolean;
   spokenFormatting: boolean;
-  useContext: boolean;
+  /** Smart mode: names from context, app-aware style, Prompt Mode in AI chat apps. */
+  smartMode: boolean;
+  /** Prompt Mode inside Smart mode (can be turned off on its own). */
+  promptMode: boolean;
   learnCorrections: boolean;
   styles: Record<AppCategory, StyleTone>;
   language: string; // 'auto' or BCP 47
@@ -109,6 +117,7 @@ export interface Settings {
   launchAtLogin: boolean;
   theme: 'system' | 'light' | 'dark';
   checkForUpdates: boolean;
+  updateChannel: UpdateChannel;
 }
 
 /* ---------- Permissions and system ---------- */
@@ -126,6 +135,7 @@ export interface PermissionStatus {
 }
 
 export interface SystemInfo {
+  platform: 'macos' | 'windows';
   appVersion: string;
   macOS: string;
   chip: string;
@@ -216,6 +226,18 @@ export type CodeEvent =
   | { kind: 'done'; usage?: { inputTokens: number; outputTokens: number } }
   | { kind: 'error'; message: string };
 
+/* ---------- Updates ---------- */
+
+export interface UpdateStatus {
+  state: 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error' | 'up-to-date';
+  channel: UpdateChannel;
+  currentVersion: string;
+  version?: string;
+  notes?: string;
+  progress?: number; // 0..1 while downloading
+  message?: string;
+}
+
 /* ---------- Events pushed from native ---------- */
 
 export interface BridgeEvents {
@@ -228,6 +250,7 @@ export interface BridgeEvents {
   'agent-plan': AgentPlan;
   'code-event': { sessionId: string; event: CodeEvent };
   navigate: { route: string };
+  update: UpdateStatus;
 }
 
 export type Unlisten = () => void;
@@ -286,6 +309,12 @@ export interface Bridge {
     run(planId: string): Promise<AgentPlan>;
     log(): Promise<ActionLogEntry[]>;
     undo(entryId: string): Promise<ActionLogEntry>;
+  };
+  updates: {
+    status(): Promise<UpdateStatus>;
+    check(): Promise<UpdateStatus>;
+    /** Installs the downloaded update and relaunches FlowShip. */
+    installAndRelaunch(): Promise<void>;
   };
   code: {
     keys(): Promise<ProviderKeyStatus[]>;

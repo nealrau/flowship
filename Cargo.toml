@@ -1,8 +1,6 @@
 [workspace]
 resolver = "3"
-# apps/desktop/src-tauri joins the members once crates.io is reachable from the build shell (see docs/decisions.md D5).
-members = ["crates/flowship-core"]
-exclude = ["apps/desktop/src-tauri"]
+members = ["crates/flowship-core", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

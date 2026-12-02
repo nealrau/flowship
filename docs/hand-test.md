@@ -1,0 +1,48 @@
+# Hand-test checklist
+
+Some behavior needs a person, a microphone, and real apps. Automated tests cover the text pipeline, the dictation state machine, update channels, the Agent policy, and the UI in the browser; this list covers the rest. Run it on a release candidate before merging into master, and note the macOS version and Mac model.
+
+## Setup
+
+- [ ] Fresh install from the DMG opens after "Open Anyway" in System Settings, Privacy and Security.
+- [ ] Onboarding asks for Microphone and Accessibility, shows Input Monitoring as optional, and reflects each grant within a second.
+- [ ] Onboarding detects the Globe key setting and the deep link opens Keyboard settings; after choosing "Do Nothing", the step turns complete.
+- [ ] Rebuilding a dev build signed with the self-signed identity keeps the Microphone and Accessibility grants (`pnpm dev:app` twice).
+
+## Scribe
+
+- [ ] Hold fn in TextEdit, say a sentence, release: text appears at the cursor within about a second; start and stop sounds play once each.
+- [ ] A quick tap of fn shows nothing and inserts nothing.
+- [ ] Double-tap fn latches hands-free (lock sound); tapping fn again inserts.
+- [ ] fn plus Space latches hands-free while holding.
+- [ ] Esc while recording cancels; the bubble offers Undo for 3 seconds and Undo inserts the text.
+- [ ] Esc is passed through normally when not dictating.
+- [ ] fn plus another key within the first second (for example fn plus an arrow) cancels quietly.
+- [ ] With no text field focused (Finder desktop), the bubble says the text is on the clipboard and Cmd+V pastes it.
+- [ ] A password field (Safari login form, System Settings password prompt) never receives text and is never read.
+- [ ] The previous clipboard contents come back after a paste, and Maccy, Raycast, or Paste do not record the dictated text.
+- [ ] Insertion works in: Notes, Mail, Messages, Slack, Safari text area, Chrome text area, VS Code, Terminal, Microsoft Word.
+- [ ] The bubble never takes focus: typing continues in the front app while it is visible, including over a full-screen app and on a second display.
+- [ ] Smart mode: writing to a Mail recipient named Ashlee, saying "Ashley" types "Ashlee".
+- [ ] Smart mode: in ChatGPT or Claude (app or browser), a long rambling request becomes a structured prompt and the bubble shows "prompt".
+- [ ] Self-correction: "let's meet at three, actually four" types "Let's meet at four."
+- [ ] Spoken list: "three things first milk second eggs third bread" types a numbered list.
+- [ ] Voice edit: select a sentence, hold fn plus Control, say "make this more formal", release: the selection is replaced.
+- [ ] Learning: fix a misspelled name right after inserting it; within about 10 seconds it appears in the dictionary as learned.
+- [ ] Quiet speech at a whisper is transcribed (auto gain), and the level meter still moves.
+- [ ] Networking off (Wi-Fi disabled): all of the above still works.
+
+## Agent and Code
+
+- [ ] "Use my settings and install an extension that is the best ad blocker": Flow finds the default browser, names uBlock Origin Lite with a reason, opens the official store page, and waits for approval before the install step.
+- [ ] Code mode: pasting an Anthropic key stores it in the Keychain (Keychain Access shows "FlowShip Code"), the UI shows only a masked hint, and a session in a test folder asks before editing a file or running a command.
+
+## Updates
+
+- [ ] On Stable, a newer stable release shows the "Update FlowShip" button; one click relaunches into the new version with permissions intact.
+- [ ] Switching to Dev offers the newest dev build; switching back to Stable offers the newest stable even though its number is lower.
+
+## Windows (experimental)
+
+- [ ] The installer runs after SmartScreen "More info", "Run anyway".
+- [ ] Holding Ctrl+Win dictates into Notepad, and the bubble does not take focus.

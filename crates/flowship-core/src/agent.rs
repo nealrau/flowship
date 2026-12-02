@@ -92,7 +92,8 @@ pub struct Recommendation {
 }
 
 /// Curated, offline recommendations, so a small on-device model never has to
-/// invent store links. Each entry states why it was chosen.
+/// invent store links. Each entry states why it was chosen. Store links were
+/// checked on 2026-12-02 (Chrome Web Store, Edge Add-ons, Mac App Store, AMO).
 pub fn recommend_extension(purpose: &str, browser: &str) -> Option<Recommendation> {
     let p = purpose.to_ascii_lowercase();
     let b = browser.to_ascii_lowercase();
@@ -101,10 +102,11 @@ pub fn recommend_extension(purpose: &str, browser: &str) -> Option<Recommendatio
         return None;
     }
     let rec = if b.contains("safari") {
+        // Verified 2026-12-02: listed in the Mac App Store since August 2025 (macOS 15+, Safari 18.6+).
         Recommendation {
-            name: "AdGuard for Safari",
-            url: "https://apps.apple.com/app/adguard-for-safari/id1440147259",
-            reason: "Free, long-maintained Safari content blocker from an established privacy company, distributed through the Mac App Store, so Apple reviews each update.",
+            name: "uBlock Origin Lite",
+            url: "https://apps.apple.com/app/id6745342698",
+            reason: "Free and open source, from the author of uBlock Origin, distributed through the Mac App Store, and it blocks with declarative rules, so it uses no CPU while you browse.",
         }
     } else if b.contains("firefox") {
         Recommendation {

@@ -71,6 +71,11 @@ export const tauriBridge: Bridge = {
     log: () => call('agent_log'),
     undo: (entryId) => call('agent_undo', { entryId }),
   },
+  updates: {
+    status: () => call('updates_status'),
+    check: () => call('updates_check'),
+    installAndRelaunch: () => call('updates_install'),
+  },
   code: {
     keys: () => call('code_keys'),
     saveKey: (key, options) => call('code_save_key', { key, baseUrl: options?.baseUrl ?? null, model: options?.model ?? null }),
