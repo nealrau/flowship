@@ -11,6 +11,7 @@ import type {
 } from './types';
 import { detectProvider, maskKey } from '@/lib/providers';
 import { shapeSpokenTask } from '@/lib/task-shaper';
+import { applyPermissions, DEFAULT_CUSTOM_RULES } from '@/lib/permissions';
 
 type Handler<K extends keyof BridgeEvents> = (payload: BridgeEvents[K]) => void;
 const listeners = new Map<keyof BridgeEvents, Set<Handler<never>>>();
@@ -86,6 +87,8 @@ let settings: Settings = {
   checkForUpdates: true,
   updateChannel: 'stable',
   agentExecution: 'watch',
+  agentPermission: 'auto',
+  agentCustomRules: DEFAULT_CUSTOM_RULES,
 };
 
 let permissions: PermissionStatus = {
@@ -226,8 +229,8 @@ function adBlockerPlan(request: string): AgentPlan {
   const steps: PlanStep[] = [
     { id: 's1', title: 'Find your default browser', tool: 'system.default_browser', risk: 'read', needsApproval: false, status: 'pending' },
     { id: 's2', title: 'Choose a well-regarded blocker for that browser', detail: 'Pick from FlowShip\'s curated list and say why.', tool: 'knowledge.extensions', risk: 'read', needsApproval: false, status: 'pending' },
-    { id: 's3', title: 'Open the official store page', tool: 'open.url', risk: 'read', needsApproval: false, status: 'pending' },
-    { id: 's4', title: 'Install the extension', detail: 'You click Get or Add in the store. FlowShip never installs on its own.', tool: 'handoff.user', risk: 'install', needsApproval: true, status: 'pending' },
+    { id: 's3', title: 'Open the official store page', tool: 'open.url', risk: 'read', needsApproval: false, status: 'pending', args: { url: 'https://apps.apple.com/app/id6745342698' } },
+    { id: 's4', title: 'Install the extension', detail: 'You click Get or Add in the store. FlowShip never installs on its own.', tool: 'handoff.install', risk: 'install', needsApproval: true, status: 'pending', args: { url: 'https://apps.apple.com/app/id6745342698' } },
   ];
   return {
     id: id(), request, model: 'Apple on-device language model', createdAt: new Date().toISOString(),
@@ -438,9 +441,9 @@ export const mockBridge: Bridge = {
             id: id(), request, model: 'Apple on-device language model', createdAt: new Date().toISOString(),
             summary: 'Move screenshots from Downloads into a Screenshots folder.',
             steps: [
-              { id: 's1', title: 'List files in Downloads', tool: 'files.list', risk: 'read' as const, needsApproval: false, status: 'pending' as const },
-              { id: 's2', title: 'Make a Screenshots folder', tool: 'files.make_folder', risk: 'change' as const, needsApproval: true, status: 'pending' as const },
-              { id: 's3', title: 'Move 4 screenshots into it', tool: 'files.move', risk: 'change' as const, needsApproval: true, status: 'pending' as const },
+              { id: 's1', title: 'List files in Downloads', tool: 'files.list', risk: 'read' as const, needsApproval: false, status: 'pending' as const, args: { path: '~/Downloads' } },
+              { id: 's2', title: 'Make a Screenshots folder', tool: 'files.make_folder', risk: 'change' as const, needsApproval: true, status: 'pending' as const, args: { folder: '~/Downloads/Screenshots' } },
+              { id: 's3', title: 'Move 4 screenshots into it', tool: 'files.move', risk: 'change' as const, needsApproval: true, status: 'pending' as const, args: { from: '~/Downloads', to: '~/Downloads/Screenshots' } },
             ],
           }
         : {
@@ -448,6 +451,7 @@ export const mockBridge: Bridge = {
             summary: `Help with: ${request}`,
             steps: [{ id: 's1', title: 'Open the right app', tool: 'open.app', risk: 'read' as const, needsApproval: false, status: 'pending' as const }],
           };
+      plan.steps = applyPermissions(plan.steps, settings.agentPermission, settings.agentCustomRules);
       plans.set(plan.id, plan);
       emit('agent-plan', plan);
       return plan;
@@ -456,11 +460,24 @@ export const mockBridge: Bridge = {
       const plan = plans.get(planId);
       if (!plan) throw new Error('unknown plan');
       stoppedPlans.delete(planId);
+      // The permission mode may have changed since planning; pending steps follow the current one.
+      const decided = applyPermissions(plan.steps, settings.agentPermission, settings.agentCustomRules);
+      plan.steps.forEach((s, i) => {
+        const d = decided[i];
+        if (s.status === 'pending' && d) Object.assign(s, { verdict: d.verdict, reason: d.reason, needsApproval: d.needsApproval });
+      });
       const mode = settings.agentExecution;
       const spot = (i: number) => ({ x: Math.round(window.innerWidth * (0.25 + 0.17 * (i % 4))), y: Math.round(window.innerHeight * (0.3 + 0.12 * (i % 3))) });
       for (const [i, step] of plan.steps.entries()) {
         if (stoppedPlans.has(planId)) break;
         if (step.status !== 'pending') continue;
+        if (step.verdict === 'block') {
+          step.status = 'skipped';
+          step.result = step.reason;
+          actionLog = [{ id: id(), at: new Date().toISOString(), planId, stepId: step.id, description: `Blocked: ${step.title}. ${step.reason ?? ''}`.trim(), outcome: 'denied', undoable: false }, ...actionLog];
+          emit('agent-plan', { ...plan });
+          continue;
+        }
         emit('agent-visual', { active: true, mode, label: step.title, cursor: { ...spot(i), action: step.needsApproval ? 'think' : 'move' } });
         if (step.needsApproval) {
           step.status = 'waiting-approval';
@@ -475,6 +492,7 @@ export const mockBridge: Bridge = {
           step.tool === 'system.default_browser' ? 'Safari'
           : step.tool === 'knowledge.extensions' ? 'uBlock Origin Lite: free and open source, from the author of uBlock Origin, and its declarative rules use no CPU while you browse.'
           : step.tool === 'open.url' ? 'Opened the App Store page for uBlock Origin Lite.'
+          : step.tool === 'handoff.install' ? 'Opened the store page. Click Install there yourself; FlowShip never installs on its own.'
           : 'Done';
         const undoable = step.tool.startsWith('files.') && step.tool !== 'files.list';
         actionLog = [{ id: id(), at: new Date().toISOString(), planId, stepId: step.id, description: step.result, outcome: 'done', undoable }, ...actionLog];
@@ -489,8 +507,9 @@ export const mockBridge: Bridge = {
       const step = plans.get(planId)?.steps.find((s) => s.id === stepId);
       if (!step) throw new Error('unknown step');
       step.status = 'done';
-      step.result = 'Opened the store page. Click Install there yourself; FlowShip never installs on its own.';
-      actionLog = [{ id: id(), at: new Date().toISOString(), planId, stepId, description: step.result, outcome: 'done', undoable: false }, ...actionLog];
+      step.result = step.tool === 'handoff.install' ? 'Opened the store page. Click Install there yourself; FlowShip never installs on its own.' : 'Done';
+      const undoable = step.tool.startsWith('files.') && step.tool !== 'files.list';
+      actionLog = [{ id: id(), at: new Date().toISOString(), planId, stepId, description: `${step.title}: ${step.result}`, outcome: 'done', undoable }, ...actionLog];
       return step;
     },
     async deny(planId, stepId) {

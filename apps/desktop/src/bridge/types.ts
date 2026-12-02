@@ -93,6 +93,26 @@ export type StyleTone = 'formal' | 'casual' | 'very-casual' | 'excited';
 /** How Agent runs: Watch takes the foreground with a yellow screen ring; Ninja works in the background. */
 export type AgentExecution = 'watch' | 'ninja';
 
+/**
+ * When Agent pauses for your OK.
+ * Manual: every step. Auto: a local classifier runs what it can show is safe and pauses the rest.
+ * Rogue: never pauses. Custom: your own rules. In every mode Flow never types passwords or asks
+ * for administrator rights, and shell commands stay on the read-only list.
+ */
+export type AgentPermission = 'manual' | 'auto' | 'rogue' | 'custom';
+export type PermissionRule = 'ask' | 'allow';
+
+export interface AgentCustomRules {
+  /** Ask or allow, per kind of step. */
+  byRisk: Record<RiskLevel, PermissionRule>;
+  /** File steps inside these folders run without asking. */
+  trustedFolders: string[];
+  /** Pages on these sites open without asking. */
+  trustedSites: string[];
+  /** Tool ids that always ask, whatever the rules above say. */
+  alwaysAskTools: string[];
+}
+
 export type PushKey = 'fn' | 'right-option' | 'right-command' | 'f19' | 'ctrl-win';
 export type UpdateChannel = 'stable' | 'dev';
 export type CleanupLevel = 'none' | 'light' | 'medium';
@@ -123,6 +143,10 @@ export interface Settings {
   updateChannel: UpdateChannel;
   /** Agent execution mode. Watch: apps come forward, Flow's pixel cursor shows each step, a yellow ring marks the screen, Esc stops. Ninja: work happens in the background, Flow's cursor moves on its own, your mouse and keyboard stay yours. */
   agentExecution: AgentExecution;
+  /** Agent permission mode. Defaults to Auto. */
+  agentPermission: AgentPermission;
+  /** Rules used when agentPermission is 'custom'. */
+  agentCustomRules: AgentCustomRules;
 }
 
 /* ---------- Permissions and system ---------- */
@@ -178,8 +202,14 @@ export interface PlanStep {
   detail?: string;
   tool: string;
   risk: RiskLevel;
-  /** Steps that install, delete, send, spend, or change settings always need approval. */
+  /** True when the current permission mode pauses this step for your OK. */
   needsApproval: boolean;
+  /** What the permission mode decided: run on its own, pause for your OK, or block (hard limit). */
+  verdict?: 'run' | 'pause' | 'block';
+  /** One plain sentence saying why, shown on the plan and the approval card. */
+  reason?: string;
+  /** Tool arguments the classifier reads (url, path, source). */
+  args?: Record<string, string>;
   status: 'pending' | 'running' | 'waiting-approval' | 'done' | 'skipped' | 'failed';
   result?: string;
 }

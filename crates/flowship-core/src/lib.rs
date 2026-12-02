@@ -5,8 +5,10 @@
 
 pub mod agent;
 pub mod dictation;
+pub mod diff;
 pub mod edits;
 pub mod learn;
+pub mod permissions;
 pub mod pipeline;
 pub mod providers;
 pub mod smart;
