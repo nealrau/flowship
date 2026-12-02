@@ -3,7 +3,7 @@
  * run it, answer the steps that need your OK, and see what Flow did.
  * Pieces live in ./agent/.
  */
-import { useContext, useId, useRef } from 'react';
+import { useContext, useEffect, useId, useRef } from 'react';
 import { isNative } from '@/bridge';
 import { AgentOverlay } from '@/components/agent-overlay';
 import { navigate } from '@/lib/router';
@@ -18,6 +18,7 @@ import { TalkButton, TalkStatus, useHoldToTalk } from './agent/hold-to-talk';
 import { ScreenHeading } from './agent/panel';
 import { PlanCard, PlanningCard } from './agent/plan-card';
 import { planStage, useAgent } from './agent/use-agent';
+import { speechStore, stopSpeaking } from './agent/speech';
 import { MainContext } from './context';
 
 const EXAMPLES = [
@@ -50,6 +51,26 @@ export function AgentScreen({ onOpenSettings }: AgentScreenProps = {}) {
 
   const stage = agent.plan ? planStage(agent.plan, agent.runInFlight) : null;
   const locked = agent.planning || stage === 'running' || stage === 'waiting';
+
+  // Esc stops a run and stops Flow talking, anywhere on this screen. Dialogs and
+  // the mic button handle their own Esc first (they mark it handled).
+  const live = useRef({ stage, stop: agent.stop });
+  live.current = { stage, stop: agent.stop };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const { stage: now, stop } = live.current;
+      const running = now === 'running' || now === 'waiting';
+      const speaking = speechStore.get()?.state === 'speaking';
+      if (!running && !speaking) return;
+      event.preventDefault();
+      if (running) void stop();
+      stopSpeaking();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const ask = (text: string) => {
     const t = text.trim();

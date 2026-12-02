@@ -11,6 +11,7 @@ import { bridge } from '@/bridge';
 import { cn } from '@ui/components/cn';
 import { FrameLayer, PixelSpinner } from '@ui/components/pixel';
 import { Waveform } from '@ui/components/waveform';
+import { stopSpeaking } from './speech';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 
 export type TalkState = 'idle' | 'listening' | 'writing';
@@ -128,6 +129,8 @@ export function useHoldToTalk(onText: (text: string) => string | void): HoldToTa
   const press = useCallback(
     (via: 'hold' | 'toggle') => {
       if (session.current) return;
+      // Flow stops talking the moment you start (D70).
+      stopSpeaking();
       session.current = { startedAt: Date.now(), via, released: false, done: false, finishing: false, heard: '' };
       setNotice(null);
       setPartial('');

@@ -21,6 +21,17 @@ import { Panel, Tag, errorText } from '../agent/panel';
 const SUBSCRIPTION = /^sk-ant-oat/;
 const KNOWN_PREFIX = /^(sk-ant-|sk-or-v1-|sk-or-|sk-proj-|sk-svcacct-|sk-admin-|gsk_|xai-|AIza|sk-)/;
 
+/** Placeholder examples only: the field starts empty and nothing is filled in for you. */
+const MODEL_EXAMPLE: Partial<Record<ProviderId, string>> = {
+  openai: 'gpt-4.1',
+  openrouter: 'openai/gpt-4.1',
+  groq: 'llama-3.3-70b-versatile',
+  xai: 'grok-4',
+  google: 'gemini-2.5-pro',
+  mistral: 'mistral-large-latest',
+  deepseek: 'deepseek-chat',
+};
+
 const ALL_PROVIDERS: SelectOption<ProviderId>[] = (Object.keys(PROVIDERS) as ProviderId[]).map((id) => ({ value: id, label: PROVIDERS[id].name }));
 
 export function providerName(id: ProviderId): string {
@@ -91,8 +102,10 @@ export function KeyForm({ onSaved, onCancel, autoFocus = false }: { onSaved: (st
   const candidates: ProviderId[] = detection ? (detection.confidence === 'unknown' ? ALL_PROVIDERS.map((o) => o.value) : detection.candidates) : [];
   const provider: ProviderId | null = detection ? (picked && candidates.includes(picked) ? picked : detection.provider) : null;
   const custom = provider === 'custom';
+  // The native side never guesses a model, so every provider but Anthropic needs one named.
+  const needsModel = Boolean(provider) && provider !== 'anthropic';
   const baseUrlProblem = custom && baseUrl.trim() && !/^https?:\/\/\S+$/.test(baseUrl.trim()) ? 'Use a full address that starts with https://' : null;
-  const ready = Boolean(provider) && !subscription && (!custom || (baseUrl.trim() && model.trim() && !baseUrlProblem));
+  const ready = Boolean(provider) && !subscription && (!needsModel || model.trim()) && (!custom || (baseUrl.trim() && !baseUrlProblem));
 
   const save = async () => {
     if (!ready || !provider || !detection) return;
@@ -102,7 +115,7 @@ export function KeyForm({ onSaved, onCancel, autoFocus = false }: { onSaved: (st
       const options: { baseUrl?: string; model?: string } = {};
       if (custom) options.baseUrl = baseUrl.trim();
       else if (detection.confidence !== 'certain') options.baseUrl = PROVIDERS[provider].baseUrl;
-      if (model.trim()) options.model = model.trim();
+      if (needsModel && model.trim()) options.model = model.trim();
       const status = await bridge.code.saveKey(trimmed, options);
       // The key leaves this screen's memory as soon as the Keychain has it.
       setKey('');
@@ -180,14 +193,26 @@ export function KeyForm({ onSaved, onCancel, autoFocus = false }: { onSaved: (st
         </Field>
       )}
 
-      {custom && (
+      {(custom || needsModel) && provider && (
         <div className="grid gap-4 @xl:grid-cols-2">
-          <Field label="Base URL" hint="The OpenAI-compatible endpoint, ending in /v1 for most services." error={baseUrlProblem ?? undefined} required>
-            <Input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://example.com/v1" spellCheck={false} autoCapitalize="off" autoCorrect="off" />
-          </Field>
-          <Field label="Model" hint="The model name that service expects." required>
-            <Input value={model} onChange={(event) => setModel(event.target.value)} placeholder="model-name" spellCheck={false} autoCapitalize="off" autoCorrect="off" />
-          </Field>
+          {custom && (
+            <Field label="Base URL" hint="The OpenAI-compatible endpoint, ending in /v1 for most services." error={baseUrlProblem ?? undefined} required>
+              <Input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://example.com/v1" spellCheck={false} autoCapitalize="off" autoCorrect="off" />
+            </Field>
+          )}
+          {needsModel && (
+            <Field label="Model" hint={`The model id exactly as ${providerName(provider)} lists it. ${APP} does not guess one.`} required>
+              <Input
+                value={model}
+                onChange={(event) => setModel(event.target.value)}
+                placeholder={MODEL_EXAMPLE[provider] ? `For example ${MODEL_EXAMPLE[provider]}` : 'model-name'}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+                className="font-pixel text-px-1"
+              />
+            </Field>
+          )}
         </div>
       )}
 

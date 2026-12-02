@@ -612,6 +612,12 @@ export const mockBridge: Bridge = {
       step.result = step.tool === 'handoff.install' ? 'Opened the store page. Click Install there yourself; FlowShip never installs on its own.' : 'Done';
       const undoable = step.tool.startsWith('files.') && step.tool !== 'files.list';
       actionLog = [{ id: id(), at: new Date().toISOString(), planId, stepId, description: `${step.title}: ${step.result}`, outcome: 'done', undoable }, ...actionLog];
+      const plan = plans.get(planId);
+      // With nothing left to run, the answer itself is the outcome; otherwise run() speaks it later.
+      if (plan && !plan.steps.some((s) => s.status === 'pending')) {
+        emit('agent-visual', { active: false, mode: settings.agentExecution });
+        sayAboutPlan(plan, step.result === 'Done' ? 'All done.' : step.result);
+      }
       return step;
     },
     async deny(planId, stepId) {
@@ -619,6 +625,11 @@ export const mockBridge: Bridge = {
       if (!step) throw new Error('unknown step');
       step.status = 'skipped';
       actionLog = [{ id: id(), at: new Date().toISOString(), planId, stepId, description: `You said no to: ${step.title}`, outcome: 'denied', undoable: false }, ...actionLog];
+      const plan = plans.get(planId);
+      if (plan) {
+        emit('agent-visual', { active: false, mode: settings.agentExecution });
+        sayAboutPlan(plan, `OK, I won't ${lowerFirst(step.title)}. Nothing else will run unless you ask.`);
+      }
       return step;
     },
     async stop(planId) {

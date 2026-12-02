@@ -14,7 +14,7 @@ import { PixelIcon } from '@ui/icons/PixelIcon';
 import { useOnboarding } from './context';
 import { FlowSays } from './flow-says';
 import { Card, IconLine, Problem, SimulatedNote } from './kit';
-import { APP, chosenSpeechModel, deviceWord } from './steps';
+import { APP, FLOW, chosenSpeechModel, deviceWord } from './steps';
 
 /** Bytes per second per downloading model, smoothed over the progress events. */
 function useDownloadSpeeds(models: readonly ModelInfo[]): Record<string, number> {
@@ -74,6 +74,7 @@ export function ModelsStep() {
   const speeds = useDownloadSpeeds(models);
   const speech = models.filter((m) => m.kind === 'speech');
   const language = models.filter((m) => m.kind === 'language');
+  const voices = models.filter((m) => m.kind === 'voice');
   const chosen = chosenSpeechModel(models, settings);
   const device = deviceWord(platform);
 
@@ -215,6 +216,64 @@ export function ModelsStep() {
           );
         })}
       </ul>
+
+      {voices.length > 0 && (
+        <section aria-labelledby="models-voice" className="flex flex-col gap-2">
+          <p id="models-voice" className="text-[14px] leading-5 text-ink">
+            <span className="font-semibold">Optional:</span> {FLOW}&apos;s voice, for spoken Agent replies. You can skip it and get it later in Settings.
+          </p>
+          <ul className="flex flex-col gap-3" aria-labelledby="models-voice">
+            {voices.map((m) => {
+              const size = formatBytes(m.sizeBytes);
+              const facts = `${m.languages}. License: ${m.license}.${m.note ? ` ${m.note}` : ''}`;
+              if (m.status === 'downloading' || starting.has(m.id)) {
+                return (
+                  <Card as="li" key={m.id} className="px-4 py-3">
+                    <DownloadProgress
+                      name={m.name}
+                      detail={facts}
+                      state="downloading"
+                      received={(m.progress ?? 0) * m.sizeBytes}
+                      total={m.sizeBytes}
+                      bytesPerSecond={speeds[m.id]}
+                      actions={
+                        <Button size="sm" variant="ghost" onClick={() => void cancel(m)} aria-label={`Cancel downloading ${m.name}`}>
+                          Cancel
+                        </Button>
+                      }
+                    />
+                  </Card>
+                );
+              }
+              return (
+                <Card as="li" key={m.id} className="flex flex-col gap-2 px-4 py-3">
+                  <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+                    <div className="flex min-w-0 flex-col gap-1">
+                      <span className="font-pixel text-px-1 text-ink">{m.name}</span>
+                      <span className="text-[14px] leading-5 text-ink">{m.status === 'ready' ? `Downloaded, ${size} on disk.` : `Download ${size}, or skip it for now.`}</span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {m.status === 'ready' ? (
+                        <span className="flex items-center gap-2 font-pixel text-px-1 text-ink">
+                          <PixelIcon name="check" />
+                          Ready
+                        </span>
+                      ) : m.status === 'unsupported' ? (
+                        <span className="font-pixel text-px-1 text-ink-muted">Not on {device}</span>
+                      ) : (
+                        <Button size="sm" icon={<PixelIcon name="download" />} onClick={() => void download(m)} aria-label={`Download ${m.name}, ${size}`}>
+                          Download {size}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  <p className="text-[13px] leading-5 text-ink-muted">{facts}</p>
+                </Card>
+              );
+            })}
+          </ul>
+        </section>
+      )}
 
       {problem && <Problem>{problem}</Problem>}
 

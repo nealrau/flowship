@@ -20,7 +20,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { bridge } from '@/bridge';
-import type { AgentVisual } from '@/bridge/types';
+import type { AgentVisual, SpeechState } from '@/bridge/types';
 import { currentRoute } from '@/lib/router';
 import { Button } from '@ui/components/button';
 import { cn } from '@ui/components/cn';
@@ -29,6 +29,7 @@ import { FrameLayer, PixelSpinner } from '@ui/components/pixel';
 import { FlowCursor, flowCursorHotspot, type FlowCursorState } from '@ui/icons/FlowCursor';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from '@/routes/main/agent/flow';
+import { splitAtRange, stopSpeaking, useSpeech } from '@/routes/main/agent/speech';
 
 type CursorAction = NonNullable<AgentVisual['cursor']>['action'];
 
@@ -257,6 +258,60 @@ function TargetOutline({ target, reduced }: { target: NonNullable<AgentVisual['t
   );
 }
 
+/* --------------------------------------------------------- the caption */
+
+/** Splits spoken text into pages of whole words that fit two caption lines. */
+function pagesOf(text: string, max = 84): [number, number][] {
+  const pages: [number, number][] = [];
+  let start = -1;
+  let end = 0;
+  for (const m of text.matchAll(/\S+/g)) {
+    const ws = m.index ?? 0;
+    const we = ws + m[0].length;
+    if (start < 0) start = ws;
+    else if (we - start > max) {
+      pages.push([start, end]);
+      start = ws;
+    }
+    end = we;
+  }
+  if (start >= 0) pages.push([start, end]);
+  return pages;
+}
+
+/**
+ * Flow's reply beside its cursor: the page of words being spoken, at most two
+ * lines, the current word on a mark highlight. Pages turn as the voice moves
+ * on; nothing slides. Gone a moment after the reply finishes.
+ */
+function Caption({ speech, style, watch }: { speech: SpeechState; style: CSSProperties; watch: boolean }) {
+  const pages = pagesOf(speech.text);
+  const range = speech.range;
+  const index = range ? Math.max(0, pages.findIndex(([a, b]) => range[0] >= a && range[0] < b)) : speech.state === 'speaking' ? 0 : pages.length - 1;
+  const [a, b] = pages[index] ?? [0, speech.text.length];
+  const text = speech.text.slice(a, b);
+  const local: [number, number] | undefined = range && range[0] >= a && range[1] <= b ? [range[0] - a, range[1] - a] : undefined;
+  const parts = splitAtRange(text, local);
+  return (
+    <div aria-hidden className="fixed" style={style}>
+      <div className={cn('relative isolate px-2 py-1 text-[13px] leading-5 text-ink', watch ? 'w-[280px]' : 'w-[220px]')}>
+        <FrameLayer shadow={watch} className="[--frame-fill:var(--paper)]" />
+        <p className="line-clamp-2">
+          {parts ? (
+            <>
+              {parts[0]}
+              <span className="bg-mark text-on-mark">{parts[1]}</span>
+              {parts[2]}
+            </>
+          ) : (
+            text
+          )}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 /* --------------------------------------------------------- the overlay */
 
 function useViewport() {
@@ -306,6 +361,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   const stopRef = useRef<() => void>(() => {});
   stopRef.current = () => {
     setStoppedAt(seq);
+    stopSpeaking();
     if (onStop) onStop();
     else if (target) void bridge.agent.stop(target);
   };
@@ -335,7 +391,39 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
     setTagWidth(tagRef.current ? Math.ceil(tagRef.current.getBoundingClientRect().width) : 0);
   }, [label, watch, shown, cursor?.action]);
 
-  if (!shown) return null;
+  // The caption follows the plan's spoken reply. It sits by the cursor, or where
+  // the cursor last was (the outcome is spoken after the run ends), and stays a
+  // moment after the reply finishes. A Stop takes it away at once.
+  const speech = useSpeech();
+  const lastPos = useRef<{ x: number; y: number } | null>(null);
+  const lastFor = useRef<string | null>(null);
+  // A new plan has no cursor yet: its first reply is not captioned where the last run ended.
+  if (lastFor.current !== (target ?? null)) {
+    lastFor.current = target ?? null;
+    lastPos.current = null;
+  }
+  if (pos) lastPos.current = pos;
+  const ours = Boolean(speech && target && speech.id === target);
+  const captionAt = pos ?? lastPos.current;
+  const speakingHere = Boolean(speech && ours && captionAt && speech.state === 'speaking');
+  // Only a caption that was on screen while Flow spoke stays for a moment after:
+  // a reply that finished before the cursor appeared is not brought back.
+  const seenSpeaking = useRef<SpeechState | null>(null);
+  if (speakingHere) seenSpeaking.current = speech;
+  const [lingering, setLingering] = useState(false);
+  useEffect(() => {
+    const seen = seenSpeaking.current;
+    if (!speech || speech.state !== 'done' || !seen || seen.id !== speech.id || seen.text !== speech.text) {
+      setLingering(false);
+      return;
+    }
+    setLingering(true);
+    const id = window.setTimeout(() => setLingering(false), 1200);
+    return () => window.clearTimeout(id);
+  }, [speech]);
+  const captioned = Boolean(speech && ours && captionAt && (speech.state === 'speaking' || lingering));
+
+  if (!shown && !captioned) return null;
 
   const action: CursorAction = cursor?.action ?? 'move';
   const thinking = action === 'think';
@@ -347,13 +435,22 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
     const flip = right + tagWidth > w - 12;
     tagStyle = { left: flip ? Math.max(8, pos.x - tagWidth - 6) : right, top: pos.y + 8 * scale };
   }
+  let captionStyle: CSSProperties | undefined;
+  if (captioned && captionAt) {
+    // Under the tag, kept on screen.
+    const width = watch ? 280 : 220;
+    const left = Math.max(8, Math.min(captionAt.x + 16 * scale + 4, w - width - 12));
+    const top = Math.min(captionAt.y + 8 * scale + (watch ? 36 : 28), h - 72);
+    captionStyle = { left, top };
+  }
 
   const overlay = (
-    <div className="pointer-events-none fixed inset-0 z-[1200]" data-agent-overlay={visual.mode}>
-      {watch && <Ring w={w} h={h} reduced={reduced} />}
-      {watch && visual.target && <TargetOutline target={visual.target} reduced={reduced} />}
+    <div className="pointer-events-none fixed inset-0 z-[1200]" data-agent-overlay={shown ? visual.mode : 'caption'}>
+      {shown && watch && <Ring w={w} h={h} reduced={reduced} />}
+      {shown && watch && visual.target && <TargetOutline target={visual.target} reduced={reduced} />}
+      {captioned && speech && captionStyle && <Caption speech={speech} style={captionStyle} watch={watch} />}
 
-      {pos && (
+      {shown && pos && (
         <>
           <div aria-hidden className="fixed" style={{ left: pos.x - hotspot.x, top: pos.y - hotspot.y }}>
             <CursorSprite action={action === 'click' && !arrived ? 'move' : action} seq={seq} scale={scale} calm={!watch} reduced={reduced} />
@@ -375,7 +472,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
         </>
       )}
 
-      {watch && (
+      {shown && watch && (
         <div className="fixed inset-x-0 top-0 flex justify-center px-4 pt-[14px]">
           <div className="relative isolate flex max-w-[min(640px,100%)] items-center gap-3 py-1.5 pr-1.5 pl-3">
             <FrameLayer lg shadow />

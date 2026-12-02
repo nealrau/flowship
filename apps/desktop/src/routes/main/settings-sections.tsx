@@ -24,6 +24,8 @@ import { Keys, LinkButton, MarkNote, Note, Panel, RadioCards, Rule, Section, Set
 import { sectionDomId, type SettingsSection } from './routes';
 import { useAgentRemoteModel } from './agent-remote';
 import { PermissionSettings } from './agent/permission-settings';
+import { FoldersSettings } from './agent/folders-settings';
+import { VoiceSettings } from './agent/voice-settings';
 
 /* ------------------------------------------------------------ shared */
 
@@ -379,7 +381,7 @@ function sourceText(model: ModelInfo, device: string): string {
   return `Download, ${formatBytes(model.sizeBytes)}`;
 }
 
-function ModelRow({ model, inUse, onUse, onChange }: { model: ModelInfo; inUse: boolean; onUse: () => void; onChange: () => void }) {
+function ModelRow({ model, inUse, onUse, onChange }: { model: ModelInfo; inUse: boolean; onUse?: () => void; onChange: () => void }) {
   const { system } = useMain();
   const device = deviceWord(system?.platform);
   const [busy, setBusy] = useState(false);
@@ -428,11 +430,19 @@ function ModelRow({ model, inUse, onUse, onChange }: { model: ModelInfo; inUse: 
         In use
       </span>
     );
-  else
+  else if (onUse)
     action = (
       <Button size="sm" onClick={onUse}>
         Use this
       </Button>
+    );
+  // Models nobody picks between (Flow's voices): ready is all there is to say.
+  else
+    action = (
+      <span className="flex items-center gap-1.5 font-pixel text-px-1 text-ink">
+        <PixelIcon name="check" />
+        Ready
+      </span>
     );
 
   return (
@@ -798,6 +808,8 @@ export function AgentSection() {
   const [remote, setRemote] = useAgentRemoteModel();
   const [keys, setKeys] = useState<ProviderKeyStatus[] | null>(null);
   const key = keys?.[0];
+  const { models, refresh: refreshModels } = useModelList();
+  const voiceModel = models.find((m) => m.kind === 'voice');
 
   useEffect(() => {
     let live = true;
@@ -836,6 +848,12 @@ export function AgentSection() {
       </Panel>
       <Panel tone="quiet" className="px-4 py-4">
         <PermissionSettings />
+      </Panel>
+      <Panel tone="quiet" className="px-4 py-4">
+        <FoldersSettings />
+      </Panel>
+      <Panel tone="quiet" className="px-4 py-4">
+        <VoiceSettings modelRow={voiceModel ? <ModelRow model={voiceModel} inUse={false} onChange={refreshModels} /> : null} />
       </Panel>
       <Panel tone="quiet" className="px-4 py-1">
         <SettingRow

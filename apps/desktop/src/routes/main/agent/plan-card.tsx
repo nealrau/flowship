@@ -20,6 +20,7 @@ import { planStage, unguardedStep, type AgentController, type Answer, type PlanS
 import { EXECUTION_LINE, ExecutionPicker, HONEST_NOTE, useAgentExecution } from './execution';
 import { CustomRulesDialog } from './custom-rules';
 import { PermissionLine, PermissionPicker, useAgentPermission } from './permission';
+import { ReplyBubble } from './reply';
 import { decide } from '@/lib/permissions';
 
 /*
@@ -332,10 +333,11 @@ export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNe
   return (
     <Panel as="section" aria-labelledby={headingId}>
       <div ref={cardRef} className="flex flex-col">
-        <header className="flex flex-col gap-2 px-5 pt-5 pb-4">
+        <header className="flex flex-col gap-3 px-5 pt-5 pb-4">
           <h2 id={headingId} ref={headingRef} tabIndex={-1} className="font-display text-disp-1 text-ink">
             {plan.summary}
           </h2>
+          {plan.reply && <ReplyBubble planId={plan.id} reply={plan.reply} />}
           <p className="text-[13px] leading-5 text-ink-muted">
             {FLOW}&apos;s plan, {total} {total === 1 ? 'step' : 'steps'}
             {askCount > 0 ? `, ${askCount} ${askCount === 1 ? 'needs' : 'need'} your OK` : ''}
