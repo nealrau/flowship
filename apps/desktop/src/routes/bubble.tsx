@@ -32,6 +32,8 @@ export function BubbleRoute() {
         getLevel={() => level.current}
         onStop={() => void bridge.dictation.stop()}
         onCancel={() => void bridge.dictation.cancel()}
+        onUndo={() => void bridge.dictation.undo()}
+        onCopy={() => void bridge.dictation.copyLast()}
       />
     </div>
   );

@@ -1,0 +1,244 @@
+//! FlowShip's app core (Tauri v2): menu bar app, dictation runtime, storage,
+//! the Swift engine sidecar, models, updates, and every command the UI calls.
+//! See docs/architecture.md for threads, the event flow, and data on disk.
+
+mod agent;
+mod audio;
+mod brand;
+mod bubble;
+mod code;
+mod commands;
+mod context;
+mod db;
+mod dictation;
+mod engine;
+mod keys;
+mod logging;
+mod models;
+mod paths;
+mod platform;
+mod scribe;
+mod settings;
+mod speech;
+mod state;
+mod tray;
+mod ui;
+mod updater;
+
+use crate::bubble::Bubble;
+use crate::dictation::DictationHandle;
+use crate::speech::{SpeechEvent, SpeechSink};
+use crate::state::AppState;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, RunEvent};
+
+/// How often history retention and the audio cache are enforced while running.
+const MAINTENANCE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+pub fn run() {
+    let paths = paths::Paths::detect();
+    if let Err(e) = paths.ensure() {
+        eprintln!("FlowShip could not create its folders: {e}");
+    }
+    logging::init(&paths.logs());
+    log::info!("{} {} starting", brand::app_name(), env!("CARGO_PKG_VERSION"));
+
+    let builder = tauri::Builder::default()
+        // Must be first: a second launch focuses the running app instead.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| ui::show_main(app)))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None));
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_nspanel::init());
+
+    let app = builder
+        .setup(move |app| setup(app, paths))
+        .invoke_handler(tauri::generate_handler![
+            commands::dictation_start,
+            commands::dictation_stop,
+            commands::dictation_cancel,
+            commands::dictation_snapshot,
+            commands::dictation_process,
+            commands::dictation_undo,
+            commands::dictation_copy_last,
+            commands::history_list,
+            commands::history_remove,
+            commands::history_clear,
+            commands::history_copy,
+            commands::dictionary_list,
+            commands::dictionary_upsert,
+            commands::dictionary_remove,
+            commands::snippets_list,
+            commands::snippets_upsert,
+            commands::snippets_remove,
+            commands::settings_get,
+            commands::settings_set,
+            commands::system_info,
+            commands::system_permissions,
+            commands::system_request_permission,
+            commands::system_open_settings_pane,
+            commands::system_complete_onboarding,
+            commands::system_onboarding_done,
+            commands::models_list,
+            commands::models_download,
+            commands::models_cancel,
+            commands::models_remove,
+            commands::updates_status,
+            commands::updates_check,
+            commands::updates_install,
+            agent::agent_plan,
+            agent::agent_approve,
+            agent::agent_deny,
+            agent::agent_run,
+            agent::agent_log,
+            agent::agent_undo,
+            keys::code_keys,
+            keys::code_save_key,
+            keys::code_remove_key,
+            code::code_shape_task,
+            code::code_start,
+            code::code_respond,
+            code::code_stop,
+            code::code_pick_project,
+        ])
+        .build(tauri::generate_context!());
+
+    match app {
+        Ok(app) => app.run(on_run_event),
+        Err(e) => {
+            log::error!("FlowShip could not start: {e}");
+            eprintln!("FlowShip could not start: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::error::Error>> {
+    // A menu bar app: no Dock icon, windows still open on demand.
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+    let handle = app.handle().clone();
+    let settings = Arc::new(settings::SettingsStore::load(paths.settings_file()));
+    let current = settings.get();
+
+    let db = match db::Db::open(&paths.database()) {
+        Ok(db) => db,
+        Err(e) => {
+            log::error!("the database could not be opened ({e}); history is kept in memory for this session");
+            db::Db::open_in_memory()?
+        }
+    };
+    let db = Arc::new(db);
+    maintenance(&db, &paths, current.history_retention_days);
+
+    let engine = engine::Engine::start(paths.audio());
+    let bubble = Arc::new(Bubble::new(handle.clone(), current.bubble));
+    let (dictation, dictation_rx) = dictation::channel();
+    let sink = speech_sink(handle.clone(), bubble.clone(), dictation.clone());
+    let speech = speech::Speech::new(engine.clone(), paths.models(), paths.audio(), sink);
+    let models = Arc::new(models::Models::new(paths.models()));
+    let updates = updater::Updates::new(app.package_info().version.to_string(), current.update_channel);
+    app.manage(AppState::new(paths, settings, db, engine, speech.clone(), bubble, dictation.clone(), models, updates));
+
+    if let Err(e) = ui::create_bubble(&handle) {
+        log::warn!("the bubble window could not be created: {e}");
+    }
+    if let Err(e) = tray::create(&handle) {
+        log::warn!("the menu bar icon could not be created: {e}");
+    }
+    dictation::spawn(handle.clone(), dictation_rx, dictation);
+
+    if !commands::onboarding_done(&app.state::<AppState>()) {
+        ui::show_onboarding(&handle);
+    }
+
+    // Load the speech model and the language model now so the first dictation and polish are quick.
+    speech.prewarm(&current.speech_engine, &current.language, current.polish_enabled());
+    updater::start_background(handle.clone());
+    // Dev builds would register target/debug as the login item; only release builds sync it.
+    if !cfg!(debug_assertions) {
+        sync_launch_at_login(&handle, current.launch_at_login);
+    }
+    start_maintenance(handle);
+    Ok(())
+}
+
+/// Live speech signals: the mic is live (to the dictation thread), levels
+/// (about 30 per second, to every window), partial words (to the bubble).
+fn speech_sink(app: AppHandle, bubble: Arc<Bubble>, dictation: DictationHandle) -> SpeechSink {
+    let last_level: Mutex<Option<Instant>> = Mutex::new(None);
+    Arc::new(move |event| match event {
+        SpeechEvent::Recording => dictation.mic_live(),
+        SpeechEvent::Level(level) => {
+            let Ok(mut last) = last_level.lock() else { return };
+            if last.is_some_and(|t| t.elapsed() < Duration::from_millis(30)) {
+                return;
+            }
+            *last = Some(Instant::now());
+            drop(last);
+            let _ = app.emit("level", level);
+        }
+        SpeechEvent::Partial(text) => bubble.set_partial(text),
+        SpeechEvent::Problem(message) => bubble.set_message(message),
+    })
+}
+
+/// Enforces history retention and deletes recordings older than 14 days.
+fn maintenance(db: &db::Db, paths: &paths::Paths, retention_days: u32) {
+    match db.history_purge(retention_days) {
+        Ok(0) => {}
+        Ok(n) => log::info!("removed {n} history entries past the retention period"),
+        Err(e) => log::warn!("history cleanup failed: {e}"),
+    }
+    let removed = paths::sweep_old_files(&paths.audio(), paths::AUDIO_MAX_AGE);
+    if removed > 0 {
+        log::info!("removed {removed} saved recordings older than 14 days");
+    }
+}
+
+fn start_maintenance(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(MAINTENANCE_EVERY).await;
+            let Some(state) = app.try_state::<AppState>() else { continue };
+            let days = state.settings.get().history_retention_days;
+            maintenance(&state.db, &state.paths, days);
+        }
+    });
+}
+
+fn sync_launch_at_login(app: &AppHandle, wanted: bool) {
+    use tauri_plugin_autostart::ManagerExt;
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let launcher = app.autolaunch();
+        match launcher.is_enabled() {
+            Ok(enabled) if enabled == wanted => {}
+            Ok(_) => {
+                let result = if wanted { launcher.enable() } else { launcher.disable() };
+                if let Err(e) = result {
+                    log::warn!("could not update launch at login: {e}");
+                }
+            }
+            Err(e) => log::warn!("could not read launch at login: {e}"),
+        }
+    });
+}
+
+fn on_run_event(app: &AppHandle, event: RunEvent) {
+    match event {
+        // Closing the last window keeps FlowShip in the menu bar; Quit passes an exit code.
+        RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+        RunEvent::Exit => {
+            if let Some(state) = app.try_state::<AppState>() {
+                state.engine.shutdown();
+            }
+            log::info!("FlowShip quit");
+        }
+        _ => {}
+    }
+}

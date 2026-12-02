@@ -26,7 +26,10 @@ pub enum Confidence {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Detection {
-    Key { provider: Provider, confidence: Confidence },
+    Key {
+        provider: Provider,
+        confidence: Confidence,
+    },
     /// A consumer subscription token, not an API key. Never accepted.
     Refused { reason: &'static str },
 }
@@ -69,9 +72,14 @@ impl Provider {
 
 pub fn detect(key: &str) -> Detection {
     let k = key.trim();
-    let certain = |p| Detection::Key { provider: p, confidence: Confidence::Certain };
+    let certain = |p| Detection::Key {
+        provider: p,
+        confidence: Confidence::Certain,
+    };
     if k.starts_with("sk-ant-oat") {
-        return Detection::Refused { reason: "This looks like a Claude subscription token. Code mode needs an API key from the Anthropic Console." };
+        return Detection::Refused {
+            reason: "This looks like a Claude subscription token. Code mode needs an API key from the Anthropic Console.",
+        };
     }
     if k.starts_with("sk-ant-") {
         return certain(Provider::Anthropic);
@@ -79,7 +87,10 @@ pub fn detect(key: &str) -> Detection {
     if k.starts_with("sk-or-") {
         return certain(Provider::OpenRouter);
     }
-    if ["sk-proj-", "sk-svcacct-", "sk-admin-"].iter().any(|p| k.starts_with(p)) {
+    if ["sk-proj-", "sk-svcacct-", "sk-admin-"]
+        .iter()
+        .any(|p| k.starts_with(p))
+    {
         return certain(Provider::OpenAi);
     }
     if k.starts_with("gsk_") {
@@ -95,24 +106,63 @@ pub fn detect(key: &str) -> Detection {
         return certain(Provider::Perplexity);
     }
     if k.starts_with("AIza") && k.len() == 39 {
-        return Detection::Key { provider: Provider::Google, confidence: Confidence::Guess };
+        return Detection::Key {
+            provider: Provider::Google,
+            confidence: Confidence::Guess,
+        };
     }
     if let Some(rest) = k.strip_prefix("sk-") {
-        let provider = if rest.len() == 32 && rest.chars().all(|c| c.is_ascii_alphanumeric()) { Provider::DeepSeek } else { Provider::OpenAi };
-        return Detection::Key { provider, confidence: Confidence::Guess };
+        let provider = if rest.len() == 32 && rest.chars().all(|c| c.is_ascii_alphanumeric()) {
+            Provider::DeepSeek
+        } else {
+            Provider::OpenAi
+        };
+        return Detection::Key {
+            provider,
+            confidence: Confidence::Guess,
+        };
     }
     if k.len() == 32 && k.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Detection::Key { provider: Provider::Mistral, confidence: Confidence::Guess };
+        return Detection::Key {
+            provider: Provider::Mistral,
+            confidence: Confidence::Guess,
+        };
     }
-    Detection::Key { provider: Provider::Custom, confidence: Confidence::Unknown }
+    Detection::Key {
+        provider: Provider::Custom,
+        confidence: Confidence::Unknown,
+    }
 }
 
 /// "sk-ant-api03-abcd...wxyz" becomes "sk-ant-...wxyz". Never reveal more.
 pub fn mask(key: &str) -> String {
     let k = key.trim();
-    let prefixes = ["sk-ant-", "sk-or-v1-", "sk-or-", "sk-proj-", "sk-svcacct-", "sk-", "gsk_", "xai-", "fw_", "pplx-", "AIza"];
-    let prefix = prefixes.iter().find(|p| k.starts_with(**p)).copied().unwrap_or("");
-    let tail: String = k.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+    let prefixes = [
+        "sk-ant-",
+        "sk-or-v1-",
+        "sk-or-",
+        "sk-proj-",
+        "sk-svcacct-",
+        "sk-",
+        "gsk_",
+        "xai-",
+        "fw_",
+        "pplx-",
+        "AIza",
+    ];
+    let prefix = prefixes
+        .iter()
+        .find(|p| k.starts_with(**p))
+        .copied()
+        .unwrap_or("");
+    let tail: String = k
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     format!("{prefix}...{tail}")
 }
 
@@ -122,12 +172,45 @@ mod tests {
 
     #[test]
     fn detects_by_prefix() {
-        assert_eq!(detect("sk-ant-api03-xyz"), Detection::Key { provider: Provider::Anthropic, confidence: Confidence::Certain });
-        assert_eq!(detect("sk-or-v1-abc"), Detection::Key { provider: Provider::OpenRouter, confidence: Confidence::Certain });
-        assert_eq!(detect("sk-proj-abc"), Detection::Key { provider: Provider::OpenAi, confidence: Confidence::Certain });
-        assert_eq!(detect("gsk_abc"), Detection::Key { provider: Provider::Groq, confidence: Confidence::Certain });
-        assert!(matches!(detect("sk-ant-oat01-abc"), Detection::Refused { .. }));
-        assert_eq!(detect("sk-0123456789abcdef0123456789abcdef"), Detection::Key { provider: Provider::DeepSeek, confidence: Confidence::Guess });
+        assert_eq!(
+            detect("sk-ant-api03-xyz"),
+            Detection::Key {
+                provider: Provider::Anthropic,
+                confidence: Confidence::Certain
+            }
+        );
+        assert_eq!(
+            detect("sk-or-v1-abc"),
+            Detection::Key {
+                provider: Provider::OpenRouter,
+                confidence: Confidence::Certain
+            }
+        );
+        assert_eq!(
+            detect("sk-proj-abc"),
+            Detection::Key {
+                provider: Provider::OpenAi,
+                confidence: Confidence::Certain
+            }
+        );
+        assert_eq!(
+            detect("gsk_abc"),
+            Detection::Key {
+                provider: Provider::Groq,
+                confidence: Confidence::Certain
+            }
+        );
+        assert!(matches!(
+            detect("sk-ant-oat01-abc"),
+            Detection::Refused { .. }
+        ));
+        assert_eq!(
+            detect("sk-0123456789abcdef0123456789abcdef"),
+            Detection::Key {
+                provider: Provider::DeepSeek,
+                confidence: Confidence::Guess
+            }
+        );
     }
 
     #[test]

@@ -10,7 +10,13 @@ pub struct Correction {
 }
 
 fn words(s: &str) -> Vec<String> {
-    s.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').to_string()).filter(|w| !w.is_empty()).collect()
+    s.split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
+                .to_string()
+        })
+        .filter(|w| !w.is_empty())
+        .collect()
 }
 
 fn distance(a: &str, b: &str) -> usize {
@@ -20,7 +26,9 @@ fn distance(a: &str, b: &str) -> usize {
     for i in 1..=a.len() {
         let mut cur = vec![i; b.len() + 1];
         for j in 1..=b.len() {
-            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + usize::from(a[i - 1] != b[j - 1]));
+            cur[j] = (prev[j] + 1)
+                .min(cur[j - 1] + 1)
+                .min(prev[j - 1] + usize::from(a[i - 1] != b[j - 1]));
         }
         prev = cur;
     }
@@ -43,10 +51,17 @@ pub fn detect_correction(inserted: &str, now: &str) -> Option<Correction> {
     let d = distance(heard, corrected);
     let longest = heard.chars().count().max(corrected.chars().count());
     // A spelling fix, not a different word: small edit relative to length, and not just case.
-    if d == 0 || longest < 3 || d * 3 > longest + 1 || heard.to_lowercase() == corrected.to_lowercase() {
+    if d == 0
+        || longest < 3
+        || d * 3 > longest + 1
+        || heard.to_lowercase() == corrected.to_lowercase()
+    {
         return None;
     }
-    Some(Correction { heard: heard.clone(), corrected: corrected.clone() })
+    Some(Correction {
+        heard: heard.clone(),
+        corrected: corrected.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -57,9 +72,15 @@ mod tests {
     fn learns_single_spelling_fixes() {
         assert_eq!(
             detect_correction("Hey Ashley, see you soon.", "Hey Ashlee, see you soon."),
-            Some(Correction { heard: "Ashley".into(), corrected: "Ashlee".into() })
+            Some(Correction {
+                heard: "Ashley".into(),
+                corrected: "Ashlee".into()
+            })
         );
-        assert_eq!(detect_correction("Ship it on Tuesday.", "Ship it on Friday."), None);
+        assert_eq!(
+            detect_correction("Ship it on Tuesday.", "Ship it on Friday."),
+            None
+        );
         assert_eq!(detect_correction("one two", "one two three"), None);
         assert_eq!(detect_correction("hello there", "Hello there"), None);
     }

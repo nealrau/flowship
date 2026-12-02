@@ -264,6 +264,10 @@ export interface Bridge {
     start(options?: { handsFree?: boolean; command?: boolean }): Promise<void>;
     stop(): Promise<void>;
     cancel(): Promise<void>;
+    /** Re-run a cancelled recording from its saved audio (within the 3 s undo window). */
+    undo(): Promise<void>;
+    /** Copy the last transcript to the clipboard (normal copy, not transient). */
+    copyLast(): Promise<void>;
     snapshot(): Promise<BubbleSnapshot>;
     /** Run text through the full Scribe pipeline without audio (used by tests and the playground). */
     process(raw: string, appBundleId?: string): Promise<{ text: string; edits: string[] }>;

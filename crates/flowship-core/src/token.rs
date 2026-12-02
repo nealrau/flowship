@@ -69,7 +69,12 @@ pub fn tokenize(input: &str) -> Vec<Tok> {
             if PUNCT.contains(&ch) {
                 let prev_digit = i > start && chars[i - 1].is_ascii_digit();
                 let next_digit = i + 1 < chars.len() && chars[i + 1].is_ascii_digit();
-                let inner_abbrev = ch == '.' && i + 1 < chars.len() && chars[i + 1].is_alphabetic() && i > start && chars[i - 1].is_alphabetic() && i - start == 1;
+                let inner_abbrev = ch == '.'
+                    && i + 1 < chars.len()
+                    && chars[i + 1].is_alphabetic()
+                    && i > start
+                    && chars[i - 1].is_alphabetic()
+                    && i - start == 1;
                 if !((prev_digit && next_digit && matches!(ch, ':' | ',' | '.')) || inner_abbrev) {
                     break;
                 }
@@ -173,7 +178,10 @@ pub fn tidy(toks: Vec<Tok>) -> Vec<Tok> {
             _ => out.push(t),
         }
     }
-    while matches!(out.last(), Some(Tok::Punct(',' | ';')) | Some(Tok::Newline(_))) {
+    while matches!(
+        out.last(),
+        Some(Tok::Punct(',' | ';')) | Some(Tok::Newline(_))
+    ) {
         out.pop();
     }
     out
@@ -186,7 +194,10 @@ mod tests {
     #[test]
     fn roundtrip_keeps_numbers_and_contractions() {
         let t = tokenize("Hey, it's 3:30 and 1,000 people don't care. Right?");
-        assert_eq!(render(&t), "Hey, it's 3:30 and 1,000 people don't care. Right?");
+        assert_eq!(
+            render(&t),
+            "Hey, it's 3:30 and 1,000 people don't care. Right?"
+        );
     }
 
     #[test]
@@ -198,7 +209,13 @@ mod tests {
 
     #[test]
     fn tidy_removes_orphan_punctuation() {
-        let t = tidy(vec![Tok::Punct(','), Tok::Word("so".into()), Tok::Punct(','), Tok::Punct('.'), Tok::Punct(',')]);
+        let t = tidy(vec![
+            Tok::Punct(','),
+            Tok::Word("so".into()),
+            Tok::Punct(','),
+            Tok::Punct('.'),
+            Tok::Punct(','),
+        ]);
         assert_eq!(render(&t), "so.");
     }
 }

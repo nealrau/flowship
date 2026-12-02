@@ -1,0 +1,918 @@
+//! System-wide key listener for macOS.
+//!
+//! A `CGEventTap` at `kCGSessionEventTap`, inserted at the head and active
+//! (`kCGEventTapOptionDefault`, so it can swallow events), watches KeyDown,
+//! KeyUp and FlagsChanged. It runs on a dedicated thread ("flowship-key-tap")
+//! with its own CFRunLoop. The callback reads three event fields, updates a
+//! small state machine ([`KeyMachine`], pure and unit tested) and sends at most
+//! three [`KeyEvent`]s on the channel. It never allocates beyond the channel
+//! send and never blocks.
+//!
+//! Robustness:
+//! - Events FlowShip posts itself carry [`SYNTHETIC_EVENT_TAG`] in
+//!   `kCGEventSourceUserData` and pass through untouched.
+//! - When macOS disables the tap (`kCGEventTapDisabledByTimeout` or
+//!   `...ByUserInput`), the callback re-enables it and reconciles the trigger
+//!   state with the current hardware modifier state.
+//! - A 5 s watchdog timer on the same run loop re-checks that the tap is
+//!   enabled and that Accessibility is still granted (by creating and
+//!   discarding a probe tap, the only reliable revocation check). On failure it
+//!   sends `ListenerLost` once and tears the tap down, so a revoked active tap
+//!   can never wedge keyboard input.
+//!
+//! Trigger keys (HIToolbox virtual keycodes):
+//!
+//! | Trigger | Key | Down/up detection |
+//! |---|---|---|
+//! | `Fn` | fn/Globe, 63 | FlagsChanged, SecondaryFn flag 0x800000 |
+//! | `RightOption` | 61 | FlagsChanged, device flag `NX_DEVICERALTKEYMASK` |
+//! | `RightCommand` | 54 | FlagsChanged, device flag `NX_DEVICERCMDKEYMASK` |
+//! | `F19` | 80 | KeyDown / KeyUp (swallowed) |
+//! | `CtrlWin` | Windows only | treated as `Fn` on macOS |
+
+use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::Duration;
+
+use core_foundation::base::{CFRelease, CFRetain, CFTypeRef, kCFAllocatorDefault};
+use core_foundation::date::CFAbsoluteTimeGetCurrent;
+use core_foundation::mach_port::{CFMachPortCreateRunLoopSource, CFMachPortInvalidate};
+use core_foundation::runloop::{
+    CFRunLoopAddSource, CFRunLoopAddTimer, CFRunLoopGetCurrent, CFRunLoopRef,
+    CFRunLoopRemoveSource, CFRunLoopRunInMode, CFRunLoopStop, CFRunLoopTimerContext,
+    CFRunLoopTimerCreate, CFRunLoopTimerInvalidate, CFRunLoopTimerRef, kCFRunLoopCommonModes,
+    kCFRunLoopDefaultMode,
+};
+
+use super::super::{KeyEvent, PlatformError, Trigger};
+use super::ffi::{self, CFMachPortRef, CGEventRef, CGEventTapProxy};
+
+/// Value FlowShip writes into `kCGEventSourceUserData` of every event it posts
+/// ("FLSHIP" in ASCII). The tap ignores events carrying it.
+pub(crate) const SYNTHETIC_EVENT_TAG: i64 = 0x464C_5348_4950;
+
+/// macOS virtual keycodes (HIToolbox `Events.h`).
+pub(crate) mod keycode {
+    pub const SPACE: u16 = 0x31;
+    pub const ESCAPE: u16 = 0x35;
+    pub const RIGHT_COMMAND: u16 = 0x36;
+    pub const CONTROL: u16 = 0x3B;
+    pub const RIGHT_OPTION: u16 = 0x3D;
+    pub const RIGHT_CONTROL: u16 = 0x3E;
+    pub const FUNCTION: u16 = 0x3F;
+    pub const F19: u16 = 0x50;
+    /// Some keyboards report the Globe key's configured action as a key event
+    /// with this code (one community report, see the research notes). It is
+    /// swallowed while the trigger is `Fn` so it neither fires nor cancels.
+    pub const GLOBE_ACTION: u16 = 0xB3;
+}
+
+const TAP_EVENTS: u64 = (1 << ffi::kCGEventKeyDown)
+    | (1 << ffi::kCGEventKeyUp)
+    | (1 << ffi::kCGEventFlagsChanged);
+const WATCHDOG_SECONDS: f64 = 5.0;
+
+static TRIGGER: AtomicU8 = AtomicU8::new(0);
+static CAPTURE_ESCAPE: AtomicBool = AtomicBool::new(false);
+static ACTIVE: Mutex<Option<ActiveTap>> = Mutex::new(None);
+
+/* ------------------------------------------------------------- public API */
+
+pub(crate) fn start_key_listener(trigger: Trigger, tx: Sender<KeyEvent>) -> Result<(), PlatformError> {
+    set_trigger(trigger);
+    stop_active_tap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<RunLoopHandle, PlatformError>>();
+    let thread_stop = Arc::clone(&stop);
+    thread::Builder::new()
+        .name("flowship-key-tap".into())
+        .spawn(move || run_tap_thread(tx, thread_stop, ready_tx))
+        .map_err(|e| PlatformError::Other(format!("could not start the key listener thread: {e}")))?;
+
+    match ready_rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(Ok(run_loop)) => {
+            *lock(&ACTIVE) = Some(ActiveTap { stop, run_loop });
+            Ok(())
+        }
+        Ok(Err(error)) => Err(error),
+        Err(_) => {
+            stop.store(true, Ordering::Release);
+            Err(PlatformError::Other("the key listener did not start in time".into()))
+        }
+    }
+}
+
+pub(crate) fn set_trigger(trigger: Trigger) {
+    TRIGGER.store(encode_trigger(trigger), Ordering::Relaxed);
+}
+
+pub(crate) fn set_capture_escape(on: bool) {
+    CAPTURE_ESCAPE.store(on, Ordering::Relaxed);
+}
+
+fn current_trigger() -> Trigger {
+    decode_trigger(TRIGGER.load(Ordering::Relaxed))
+}
+
+fn encode_trigger(trigger: Trigger) -> u8 {
+    match trigger {
+        Trigger::Fn => 0,
+        Trigger::RightOption => 1,
+        Trigger::RightCommand => 2,
+        Trigger::F19 => 3,
+        Trigger::CtrlWin => 4,
+    }
+}
+
+fn decode_trigger(value: u8) -> Trigger {
+    match value {
+        1 => Trigger::RightOption,
+        2 => Trigger::RightCommand,
+        3 => Trigger::F19,
+        4 => Trigger::CtrlWin,
+        _ => Trigger::Fn,
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/* ------------------------------------------------------ pure key handling */
+
+/// The trigger as the macOS listener understands it: `CtrlWin` (the Windows
+/// default) has no Mac equivalent and maps to `Fn`.
+pub(crate) fn effective_trigger(trigger: Trigger) -> Trigger {
+    match trigger {
+        Trigger::CtrlWin => Trigger::Fn,
+        other => other,
+    }
+}
+
+/// The keycode that carries a trigger.
+pub(crate) fn trigger_keycode(trigger: Trigger) -> u16 {
+    match effective_trigger(trigger) {
+        Trigger::Fn | Trigger::CtrlWin => keycode::FUNCTION,
+        Trigger::RightOption => keycode::RIGHT_OPTION,
+        Trigger::RightCommand => keycode::RIGHT_COMMAND,
+        Trigger::F19 => keycode::F19,
+    }
+}
+
+/// Whether a modifier trigger is down according to an event's flags.
+/// `None` for `F19`, which is an ordinary key.
+pub(crate) fn modifier_trigger_down(trigger: Trigger, flags: u64) -> Option<bool> {
+    match effective_trigger(trigger) {
+        Trigger::Fn | Trigger::CtrlWin => Some(flags & ffi::kCGEventFlagMaskSecondaryFn != 0),
+        Trigger::RightOption => Some(right_side_down(
+            flags,
+            ffi::kCGEventFlagMaskAlternate,
+            ffi::NX_DEVICELALTKEYMASK,
+            ffi::NX_DEVICERALTKEYMASK,
+        )),
+        Trigger::RightCommand => Some(right_side_down(
+            flags,
+            ffi::kCGEventFlagMaskCommand,
+            ffi::NX_DEVICELCMDKEYMASK,
+            ffi::NX_DEVICERCMDKEYMASK,
+        )),
+        Trigger::F19 => None,
+    }
+}
+
+/// Right-hand modifier test from the device-dependent flag bits. Events that
+/// carry no device bits for this modifier at all fall back to the generic bit.
+fn right_side_down(flags: u64, generic: u64, left: u64, right: u64) -> bool {
+    if flags & right != 0 {
+        return true;
+    }
+    if flags & generic == 0 {
+        return false;
+    }
+    flags & (left | right) == 0
+}
+
+/// One keyboard event as the state machine sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RawKey {
+    Down { code: u16, repeat: bool },
+    Up { code: u16 },
+    Flags { code: u16, flags: u64 },
+}
+
+/// What to do with one event: swallow it or pass it on, and what to report.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Outcome {
+    pub swallow: bool,
+    pub events: [Option<KeyEvent>; 3],
+}
+
+impl Outcome {
+    fn push(&mut self, event: KeyEvent) {
+        if let Some(slot) = self.events.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(event);
+        }
+    }
+
+    #[cfg(test)]
+    fn reported(&self) -> Vec<KeyEvent> {
+        self.events.iter().flatten().copied().collect()
+    }
+}
+
+/// Trigger and chord tracking. Pure: no system calls, so it is unit tested.
+#[derive(Debug, Default)]
+pub(crate) struct KeyMachine {
+    /// The (effective) trigger currently held, if any.
+    held: Option<Trigger>,
+    control_down: bool,
+    swallow_space_up: bool,
+    swallow_escape_up: bool,
+    swallow_f19_up: bool,
+}
+
+impl KeyMachine {
+    pub(crate) fn handle(&mut self, trigger: Trigger, capture_escape: bool, raw: RawKey) -> Outcome {
+        let trigger = effective_trigger(trigger);
+        let mut out = Outcome::default();
+        // The trigger was changed while a press was open: close that press.
+        if self.held.is_some_and(|held| held != trigger) {
+            self.held = None;
+            out.push(KeyEvent::TriggerUp);
+        }
+        match raw {
+            RawKey::Flags { code, flags } => self.on_flags(trigger, code, flags, &mut out),
+            RawKey::Down { code, repeat } => {
+                self.on_down(trigger, capture_escape, code, repeat, &mut out)
+            }
+            RawKey::Up { code } => self.on_up(trigger, code, &mut out),
+        }
+        out
+    }
+
+    fn on_flags(&mut self, trigger: Trigger, code: u16, flags: u64, out: &mut Outcome) {
+        let control_now = flags & ffi::kCGEventFlagMaskControl != 0;
+        if code == keycode::CONTROL || code == keycode::RIGHT_CONTROL {
+            if control_now && !self.control_down && self.held.is_some() {
+                out.push(KeyEvent::CommandWithTrigger);
+            }
+            self.control_down = control_now;
+            return;
+        }
+        self.control_down = control_now;
+        if code != trigger_keycode(trigger) {
+            return;
+        }
+        let Some(down) = modifier_trigger_down(trigger, flags) else {
+            return;
+        };
+        if down && self.held.is_none() {
+            self.held = Some(trigger);
+            out.push(KeyEvent::TriggerDown);
+            if self.control_down {
+                out.push(KeyEvent::CommandWithTrigger);
+            }
+        } else if !down && self.held.is_some() {
+            self.held = None;
+            out.push(KeyEvent::TriggerUp);
+        }
+        // The bare fn/Globe flags change is swallowed so the Globe action (emoji
+        // picker, input source switch) does not fire. Best effort: unproven on
+        // every macOS version, which is why onboarding also asks for "Do Nothing".
+        out.swallow = trigger == Trigger::Fn;
+    }
+
+    fn on_down(&mut self, trigger: Trigger, capture_escape: bool, code: u16, repeat: bool, out: &mut Outcome) {
+        if trigger == Trigger::F19 && code == keycode::F19 {
+            out.swallow = true;
+            self.swallow_f19_up = true;
+            if !repeat && self.held.is_none() {
+                self.held = Some(trigger);
+                out.push(KeyEvent::TriggerDown);
+                if self.control_down {
+                    out.push(KeyEvent::CommandWithTrigger);
+                }
+            }
+            return;
+        }
+        if trigger == Trigger::Fn && code == keycode::GLOBE_ACTION {
+            out.swallow = true;
+            return;
+        }
+        if code == keycode::ESCAPE && capture_escape {
+            out.swallow = true;
+            self.swallow_escape_up = true;
+            if !repeat {
+                out.push(KeyEvent::Escape);
+            }
+            return;
+        }
+        if self.held.is_none() {
+            return;
+        }
+        if code == keycode::SPACE {
+            out.swallow = true;
+            self.swallow_space_up = true;
+            if !repeat {
+                out.push(KeyEvent::SpaceWithTrigger);
+            }
+            return;
+        }
+        if !repeat {
+            out.push(KeyEvent::OtherWithTrigger);
+        }
+    }
+
+    fn on_up(&mut self, trigger: Trigger, code: u16, out: &mut Outcome) {
+        if trigger == Trigger::F19 && code == keycode::F19 {
+            out.swallow = self.swallow_f19_up || self.held.is_some();
+            self.swallow_f19_up = false;
+            if self.held.take().is_some() {
+                out.push(KeyEvent::TriggerUp);
+            }
+            return;
+        }
+        if trigger == Trigger::Fn && code == keycode::GLOBE_ACTION {
+            out.swallow = true;
+            return;
+        }
+        if code == keycode::ESCAPE && self.swallow_escape_up {
+            self.swallow_escape_up = false;
+            out.swallow = true;
+            return;
+        }
+        if code == keycode::SPACE && self.swallow_space_up {
+            self.swallow_space_up = false;
+            out.swallow = true;
+        }
+    }
+
+    /// Re-syncs with the hardware state after the tap was disabled and events
+    /// may have been missed. Returns `TriggerUp` if the trigger was released
+    /// in the meantime.
+    pub(crate) fn reconcile(&mut self, trigger: Trigger, flags_now: u64, f19_down: bool) -> Option<KeyEvent> {
+        let trigger = effective_trigger(trigger);
+        self.control_down = flags_now & ffi::kCGEventFlagMaskControl != 0;
+        self.swallow_space_up = false;
+        self.swallow_escape_up = false;
+        let held = self.held?;
+        let still_down = held == trigger
+            && modifier_trigger_down(trigger, flags_now).unwrap_or(f19_down);
+        if still_down {
+            return None;
+        }
+        self.held = None;
+        self.swallow_f19_up = false;
+        Some(KeyEvent::TriggerUp)
+    }
+}
+
+/* ---------------------------------------------------------- tap plumbing */
+
+/// A retained CFRunLoop of the tap thread, so other threads can stop it.
+struct RunLoopHandle(CFRunLoopRef);
+
+// SAFETY: CFRunLoop is a thread-safe CF object; other threads only call
+// `CFRunLoopStop` and `CFRelease` on it, both documented as thread-safe.
+unsafe impl Send for RunLoopHandle {}
+
+impl Drop for RunLoopHandle {
+    fn drop(&mut self) {
+        // SAFETY: the handle holds one retain taken in `run_tap_thread`.
+        unsafe { CFRelease(self.0 as CFTypeRef) };
+    }
+}
+
+struct ActiveTap {
+    stop: Arc<AtomicBool>,
+    run_loop: RunLoopHandle,
+}
+
+fn stop_active_tap() {
+    if let Some(active) = lock(&ACTIVE).take() {
+        active.stop.store(true, Ordering::Release);
+        // SAFETY: the run loop is retained by the handle; stopping a run loop
+        // that has already exited is a no-op.
+        unsafe { CFRunLoopStop(active.run_loop.0) };
+    }
+}
+
+/// State owned by the tap thread and shared with its callbacks through the
+/// tap's `userInfo` pointer. Only the tap thread touches it.
+struct TapContext {
+    tx: Sender<KeyEvent>,
+    port: Cell<CFMachPortRef>,
+    machine: RefCell<KeyMachine>,
+    lost: Cell<bool>,
+}
+
+impl TapContext {
+    /// The tap was disabled by a timeout or by user input: turn it back on and
+    /// catch up with keys released while it was off.
+    fn recover(&self) {
+        let port = self.port.get();
+        if port.is_null() || self.lost.get() {
+            return;
+        }
+        // SAFETY: `port` is the live tap created and owned by this thread.
+        let enabled = unsafe {
+            ffi::CGEventTapEnable(port, true);
+            ffi::CGEventTapIsEnabled(port)
+        };
+        // SAFETY: plain query without arguments.
+        let trusted = unsafe { accessibility_sys::AXIsProcessTrusted() };
+        if !enabled || !trusted {
+            self.give_up();
+            return;
+        }
+        // SAFETY: plain queries of the global hardware state.
+        let (flags, f19_down) = unsafe {
+            (
+                ffi::CGEventSourceFlagsState(ffi::kCGEventSourceStateHIDSystemState),
+                ffi::CGEventSourceKeyState(ffi::kCGEventSourceStateHIDSystemState, keycode::F19),
+            )
+        };
+        if let Ok(mut machine) = self.machine.try_borrow_mut()
+            && let Some(event) = machine.reconcile(current_trigger(), flags, f19_down)
+        {
+            let _ = self.tx.send(event);
+        }
+    }
+
+    /// Periodic health check (every [`WATCHDOG_SECONDS`]).
+    fn watchdog(&self) {
+        let port = self.port.get();
+        if port.is_null() || self.lost.get() {
+            return;
+        }
+        // SAFETY: `port` is the live tap owned by this thread.
+        let enabled = unsafe {
+            if !ffi::CGEventTapIsEnabled(port) {
+                ffi::CGEventTapEnable(port, true);
+            }
+            ffi::CGEventTapIsEnabled(port)
+        };
+        // SAFETY: plain query without arguments.
+        let trusted = unsafe { accessibility_sys::AXIsProcessTrusted() };
+        if !(enabled && trusted && probe_active_tap()) {
+            self.give_up();
+        }
+    }
+
+    /// Reports `ListenerLost` once, disables the tap and ends the run loop.
+    fn give_up(&self) {
+        if self.lost.replace(true) {
+            return;
+        }
+        let port = self.port.get();
+        if !port.is_null() {
+            // SAFETY: `port` is the live tap owned by this thread.
+            unsafe { ffi::CGEventTapEnable(port, false) };
+        }
+        let _ = self.tx.send(KeyEvent::ListenerLost);
+        // SAFETY: stops this thread's own run loop; `run_tap_thread` cleans up.
+        unsafe { CFRunLoopStop(CFRunLoopGetCurrent()) };
+    }
+}
+
+fn run_tap_thread(
+    tx: Sender<KeyEvent>,
+    stop: Arc<AtomicBool>,
+    ready: mpsc::Sender<Result<RunLoopHandle, PlatformError>>,
+) {
+    let context = Box::into_raw(Box::new(TapContext {
+        tx,
+        port: Cell::new(ptr::null_mut()),
+        machine: RefCell::new(KeyMachine::default()),
+        lost: Cell::new(false),
+    }));
+
+    // SAFETY: `tap_callback` matches `CGEventTapCallBack`; `context` stays
+    // alive until after the tap is invalidated at the end of this function.
+    let port = unsafe {
+        ffi::CGEventTapCreate(
+            ffi::kCGSessionEventTap,
+            ffi::kCGHeadInsertEventTap,
+            ffi::kCGEventTapOptionDefault,
+            TAP_EVENTS,
+            tap_callback,
+            context.cast(),
+        )
+    };
+    if port.is_null() {
+        // SAFETY: no tap exists, so nothing else can reach `context`.
+        drop(unsafe { Box::from_raw(context) });
+        let _ = ready.send(Err(PlatformError::MissingPermission("Accessibility")));
+        return;
+    }
+    // SAFETY: `context` is valid and only this thread uses it.
+    unsafe { (*context).port.set(port) };
+
+    // SAFETY: `port` is a live CFMachPortRef returned by CGEventTapCreate.
+    let source = unsafe { CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port.cast(), 0) };
+    if source.is_null() {
+        // SAFETY: tear down the unused tap, then free the context nobody else holds.
+        unsafe {
+            CFMachPortInvalidate(port.cast());
+            CFRelease(port as CFTypeRef);
+            drop(Box::from_raw(context));
+        }
+        let _ = ready.send(Err(PlatformError::Other(
+            "could not attach the key listener to its run loop".into(),
+        )));
+        return;
+    }
+
+    // SAFETY: this thread's run loop; `source` and `port` are live.
+    let run_loop = unsafe {
+        let run_loop = CFRunLoopGetCurrent();
+        CFRunLoopAddSource(run_loop, source, kCFRunLoopCommonModes);
+        ffi::CGEventTapEnable(port, true);
+        run_loop
+    };
+
+    let mut timer_context = CFRunLoopTimerContext {
+        version: 0,
+        info: context.cast(),
+        retain: None,
+        release: None,
+        copyDescription: None,
+    };
+    // SAFETY: the timer context is copied by CFRunLoopTimerCreate; `info`
+    // (the TapContext) outlives the timer, which is invalidated below first.
+    let timer = unsafe {
+        CFRunLoopTimerCreate(
+            kCFAllocatorDefault,
+            CFAbsoluteTimeGetCurrent() + WATCHDOG_SECONDS,
+            WATCHDOG_SECONDS,
+            0,
+            0,
+            watchdog_callback,
+            &mut timer_context,
+        )
+    };
+    if !timer.is_null() {
+        // SAFETY: adds a live timer to this thread's run loop.
+        unsafe { CFRunLoopAddTimer(run_loop, timer, kCFRunLoopCommonModes) };
+    }
+
+    // SAFETY: one extra retain, released by `RunLoopHandle::drop`.
+    unsafe { CFRetain(run_loop as CFTypeRef) };
+    if ready.send(Ok(RunLoopHandle(run_loop))).is_err() {
+        // The starter timed out and is gone; nobody would ever stop us.
+        stop.store(true, Ordering::Release);
+    }
+
+    // SAFETY (loop): `context` is valid until freed below; the run loop calls
+    // the tap and timer callbacks on this thread only.
+    while !stop.load(Ordering::Acquire) && !unsafe { (*context).lost.get() } {
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0, 0) };
+    }
+
+    // SAFETY: tear down in reverse order on the owning thread; after this no
+    // callback can run, so freeing the context is sound.
+    unsafe {
+        ffi::CGEventTapEnable(port, false);
+        if !timer.is_null() {
+            CFRunLoopTimerInvalidate(timer);
+            CFRelease(timer as CFTypeRef);
+        }
+        CFRunLoopRemoveSource(run_loop, source, kCFRunLoopCommonModes);
+        CFMachPortInvalidate(port.cast());
+        CFRelease(source as CFTypeRef);
+        CFRelease(port as CFTypeRef);
+        drop(Box::from_raw(context));
+    }
+}
+
+unsafe extern "C" fn tap_callback(
+    _proxy: CGEventTapProxy,
+    event_type: u32,
+    event: CGEventRef,
+    user_info: *mut c_void,
+) -> CGEventRef {
+    if user_info.is_null() {
+        return event;
+    }
+    // SAFETY: `user_info` is the TapContext created by `run_tap_thread`, which
+    // outlives the tap; this callback only runs on that thread's run loop.
+    let context = unsafe { &*user_info.cast::<TapContext>() };
+    // A panic must never unwind into CoreGraphics; pass the event on instead.
+    match catch_unwind(AssertUnwindSafe(|| handle_tap_event(context, event_type, event))) {
+        Ok(true) => ptr::null_mut(),
+        _ => event,
+    }
+}
+
+/// Returns true when the event should be swallowed.
+fn handle_tap_event(context: &TapContext, event_type: u32, event: CGEventRef) -> bool {
+    match event_type {
+        ffi::kCGEventTapDisabledByTimeout | ffi::kCGEventTapDisabledByUserInput => {
+            context.recover();
+            false
+        }
+        ffi::kCGEventKeyDown | ffi::kCGEventKeyUp | ffi::kCGEventFlagsChanged => {
+            if event.is_null() {
+                return false;
+            }
+            // SAFETY: `event` is the live CGEventRef handed to this callback.
+            let tag = unsafe { ffi::CGEventGetIntegerValueField(event, ffi::kCGEventSourceUserData) };
+            if tag == SYNTHETIC_EVENT_TAG {
+                return false;
+            }
+            // SAFETY: as above.
+            let code = unsafe { ffi::CGEventGetIntegerValueField(event, ffi::kCGKeyboardEventKeycode) };
+            let code = u16::try_from(code).unwrap_or(u16::MAX);
+            let raw = match event_type {
+                ffi::kCGEventKeyDown => {
+                    // SAFETY: as above.
+                    let repeat = unsafe {
+                        ffi::CGEventGetIntegerValueField(event, ffi::kCGKeyboardEventAutorepeat)
+                    };
+                    RawKey::Down { code, repeat: repeat != 0 }
+                }
+                ffi::kCGEventKeyUp => RawKey::Up { code },
+                _ => {
+                    // SAFETY: as above.
+                    let flags = unsafe { ffi::CGEventGetFlags(event) };
+                    RawKey::Flags { code, flags }
+                }
+            };
+            let Ok(mut machine) = context.machine.try_borrow_mut() else {
+                return false;
+            };
+            let outcome = machine.handle(
+                current_trigger(),
+                CAPTURE_ESCAPE.load(Ordering::Relaxed),
+                raw,
+            );
+            for reported in outcome.events.into_iter().flatten() {
+                let _ = context.tx.send(reported);
+            }
+            outcome.swallow
+        }
+        _ => false,
+    }
+}
+
+extern "C" fn watchdog_callback(_timer: CFRunLoopTimerRef, info: *mut c_void) {
+    if info.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `info` is the TapContext; the timer is invalidated before the
+        // context is freed, and it fires on the tap thread only.
+        let context = unsafe { &*info.cast::<TapContext>() };
+        context.watchdog();
+    }));
+}
+
+/// Creates and immediately discards an active keyboard tap. NULL means the
+/// Accessibility grant is gone (removing the app from the list does not
+/// reliably change `AXIsProcessTrusted` while the process runs).
+fn probe_active_tap() -> bool {
+    // SAFETY: the probe tap is never attached to a run loop and is disabled,
+    // invalidated and released right away; its callback never runs.
+    unsafe {
+        let probe = ffi::CGEventTapCreate(
+            ffi::kCGSessionEventTap,
+            ffi::kCGHeadInsertEventTap,
+            ffi::kCGEventTapOptionDefault,
+            1 << ffi::kCGEventKeyDown,
+            probe_callback,
+            ptr::null_mut(),
+        );
+        if probe.is_null() {
+            return false;
+        }
+        ffi::CGEventTapEnable(probe, false);
+        CFMachPortInvalidate(probe.cast());
+        CFRelease(probe as CFTypeRef);
+        true
+    }
+}
+
+unsafe extern "C" fn probe_callback(
+    _proxy: CGEventTapProxy,
+    _event_type: u32,
+    event: CGEventRef,
+    _user_info: *mut c_void,
+) -> CGEventRef {
+    event
+}
+
+/* ------------------------------------------------------------------ tests */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FN: u64 = ffi::kCGEventFlagMaskSecondaryFn;
+    const CTRL: u64 = ffi::kCGEventFlagMaskControl;
+
+    fn flags(code: u16, flags: u64) -> RawKey {
+        RawKey::Flags { code, flags }
+    }
+    fn down(code: u16) -> RawKey {
+        RawKey::Down { code, repeat: false }
+    }
+    fn repeat(code: u16) -> RawKey {
+        RawKey::Down { code, repeat: true }
+    }
+    fn up(code: u16) -> RawKey {
+        RawKey::Up { code }
+    }
+
+    #[test]
+    fn trigger_keycodes_match_hitoolbox() {
+        assert_eq!(trigger_keycode(Trigger::Fn), 63);
+        assert_eq!(trigger_keycode(Trigger::RightOption), 61);
+        assert_eq!(trigger_keycode(Trigger::RightCommand), 54);
+        assert_eq!(trigger_keycode(Trigger::F19), 80);
+        assert_eq!(trigger_keycode(Trigger::CtrlWin), 63);
+    }
+
+    #[test]
+    fn trigger_encoding_round_trips() {
+        for t in [Trigger::Fn, Trigger::RightOption, Trigger::RightCommand, Trigger::F19, Trigger::CtrlWin] {
+            assert_eq!(decode_trigger(encode_trigger(t)), t);
+        }
+        assert_eq!(decode_trigger(200), Trigger::Fn);
+    }
+
+    #[test]
+    fn fn_press_reports_down_and_up_once_and_is_swallowed() {
+        let mut m = KeyMachine::default();
+        let o = m.handle(Trigger::Fn, false, flags(keycode::FUNCTION, FN));
+        assert!(o.swallow);
+        assert_eq!(o.reported(), vec![KeyEvent::TriggerDown]);
+        // A duplicate flags event while held reports nothing.
+        let o = m.handle(Trigger::Fn, false, flags(keycode::FUNCTION, FN));
+        assert_eq!(o.reported(), vec![]);
+        let o = m.handle(Trigger::Fn, false, flags(keycode::FUNCTION, 0));
+        assert!(o.swallow);
+        assert_eq!(o.reported(), vec![KeyEvent::TriggerUp]);
+    }
+
+    #[test]
+    fn fn_flag_on_other_keys_is_not_the_trigger() {
+        let mut m = KeyMachine::default();
+        // Arrow key down with the SecondaryFn bit, no fn FlagsChanged first.
+        let o = m.handle(Trigger::Fn, false, down(0x7E));
+        assert_eq!(o.reported(), vec![]);
+        assert!(!o.swallow);
+    }
+
+    #[test]
+    fn space_while_held_latches_and_both_edges_are_swallowed() {
+        let mut m = KeyMachine::default();
+        m.handle(Trigger::Fn, false, flags(keycode::FUNCTION, FN));
+        let o = m.handle(Trigger::Fn, false, down(keycode::SPACE));
+        assert!(o.swallow);
+        assert_eq!(o.reported(), vec![KeyEvent::SpaceWithTrigger]);
+        let o = m.handle(Trigger::Fn, false, repeat(keycode::SPACE));
+        assert!(o.swallow);
+        assert_eq!(o.reported(), vec![]);
+        // Released after the trigger: the key-up is still swallowed.
+        m.handle(Trigger::Fn, false, flags(keycode::FUNCTION, 0));
+        let o = m.handle(Trigger::Fn, false, up(keycode::SPACE));
+        assert!(o.swallow);
+    }
+
+    #[test]
+    fn space_without_trigger_passes_through() {
+        let mut m = KeyMachine::default();
+        let o = m.handle(Trigger::Fn, false, down(keycode::SPACE));
+        assert!(!o.swallow);
+        assert_eq!(o.reported(), vec![]);
+        assert!(!m.handle(Trigger::Fn, false, up(keycode::SPACE)).swallow);
+    }
+
+    #[test]
+    fn other_key_while_held_is_reported_once_and_passed_on() {
+        let mut m = KeyMachine::default();
+        m.handle(Trigger::RightOption, false, flags(keycode::RIGHT_OPTION, 0x0008_0040));
+        let o = m.handle(Trigger::RightOption, false, down(0x00));
+        assert!(!o.swallow);
+        assert_eq!(o.reported(), vec![KeyEvent::OtherWithTrigger]);
+        assert_eq!(m.handle(Trigger::RightOption, false, repeat(0x00)).reported(), vec![]);
+    }
+
+    #[test]
+    fn control_while_held_is_command_mode() {
+        let mut m = KeyMachine::default();
+        m.handle(Trigger::Fn, false, flags(keycode::FUNCTION, FN));
+        let o = m.handle(Trigger::Fn, false, flags(keycode::CONTROL, FN | CTRL));
+        assert!(!o.swallow);
+        assert_eq!(o.reported(), vec![KeyEvent::CommandWithTrigger]);
+        // Releasing Control reports nothing.
+        assert_eq!(m.handle(Trigger::Fn, false, flags(keycode::CONTROL, FN)).reported(), vec![]);
+    }
+
+    #[test]
+    fn control_held_before_trigger_counts_as_command_mode() {
+        let mut m = KeyMachine::default();
+        assert_eq!(m.handle(Trigger::Fn, false, flags(keycode::CONTROL, CTRL)).reported(), vec![]);
+        let o = m.handle(Trigger::Fn, false, flags(keycode::FUNCTION, FN | CTRL));
+        assert_eq!(o.reported(), vec![KeyEvent::TriggerDown, KeyEvent::CommandWithTrigger]);
+    }
+
+    #[test]
+    fn escape_is_captured_only_when_enabled() {
+        let mut m = KeyMachine::default();
+        let o = m.handle(Trigger::Fn, false, down(keycode::ESCAPE));
+        assert!(!o.swallow);
+        assert_eq!(o.reported(), vec![]);
+        let o = m.handle(Trigger::Fn, true, down(keycode::ESCAPE));
+        assert!(o.swallow);
+        assert_eq!(o.reported(), vec![KeyEvent::Escape]);
+        // The matching key-up is swallowed even if capture was turned off meanwhile.
+        assert!(m.handle(Trigger::Fn, false, up(keycode::ESCAPE)).swallow);
+        assert!(!m.handle(Trigger::Fn, false, up(keycode::ESCAPE)).swallow);
+    }
+
+    #[test]
+    fn right_option_uses_the_device_bit() {
+        let mut m = KeyMachine::default();
+        // Left Option held (generic + left device bit): not our trigger.
+        let o = m.handle(Trigger::RightOption, false, flags(keycode::RIGHT_OPTION, 0x0008_0020));
+        assert_eq!(o.reported(), vec![]);
+        // Right Option down.
+        let o = m.handle(Trigger::RightOption, false, flags(keycode::RIGHT_OPTION, 0x0008_0060));
+        assert_eq!(o.reported(), vec![KeyEvent::TriggerDown]);
+        assert!(!o.swallow);
+        // Right released while left still held.
+        let o = m.handle(Trigger::RightOption, false, flags(keycode::RIGHT_OPTION, 0x0008_0020));
+        assert_eq!(o.reported(), vec![KeyEvent::TriggerUp]);
+    }
+
+    #[test]
+    fn right_side_fallback_without_device_bits() {
+        assert!(right_side_down(0x0010_0000, 0x0010_0000, 0x08, 0x10));
+        assert!(!right_side_down(0x0010_0008, 0x0010_0000, 0x08, 0x10));
+        assert!(!right_side_down(0, 0x0010_0000, 0x08, 0x10));
+        assert!(right_side_down(0x0010_0010, 0x0010_0000, 0x08, 0x10));
+    }
+
+    #[test]
+    fn f19_is_a_swallowed_key_trigger() {
+        let mut m = KeyMachine::default();
+        let o = m.handle(Trigger::F19, false, down(keycode::F19));
+        assert!(o.swallow);
+        assert_eq!(o.reported(), vec![KeyEvent::TriggerDown]);
+        let o = m.handle(Trigger::F19, false, repeat(keycode::F19));
+        assert!(o.swallow);
+        assert_eq!(o.reported(), vec![]);
+        let o = m.handle(Trigger::F19, false, up(keycode::F19));
+        assert!(o.swallow);
+        assert_eq!(o.reported(), vec![KeyEvent::TriggerUp]);
+        // F19 is an ordinary key for other triggers.
+        let mut m = KeyMachine::default();
+        assert!(!m.handle(Trigger::Fn, false, down(keycode::F19)).swallow);
+    }
+
+    #[test]
+    fn globe_action_key_is_swallowed_for_fn_only() {
+        let mut m = KeyMachine::default();
+        m.handle(Trigger::Fn, false, flags(keycode::FUNCTION, FN));
+        let o = m.handle(Trigger::Fn, false, down(keycode::GLOBE_ACTION));
+        assert!(o.swallow);
+        assert_eq!(o.reported(), vec![]);
+        assert!(m.handle(Trigger::Fn, false, up(keycode::GLOBE_ACTION)).swallow);
+        let mut m = KeyMachine::default();
+        assert!(!m.handle(Trigger::RightCommand, false, down(keycode::GLOBE_ACTION)).swallow);
+    }
+
+    #[test]
+    fn changing_the_trigger_mid_press_closes_the_press() {
+        let mut m = KeyMachine::default();
+        m.handle(Trigger::Fn, false, flags(keycode::FUNCTION, FN));
+        let o = m.handle(Trigger::F19, false, down(0x00));
+        assert_eq!(o.reported(), vec![KeyEvent::TriggerUp]);
+        // CtrlWin maps to Fn, so switching between them does not close the press.
+        let mut m = KeyMachine::default();
+        m.handle(Trigger::Fn, false, flags(keycode::FUNCTION, FN));
+        assert_eq!(m.handle(Trigger::CtrlWin, false, down(0x00)).reported(), vec![KeyEvent::OtherWithTrigger]);
+    }
+
+    #[test]
+    fn reconcile_releases_a_missed_key_up() {
+        let mut m = KeyMachine::default();
+        m.handle(Trigger::Fn, false, flags(keycode::FUNCTION, FN));
+        assert_eq!(m.reconcile(Trigger::Fn, FN, false), None);
+        assert_eq!(m.reconcile(Trigger::Fn, 0, false), Some(KeyEvent::TriggerUp));
+        assert_eq!(m.reconcile(Trigger::Fn, 0, false), None);
+
+        let mut m = KeyMachine::default();
+        m.handle(Trigger::F19, false, down(keycode::F19));
+        assert_eq!(m.reconcile(Trigger::F19, 0, true), None);
+        assert_eq!(m.reconcile(Trigger::F19, 0, false), Some(KeyEvent::TriggerUp));
+    }
+}

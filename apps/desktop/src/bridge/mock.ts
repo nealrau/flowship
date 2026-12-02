@@ -289,6 +289,11 @@ export const mockBridge: Bridge = {
       await wait(700);
       setBubble({ state: 'hidden' });
     },
+    async undo() {
+      if (bubble.state !== 'cancelled') return;
+      await finishDictation();
+    },
+    async copyLast() {},
     async snapshot() {
       return bubble;
     },

@@ -1,0 +1,653 @@
+//! SQLite storage: history, dictionary, snippets, provider key hints, and a
+//! small key-value table. One connection behind a mutex; every query is short.
+//!
+//! Row types serialize exactly like the TypeScript bridge types (camelCase).
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA_V1: &str = r#"
+CREATE TABLE IF NOT EXISTS history (
+    id           TEXT PRIMARY KEY,
+    created_at   TEXT NOT NULL,
+    app_name     TEXT,
+    app_id       TEXT,
+    mode         TEXT NOT NULL,
+    raw          TEXT NOT NULL,
+    text         TEXT NOT NULL,
+    duration_ms  INTEGER NOT NULL DEFAULT 0,
+    words        INTEGER NOT NULL DEFAULT 0,
+    language     TEXT NOT NULL DEFAULT '',
+    inserted_via TEXT NOT NULL,
+    edits        TEXT NOT NULL DEFAULT '[]',
+    app_kind     TEXT,
+    audio_path   TEXT
+);
+CREATE INDEX IF NOT EXISTS history_created_at ON history (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS dictionary (
+    id         TEXT PRIMARY KEY,
+    term       TEXT NOT NULL,
+    heard_as   TEXT,
+    source     TEXT NOT NULL CHECK (source IN ('manual', 'learned')),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS dictionary_term ON dictionary (term COLLATE NOCASE);
+
+-- Learned words the user deleted are never learned again.
+CREATE TABLE IF NOT EXISTS learned_tombstones (
+    term TEXT PRIMARY KEY COLLATE NOCASE
+);
+
+CREATE TABLE IF NOT EXISTS snippets (
+    id         TEXT PRIMARY KEY,
+    trigger    TEXT NOT NULL,
+    expansion  TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS snippets_trigger ON snippets (trigger COLLATE NOCASE);
+
+-- Code mode: masked hints only. Keys themselves live in the Keychain.
+CREATE TABLE IF NOT EXISTS provider_keys (
+    provider   TEXT PRIMARY KEY,
+    hint       TEXT NOT NULL,
+    base_url   TEXT,
+    model      TEXT,
+    verified   INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS kv (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"#;
+
+/* ------------------------------------------------------------------ types */
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppRef {
+    pub name: String,
+    pub bundle_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub id: String,
+    pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppRef>,
+    /// "dictation" | "command" | "agent" | "code"
+    pub mode: String,
+    pub raw: String,
+    pub text: String,
+    pub duration_ms: u64,
+    pub words: u32,
+    pub language: String,
+    /// "paste" | "accessibility" | "typing" | "clipboard"
+    pub inserted_via: String,
+    pub edits: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_kind: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HistoryQuery {
+    pub query: Option<String>,
+    pub limit: Option<u32>,
+    pub before: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DictionaryEntry {
+    pub id: String,
+    pub term: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heard_as: Option<String>,
+    /// "manual" | "learned"
+    pub source: String,
+    pub created_at: String,
+}
+
+/// What the UI sends to `dictionary_upsert`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DictionaryInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub term: String,
+    #[serde(default)]
+    pub heard_as: Option<String>,
+    #[serde(default = "manual")]
+    pub source: String,
+}
+
+fn manual() -> String {
+    "manual".into()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snippet {
+    pub id: String,
+    pub trigger: String,
+    pub expansion: String,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnippetInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub trigger: String,
+    pub expansion: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderKeyStatus {
+    pub provider: String,
+    pub hint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub verified: bool,
+}
+
+/* ------------------------------------------------------------------ limits */
+
+/// Same caps Wispr documents: 60 characters for a term or trigger, 4,000 for an expansion.
+pub const MAX_TERM: usize = 60;
+pub const MAX_EXPANSION: usize = 4000;
+
+/* --------------------------------------------------------------------- db */
+
+pub struct Db {
+    conn: Mutex<Connection>,
+}
+
+pub type DbResult<T> = Result<T, String>;
+
+fn err(e: rusqlite::Error) -> String {
+    format!("Storage error: {e}")
+}
+
+/// Current time as an ISO 8601 UTC string with millisecond precision
+/// ("2026-12-02T11:20:00.123Z"), the same shape as JavaScript's toISOString.
+/// Fixed precision keeps string order equal to time order.
+pub fn now_iso() -> String {
+    iso(time::OffsetDateTime::now_utc())
+}
+
+pub fn iso(t: time::OffsetDateTime) -> String {
+    let t = t.to_offset(time::UtcOffset::UTC);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second(),
+        t.millisecond()
+    )
+}
+
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+fn escape_like(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn clean_opt(s: Option<String>) -> Option<String> {
+    s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+impl Db {
+    /// Opens (or creates) the database. A file that cannot be opened is moved
+    /// aside as `flowship.sqlite.bad` and a fresh one is created.
+    pub fn open(path: &Path) -> DbResult<Db> {
+        let conn = match Connection::open(path).and_then(Db::prepare) {
+            Ok(c) => c,
+            Err(first) => {
+                log::warn!("database could not be opened ({first}); starting a new one");
+                let _ = std::fs::rename(path, path.with_extension("sqlite.bad"));
+                Connection::open(path).and_then(Db::prepare).map_err(err)?
+            }
+        };
+        Ok(Db { conn: Mutex::new(conn) })
+    }
+
+    pub fn open_in_memory() -> DbResult<Db> {
+        let conn = Connection::open_in_memory().and_then(Db::prepare).map_err(err)?;
+        Ok(Db { conn: Mutex::new(conn) })
+    }
+
+    fn prepare(conn: Connection) -> rusqlite::Result<Connection> {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(std::time::Duration::from_secs(3))?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < SCHEMA_VERSION {
+            conn.execute_batch(SCHEMA_V1)?;
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+        Ok(conn)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        match self.conn.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    /* ------------------------------------------------------------ history */
+
+    pub fn history_insert(&self, e: &HistoryEntry, audio_path: Option<&str>) -> DbResult<()> {
+        let edits = serde_json::to_string(&e.edits).unwrap_or_else(|_| "[]".into());
+        self.lock()
+            .execute(
+                "INSERT OR REPLACE INTO history (id, created_at, app_name, app_id, mode, raw, text, duration_ms, words, language, inserted_via, edits, app_kind, audio_path)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    e.id,
+                    e.created_at,
+                    e.app.as_ref().map(|a| a.name.clone()),
+                    e.app.as_ref().map(|a| a.bundle_id.clone()),
+                    e.mode,
+                    e.raw,
+                    e.text,
+                    e.duration_ms as i64,
+                    e.words as i64,
+                    e.language,
+                    e.inserted_via,
+                    edits,
+                    e.app_kind,
+                    audio_path,
+                ],
+            )
+            .map(|_| ())
+            .map_err(err)
+    }
+
+    fn history_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
+        let app_name: Option<String> = r.get("app_name")?;
+        let app_id: Option<String> = r.get("app_id")?;
+        let edits: String = r.get("edits")?;
+        let duration: i64 = r.get("duration_ms")?;
+        let words: i64 = r.get("words")?;
+        Ok(HistoryEntry {
+            id: r.get("id")?,
+            created_at: r.get("created_at")?,
+            app: match (app_name, app_id) {
+                (Some(name), id) => Some(AppRef { name, bundle_id: id.unwrap_or_default() }),
+                (None, Some(id)) => Some(AppRef { name: id.clone(), bundle_id: id }),
+                (None, None) => None,
+            },
+            mode: r.get("mode")?,
+            raw: r.get("raw")?,
+            text: r.get("text")?,
+            duration_ms: duration.max(0) as u64,
+            words: words.clamp(0, u32::MAX as i64) as u32,
+            language: r.get("language")?,
+            inserted_via: r.get("inserted_via")?,
+            edits: serde_json::from_str(&edits).unwrap_or_default(),
+            app_kind: r.get("app_kind")?,
+        })
+    }
+
+    /// Newest first. `query` matches text, raw text, and app name (case-insensitive for ASCII).
+    pub fn history_list(&self, q: &HistoryQuery) -> DbResult<Vec<HistoryEntry>> {
+        let limit = q.limit.unwrap_or(200).clamp(1, 1000) as i64;
+        let needle = q.query.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| format!("%{}%", escape_like(s)));
+        let before = q.before.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT * FROM history
+                 WHERE (?1 IS NULL OR text LIKE ?1 ESCAPE '\\' OR raw LIKE ?1 ESCAPE '\\' OR app_name LIKE ?1 ESCAPE '\\')
+                   AND (?2 IS NULL OR created_at < ?2)
+                 ORDER BY created_at DESC
+                 LIMIT ?3",
+            )
+            .map_err(err)?;
+        let rows = stmt.query_map(params![needle, before, limit], Db::history_row).map_err(err)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)
+    }
+
+    pub fn history_get(&self, id: &str) -> DbResult<Option<HistoryEntry>> {
+        self.lock().query_row("SELECT * FROM history WHERE id = ?1", [id], Db::history_row).optional().map_err(err)
+    }
+
+    /// Removes an entry and returns its saved audio path, if any.
+    pub fn history_remove(&self, id: &str) -> DbResult<Option<String>> {
+        let conn = self.lock();
+        let audio: Option<String> =
+            conn.query_row("SELECT audio_path FROM history WHERE id = ?1", [id], |r| r.get(0)).optional().map_err(err)?.flatten();
+        conn.execute("DELETE FROM history WHERE id = ?1", [id]).map_err(err)?;
+        Ok(audio)
+    }
+
+    /// Removes everything and returns the saved audio paths.
+    pub fn history_clear(&self) -> DbResult<Vec<String>> {
+        let conn = self.lock();
+        let audio = {
+            let mut stmt = conn.prepare("SELECT audio_path FROM history WHERE audio_path IS NOT NULL").map_err(err)?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
+            rows.filter_map(Result::ok).collect::<Vec<_>>()
+        };
+        conn.execute("DELETE FROM history", []).map_err(err)?;
+        Ok(audio)
+    }
+
+    /// Deletes entries older than `days` (0 keeps everything). Returns how many were deleted.
+    pub fn history_purge(&self, days: u32) -> DbResult<usize> {
+        if days == 0 {
+            return Ok(0);
+        }
+        let cutoff = iso(time::OffsetDateTime::now_utc() - time::Duration::days(days as i64));
+        self.history_purge_before(&cutoff)
+    }
+
+    pub fn history_purge_before(&self, cutoff_iso: &str) -> DbResult<usize> {
+        self.lock().execute("DELETE FROM history WHERE created_at < ?1", [cutoff_iso]).map_err(err)
+    }
+
+    /* --------------------------------------------------------- dictionary */
+
+    fn dictionary_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DictionaryEntry> {
+        Ok(DictionaryEntry { id: r.get("id")?, term: r.get("term")?, heard_as: r.get("heard_as")?, source: r.get("source")?, created_at: r.get("created_at")? })
+    }
+
+    pub fn dictionary_list(&self) -> DbResult<Vec<DictionaryEntry>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT * FROM dictionary ORDER BY created_at DESC").map_err(err)?;
+        let rows = stmt.query_map([], Db::dictionary_row).map_err(err)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)
+    }
+
+    /// Adds or updates an entry. Without an id, an entry with the same term and
+    /// "heard as" (ignoring case) is updated instead of duplicated.
+    pub fn dictionary_upsert(&self, input: DictionaryInput) -> DbResult<DictionaryEntry> {
+        let term = input.term.trim().to_string();
+        if term.is_empty() {
+            return Err("Add a word or phrase first.".into());
+        }
+        if term.chars().count() > MAX_TERM {
+            return Err(format!("Keep entries to {MAX_TERM} characters or fewer."));
+        }
+        let heard_as = clean_opt(input.heard_as);
+        if heard_as.as_ref().is_some_and(|h| h.chars().count() > MAX_TERM) {
+            return Err(format!("Keep entries to {MAX_TERM} characters or fewer."));
+        }
+        let source = if input.source == "learned" { "learned" } else { "manual" }.to_string();
+        let conn = self.lock();
+        let existing: Option<DictionaryEntry> = match input.id.as_deref().filter(|s| !s.is_empty()) {
+            Some(id) => conn.query_row("SELECT * FROM dictionary WHERE id = ?1", [id], Db::dictionary_row).optional().map_err(err)?,
+            None => conn
+                .query_row(
+                    "SELECT * FROM dictionary WHERE term = ?1 COLLATE NOCASE AND IFNULL(heard_as, '') = IFNULL(?2, '') COLLATE NOCASE",
+                    params![term, heard_as],
+                    Db::dictionary_row,
+                )
+                .optional()
+                .map_err(err)?,
+        };
+        let entry = DictionaryEntry {
+            id: existing.as_ref().map(|e| e.id.clone()).or(input.id.filter(|s| !s.is_empty())).unwrap_or_else(new_id),
+            term,
+            heard_as,
+            source,
+            created_at: existing.as_ref().map(|e| e.created_at.clone()).unwrap_or_else(now_iso),
+        };
+        conn.execute(
+            "INSERT OR REPLACE INTO dictionary (id, term, heard_as, source, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![entry.id, entry.term, entry.heard_as, entry.source, entry.created_at],
+        )
+        .map_err(err)?;
+        Ok(entry)
+    }
+
+    /// Removes an entry. A learned word that is removed is never learned again.
+    pub fn dictionary_remove(&self, id: &str) -> DbResult<()> {
+        let conn = self.lock();
+        let removed: Option<(String, String)> =
+            conn.query_row("SELECT term, source FROM dictionary WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(err)?;
+        conn.execute("DELETE FROM dictionary WHERE id = ?1", [id]).map_err(err)?;
+        if let Some((term, source)) = removed
+            && source == "learned"
+        {
+            conn.execute("INSERT OR IGNORE INTO learned_tombstones (term) VALUES (?1)", [term]).map_err(err)?;
+        }
+        Ok(())
+    }
+
+    /// Adds a learned word unless it is already known or was deleted before.
+    /// Returns the new entry when one was added.
+    pub fn dictionary_learn(&self, term: &str) -> DbResult<Option<DictionaryEntry>> {
+        let term = term.trim();
+        if term.is_empty() || term.chars().count() > MAX_TERM {
+            return Ok(None);
+        }
+        {
+            let conn = self.lock();
+            let known: bool = conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM dictionary WHERE term = ?1 COLLATE NOCASE)", [term], |r| r.get(0))
+                .map_err(err)?;
+            let tombstoned: bool =
+                conn.query_row("SELECT EXISTS(SELECT 1 FROM learned_tombstones WHERE term = ?1)", [term], |r| r.get(0)).map_err(err)?;
+            if known || tombstoned {
+                return Ok(None);
+            }
+        }
+        self.dictionary_upsert(DictionaryInput { id: None, term: term.to_string(), heard_as: None, source: "learned".into() }).map(Some)
+    }
+
+    /* ----------------------------------------------------------- snippets */
+
+    fn snippet_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Snippet> {
+        Ok(Snippet { id: r.get("id")?, trigger: r.get("trigger")?, expansion: r.get("expansion")?, created_at: r.get("created_at")? })
+    }
+
+    pub fn snippets_list(&self) -> DbResult<Vec<Snippet>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT * FROM snippets ORDER BY created_at DESC").map_err(err)?;
+        let rows = stmt.query_map([], Db::snippet_row).map_err(err)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)
+    }
+
+    pub fn snippets_upsert(&self, input: SnippetInput) -> DbResult<Snippet> {
+        let trigger = input.trigger.trim().to_string();
+        if trigger.is_empty() {
+            return Err("Add a trigger phrase first.".into());
+        }
+        if trigger.chars().count() > MAX_TERM {
+            return Err(format!("Keep triggers to {MAX_TERM} characters or fewer."));
+        }
+        if input.expansion.trim().is_empty() {
+            return Err("Add the text the trigger should expand to.".into());
+        }
+        if input.expansion.chars().count() > MAX_EXPANSION {
+            return Err(format!("Keep snippets to {MAX_EXPANSION} characters or fewer."));
+        }
+        let conn = self.lock();
+        let existing: Option<Snippet> = match input.id.as_deref().filter(|s| !s.is_empty()) {
+            Some(id) => conn.query_row("SELECT * FROM snippets WHERE id = ?1", [id], Db::snippet_row).optional().map_err(err)?,
+            None => conn.query_row("SELECT * FROM snippets WHERE trigger = ?1 COLLATE NOCASE", [&trigger], Db::snippet_row).optional().map_err(err)?,
+        };
+        let snippet = Snippet {
+            id: existing.as_ref().map(|e| e.id.clone()).or(input.id.filter(|s| !s.is_empty())).unwrap_or_else(new_id),
+            trigger,
+            expansion: input.expansion,
+            created_at: existing.as_ref().map(|e| e.created_at.clone()).unwrap_or_else(now_iso),
+        };
+        conn.execute(
+            "INSERT OR REPLACE INTO snippets (id, trigger, expansion, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![snippet.id, snippet.trigger, snippet.expansion, snippet.created_at],
+        )
+        .map_err(err)?;
+        Ok(snippet)
+    }
+
+    pub fn snippets_remove(&self, id: &str) -> DbResult<()> {
+        self.lock().execute("DELETE FROM snippets WHERE id = ?1", [id]).map(|_| ()).map_err(err)
+    }
+
+    /* -------------------------------------------------------- key hints */
+
+    pub fn keys_list(&self) -> DbResult<Vec<ProviderKeyStatus>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT provider, hint, base_url, model, verified FROM provider_keys ORDER BY updated_at DESC").map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(ProviderKeyStatus {
+                    provider: r.get(0)?,
+                    hint: r.get(1)?,
+                    base_url: r.get(2)?,
+                    model: r.get(3)?,
+                    verified: r.get::<_, i64>(4)? != 0,
+                })
+            })
+            .map_err(err)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)
+    }
+
+    pub fn keys_upsert(&self, status: &ProviderKeyStatus) -> DbResult<()> {
+        self.lock()
+            .execute(
+                "INSERT OR REPLACE INTO provider_keys (provider, hint, base_url, model, verified, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![status.provider, status.hint, status.base_url, status.model, status.verified as i64, now_iso()],
+            )
+            .map(|_| ())
+            .map_err(err)
+    }
+
+    pub fn keys_remove(&self, provider: &str) -> DbResult<()> {
+        self.lock().execute("DELETE FROM provider_keys WHERE provider = ?1", [provider]).map(|_| ()).map_err(err)
+    }
+
+    /* ----------------------------------------------------------------- kv */
+
+    pub fn kv_get(&self, key: &str) -> DbResult<Option<String>> {
+        self.lock().query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0)).optional().map_err(err)
+    }
+
+    pub fn kv_set(&self, key: &str, value: &str) -> DbResult<()> {
+        self.lock().execute("INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)", params![key, value]).map(|_| ()).map_err(err)
+    }
+}
+
+/* ------------------------------------------------------------------ tests */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, at: &str, text: &str, app: &str) -> HistoryEntry {
+        HistoryEntry {
+            id: id.into(),
+            created_at: at.into(),
+            app: Some(AppRef { name: app.into(), bundle_id: format!("com.example.{}", app.to_lowercase()) }),
+            mode: "dictation".into(),
+            raw: format!("um {text}"),
+            text: text.into(),
+            duration_ms: 1200,
+            words: text.split_whitespace().count() as u32,
+            language: "en-US".into(),
+            inserted_via: "paste".into(),
+            edits: vec!["filler words".into()],
+            app_kind: Some("work-chat".into()),
+        }
+    }
+
+    #[test]
+    fn iso_has_fixed_precision() {
+        let t = time::macros::datetime!(2026-12-02 11:20:00 UTC);
+        assert_eq!(iso(t), "2026-12-02T11:20:00.000Z");
+        assert_eq!(now_iso().len(), 24);
+    }
+
+    #[test]
+    fn history_round_trips_and_searches() {
+        let db = Db::open_in_memory().unwrap();
+        db.history_insert(&entry("a", "2026-12-01T10:00:00.000Z", "Ship it on Friday.", "Slack"), None).unwrap();
+        db.history_insert(&entry("b", "2026-12-02T10:00:00.000Z", "Budget review 100% done", "Mail"), Some("/tmp/b.wav")).unwrap();
+        let all = db.history_list(&HistoryQuery::default()).unwrap();
+        assert_eq!(all.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec!["b", "a"]);
+        assert_eq!(all[1].edits, vec!["filler words".to_string()]);
+        assert_eq!(all[1].app.as_ref().unwrap().name, "Slack");
+        let hits = db.history_list(&HistoryQuery { query: Some("friday".into()), ..Default::default() }).unwrap();
+        assert_eq!(hits.len(), 1);
+        let by_app = db.history_list(&HistoryQuery { query: Some("mail".into()), ..Default::default() }).unwrap();
+        assert_eq!(by_app[0].id, "b");
+        let percent = db.history_list(&HistoryQuery { query: Some("100%".into()), ..Default::default() }).unwrap();
+        assert_eq!(percent.len(), 1);
+        let older = db.history_list(&HistoryQuery { before: Some("2026-12-02T00:00:00.000Z".into()), ..Default::default() }).unwrap();
+        assert_eq!(older.len(), 1);
+        assert_eq!(db.history_remove("b").unwrap(), Some("/tmp/b.wav".into()));
+        assert_eq!(db.history_purge_before("2026-12-02T00:00:00.000Z").unwrap(), 1);
+        assert!(db.history_list(&HistoryQuery::default()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn json_shape_matches_the_bridge() {
+        let v = serde_json::to_value(entry("a", "2026-12-01T10:00:00.000Z", "Hi.", "Slack")).unwrap();
+        for key in ["id", "createdAt", "app", "mode", "raw", "text", "durationMs", "words", "language", "insertedVia", "edits", "appKind"] {
+            assert!(v.get(key).is_some(), "missing {key}");
+        }
+        assert_eq!(v["app"]["bundleId"], "com.example.slack");
+    }
+
+    #[test]
+    fn dictionary_upserts_learns_and_remembers_deletions() {
+        let db = Db::open_in_memory().unwrap();
+        let a = db.dictionary_upsert(DictionaryInput { id: None, term: "kubectl".into(), heard_as: Some("cube cuddle".into()), source: "manual".into() }).unwrap();
+        let again = db.dictionary_upsert(DictionaryInput { id: None, term: "Kubectl".into(), heard_as: Some("Cube Cuddle".into()), source: "manual".into() }).unwrap();
+        assert_eq!(a.id, again.id);
+        assert_eq!(db.dictionary_list().unwrap().len(), 1);
+        assert!(db.dictionary_upsert(DictionaryInput { id: None, term: "  ".into(), heard_as: None, source: "manual".into() }).is_err());
+
+        let learned = db.dictionary_learn("Ashlee").unwrap().unwrap();
+        assert_eq!(learned.source, "learned");
+        assert!(db.dictionary_learn("ashlee").unwrap().is_none());
+        db.dictionary_remove(&learned.id).unwrap();
+        assert!(db.dictionary_learn("Ashlee").unwrap().is_none(), "deleted learned words stay deleted");
+        let v = serde_json::to_value(&a).unwrap();
+        assert_eq!(v["heardAs"], "cube cuddle");
+    }
+
+    #[test]
+    fn snippets_and_kv() {
+        let db = Db::open_in_memory().unwrap();
+        let s = db.snippets_upsert(SnippetInput { id: None, trigger: "my link".into(), expansion: "https://example.com".into() }).unwrap();
+        let s2 = db.snippets_upsert(SnippetInput { id: None, trigger: "My Link".into(), expansion: "https://example.org".into() }).unwrap();
+        assert_eq!(s.id, s2.id);
+        assert_eq!(db.snippets_list().unwrap()[0].expansion, "https://example.org");
+        db.snippets_remove(&s.id).unwrap();
+        assert!(db.snippets_list().unwrap().is_empty());
+        assert_eq!(db.kv_get("x").unwrap(), None);
+        db.kv_set("x", "1").unwrap();
+        assert_eq!(db.kv_get("x").unwrap().as_deref(), Some("1"));
+    }
+}

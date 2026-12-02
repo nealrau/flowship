@@ -10,7 +10,11 @@ pub enum Channel {
 
 impl Channel {
     pub fn parse(s: &str) -> Channel {
-        if s.eq_ignore_ascii_case("dev") { Channel::Dev } else { Channel::Stable }
+        if s.eq_ignore_ascii_case("dev") {
+            Channel::Dev
+        } else {
+            Channel::Stable
+        }
     }
 }
 
@@ -32,7 +36,12 @@ impl Version {
         };
         let core = core.split('+').next()?;
         let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
-        Some(Version { major: parts.next()??, minor: parts.next()??, patch: parts.next()??, pre })
+        Some(Version {
+            major: parts.next()??,
+            minor: parts.next()??,
+            patch: parts.next()??,
+            pre,
+        })
     }
 
     pub fn is_prerelease(&self) -> bool {
@@ -51,7 +60,8 @@ impl Ord for Version {
     /// numeric identifiers compare numerically.
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         use std::cmp::Ordering::*;
-        let base = (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch));
+        let base =
+            (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch));
         if base != Equal {
             return base;
         }

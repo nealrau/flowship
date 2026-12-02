@@ -49,21 +49,126 @@ pub struct Tool {
 }
 
 pub const TOOLS: &[Tool] = &[
-    Tool { name: "system.default_browser", description: "Find the user's default web browser.", parameters: r#"{"type":"object","properties":{}}"#, risk: Risk::Read, macos: true, windows: true },
-    Tool { name: "system.frontmost_app", description: "Find which app is in front.", parameters: r#"{"type":"object","properties":{}}"#, risk: Risk::Read, macos: true, windows: true },
-    Tool { name: "knowledge.extensions", description: "Look up a well-regarded browser extension for a purpose (for example ad blocking) and the official store page for a given browser.", parameters: r#"{"type":"object","properties":{"purpose":{"type":"string"},"browser":{"type":"string"}},"required":["purpose"]}"#, risk: Risk::Read, macos: true, windows: true },
-    Tool { name: "open.url", description: "Open a web address in the default browser.", parameters: r#"{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}"#, risk: Risk::Read, macos: true, windows: true },
-    Tool { name: "open.app", description: "Open an installed app by name.", parameters: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#, risk: Risk::Read, macos: true, windows: true },
-    Tool { name: "open.settings", description: "Open a page of System Settings (macOS) or Settings (Windows), for example display, sound, wifi, bluetooth, keyboard, privacy.", parameters: r#"{"type":"object","properties":{"page":{"type":"string"}},"required":["page"]}"#, risk: Risk::Read, macos: true, windows: true },
-    Tool { name: "shortcuts.run", description: "Run one of the user's Shortcuts by name (macOS).", parameters: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#, risk: Risk::Change, macos: true, windows: false },
-    Tool { name: "script.applescript", description: "Run an AppleScript the user can read first (macOS).", parameters: r#"{"type":"object","properties":{"source":{"type":"string"}},"required":["source"]}"#, risk: Risk::Change, macos: true, windows: false },
-    Tool { name: "browser.open_tab", description: "Open a new tab with a web address in a specific browser.", parameters: r#"{"type":"object","properties":{"browser":{"type":"string"},"url":{"type":"string"}},"required":["url"]}"#, risk: Risk::Read, macos: true, windows: true },
-    Tool { name: "files.list", description: "List files in a folder the user approved.", parameters: r#"{"type":"object","properties":{"folder":{"type":"string"}},"required":["folder"]}"#, risk: Risk::Read, macos: true, windows: true },
-    Tool { name: "files.move", description: "Move or rename a file inside approved folders.", parameters: r#"{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"}},"required":["from","to"]}"#, risk: Risk::Change, macos: true, windows: true },
-    Tool { name: "files.make_folder", description: "Create a folder inside an approved folder.", parameters: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#, risk: Risk::Change, macos: true, windows: true },
-    Tool { name: "files.trash", description: "Move a file to the Trash or Recycle Bin (recoverable).", parameters: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#, risk: Risk::Delete, macos: true, windows: true },
-    Tool { name: "shell.run", description: "Run an allowlisted, read-only shell command such as ls, pwd, df, date, uptime, sw_vers.", parameters: r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"#, risk: Risk::Read, macos: true, windows: true },
-    Tool { name: "handoff.install", description: "Hand an installation to the user: FlowShip opens the official page and the user clicks Install themselves.", parameters: r#"{"type":"object","properties":{"what":{"type":"string"},"url":{"type":"string"}},"required":["what"]}"#, risk: Risk::Install, macos: true, windows: true },
+    Tool {
+        name: "system.default_browser",
+        description: "Find the user's default web browser.",
+        parameters: r#"{"type":"object","properties":{}}"#,
+        risk: Risk::Read,
+        macos: true,
+        windows: true,
+    },
+    Tool {
+        name: "system.frontmost_app",
+        description: "Find which app is in front.",
+        parameters: r#"{"type":"object","properties":{}}"#,
+        risk: Risk::Read,
+        macos: true,
+        windows: true,
+    },
+    Tool {
+        name: "knowledge.extensions",
+        description: "Look up a well-regarded browser extension for a purpose (for example ad blocking) and the official store page for a given browser.",
+        parameters: r#"{"type":"object","properties":{"purpose":{"type":"string"},"browser":{"type":"string"}},"required":["purpose"]}"#,
+        risk: Risk::Read,
+        macos: true,
+        windows: true,
+    },
+    Tool {
+        name: "open.url",
+        description: "Open a web address in the default browser.",
+        parameters: r#"{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}"#,
+        risk: Risk::Read,
+        macos: true,
+        windows: true,
+    },
+    Tool {
+        name: "open.app",
+        description: "Open an installed app by name.",
+        parameters: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#,
+        risk: Risk::Read,
+        macos: true,
+        windows: true,
+    },
+    Tool {
+        name: "open.settings",
+        description: "Open a page of System Settings (macOS) or Settings (Windows), for example display, sound, wifi, bluetooth, keyboard, privacy.",
+        parameters: r#"{"type":"object","properties":{"page":{"type":"string"}},"required":["page"]}"#,
+        risk: Risk::Read,
+        macos: true,
+        windows: true,
+    },
+    Tool {
+        name: "shortcuts.run",
+        description: "Run one of the user's Shortcuts by name (macOS).",
+        parameters: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#,
+        risk: Risk::Change,
+        macos: true,
+        windows: false,
+    },
+    Tool {
+        name: "script.applescript",
+        description: "Run an AppleScript the user can read first (macOS).",
+        parameters: r#"{"type":"object","properties":{"source":{"type":"string"}},"required":["source"]}"#,
+        risk: Risk::Change,
+        macos: true,
+        windows: false,
+    },
+    Tool {
+        name: "browser.open_tab",
+        description: "Open a new tab with a web address in a specific browser.",
+        parameters: r#"{"type":"object","properties":{"browser":{"type":"string"},"url":{"type":"string"}},"required":["url"]}"#,
+        risk: Risk::Read,
+        macos: true,
+        windows: true,
+    },
+    Tool {
+        name: "files.list",
+        description: "List files in a folder the user approved.",
+        parameters: r#"{"type":"object","properties":{"folder":{"type":"string"}},"required":["folder"]}"#,
+        risk: Risk::Read,
+        macos: true,
+        windows: true,
+    },
+    Tool {
+        name: "files.move",
+        description: "Move or rename a file inside approved folders.",
+        parameters: r#"{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"}},"required":["from","to"]}"#,
+        risk: Risk::Change,
+        macos: true,
+        windows: true,
+    },
+    Tool {
+        name: "files.make_folder",
+        description: "Create a folder inside an approved folder.",
+        parameters: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#,
+        risk: Risk::Change,
+        macos: true,
+        windows: true,
+    },
+    Tool {
+        name: "files.trash",
+        description: "Move a file to the Trash or Recycle Bin (recoverable).",
+        parameters: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#,
+        risk: Risk::Delete,
+        macos: true,
+        windows: true,
+    },
+    Tool {
+        name: "shell.run",
+        description: "Run an allowlisted, read-only shell command such as ls, pwd, df, date, uptime, sw_vers.",
+        parameters: r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"#,
+        risk: Risk::Read,
+        macos: true,
+        windows: true,
+    },
+    Tool {
+        name: "handoff.install",
+        description: "Hand an installation to the user: FlowShip opens the official page and the user clicks Install themselves.",
+        parameters: r#"{"type":"object","properties":{"what":{"type":"string"},"url":{"type":"string"}},"required":["what"]}"#,
+        risk: Risk::Install,
+        macos: true,
+        windows: true,
+    },
 ];
 
 pub fn tool(name: &str) -> Option<&'static Tool> {
@@ -71,7 +176,9 @@ pub fn tool(name: &str) -> Option<&'static Tool> {
 }
 
 /// Commands `shell.run` may execute: read-only, no arguments that write.
-pub const SHELL_ALLOWLIST: &[&str] = &["ls", "pwd", "df", "date", "uptime", "sw_vers", "whoami", "du", "cal", "hostname", "dir", "ver"];
+pub const SHELL_ALLOWLIST: &[&str] = &[
+    "ls", "pwd", "df", "date", "uptime", "sw_vers", "whoami", "du", "cal", "hostname", "dir", "ver",
+];
 
 pub fn shell_allowed(command: &str) -> bool {
     let cmd = command.trim();
@@ -97,7 +204,8 @@ pub struct Recommendation {
 pub fn recommend_extension(purpose: &str, browser: &str) -> Option<Recommendation> {
     let p = purpose.to_ascii_lowercase();
     let b = browser.to_ascii_lowercase();
-    let ad_block = p.contains("ad") && (p.contains("block") || p.contains("blocker")) || p.contains("ublock");
+    let ad_block =
+        p.contains("ad") && (p.contains("block") || p.contains("blocker")) || p.contains("ublock");
     if !ad_block {
         return None;
     }
@@ -171,12 +279,23 @@ pub fn validate(steps: &[StepDraft], windows: bool) -> Result<Vec<ValidStep>, Pl
                 return Err(PlanError::NotOnThisSystem(s.tool.clone()));
             }
             if t.name == "shell.run" {
-                let cmd = s.args.iter().find(|(k, _)| k == "command").map(|(_, v)| v.as_str()).unwrap_or("");
+                let cmd = s
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "command")
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or("");
                 if !shell_allowed(cmd) {
                     return Err(PlanError::ShellNotAllowed(cmd.to_string()));
                 }
             }
-            Ok(ValidStep { title: s.title.clone(), tool: t.name, args: s.args.clone(), risk: t.risk, needs_approval: t.risk.needs_approval() })
+            Ok(ValidStep {
+                title: s.title.clone(),
+                tool: t.name,
+                args: s.args.clone(),
+                risk: t.risk,
+                needs_approval: t.risk.needs_approval(),
+            })
         })
         .collect()
 }
@@ -189,23 +308,58 @@ pub fn fallback_plan(request: &str) -> Option<Vec<StepDraft>> {
     let step = |title: &str, tool: &str, args: &[(&str, &str)]| StepDraft {
         title: title.to_string(),
         tool: tool.to_string(),
-        args: args.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        args: args
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
     };
-    if (r.contains("ad block") || r.contains("adblock") || r.contains("ad-block") || r.contains("ad blocker")) && (r.contains("install") || r.contains("extension") || r.contains("add")) {
+    if (r.contains("ad block")
+        || r.contains("adblock")
+        || r.contains("ad-block")
+        || r.contains("ad blocker"))
+        && (r.contains("install") || r.contains("extension") || r.contains("add"))
+    {
         return Some(vec![
             step("Find your default browser", "system.default_browser", &[]),
-            step("Choose a well-regarded ad blocker for it", "knowledge.extensions", &[("purpose", "ad blocker"), ("browser", "{default_browser}")]),
-            step("Open the official store page", "open.url", &[("url", "{recommendation.url}")]),
-            step("Install it (you click Install in the store)", "handoff.install", &[("what", "{recommendation.name}"), ("url", "{recommendation.url}")]),
+            step(
+                "Choose a well-regarded ad blocker for it",
+                "knowledge.extensions",
+                &[("purpose", "ad blocker"), ("browser", "{default_browser}")],
+            ),
+            step(
+                "Open the official store page",
+                "open.url",
+                &[("url", "{recommendation.url}")],
+            ),
+            step(
+                "Install it (you click Install in the store)",
+                "handoff.install",
+                &[
+                    ("what", "{recommendation.name}"),
+                    ("url", "{recommendation.url}"),
+                ],
+            ),
         ]);
     }
     if let Some(rest) = r.strip_prefix("open ") {
         let target = rest.trim().trim_end_matches('.');
         if target.contains('.') && !target.contains(' ') {
-            let url = if target.starts_with("http") { target.to_string() } else { format!("https://{target}") };
-            return Some(vec![StepDraft { title: format!("Open {target}"), tool: "open.url".into(), args: vec![("url".into(), url)] }]);
+            let url = if target.starts_with("http") {
+                target.to_string()
+            } else {
+                format!("https://{target}")
+            };
+            return Some(vec![StepDraft {
+                title: format!("Open {target}"),
+                tool: "open.url".into(),
+                args: vec![("url".into(), url)],
+            }]);
         }
-        return Some(vec![StepDraft { title: format!("Open {target}"), tool: "open.app".into(), args: vec![("name".into(), target.to_string())] }]);
+        return Some(vec![StepDraft {
+            title: format!("Open {target}"),
+            tool: "open.app".into(),
+            args: vec![("name".into(), target.to_string())],
+        }]);
     }
     None
 }
@@ -216,7 +370,9 @@ mod tests {
 
     #[test]
     fn ad_blocker_acceptance_plan() {
-        let plan = fallback_plan("Use my settings and install an extension that is the best ad blocker").expect("plan");
+        let plan =
+            fallback_plan("Use my settings and install an extension that is the best ad blocker")
+                .expect("plan");
         let valid = validate(&plan, false).expect("valid");
         assert_eq!(valid[0].tool, "system.default_browser");
         assert_eq!(valid[2].tool, "open.url");
@@ -227,17 +383,46 @@ mod tests {
         let rec = recommend_extension("ad blocker", "Safari").unwrap();
         assert!(rec.url.starts_with("https://apps.apple.com/"));
         assert!(!rec.reason.is_empty());
-        assert!(recommend_extension("ad blocker", "Google Chrome").unwrap().url.contains("chromewebstore.google.com"));
+        assert!(
+            recommend_extension("ad blocker", "Google Chrome")
+                .unwrap()
+                .url
+                .contains("chromewebstore.google.com")
+        );
     }
 
     #[test]
     fn risk_comes_from_the_catalog() {
-        let plan = vec![StepDraft { title: "tidy".into(), tool: "files.trash".into(), args: vec![("path".into(), "~/Downloads/a.zip".into())] }];
+        let plan = vec![StepDraft {
+            title: "tidy".into(),
+            tool: "files.trash".into(),
+            args: vec![("path".into(), "~/Downloads/a.zip".into())],
+        }];
         let v = validate(&plan, false).unwrap();
         assert_eq!(v[0].risk, Risk::Delete);
         assert!(v[0].needs_approval);
-        assert!(validate(&[StepDraft { title: "x".into(), tool: "rm.rf".into(), args: vec![] }], false).is_err());
-        assert!(validate(&[StepDraft { title: "x".into(), tool: "shortcuts.run".into(), args: vec![] }], true).is_err());
+        assert!(
+            validate(
+                &[StepDraft {
+                    title: "x".into(),
+                    tool: "rm.rf".into(),
+                    args: vec![]
+                }],
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            validate(
+                &[StepDraft {
+                    title: "x".into(),
+                    tool: "shortcuts.run".into(),
+                    args: vec![]
+                }],
+                true
+            )
+            .is_err()
+        );
     }
 
     #[test]

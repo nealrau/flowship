@@ -15,7 +15,10 @@ pub struct DictEntry {
 }
 
 fn phrase_tokens(s: &str) -> Vec<String> {
-    tokenize(s).iter().filter_map(|t| t.word().map(lower)).collect()
+    tokenize(s)
+        .iter()
+        .filter_map(|t| t.word().map(lower))
+        .collect()
 }
 
 /// Replaces whole-word, case-insensitive matches, longest phrase first.
@@ -61,7 +64,8 @@ pub fn apply_dictionary(toks: Vec<Tok>, entries: &[DictEntry]) -> (Vec<Tok>, boo
             });
             if hit {
                 let mut replacement = to.clone();
-                if let (Some(suffix), Some(Tok::Word(last))) = (possessive, replacement.last_mut()) {
+                if let (Some(suffix), Some(Tok::Word(last))) = (possessive, replacement.last_mut())
+                {
                     last.push_str(suffix);
                 }
                 if replacement != toks[i..i + n] {
@@ -89,7 +93,10 @@ pub struct Snippet {
 /// Expands trigger phrases (case-insensitive, whole words, longest first).
 /// Expansions are inserted verbatim, including their line breaks.
 pub fn apply_snippets(text: &str, snippets: &[Snippet]) -> (String, bool) {
-    let mut sorted: Vec<&Snippet> = snippets.iter().filter(|s| !s.trigger.trim().is_empty()).collect();
+    let mut sorted: Vec<&Snippet> = snippets
+        .iter()
+        .filter(|s| !s.trigger.trim().is_empty())
+        .collect();
     sorted.sort_by(|a, b| b.trigger.len().cmp(&a.trigger.len()));
     let mut result = text.to_string();
     let mut changed = false;
@@ -98,10 +105,17 @@ pub fn apply_snippets(text: &str, snippets: &[Snippet]) -> (String, bool) {
         let mut search_from = 0;
         loop {
             let hay = lower(&result);
-            let Some(pos) = hay[search_from..].find(&needle).map(|p| p + search_from) else { break };
-            let before_ok = pos == 0 || !hay[..pos].chars().next_back().is_some_and(char::is_alphanumeric);
+            let Some(pos) = hay[search_from..].find(&needle).map(|p| p + search_from) else {
+                break;
+            };
+            let before_ok = pos == 0
+                || !hay[..pos]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_alphanumeric);
             let end = pos + needle.len();
-            let after_ok = end >= hay.len() || !hay[end..].chars().next().is_some_and(char::is_alphanumeric);
+            let after_ok =
+                end >= hay.len() || !hay[end..].chars().next().is_some_and(char::is_alphanumeric);
             if before_ok && after_ok {
                 // Swallow punctuation the recognizer put right after the trigger.
                 let mut cut = end;
@@ -159,7 +173,11 @@ pub fn name_key(word: &str) -> String {
     // Collapse vowels after the first letter into one marker, and doubled letters.
     let mut out = String::new();
     for (k, ch) in s.chars().enumerate() {
-        let c = if k > 0 && "aeiouy".contains(ch) { '*' } else { ch };
+        let c = if k > 0 && "aeiouy".contains(ch) {
+            '*'
+        } else {
+            ch
+        };
         if out.chars().last() != Some(c) {
             out.push(c);
         }
@@ -188,7 +206,11 @@ fn edit_distance(a: &str, b: &str) -> usize {
 pub fn apply_context_names(toks: Vec<Tok>, names: &[String]) -> (Vec<Tok>, bool) {
     let known: Vec<(String, String, String)> = names
         .iter()
-        .filter(|n| n.chars().count() >= 3 && n.chars().next().is_some_and(char::is_uppercase) && !n.contains(' '))
+        .filter(|n| {
+            n.chars().count() >= 3
+                && n.chars().next().is_some_and(char::is_uppercase)
+                && !n.contains(' ')
+        })
         .map(|n| (n.clone(), name_key(n), lower(n)))
         .collect();
     if known.is_empty() {
@@ -237,18 +259,50 @@ pub fn apply_context_names(toks: Vec<Tok>, names: &[String]) -> (Vec<Tok>, bool)
 /* ----------------------------------------------------- casing, punctuation */
 
 const AUXILIARIES: &[&str] = &[
-    "can", "could", "would", "will", "should", "shall", "is", "are", "am", "was", "were", "do", "does", "did", "have", "has", "had", "may",
-    "might", "isn't", "aren't", "don't", "doesn't", "didn't", "won't", "wouldn't", "can't", "couldn't", "shouldn't",
+    "can",
+    "could",
+    "would",
+    "will",
+    "should",
+    "shall",
+    "is",
+    "are",
+    "am",
+    "was",
+    "were",
+    "do",
+    "does",
+    "did",
+    "have",
+    "has",
+    "had",
+    "may",
+    "might",
+    "isn't",
+    "aren't",
+    "don't",
+    "doesn't",
+    "didn't",
+    "won't",
+    "wouldn't",
+    "can't",
+    "couldn't",
+    "shouldn't",
 ];
 const WH: &[&str] = &["who", "what", "when", "where", "why", "how", "which"];
-const SUBJECTS: &[&str] = &["i", "we", "you", "it", "they", "he", "she", "this", "that", "there", "these", "those", "the", "a", "an", "my", "your", "our", "their", "his", "her", "anyone", "someone", "everyone"];
+const SUBJECTS: &[&str] = &[
+    "i", "we", "you", "it", "they", "he", "she", "this", "that", "there", "these", "those", "the",
+    "a", "an", "my", "your", "our", "their", "his", "her", "anyone", "someone", "everyone",
+];
 
 /// A sentence reads as a question when it starts with an auxiliary followed by
 /// a subject ("can we", "is it", "do you"), or with a question word followed by
 /// an auxiliary ("what is", "how do"). "How we work matters" is not a question.
 fn is_question(first: &str, second: Option<&str>) -> bool {
     let second = second.unwrap_or_default();
-    (AUXILIARIES.contains(&first) && SUBJECTS.contains(&second)) || (WH.contains(&first) && (AUXILIARIES.contains(&second) || second.is_empty() || second.ends_with("'s")))
+    (AUXILIARIES.contains(&first) && SUBJECTS.contains(&second))
+        || (WH.contains(&first)
+            && (AUXILIARIES.contains(&second) || second.is_empty() || second.ends_with("'s")))
 }
 
 /// Sentence casing, "i" to "I", and end punctuation. Sentences without an end
@@ -258,16 +312,29 @@ pub fn finish_sentences(toks: Vec<Tok>) -> Vec<Tok> {
     let mut at_start = true;
     let mut first_two: Vec<String> = Vec::new();
     let mut words_in_sentence = 0;
-    let question_now = |first_two: &[String]| first_two.first().is_some_and(|f| is_question(f, first_two.get(1).map(String::as_str)));
+    let question_now = |first_two: &[String]| {
+        first_two
+            .first()
+            .is_some_and(|f| is_question(f, first_two.get(1).map(String::as_str)))
+    };
     let close = |out: &mut Vec<Tok>, question: bool, words: usize| {
         if words == 0 {
             return;
         }
-        let line: Vec<&Tok> = out.iter().rev().take_while(|t| !matches!(t, Tok::Newline(_))).collect();
+        let line: Vec<&Tok> = out
+            .iter()
+            .rev()
+            .take_while(|t| !matches!(t, Tok::Newline(_)))
+            .collect();
         let first = line.last().and_then(|t| t.word());
         let second = line.len().checked_sub(2).and_then(|i| line.get(i)).copied();
-        let numbered = |w: &str| !w.is_empty() && w.trim_end_matches('.').chars().all(|c| c.is_ascii_digit());
-        let is_list_item = first.is_some_and(|w| w == "-" || (w.ends_with('.') && numbered(w)) || (numbered(w) && matches!(second, Some(Tok::Punct('.')))));
+        let numbered =
+            |w: &str| !w.is_empty() && w.trim_end_matches('.').chars().all(|c| c.is_ascii_digit());
+        let is_list_item = first.is_some_and(|w| {
+            w == "-"
+                || (w.ends_with('.') && numbered(w))
+                || (numbered(w) && matches!(second, Some(Tok::Punct('.'))))
+        });
         // A line that ends in a comma before a break is a salutation ("Dear team,").
         if is_list_item || matches!(out.last(), Some(Tok::Punct('.' | '!' | '?' | ':' | ','))) {
             return;
@@ -280,7 +347,13 @@ pub fn finish_sentences(toks: Vec<Tok>) -> Vec<Tok> {
     for t in toks {
         match t {
             Tok::Word(w) => {
-                let mut w = if lower(&w) == "i" { "I".to_string() } else if let Some(rest) = w.strip_prefix("i'") { format!("I'{rest}") } else { w };
+                let mut w = if lower(&w) == "i" {
+                    "I".to_string()
+                } else if let Some(rest) = w.strip_prefix("i'") {
+                    format!("I'{rest}")
+                } else {
+                    w
+                };
                 if first_two.len() < 2 {
                     first_two.push(lower(&w));
                 }
@@ -292,7 +365,11 @@ pub fn finish_sentences(toks: Vec<Tok>) -> Vec<Tok> {
                 out.push(Tok::Word(w));
             }
             Tok::Punct(c) => {
-                let c = if c == '.' && words_in_sentence > 1 && question_now(&first_two) { '?' } else { c };
+                let c = if c == '.' && words_in_sentence > 1 && question_now(&first_two) {
+                    '?'
+                } else {
+                    c
+                };
                 out.push(Tok::Punct(c));
                 if matches!(c, '.' | '!' | '?') {
                     at_start = true;
@@ -361,7 +438,10 @@ pub fn apply_tone(text: &str, tone: Tone, names: &[String]) -> String {
             for tok in toks {
                 match tok {
                     Tok::Word(w) => {
-                        let keep = w == "I" || w.starts_with("I'") || names.iter().any(|n| n == &w) || w.chars().filter(|c| c.is_uppercase()).count() > 1;
+                        let keep = w == "I"
+                            || w.starts_with("I'")
+                            || names.iter().any(|n| n == &w)
+                            || w.chars().filter(|c| c.is_uppercase()).count() > 1;
                         out.push(Tok::Word(if start && !keep { decapitalize(&w) } else { w }));
                         start = false;
                     }
@@ -399,19 +479,33 @@ pub fn fit_to_cursor(text: &str, before: &str, after: &str, keep_case: &[String]
     }
     let mut t = text.to_string();
     let prev = before.trim_end_matches([' ', '\t']).chars().next_back();
-    let mid_sentence = matches!(prev, Some(c) if c.is_alphanumeric() || c == ',' || c == ';' || c == '(');
+    let mid_sentence =
+        matches!(prev, Some(c) if c.is_alphanumeric() || c == ',' || c == ';' || c == '(');
     if mid_sentence {
-        let first: String = t.split_whitespace().next().unwrap_or_default().trim_matches(|c: char| !c.is_alphanumeric()).to_string();
-        let protected = first == "I" || first.starts_with("I'") || keep_case.iter().any(|k| k == &first) || first.chars().filter(|c| c.is_uppercase()).count() > 1;
+        let first: String = t
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_string();
+        let protected = first == "I"
+            || first.starts_with("I'")
+            || keep_case.iter().any(|k| k == &first)
+            || first.chars().filter(|c| c.is_uppercase()).count() > 1;
         if !protected {
             t = decapitalize(&t);
         }
         let next = after.chars().find(|c| !c.is_whitespace());
-        if next.is_some_and(|c| c.is_lowercase() || c.is_ascii_digit()) && t.ends_with('.') && !t.contains('\n') {
+        if next.is_some_and(|c| c.is_lowercase() || c.is_ascii_digit())
+            && t.ends_with('.')
+            && !t.contains('\n')
+        {
             t.pop();
         }
     }
-    if before.chars().next_back().is_some_and(|c| !c.is_whitespace() && !matches!(c, '(' | '[' | '{' | '"' | '\'' | '/' | '@' | '#')) {
+    if before.chars().next_back().is_some_and(|c| {
+        !c.is_whitespace() && !matches!(c, '(' | '[' | '{' | '"' | '\'' | '/' | '@' | '#')
+    }) {
         t.insert(0, ' ');
     }
     if after.chars().next().is_some_and(|c| c.is_alphanumeric()) {
@@ -426,13 +520,23 @@ mod tests {
     use crate::token::render;
 
     fn dict(term: &str, heard: Option<&str>) -> DictEntry {
-        DictEntry { term: term.into(), heard_as: heard.map(Into::into) }
+        DictEntry {
+            term: term.into(),
+            heard_as: heard.map(Into::into),
+        }
     }
 
     #[test]
     fn dictionary_replaces_whole_words_longest_first() {
-        let entries = vec![dict("kubectl", Some("cube cuddle")), dict("FlowShip", None), dict("Q4", Some("q four"))];
-        let (t, c) = apply_dictionary(tokenize("run cube cuddle get pods for flowship in q four"), &entries);
+        let entries = vec![
+            dict("kubectl", Some("cube cuddle")),
+            dict("FlowShip", None),
+            dict("Q4", Some("q four")),
+        ];
+        let (t, c) = apply_dictionary(
+            tokenize("run cube cuddle get pods for flowship in q four"),
+            &entries,
+        );
         assert!(c);
         assert_eq!(render(&t), "run kubectl get pods for FlowShip in Q4");
         let (t, _) = apply_dictionary(tokenize("flowship's roadmap"), &entries);
@@ -443,7 +547,10 @@ mod tests {
 
     #[test]
     fn snippets_expand_on_word_boundaries() {
-        let s = vec![Snippet { trigger: "my calendar link".into(), expansion: "https://cal.example.com/me".into() }];
+        let s = vec![Snippet {
+            trigger: "my calendar link".into(),
+            expansion: "https://cal.example.com/me".into(),
+        }];
         let (t, c) = apply_snippets("Here is my calendar link.", &s);
         assert!(c);
         assert_eq!(t, "Here is https://cal.example.com/me");
@@ -468,25 +575,53 @@ mod tests {
     #[test]
     fn sentences_get_case_and_end_marks() {
         let t = finish_sentences(tokenize("can we move the sync to four. i think it works"));
-        assert_eq!(render(&t), "Can we move the sync to four? I think it works.");
+        assert_eq!(
+            render(&t),
+            "Can we move the sync to four? I think it works."
+        );
         let t = finish_sentences(tokenize("three things:\n1. The budget\n2. The timeline"));
         assert_eq!(render(&t), "Three things:\n1. The budget\n2. The timeline");
     }
 
     #[test]
     fn tones_touch_only_case_and_punctuation() {
-        assert_eq!(apply_tone("See you at 4.", Tone::Formal, &[]), "See you at 4.");
-        assert_eq!(apply_tone("See you at 4.", Tone::Casual, &[]), "See you at 4");
-        assert_eq!(apply_tone("Sounds good. See you Ashlee.", Tone::VeryCasual, &["Ashlee".into()]), "sounds good. see you Ashlee");
-        assert_eq!(apply_tone("We shipped it.", Tone::Excited, &[]), "We shipped it!");
+        assert_eq!(
+            apply_tone("See you at 4.", Tone::Formal, &[]),
+            "See you at 4."
+        );
+        assert_eq!(
+            apply_tone("See you at 4.", Tone::Casual, &[]),
+            "See you at 4"
+        );
+        assert_eq!(
+            apply_tone(
+                "Sounds good. See you Ashlee.",
+                Tone::VeryCasual,
+                &["Ashlee".into()]
+            ),
+            "sounds good. see you Ashlee"
+        );
+        assert_eq!(
+            apply_tone("We shipped it.", Tone::Excited, &[]),
+            "We shipped it!"
+        );
     }
 
     #[test]
     fn cursor_fit_matches_neighbours() {
         assert_eq!(fit_to_cursor("Sounds good.", "", "", &[]), "Sounds good.");
-        assert_eq!(fit_to_cursor("Sounds good.", "Hi Sam,", "", &[]), " sounds good.");
-        assert_eq!(fit_to_cursor("The budget.", "we should review", "before Friday", &[]), " the budget ");
+        assert_eq!(
+            fit_to_cursor("Sounds good.", "Hi Sam,", "", &[]),
+            " sounds good."
+        );
+        assert_eq!(
+            fit_to_cursor("The budget.", "we should review", "before Friday", &[]),
+            " the budget "
+        );
         assert_eq!(fit_to_cursor("I agree.", "ok so", "", &[]), " I agree.");
-        assert_eq!(fit_to_cursor("Next point.", "Done. ", "", &[]), "Next point.");
+        assert_eq!(
+            fit_to_cursor("Next point.", "Done. ", "", &[]),
+            "Next point."
+        );
     }
 }

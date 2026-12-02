@@ -26,6 +26,8 @@ export const tauriBridge: Bridge = {
     start: (options) => call('dictation_start', { handsFree: options?.handsFree ?? false, command: options?.command ?? false }),
     stop: () => call('dictation_stop'),
     cancel: () => call('dictation_cancel'),
+    undo: () => call('dictation_undo'),
+    copyLast: () => call('dictation_copy_last'),
     snapshot: () => call('dictation_snapshot'),
     process: (raw, appBundleId) => call('dictation_process', { raw, appBundleId: appBundleId ?? null }),
   },
