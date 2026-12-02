@@ -25,3 +25,6 @@ apps/desktop/src-tauri/binaries/
 .vscode/*
 !.vscode/extensions.json
 .claude/settings.local.json
+
+# Tauri build output (regenerated on every build)
+apps/desktop/src-tauri/gen/
