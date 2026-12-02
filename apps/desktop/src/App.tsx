@@ -3,6 +3,8 @@ import { isNative } from '@/bridge';
 import { Gallery } from '@/routes/gallery';
 import { BubbleRoute } from '@/routes/bubble';
 import { Playground } from '@/routes/playground';
+import { MainWindow } from '@/routes/main';
+import { Onboarding } from '@/routes/onboarding';
 import { PreviewMenu } from '@/components/preview-menu';
 import { App as SiteApp } from '@site/App';
 
@@ -17,7 +19,9 @@ export function App() {
 
   let page;
   if (route.startsWith('/gallery')) page = <Gallery />;
-  else if (route.startsWith('/app') || isNative) page = <Playground />;
+  else if (route.startsWith('/onboarding')) page = <Onboarding />;
+  else if (route.startsWith('/playground')) page = <Playground />;
+  else if (route.startsWith('/app') || isNative) page = <MainWindow />;
   else page = <SiteApp />;
 
   return (
