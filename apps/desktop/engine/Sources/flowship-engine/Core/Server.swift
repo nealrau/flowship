@@ -112,6 +112,16 @@ final class Server: Sendable {
             return ["status": .string(Permissions.microphoneStatus())]
         case "permissions.requestMicrophone":
             return ["status": .string(await Permissions.requestMicrophone())]
+        case "voice.list":
+            return VoiceOutput.shared.voices()
+        case "voice.speak":
+            return try VoiceOutput.shared.speak(p)
+        case "voice.begin":
+            return try VoiceOutput.shared.begin(p)
+        case "voice.chunk":
+            return try VoiceOutput.shared.chunk(p)
+        case "voice.stop":
+            return VoiceOutput.shared.stop()
         case "speech.install":
             let locale = try p.string("locale")
             return try await SpeechCatalog.shared.install(locale: locale) { fraction in

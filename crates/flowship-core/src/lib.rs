@@ -12,6 +12,7 @@ pub mod permissions;
 pub mod pipeline;
 pub mod providers;
 pub mod smart;
+pub mod spoken;
 pub mod task;
 pub mod text;
 pub mod token;

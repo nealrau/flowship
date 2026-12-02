@@ -36,7 +36,7 @@ pub enum Status {
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
     pub id: String,
-    /// "speech" | "language"
+    /// "speech" | "language" | "voice"
     pub kind: &'static str,
     pub name: String,
     pub source: Source,
@@ -60,36 +60,123 @@ pub struct ProgressEvent {
     pub status: Status,
 }
 
-/// A model FlowShip can download.
-pub struct Download {
-    pub id: &'static str,
-    pub file_name: &'static str,
+/// One pinned file of a downloadable model.
+pub struct ModelFile {
+    /// Where it goes inside the models folder.
+    pub path: &'static str,
     pub url: &'static str,
     pub size_bytes: u64,
     pub sha256: &'static str,
 }
 
+/// A model FlowShip can download: one or more pinned files. Its first file
+/// is the main one (the path `ready_path` returns).
+pub struct Download {
+    pub id: &'static str,
+    pub files: &'static [ModelFile],
+}
+
+impl Download {
+    pub fn size_bytes(&self) -> u64 {
+        self.files.iter().map(|f| f.size_bytes).sum()
+    }
+}
+
 /// Parakeet TDT 0.6B v3 in GGUF for transcribe.cpp, Q4_K_M (CC-BY-4.0, NVIDIA).
 /// Pinned to a repository revision so the size and hash cannot drift.
 /// Source: https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf
-pub const DOWNLOADS: &[Download] = &[Download {
-    id: settings::PARAKEET,
-    file_name: "parakeet-tdt-0.6b-v3-Q4_K_M.gguf",
+const PARAKEET_FILES: &[ModelFile] = &[ModelFile {
+    path: "parakeet-tdt-0.6b-v3-Q4_K_M.gguf",
     url: "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/d8d8c32cb2017c57e5307767343e97870f8a7f53/parakeet-tdt-0.6b-v3-Q4_K_M.gguf",
     size_bytes: 485_425_504,
     sha256: "b68557be1e3c40207fd7c4bd9d63f1d3316b963f15325bfb0cc16a8bb0ffd181",
 }];
 
+/// Phonon 31M English (Apache-2.0) and the five stock voices from
+/// gradium/phonon-voices (Apache-2.0), both pinned to a revision (D70). The
+/// LFS hashes match Hugging Face's metadata; tokenizer.json and config.json
+/// were hashed from a download of the same revision.
+const PHONON_FILES: &[ModelFile] = &[
+    ModelFile {
+        path: "phonon-31m-en/model.q8.gguf",
+        url: "https://huggingface.co/gradium/phonon-31m-en/resolve/8f7a37c94a4c58b04c8287300c53f11d2e208eae/model.q8.gguf",
+        size_bytes: 64_512_352,
+        sha256: "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae",
+    },
+    ModelFile {
+        path: "phonon-31m-en/tokenizer.json",
+        url: "https://huggingface.co/gradium/phonon-31m-en/resolve/8f7a37c94a4c58b04c8287300c53f11d2e208eae/tokenizer.json",
+        size_bytes: 277_967,
+        sha256: "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936",
+    },
+    ModelFile {
+        path: "phonon-31m-en/config.json",
+        url: "https://huggingface.co/gradium/phonon-31m-en/resolve/8f7a37c94a4c58b04c8287300c53f11d2e208eae/config.json",
+        size_bytes: 4_634,
+        sha256: "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85",
+    },
+    ModelFile {
+        path: "phonon-31m-en/voices/hadley.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/0ee17205f254b5abc43b266c8a0f215565c352f7/voices/bXwrkHhURL1VFJdG.safetensors",
+        size_bytes: 256_136,
+        sha256: "a879938aa9a2df0a8220bdadef88137929f71e887bd91e7db205bd5fa11661d2",
+    },
+    ModelFile {
+        path: "phonon-31m-en/voices/preston.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/0ee17205f254b5abc43b266c8a0f215565c352f7/voices/qIxlZ7Ei8KvWlyQH.safetensors",
+        size_bytes: 256_136,
+        sha256: "6e04b84d3ae8751b22bca0a4f63936f9cb648f4f2182b2d0788071ea1c0b68a1",
+    },
+    ModelFile {
+        path: "phonon-31m-en/voices/hugh.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/0ee17205f254b5abc43b266c8a0f215565c352f7/voices/YyKcxPG7iIgS3jsK.safetensors",
+        size_bytes: 256_136,
+        sha256: "3169d74b47a54d1eb15e4c243f56393abe9fe90c7e1c308ecf96ee67618b152a",
+    },
+    ModelFile {
+        path: "phonon-31m-en/voices/bryony.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/0ee17205f254b5abc43b266c8a0f215565c352f7/voices/gfP44RlHwr2kEwk7.safetensors",
+        size_bytes: 256_136,
+        sha256: "bcc207a73b7885e45b49ab633d3377a10158292e3a7cef9cd6764ad107f1cb9b",
+    },
+    ModelFile {
+        path: "phonon-31m-en/voices/zoey.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/0ee17205f254b5abc43b266c8a0f215565c352f7/voices/NbpkqMVS3CJeq2j8.safetensors",
+        size_bytes: 256_136,
+        sha256: "97c7f8c253413574406ab80dd23f49c3ebb2517163b00a9bf86b9c4cf43e7e23",
+    },
+];
+
+pub const DOWNLOADS: &[Download] =
+    &[Download { id: settings::PARAKEET, files: PARAKEET_FILES }, Download { id: crate::voice::VOICE_MODEL_ID, files: PHONON_FILES }];
+
 pub fn download_spec(id: &str) -> Option<&'static Download> {
     DOWNLOADS.iter().find(|d| d.id == id)
 }
 
-/// The model file when it is fully downloaded (size checked; the hash was checked on download).
+/// Whether this build can use a downloadable model at all.
+fn supported(id: &str) -> bool {
+    match id {
+        settings::PARAKEET => cfg!(feature = "open-asr"),
+        crate::voice::VOICE_MODEL_ID => crate::voice::PHONON_RUNTIME,
+        _ => false,
+    }
+}
+
+fn unsupported_note(id: &str) -> String {
+    if id == crate::voice::VOICE_MODEL_ID {
+        crate::voice::PHONON_NOTE.into()
+    } else {
+        "This build of FlowShip does not include open speech models.".into()
+    }
+}
+
+/// The main file when every file of the model is downloaded (sizes checked;
+/// hashes were checked on download).
 pub fn ready_path(models_dir: &Path, id: &str) -> Option<PathBuf> {
     let spec = download_spec(id)?;
-    let path = models_dir.join(spec.file_name);
-    let len = std::fs::metadata(&path).ok()?.len();
-    (len == spec.size_bytes).then_some(path)
+    let complete = spec.files.iter().all(|f| std::fs::metadata(models_dir.join(f.path)).map(|m| m.len() == f.size_bytes).unwrap_or(false));
+    complete.then(|| models_dir.join(spec.files[0].path))
 }
 
 struct Running {
@@ -142,30 +229,21 @@ impl Models {
                 }),
             });
         }
-        for spec in DOWNLOADS {
-            let running = lock(&self.running).get(spec.id).map(|r| r.progress);
-            let status = if !cfg!(feature = "open-asr") {
-                Status::Unsupported
-            } else if running.is_some() {
-                Status::Downloading
-            } else if ready_path(&self.dir, spec.id).is_some() {
-                Status::Ready
-            } else {
-                Status::Available
-            };
+        if let Some(spec) = download_spec(settings::PARAKEET) {
+            let (status, running) = self.status_of(spec);
             out.push(ModelInfo {
                 id: spec.id.into(),
                 kind: "speech",
                 name: "Parakeet TDT 0.6B v3".into(),
                 source: Source::Download,
-                size_bytes: spec.size_bytes,
+                size_bytes: spec.size_bytes(),
                 languages: "25 European languages".into(),
                 license: "CC-BY-4.0".into(),
                 status,
                 progress: running,
                 recommended: (!macos).then_some(true),
                 note: Some(if status == Status::Unsupported {
-                    "This build of FlowShip does not include open speech models.".into()
+                    unsupported_note(spec.id)
                 } else {
                     "Open model. Use it if Apple speech is unavailable or you prefer open weights.".into()
                 }),
@@ -195,7 +273,41 @@ impl Models {
                 }),
             });
         }
+        if let Some(spec) = download_spec(crate::voice::VOICE_MODEL_ID) {
+            let (status, running) = self.status_of(spec);
+            out.push(ModelInfo {
+                id: spec.id.into(),
+                kind: "voice",
+                name: "Phonon 31M voices".into(),
+                source: Source::Download,
+                size_bytes: spec.size_bytes(),
+                languages: "English (US and UK)".into(),
+                license: "Apache-2.0".into(),
+                status,
+                progress: running,
+                recommended: Some(true),
+                note: Some(match status {
+                    Status::Unsupported => unsupported_note(spec.id),
+                    _ => "Five voices for Agent replies: Hadley, Preston, Hugh, Bryony, and Zoey. Runs on your Mac. Until it is here, Flow uses the Mac voice."
+                        .into(),
+                }),
+            });
+        }
         out
+    }
+
+    fn status_of(&self, spec: &Download) -> (Status, Option<f64>) {
+        let running = lock(&self.running).get(spec.id).map(|r| r.progress);
+        let status = if !supported(spec.id) {
+            Status::Unsupported
+        } else if running.is_some() {
+            Status::Downloading
+        } else if ready_path(&self.dir, spec.id).is_some() {
+            Status::Ready
+        } else {
+            Status::Available
+        };
+        (status, running)
     }
 
     /// Starts a download in the background. Progress arrives as events.
@@ -203,8 +315,8 @@ impl Models {
         let Some(spec) = download_spec(id) else {
             return Err("That model is built in. There is nothing to download.".into());
         };
-        if !cfg!(feature = "open-asr") {
-            return Err("This build of FlowShip does not include open speech models.".into());
+        if !supported(id) {
+            return Err(unsupported_note(id));
         }
         if ready_path(&self.dir, id).is_some() {
             emit(app, id, 1.0, Status::Ready);
@@ -227,6 +339,9 @@ impl Models {
             match result {
                 Ok(()) => {
                     log::info!("model {} downloaded and verified", spec.id);
+                    if spec.id == crate::voice::VOICE_MODEL_ID {
+                        crate::voice::model_changed();
+                    }
                     set_offline(&app, false);
                     emit(&app, spec.id, 1.0, Status::Ready);
                 }
@@ -254,23 +369,71 @@ impl Models {
             return Err("Built-in models are part of the system and cannot be removed.".into());
         };
         self.cancel(id);
-        for path in [self.dir.join(spec.file_name), self.dir.join(format!("{}.part", spec.file_name))] {
-            match std::fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("Could not delete the model: {e}")),
+        for file in spec.files {
+            let path = self.dir.join(file.path);
+            for path in [path.clone(), part_path(&path)] {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("Could not delete the model: {e}")),
+                }
             }
+            // Folders the model made go too, once they are empty.
+            let mut dir = path.parent();
+            while let Some(d) = dir.filter(|d| *d != self.dir.as_path() && d.starts_with(&self.dir)) {
+                if std::fs::remove_dir(d).is_err() {
+                    break;
+                }
+                dir = d.parent();
+            }
+        }
+        if id == crate::voice::VOICE_MODEL_ID {
+            crate::voice::model_changed();
         }
         Ok(())
     }
 
+    /// Downloads every file of the model that is not already complete. Progress
+    /// covers all files together.
     async fn run_download(&self, app: &AppHandle, spec: &'static Download, cancel: Arc<AtomicBool>) -> Result<(), DownloadError> {
+        let version = app.package_info().version.to_string();
+        let client = reqwest::Client::builder()
+            .user_agent(format!("FlowShip/{version}"))
+            .connect_timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|e| DownloadError::Network(e.to_string()))?;
+        let total = spec.size_bytes().max(1) as f64;
+        let mut done_before: u64 = 0;
+        for file in spec.files {
+            let final_path = self.dir.join(file.path);
+            let complete = tokio::fs::metadata(&final_path).await.map(|m| m.len() == file.size_bytes).unwrap_or(false);
+            if !complete {
+                self.download_file(app, &client, spec.id, file, done_before, total, &cancel).await?;
+            }
+            done_before += file.size_bytes;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn download_file(
+        &self,
+        app: &AppHandle,
+        client: &reqwest::Client,
+        id: &'static str,
+        spec: &'static ModelFile,
+        done_before: u64,
+        total: f64,
+        cancel: &AtomicBool,
+    ) -> Result<(), DownloadError> {
         use futures_util::StreamExt;
         use tokio::io::AsyncWriteExt;
 
-        tokio::fs::create_dir_all(&self.dir).await.map_err(DownloadError::Io)?;
-        let final_path = self.dir.join(spec.file_name);
-        let part = self.dir.join(format!("{}.part", spec.file_name));
+        let final_path = self.dir.join(spec.path);
+        let part = part_path(&final_path);
+        if let Some(parent) = final_path.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(DownloadError::Io)?;
+        }
 
         // Resume: hash what is already on disk, then ask for the rest.
         let mut hasher = Sha256::new();
@@ -287,12 +450,6 @@ impl Models {
             }
         }
 
-        let version = app.package_info().version.to_string();
-        let client = reqwest::Client::builder()
-            .user_agent(format!("FlowShip/{version}"))
-            .connect_timeout(Duration::from_secs(20))
-            .build()
-            .map_err(|e| DownloadError::Network(e.to_string()))?;
         let mut request = client.get(spec.url);
         if have > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
@@ -313,7 +470,6 @@ impl Models {
             .await
             .map_err(DownloadError::Io)?;
 
-        let total = spec.size_bytes.max(1) as f64;
         let mut last_emit = Instant::now();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
@@ -333,11 +489,11 @@ impl Models {
             }
             if last_emit.elapsed() >= Duration::from_millis(200) {
                 last_emit = Instant::now();
-                let progress = (have as f64 / total).min(0.999);
-                if let Some(r) = lock(&self.running).get_mut(spec.id) {
+                let progress = ((done_before + have) as f64 / total).min(0.999);
+                if let Some(r) = lock(&self.running).get_mut(id) {
                     r.progress = progress;
                 }
-                emit(app, spec.id, progress, Status::Downloading);
+                emit(app, id, progress, Status::Downloading);
             }
         }
         file.flush().await.map_err(DownloadError::Io)?;
@@ -352,6 +508,13 @@ impl Models {
         tokio::fs::rename(&part, &final_path).await.map_err(DownloadError::Io)?;
         Ok(())
     }
+}
+
+/// Where a file downloads to before it is verified: `<file>.part` beside it.
+fn part_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".part");
+    path.with_file_name(name)
 }
 
 fn hash_file(path: &Path) -> std::io::Result<(Sha256, u64)> {
@@ -400,22 +563,47 @@ mod tests {
     #[test]
     fn pinned_downloads_are_complete() {
         for d in DOWNLOADS {
-            assert!(d.url.starts_with("https://huggingface.co/"));
-            assert!(d.url.ends_with(d.file_name));
-            assert_eq!(d.sha256.len(), 64);
-            assert!(d.sha256.chars().all(|c| c.is_ascii_hexdigit()));
-            assert!(d.size_bytes > 100_000_000);
+            assert!(!d.files.is_empty());
+            for f in d.files {
+                assert!(f.url.starts_with("https://huggingface.co/"), "{}", f.url);
+                // Every file is pinned to a commit, never a branch.
+                let revision = f.url.split("/resolve/").nth(1).and_then(|r| r.split('/').next()).unwrap_or("");
+                assert!(revision.len() == 40 && revision.chars().all(|c| c.is_ascii_hexdigit()), "{}", f.url);
+                assert_eq!(f.sha256.len(), 64);
+                assert!(f.sha256.chars().all(|c| c.is_ascii_hexdigit()));
+                assert!(f.size_bytes > 0);
+                assert!(!f.path.starts_with('/') && !f.path.contains(".."));
+            }
         }
+        assert_eq!(download_spec(settings::PARAKEET).unwrap().size_bytes(), 485_425_504);
+        // The voice model: Q8 weights, tokenizer, config, and five voices (about 66 MB).
+        let phonon = download_spec(crate::voice::VOICE_MODEL_ID).unwrap();
+        assert_eq!(phonon.files.len(), 8);
+        assert_eq!(phonon.size_bytes(), 64_512_352 + 277_967 + 4_634 + 5 * 256_136);
     }
 
     #[test]
-    fn readiness_checks_the_size() {
+    fn readiness_checks_every_file() {
         let dir = std::env::temp_dir().join(format!("flowship-models-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(ready_path(&dir, settings::PARAKEET).is_none());
-        std::fs::write(dir.join(DOWNLOADS[0].file_name), b"short").unwrap();
+        std::fs::write(dir.join(PARAKEET_FILES[0].path), b"short").unwrap();
         assert!(ready_path(&dir, settings::PARAKEET).is_none());
         assert!(ready_path(&dir, settings::APPLE_SPEECH).is_none());
+        // Every Phonon file but one, at full size: still not ready.
+        for f in &PHONON_FILES[..7] {
+            let path = dir.join(f.path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::File::create(&path).unwrap().set_len(f.size_bytes).unwrap();
+        }
+        assert!(ready_path(&dir, crate::voice::VOICE_MODEL_ID).is_none());
+        let last = dir.join(PHONON_FILES[7].path);
+        std::fs::File::create(&last).unwrap().set_len(PHONON_FILES[7].size_bytes).unwrap();
+        assert_eq!(ready_path(&dir, crate::voice::VOICE_MODEL_ID), Some(dir.join("phonon-31m-en/model.q8.gguf")));
+        assert_eq!(part_path(&last), dir.join("phonon-31m-en/voices/zoey.safetensors.part"));
+        let models = Models::new(dir.clone());
+        models.remove(crate::voice::VOICE_MODEL_ID).unwrap();
+        assert!(!dir.join("phonon-31m-en").exists(), "the model's folders go too");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -433,8 +621,13 @@ mod tests {
         if cfg!(target_os = "macos") {
             let apple = list.iter().find(|m| m.id == settings::APPLE_SPEECH).unwrap();
             assert_eq!(serde_json::to_value(apple).unwrap()["source"], "built-into-macos");
-            assert_eq!(list.len(), 3);
+            assert_eq!(list.len(), 4);
         }
+        let voice = list.iter().find(|m| m.id == crate::voice::VOICE_MODEL_ID).unwrap();
+        let v = serde_json::to_value(voice).unwrap();
+        assert_eq!(v["kind"], "voice");
+        assert_eq!(v["license"], "Apache-2.0");
+        assert_eq!(v["status"], if crate::voice::PHONON_RUNTIME { "available" } else { "unsupported" });
     }
 
     #[test]

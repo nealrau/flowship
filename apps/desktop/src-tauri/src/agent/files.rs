@@ -5,16 +5,16 @@
 //! a symlink is moved as a link; its target is never touched.
 
 use crate::db::Db;
+use crate::settings::SettingsStore;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
-/// Where the approved folders are stored: a JSON array of paths, `~` allowed.
-pub const APPROVED_KEY: &str = "agent.approvedFolders";
-/// Used until folders are chosen: the ones every user account has. Every
-/// change inside them still waits for the user's OK.
-const DEFAULT_FOLDERS: &[&str] = &["Desktop", "Documents", "Downloads"];
+/// Where earlier builds kept the approved folders (a JSON array of paths).
+/// They now live in the `agentFolders` setting (D71); see `migrate_folders`.
+const OLD_KEY: &str = "agent.approvedFolders";
+const MIGRATED_KEY: &str = "agent.approvedFolders.migrated";
 const LIST_LIMIT: usize = 200;
 
 #[derive(Clone, Debug)]
@@ -50,24 +50,38 @@ pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
-/// The approved folders as the user wrote them, or the defaults.
-pub fn approved_folders(db: &Db) -> Vec<String> {
-    let stored = db.kv_get(APPROVED_KEY).ok().flatten().and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok());
-    match stored {
-        Some(list) => list.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
-        None => DEFAULT_FOLDERS.iter().map(|f| format!("~/{f}")).collect(),
+/// Moves approved folders saved by earlier builds into the `agentFolders`
+/// setting, once. Returns true when it moved something.
+pub fn migrate_folders(db: &Db, settings: &SettingsStore) -> bool {
+    if db.kv_get(MIGRATED_KEY).ok().flatten().is_some() {
+        return false;
     }
+    let old = db.kv_get(OLD_KEY).ok().flatten().and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok());
+    let moved = match old {
+        Some(folders) => match settings.apply_patch(&serde_json::json!({ "agentFolders": folders })) {
+            Ok(_) => true,
+            Err(e) => {
+                log::warn!("agent: the old approved folders could not be moved into settings: {e}");
+                return false;
+            }
+        },
+        None => false,
+    };
+    if let Err(e) = db.kv_set(MIGRATED_KEY, "1") {
+        log::warn!("agent: could not record the folder migration: {e}");
+    }
+    moved
 }
 
-/// The real environment: approved folders from storage, the user's Trash.
-pub fn system_env(db: &Db) -> FileEnv {
+/// The real environment: the approved folders from settings, the user's Trash.
+pub fn system_env(folders: &[String]) -> FileEnv {
     let home = home_dir();
     let trash = if cfg!(target_os = "windows") {
         windows_sid().map(|sid| Trash::RecycleBin { sid }).unwrap_or(Trash::Unavailable)
     } else {
         home.as_ref().map(|h| Trash::Folder(h.join(".Trash"))).unwrap_or(Trash::Unavailable)
     };
-    FileEnv::new(&approved_folders(db), home, trash)
+    FileEnv::new(folders, home, trash)
 }
 
 /// A path for people to read: the home folder shown as `~`, no `\\?\` prefix.
@@ -507,6 +521,26 @@ pub mod tests {
         std::fs::create_dir(s.path("Downloads/A")).unwrap();
         let out = list(&s.env, &s.path("Downloads").to_string_lossy()).unwrap();
         assert!(out.ends_with("2 items:\nA/\nb.txt"), "{out}");
+    }
+
+    #[test]
+    fn old_approved_folders_move_into_settings_once() {
+        let dir = std::env::temp_dir().join(format!("flowship-folders-{}", crate::db::new_id()));
+        let settings = SettingsStore::load(dir.join("settings.json"));
+        let db = Db::open_in_memory().unwrap();
+        db.kv_set(OLD_KEY, r#"["~/Projects", "~/Music"]"#).unwrap();
+        assert!(migrate_folders(&db, &settings));
+        assert_eq!(settings.get().agent_folders, vec!["~/Projects".to_string(), "~/Music".to_string()]);
+        // Later changes in Settings are never overwritten by the old value.
+        settings.apply_patch(&serde_json::json!({ "agentFolders": ["~/Desktop"] })).unwrap();
+        assert!(!migrate_folders(&db, &settings));
+        assert_eq!(settings.get().agent_folders, vec!["~/Desktop".to_string()]);
+        // Nothing stored before: the defaults stay.
+        let fresh = SettingsStore::load(dir.join("fresh.json"));
+        let empty = Db::open_in_memory().unwrap();
+        assert!(!migrate_folders(&empty, &fresh));
+        assert_eq!(fresh.get().agent_folders.len(), 3);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

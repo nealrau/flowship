@@ -9,7 +9,7 @@ use super::session::{Conversation, ModelTurn, Paragraphs, Stop, TextSink, ToolCa
 use super::tools::ToolSpec;
 use futures_util::future::BoxFuture;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::time::Duration;
 
 /// A non-streamed turn can take a while on a long answer.
@@ -23,12 +23,8 @@ pub fn tools_json(specs: &[ToolSpec]) -> Vec<Value> {
     specs.iter().map(|t| json!({ "type": "function", "function": { "name": t.name, "description": t.description, "parameters": t.schema } })).collect()
 }
 
-pub fn request_body(model: &str, messages: &[Value], tools: &[Value], extra: &Map<String, Value>) -> Value {
-    let mut body = json!({ "model": model, "messages": messages, "tools": tools, "stream": false });
-    for (key, value) in extra {
-        body[key] = value.clone();
-    }
-    body
+pub fn request_body(model: &str, messages: &[Value], tools: &[Value]) -> Value {
+    json!({ "model": model, "messages": messages, "tools": tools, "stream": false })
 }
 
 /// Tool results as `tool` messages, one per call, in call order.
@@ -118,7 +114,6 @@ pub struct OpenAiConversation {
     provider: String,
     tools: Vec<Value>,
     messages: Vec<Value>,
-    extra: Map<String, Value>,
     next_id: usize,
 }
 
@@ -133,7 +128,6 @@ impl OpenAiConversation {
         system: String,
         tools: &[ToolSpec],
         prompt: &str,
-        extra: Map<String, Value>,
     ) -> OpenAiConversation {
         OpenAiConversation {
             http,
@@ -143,7 +137,6 @@ impl OpenAiConversation {
             provider: provider.to_string(),
             tools: tools_json(tools),
             messages: vec![json!({ "role": "system", "content": system }), json!({ "role": "user", "content": prompt })],
-            extra,
             next_id: 0,
         }
     }
@@ -156,7 +149,7 @@ impl OpenAiConversation {
     }
 
     async fn turn(&mut self, on_text: &TextSink<'_>) -> Result<ModelTurn, String> {
-        let body = request_body(&self.model, &self.messages, &self.tools, &self.extra);
+        let body = request_body(&self.model, &self.messages, &self.tools);
         let response = net::post_json(&self.http, &self.url, self.headers()?, &body, &self.provider, Some(TURN_TIMEOUT)).await?;
         let value: Value = response.json().await.map_err(|_| format!("{} sent a reply that could not be read.", self.provider))?;
         let parsed = parse_response(&value, &mut self.next_id).map_err(|e| format!("{}: {e}.", self.provider))?;
@@ -189,12 +182,9 @@ mod tests {
     fn requests_use_nested_function_tools() {
         let messages = vec![json!({"role": "system", "content": "s"}), json!({"role": "user", "content": "Goal: x"})];
         let tools = tools_json(&specs());
-        let mut extra = Map::new();
-        extra.insert("reasoning_effort".into(), json!("none"));
-        let body = request_body("gpt-6.1-terra", &messages, &tools, &extra);
-        assert_eq!(body["model"], "gpt-6.1-terra");
+        let body = request_body("gpt-6.2-sol", &messages, &tools);
+        assert_eq!(body["model"], "gpt-6.2-sol");
         assert_eq!(body["stream"], false);
-        assert_eq!(body["reasoning_effort"], "none");
         assert_eq!(body["messages"][0]["role"], "system");
         assert_eq!(body["tools"][0]["type"], "function");
         assert_eq!(body["tools"][0]["function"]["name"], "read_file");

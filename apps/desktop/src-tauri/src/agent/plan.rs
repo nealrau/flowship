@@ -145,6 +145,7 @@ pub fn build_plan(request: &str, engine: Result<Value, String>, windows: bool, i
                         request: request.into(),
                         summary,
                         reasoning: answer.reasoning,
+                        reply: None,
                         steps: Vec::new(),
                         model: ON_DEVICE.into(),
                         created_at,
@@ -168,21 +169,26 @@ pub fn build_plan(request: &str, engine: Result<Value, String>, windows: bool, i
         }
     })?;
     validate(&drafts, windows).map_err(|e| format!("Flow could not make a safe plan for that ({e:?})."))?;
-    let (summary, reasoning) = builtin_summary(&drafts);
+    let (summary, reasoning, reply) = builtin_summary(&drafts);
     let details = vec![None; drafts.len()];
     let model = format!("{} built-in plan", crate::brand::app_name());
-    Ok(assemble(request, &drafts, details, summary, reasoning, model, windows, id, created_at))
+    let mut built = assemble(request, &drafts, details, summary, reasoning, model, windows, id, created_at);
+    built.plan.reply = Some(reply);
+    Ok(built)
 }
 
-fn builtin_summary(drafts: &[StepDraft]) -> (String, Option<String>) {
+/// The summary, the reasoning, and what Flow says about a built-in plan.
+fn builtin_summary(drafts: &[StepDraft]) -> (String, Option<String>, String) {
     if drafts.iter().any(|d| d.tool == "handoff.install") {
         return (
             "Install a well-regarded ad blocker in your default browser.".into(),
             Some("Your default browser decides which store to use. Installing software changes your computer, so the last step waits for your OK.".into()),
+            "Here's my plan: find your default browser, pick a trusted ad blocker for it, and open its store page. You'll click Install yourself.".into(),
         );
     }
     let titles: Vec<&str> = drafts.iter().map(|d| d.title.as_str()).collect();
-    (format!("{}.", titles.join(", then ")), None)
+    let reply = format!("I'll {}.", flowship_core::spoken::lower_first(&titles.join(", then ")));
+    (format!("{}.", titles.join(", then ")), None, reply)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -219,7 +225,7 @@ fn assemble(
         })
         .collect();
     BuiltPlan {
-        plan: AgentPlan { id, request: request.into(), summary, reasoning, steps, model, created_at },
+        plan: AgentPlan { id, request: request.into(), summary, reasoning, reply: None, steps, model, created_at },
         args: valid.into_iter().map(|v| v.args).collect(),
     }
 }

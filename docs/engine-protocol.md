@@ -1,6 +1,6 @@
 # flowship-engine protocol
 
-`flowship-engine` is FlowShip's Swift helper process. It owns everything that needs Apple's Swift-only frameworks: microphone capture (AVAudioEngine), on-device speech recognition (Speech, SpeechAnalyzer), the interface sounds, and the on-device language model (FoundationModels). The Rust core starts it as a Tauri sidecar and talks to it over stdio, one JSON object per line.
+`flowship-engine` is FlowShip's Swift helper process. It owns everything that needs Apple's Swift-only frameworks: microphone capture (AVAudioEngine), on-device speech recognition (Speech, SpeechAnalyzer), the interface sounds, Flow's spoken replies (AVSpeechSynthesizer, and playback of audio made by the Phonon voices in Rust), and the on-device language model (FoundationModels). The Rust core starts it as a Tauri sidecar and talks to it over stdio, one JSON object per line.
 
 Source: `apps/desktop/engine`. Measured results: `apps/desktop/engine/BENCHMARK.md`. Protocol version: 1 (reported by `hello`).
 
@@ -168,6 +168,52 @@ Result: `{ text, latencyMs, locale, transcriber, durationMs }`. `latencyMs` cove
 
 Result: `{}` as soon as the sound is scheduled. A new sound interrupts one still playing. Errors: `invalid_params` (unknown name), `sound_error` (no audio output). See Sounds.
 
+### voice.list
+
+No params. Result: `{ voices: [{ identifier, name, language, quality }], defaultLanguage }`, the Mac's installed voices without novelty and Personal Voice entries. `quality` is `default`, `enhanced`, or `premium`.
+
+### voice.speak
+
+Says text with a Mac voice. A new reply (either kind) cuts off the one playing.
+
+| Param | Type | Default |
+|---|---|---|
+| `id` | string | required; echoed in this reply's events |
+| `text` | string | required |
+| `rate` | number | `1`: the pace, as a multiple of the default speaking rate (clamped to 0.5..2) |
+| `voice` | string | the system voice (below); an AVSpeechSynthesisVoice identifier picks one |
+| `language` | string | the system language (`defaultLanguage`) |
+
+Result: `{ voice }`, the identifier that will speak, as soon as speaking is scheduled. Without `voice`, the engine uses the system voice for the language when it is Enhanced or Premium, otherwise the best installed Enhanced or Premium voice for the language (Premium first), otherwise the system voice. Events: `voiceStart`, then `voiceWord` for each word, then `voiceDone` or `voiceStopped` (see Spoken replies).
+
+### voice.begin
+
+Starts a reply whose audio comes from the caller (the Phonon voices, made in Rust). Cuts off whatever is playing.
+
+| Param | Type | Default |
+|---|---|---|
+| `id` | string | required; echoed in this reply's events |
+| `sampleRate` | number | `24000` (8000 to 96000) |
+| `rate` | number | `1`: the pace (clamped to 0.5..2), applied with a time-pitch unit so the voice keeps its pitch |
+
+Result: `{}` once the output is running. Errors: `invalid_params` (sample rate), `voice_error` (no audio output).
+
+### voice.chunk
+
+One piece of the reply started by `voice.begin`, played right after the piece before it. Send the next chunk only after this one's answer, because requests run concurrently.
+
+| Param | Type | Default |
+|---|---|---|
+| `id` | string | required; the id given to `voice.begin` |
+| `pcm` | string | none: base64 16-bit little-endian mono samples at `sampleRate` |
+| `final` | bool | `false`; `true` marks the end (it may carry the last samples or none) |
+
+Result: `{}` once the samples are scheduled. Playback starts with the first chunk (`voiceStart`), and `voiceDone` follows once everything up to the final chunk has played. Errors: `voice_stopped` when the reply is no longer playing (a stop, or a newer reply), which tells the caller to stop making audio for it.
+
+### voice.stop
+
+No params. Stops the Mac voice and any streamed reply at once; each reports `voiceStopped`. Result: `{}`.
+
 ### llm.status
 
 No params. Result: `{ availability, reason?, contextSize }` with `availability` as in `hello.appleIntelligence`.
@@ -304,6 +350,8 @@ No params. Replies `{}`, then stops any recording and exits with status 0.
 | `speech_timeout` | Recognition did not finish within 15 s (`data` has the audio) |
 | `install_failed` | `speech.install` failed |
 | `sound_error` | No audio output |
+| `voice_error` | Spoken replies could not start the audio output |
+| `voice_stopped` | `voice.chunk` for a reply that was stopped or replaced |
 | `llm_unavailable` | Apple Intelligence unavailable (`data.availability`) |
 | `timeout` | The request's deadline passed |
 | `refused` | Guardrails declined the text |
@@ -388,6 +436,14 @@ Original sounds synthesized in code from the shared recipes in `packages/ui/src/
 - With `sounds: true`, the engine plays `start`, `stop`, and `cancel` itself during sessions, so the app should not play them again. The app plays `lock`, `error`, and `done` with `sound.play`.
 - `flowship-engine sounds <dir>` writes all six as WAV files for auditioning.
 
+### Spoken replies
+
+- One reply plays at a time. `voice.speak` and `voice.begin` cut off the reply playing, which reports `voiceStopped`; `voice.stop` stops either kind at once.
+- Events, each with the reply's `id`: `voiceStart` when sound starts; `voiceWord` with `location` and `length` of the word about to be spoken, in UTF-16 code units of `text` (the same as JavaScript string indices), for Mac voices only (streamed audio has no word timing, so Rust estimates it); `voiceDone` when the whole reply has played; `voiceStopped` when it was cut off. Every reply ends with exactly one of the last two.
+- Mac voices come from AVSpeechSynthesizer and stop with `stopSpeaking(at: .immediate)`. Rate `1` is `AVSpeechUtteranceDefaultSpeechRate`.
+- Streamed audio plays through its own AVAudioEngine (player, time-pitch unit, main mixer), separate from capture and the interface sounds. The engine starts with the first reply and is reused while the sample rate stays the same.
+- Measured on the development Mac (Apple M6): `voice.begin` to `voiceStart` is about 0.1 s for a warm engine, about 0.15 s the first time; a 6.6 s reply played at rate 1.2 finished in 5.8 s; `voice.stop` reported `voiceStopped` within a few milliseconds, and a chunk sent after it got `voice_stopped`.
+
 ### On-device language model
 
 - Apple Foundation Models' system model, called without macros: the `@Generable` macro needs Xcode's FoundationModelsMacros plugin, which the Command Line Tools do not ship, so structured output uses `DynamicGenerationSchema` and `GeneratedContent`.
@@ -429,6 +485,7 @@ flowship-engine --version
 
 ## Not verified on the development Mac
 
+- Spoken replies were played on the Mac's default output and checked through events and timings, not by ear. This Mac has no Enhanced or Premium voices installed (all 165 are default quality), so the preference for them fell back to the system voice (Samantha, compact) and the Enhanced and Premium branches were not exercised.
 - Live microphone capture: no microphone grant and no speaker were available. Everything after the tap (conversion, live detection, levels, gain, WAV, partials, final text) was exercised with a simulated tap built from the engine's own sources.
 - `permissions.requestMicrophone` (it would show a system prompt), `speech.install` (it would download assets), device selection by `deviceId`, and recovery from device changes.
 - Non-English recognition: no non-English speech assets are installed, so the Spanish fixture was skipped.

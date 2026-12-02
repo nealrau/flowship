@@ -229,7 +229,15 @@ impl Runtime {
             KeyEvent::SpaceWithTrigger if with_space => Event::SpaceWithTrigger,
             KeyEvent::CommandWithTrigger if modifier != CommandModifier::Off => Event::CommandWithTrigger,
             KeyEvent::SpaceWithTrigger | KeyEvent::CommandWithTrigger | KeyEvent::OtherWithTrigger => Event::OtherWithTrigger,
-            KeyEvent::Escape => Event::Escape,
+            // One Esc, routed: dictation while it records, else Agent and speech (escape.rs).
+            KeyEvent::Escape => match crate::escape::route() {
+                crate::escape::Route::Dictation => Event::Escape,
+                crate::escape::Route::StopAgent => {
+                    crate::escape::stop_agent_and_speech();
+                    return;
+                }
+                crate::escape::Route::Ignore => return,
+            },
             KeyEvent::ListenerLost => {
                 log::warn!("the key listener stopped");
                 if let Some(state) = self.app.try_state::<AppState>() {
@@ -288,6 +296,8 @@ impl Runtime {
         let Some(state) = app.try_state::<AppState>() else { return };
         match action {
             Action::StartRecording => {
+                // The user started talking: Flow stops speaking at once.
+                crate::escape::barge_in();
                 self.recording = true;
                 self.start_sound_played = false;
                 crate::tray::set_listening(&app, true);
@@ -334,7 +344,7 @@ impl Runtime {
                 state.bubble.set_state(BubbleState::Processing);
                 let _ = self.ops.send(Op::Undo);
             }
-            Action::CaptureEscape(on) => platform::set_capture_escape(on),
+            Action::CaptureEscape(on) => crate::escape::set_dictation(on),
             Action::WarnTimeLimit { remaining_ms } => {
                 let minutes = remaining_ms.div_ceil(60_000).max(1);
                 let unit = if minutes == 1 { "minute" } else { "minutes" };
@@ -356,7 +366,7 @@ impl Runtime {
         self.machine = Dictation::new(DEFAULT_MAX_MS, self.double_tap);
         self.recording = false;
         self.ui_hold = false;
-        platform::set_capture_escape(false);
+        crate::escape::set_dictation(false);
         crate::tray::set_listening(&self.app, false);
     }
 

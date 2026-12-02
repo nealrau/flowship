@@ -29,6 +29,33 @@ opt-level = 2
 [profile.dev.package.transcribe-cpp-sys]
 opt-level = 3
 
+# The same for the Phonon voice runtime (ptts and its tensor crates): unoptimized,
+# a spoken reply takes many times longer to make than to play.
+[profile.dev.package.ptts]
+opt-level = 3
+[profile.dev.package.xn]
+opt-level = 3
+[profile.dev.package.xn-gemm]
+opt-level = 3
+[profile.dev.package.xn-gemm-common]
+opt-level = 3
+[profile.dev.package.xn-gemm-f16]
+opt-level = 3
+[profile.dev.package.xn-gemm-f32]
+opt-level = 3
+[profile.dev.package.xn-gemm-f64]
+opt-level = 3
+[profile.dev.package.xn-gemm-c32]
+opt-level = 3
+[profile.dev.package.xn-gemm-c64]
+opt-level = 3
+[profile.dev.package.pulp]
+opt-level = 3
+[profile.dev.package.half]
+opt-level = 3
+[profile.dev.package.ebur128]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = "thin"

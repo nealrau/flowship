@@ -12,6 +12,7 @@ mod context;
 mod db;
 mod dictation;
 mod engine;
+mod escape;
 mod keys;
 mod logging;
 mod models;
@@ -24,6 +25,7 @@ mod state;
 mod tray;
 mod ui;
 mod updater;
+mod voice;
 
 use crate::bubble::Bubble;
 use crate::dictation::DictationHandle;
@@ -96,6 +98,10 @@ pub fn run() {
             agent::agent_stop,
             agent::agent_log,
             agent::agent_undo,
+            voice::voice_list,
+            voice::voice_preview,
+            voice::voice_speak,
+            voice::voice_stop,
             keys::code_keys,
             keys::code_save_key,
             keys::code_remove_key,
@@ -143,8 +149,9 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     let speech = speech::Speech::new(engine.clone(), paths.models(), paths.audio(), sink);
     let models = Arc::new(models::Models::new(paths.models()));
     let updates = updater::Updates::new(app.package_info().version.to_string(), current.update_channel);
-    app.manage(agent::AgentState::new(handle.clone(), db.clone()));
+    app.manage(agent::AgentState::new(handle.clone(), db.clone(), settings.clone()));
     app.manage(code::CodeState::default());
+    app.manage(voice::VoiceState::default());
     app.manage(AppState::new(paths, settings, db, engine, speech.clone(), bubble, dictation.clone(), models, updates));
 
     if let Err(e) = ui::create_bubble(&handle) {

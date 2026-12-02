@@ -28,17 +28,13 @@ use crate::state::AppState;
 use events::CodeEvent;
 use flowship_core::task::{self, StructuredTask};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use session::{Broker, Conversation, Session};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
-
-/// The OpenAI default when the key has no model: the GPT-6.x model that
-/// still calls tools through Chat Completions (with reasoning set to none).
-const OPENAI_DEFAULT: &str = "gpt-6.1-terra";
 
 /// Managed state for Code mode: running sessions and one HTTP client.
 pub struct CodeState {
@@ -137,8 +133,6 @@ pub struct Choice {
     pub name: String,
     pub base_url: String,
     pub model: String,
-    /// Extra request fields for the default OpenAI model.
-    pub extra: Map<String, Value>,
 }
 
 fn provider_name(provider: &str, base_url: &str) -> String {
@@ -161,22 +155,6 @@ fn provider_name(provider: &str, base_url: &str) -> String {
     }
 }
 
-/// Best-known defaults for keys saved without a model. Only Anthropic's comes
-/// from its own reference; the others should be checked and exposed in settings.
-fn default_model(provider: &str) -> Option<&'static str> {
-    match provider {
-        "anthropic" => Some(anthropic::DEFAULT_MODEL),
-        "openai" => Some(OPENAI_DEFAULT),
-        "openrouter" => Some("openrouter/auto"),
-        "groq" => Some("openai/gpt-oss-120b"),
-        "xai" => Some("grok-4"),
-        "google" => Some("gemini-flash-latest"),
-        "mistral" => Some("mistral-large-latest"),
-        "deepseek" => Some("deepseek-chat"),
-        _ => None,
-    }
-}
-
 /// Anthropic first when there is an Anthropic key, otherwise the most recently saved key.
 pub fn choose(keys: &[ProviderKeyStatus]) -> Result<Choice, String> {
     let key = keys.iter().find(|k| k.provider == "anthropic").or_else(|| keys.first()).ok_or("Add an API key for a model provider in Code settings first.")?;
@@ -188,18 +166,14 @@ pub fn choose(keys: &[ProviderKeyStatus]) -> Result<Choice, String> {
         .ok_or("This key has no service address. Add the key again with its base URL.")?;
     net::check_base_url(&base_url)?;
     let name = provider_name(&key.provider, &base_url);
-    let model = key
-        .model
-        .clone()
-        .filter(|m| !m.trim().is_empty())
-        .or_else(|| default_model(&key.provider).map(str::to_string))
-        .ok_or_else(|| format!("Add the model name for your {name} key in Code settings."))?;
-    let mut extra = Map::new();
-    if key.provider == "openai" && model == OPENAI_DEFAULT {
-        // Chat Completions only calls tools on GPT-5.4 and later with reasoning set to none.
-        extra.insert("reasoning_effort".into(), json!("none"));
-    }
-    Ok(Choice { provider: key.provider.clone(), name, base_url, model, extra })
+    // Only Anthropic's default comes from its own reference. Other providers'
+    // model names change too often to guess, so the user picks one.
+    let model = match key.model.clone().filter(|m| !m.trim().is_empty()) {
+        Some(model) => model,
+        None if key.provider == "anthropic" => anthropic::DEFAULT_MODEL.to_string(),
+        None => return Err(format!("Choose a model for {name} in Settings, Code.")),
+    };
+    Ok(Choice { provider: key.provider.clone(), name, base_url, model })
 }
 
 #[tauri::command]
@@ -239,7 +213,7 @@ pub async fn code_start(app: AppHandle, state: State<'_, AppState>, code: State<
     let mut conversation: Box<dyn Conversation> = if choice.provider == "anthropic" {
         Box::new(anthropic::AnthropicConversation::new(http, key, &choice.base_url, &choice.model, system, tools::specs(), &prompt))
     } else {
-        Box::new(openai::OpenAiConversation::new(http, key, &choice.base_url, &choice.model, &choice.name, system, &tools::specs(), &prompt, choice.extra.clone()))
+        Box::new(openai::OpenAiConversation::new(http, key, &choice.base_url, &choice.model, &choice.name, system, &tools::specs(), &prompt))
     };
 
     let session_id = new_id();
@@ -307,18 +281,18 @@ mod tests {
     }
 
     #[test]
-    fn anthropic_comes_first_and_defaults_fill_in() {
+    fn anthropic_comes_first_and_other_providers_need_a_model() {
         let keys = vec![key("openai", Some("https://api.openai.com/v1"), None), key("anthropic", Some("https://api.anthropic.com"), None)];
         let c = choose(&keys).unwrap();
         assert_eq!((c.provider.as_str(), c.model.as_str(), c.name.as_str()), ("anthropic", "claude-opus-5-5", "Anthropic"));
-        assert!(c.extra.is_empty());
-        let c = choose(&keys[..1]).unwrap();
-        assert_eq!((c.model.as_str(), c.extra.get("reasoning_effort")), ("gpt-6.1-terra", Some(&json!("none"))));
+        // No guessed model names for anyone else.
+        assert_eq!(choose(&keys[..1]).unwrap_err(), "Choose a model for OpenAI in Settings, Code.");
+        assert_eq!(choose(&[key("groq", Some("https://api.groq.com/openai/v1"), Some(" "))]).unwrap_err(), "Choose a model for Groq in Settings, Code.");
         let own = choose(&[key("openai", Some("https://api.openai.com/v1"), Some("gpt-6.2-sol"))]).unwrap();
-        assert!(own.extra.is_empty(), "a chosen model gets no extra settings");
+        assert_eq!(own.model, "gpt-6.2-sol");
         let local = choose(&[key("custom", Some("http://localhost:11434/v1"), Some("qwen3-coder"))]).unwrap();
         assert_eq!(local.name, "localhost:11434");
-        assert!(choose(&[key("custom", Some("http://localhost:11434/v1"), None)]).unwrap_err().contains("model name"));
+        assert_eq!(choose(&[key("custom", Some("http://localhost:11434/v1"), None)]).unwrap_err(), "Choose a model for localhost:11434 in Settings, Code.");
         assert!(choose(&[key("custom", Some("http://llm.example.com/v1"), Some("m"))]).unwrap_err().contains("https"));
         assert!(choose(&[]).unwrap_err().contains("Add an API key"));
     }

@@ -310,6 +310,21 @@ pub struct Settings {
     pub agent_execution: AgentExecution,
     pub agent_permission: AgentPermission,
     pub agent_custom_rules: AgentCustomRules,
+    /// Folders Agent's file tools may touch (D71). `~` is the home folder.
+    pub agent_folders: Vec<String>,
+    /// Agent says its replies out loud (D68); they are always shown too.
+    pub speak_replies: bool,
+    /// A voice id from `voice_list`.
+    pub agent_voice: String,
+    /// 0.8 to 1.2; 1 is the voice's natural pace.
+    pub voice_pace: f64,
+}
+
+/// The default voice (D70).
+pub const DEFAULT_VOICE: &str = "phonon-hadley";
+
+fn default_agent_folders() -> Vec<String> {
+    ["~/Desktop", "~/Documents", "~/Downloads"].iter().map(|f| f.to_string()).collect()
 }
 
 impl Default for Settings {
@@ -341,6 +356,10 @@ impl Default for Settings {
             agent_execution: AgentExecution::Watch,
             agent_permission: AgentPermission::Auto,
             agent_custom_rules: AgentCustomRules::default(),
+            agent_folders: default_agent_folders(),
+            speak_replies: true,
+            agent_voice: DEFAULT_VOICE.into(),
+            voice_pace: 1.0,
         }
     }
 }
@@ -362,6 +381,14 @@ impl Settings {
         if self.polish_model.trim().is_empty() {
             self.polish_model = "off".into();
         }
+        if !self.voice_pace.is_finite() {
+            self.voice_pace = 1.0;
+        }
+        self.voice_pace = self.voice_pace.clamp(0.8, 1.2);
+        if self.agent_voice.trim().is_empty() {
+            self.agent_voice = DEFAULT_VOICE.into();
+        }
+        self.agent_folders = self.agent_folders.iter().map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect();
         self
     }
 
@@ -510,6 +537,10 @@ mod tests {
                 "trustedFolders": [], "trustedSites": [], "alwaysAskTools": []
             })
         );
+        assert_eq!(v["agentFolders"], json!(["~/Desktop", "~/Documents", "~/Downloads"]));
+        assert_eq!(v["speakReplies"], json!(true));
+        assert_eq!(v["agentVoice"], json!("phonon-hadley"));
+        assert_eq!(v["voicePace"], json!(1.0));
         if cfg!(target_os = "windows") {
             assert_eq!(v["pushKey"], json!("ctrl-win"));
         } else {
@@ -525,7 +556,8 @@ mod tests {
         let fields = [
             "pushKey", "handsFree", "commandModifier", "sounds", "soundVolume", "bubble", "cleanup", "backtrack", "spokenFormatting", "smartMode",
             "promptMode", "learnCorrections", "styles", "language", "speechEngine", "polishModel", "historyRetentionDays", "launchAtLogin", "theme",
-            "checkForUpdates", "updateChannel", "agentExecution", "agentPermission", "agentCustomRules",
+            "checkForUpdates", "updateChannel", "agentExecution", "agentPermission", "agentCustomRules", "agentFolders", "speakReplies",
+            "agentVoice", "voicePace",
         ];
         let obj = v.as_object().unwrap();
         assert_eq!(obj.len(), fields.len());
@@ -612,5 +644,20 @@ mod tests {
             assert_eq!(serde_json::to_value(s.agent_permission).unwrap(), json!(id));
         }
         assert!(merge_patch(&base, &json!({ "agentPermission": "yolo" })).is_err());
+    }
+
+    #[test]
+    fn voice_and_folders_patch_and_clamp() {
+        let base = Settings::default();
+        let next = merge_patch(&base, &json!({ "voicePace": 3.0, "speakReplies": false, "agentVoice": "phonon-zoey", "agentFolders": ["~/Projects", " ", "/Volumes/Work"] })).unwrap();
+        assert_eq!(next.voice_pace, 1.2);
+        assert!(!next.speak_replies);
+        assert_eq!(next.agent_voice, "phonon-zoey");
+        assert_eq!(next.agent_folders, vec!["~/Projects".to_string(), "/Volumes/Work".to_string()], "blank entries are dropped");
+        assert_eq!(merge_patch(&base, &json!({ "voicePace": 0.1 })).unwrap().voice_pace, 0.8);
+        assert_eq!(merge_patch(&base, &json!({ "agentVoice": "" })).unwrap().agent_voice, DEFAULT_VOICE);
+        let old: Settings = serde_json::from_str(r#"{ "sounds": true }"#).unwrap();
+        assert_eq!(old.agent_folders.len(), 3, "settings saved before folders existed get the defaults");
+        assert!(old.speak_replies);
     }
 }

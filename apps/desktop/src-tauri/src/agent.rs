@@ -31,6 +31,7 @@ mod tools;
 mod types;
 
 use crate::db::{Db, new_id, now_iso};
+use crate::settings::SettingsStore;
 use crate::state::AppState;
 use runtime::{FilesFactory, Hooks, Policy, RunPrefs, Runtime};
 use std::sync::Arc;
@@ -45,27 +46,43 @@ const FRONT_WAIT: Duration = Duration::from_millis(600);
 /// Managed state for Agent mode.
 pub struct AgentState {
     runtime: Runtime,
+    settings: Arc<SettingsStore>,
 }
 
 impl AgentState {
-    pub fn new(app: AppHandle, db: Arc<Db>) -> AgentState {
+    pub fn new(app: AppHandle, db: Arc<Db>, settings: Arc<SettingsStore>) -> AgentState {
+        if files::migrate_folders(&db, &settings) {
+            log::info!("agent: moved the approved folders into settings");
+        }
+        crate::escape::install(app.clone());
         let plan_app = app.clone();
         let overlay = Arc::new(overlay::Overlay::new(app.clone()));
         let screen_app = app.clone();
+        let say_app = app.clone();
         let hooks = Hooks {
             emit: Arc::new(move |plan: &AgentPlan| {
                 if let Err(e) = plan_app.emit("agent-plan", plan) {
                     log::warn!("agent: could not send the plan to the window: {e}");
                 }
             }),
-            visual: Arc::new(move |visual: &AgentVisual| overlay.apply(visual)),
+            visual: Arc::new(move |visual: &AgentVisual| {
+                // While a run is on screen, Esc belongs to Agent (escape.rs).
+                crate::escape::set_agent(visual.active);
+                overlay.apply(visual);
+            }),
             screen: Arc::new(move || overlay::main_screen(&screen_app)),
+            say: Arc::new(move |plan_id: &str, reply: &str| crate::voice::say_reply(&say_app, plan_id, reply)),
             front_wait: FRONT_WAIT,
         };
-        let files_db = db.clone();
-        let files: FilesFactory = Arc::new(move || files::system_env(&files_db));
+        let folders = settings.clone();
+        let files: FilesFactory = Arc::new(move || files::system_env(&folders.get().agent_folders));
         let runtime = Runtime::new(Arc::new(SystemHost), actionlog::ActionLog::new(db), files, hooks, cfg!(target_os = "windows"));
-        AgentState { runtime }
+        AgentState { runtime, settings }
+    }
+
+    /// Stops the run on screen, if there is one (Esc).
+    pub fn stop_active(&self) -> bool {
+        self.runtime.stop_active(self.settings.get().agent_execution)
     }
 }
 
@@ -89,11 +106,11 @@ pub async fn agent_plan(state: State<'_, AppState>, agent: State<'_, AgentState>
         return Err("That request is very long.".into());
     }
     let windows = cfg!(target_os = "windows");
-    let db = state.db.clone();
+    let approved_folders = state.settings.get().agent_folders;
     let ctx = tauri::async_runtime::spawn_blocking(move || {
         // FlowShip itself is usually in front while the user types; that is not useful context.
         let front = Some(crate::platform::frontmost_app()).filter(|a| !a.name.is_empty() && a.name != crate::brand::app_name());
-        plan::Context { default_browser: crate::platform::default_browser(), frontmost_app: front, approved_folders: files::approved_folders(&db), windows }
+        plan::Context { default_browser: crate::platform::default_browser(), frontmost_app: front, approved_folders, windows }
     })
     .await
     .unwrap_or_else(|_| plan::Context { windows, ..plan::Context::default() });
@@ -135,7 +152,9 @@ pub async fn agent_run(state: State<'_, AppState>, agent: State<'_, AgentState>,
 
 /// Stops a plan after its current step; the rest are skipped and logged.
 #[tauri::command(rename_all = "camelCase")]
-pub async fn agent_stop(state: State<'_, AppState>, agent: State<'_, AgentState>, plan_id: String) -> Result<(), String> {
+pub async fn agent_stop(app: AppHandle, state: State<'_, AppState>, agent: State<'_, AgentState>, plan_id: String) -> Result<(), String> {
+    // Flow stops talking at once, too.
+    crate::voice::stop(&app);
     agent.runtime.stop(&plan_id, mode(&state))
 }
 

@@ -57,6 +57,10 @@ pub struct AgentPlan {
     pub summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
+    /// What Flow says about the plan right now, in one breath: the plan, a
+    /// question for the user, or the outcome. Shown always, spoken when on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
     pub steps: Vec<PlanStep>,
     /// Who made the plan: the on-device model or FlowShip's built-in plans.
     pub model: String,
@@ -170,6 +174,7 @@ mod tests {
             request: "r".into(),
             summary: "s".into(),
             reasoning: None,
+            reply: None,
             steps: vec![step],
             model: "m".into(),
             created_at: "2026-12-02T10:00:00.000Z".into(),

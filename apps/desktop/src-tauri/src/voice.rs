@@ -1,0 +1,442 @@
+//! Flow's voice (D68, D70): Agent replies spoken aloud, always shown on screen
+//! too. Two backends sit behind one trait:
+//!
+//! - Phonon 31M English (`phonon`, behind the `phonon-tts` feature): five
+//!   stock voices on one local model, ready once its files are downloaded
+//!   (pinned in `models.rs`). Audio plays through the Swift helper.
+//! - The Mac's own voice (AVSpeechSynthesizer in the Swift helper), used
+//!   whenever the chosen voice is not ready, and for a reply Phonon could not
+//!   start.
+//!
+//! Progress goes out as 'speech' events (`SpeechState`); word ranges are
+//! UTF-16 offsets, the same as JavaScript string indices. Speech stops on
+//! Esc, on Stop, when the user starts dictating, and when a new reply starts.
+//! Each utterance gets its own token for the helper, so a late event from a
+//! reply that was cut off never ends the one that replaced it, even when both
+//! carry the same id (a plan's replies, the preview).
+
+#[cfg(feature = "phonon-tts")]
+mod phonon;
+#[cfg(feature = "phonon-tts")]
+mod unigram;
+
+use crate::state::AppState;
+use futures_util::future::BoxFuture;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
+
+pub const VOICE_MODEL_ID: &str = "phonon-31m-en";
+pub const APPLE_VOICE: &str = "apple-system";
+/// True when this build includes the Phonon runtime.
+pub const PHONON_RUNTIME: bool = cfg!(feature = "phonon-tts");
+/// Why the five voices are not ready in a build without the runtime, for the models list.
+pub const PHONON_NOTE: &str = "This build of FlowShip does not include the Phonon voices, so Flow speaks with the Mac voice.";
+pub const SAMPLE_LINE: &str = "Hi, I'm Flow. I'll tell you what I'm doing as I go, and you can stop me any time with Escape.";
+
+/// `VoiceInfo` in bridge/types.ts.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub locale: String,
+    /// "phonon" | "apple"
+    pub engine: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<&'static str>,
+    pub ready: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpeechStatus {
+    Speaking,
+    Done,
+    Stopped,
+}
+
+/// `SpeechState` in bridge/types.ts: the 'speech' event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeechState {
+    pub id: String,
+    pub text: String,
+    pub state: SpeechStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<[usize; 2]>,
+    pub voice_id: String,
+}
+
+/// The five stock voices (decision D70), calm to playful. Descriptions match lib/voices.ts.
+const PHONON_VOICES: &[(&str, &str, &str, &str)] = &[
+    ("phonon-hadley", "Hadley", "en-US", "Settled, even, and kind."),
+    ("phonon-preston", "Preston", "en-US", "Steady and focused, with a low, calm core."),
+    ("phonon-hugh", "Hugh", "en-GB", "Soft and close, with lively pitch."),
+    ("phonon-bryony", "Bryony", "en-GB", "Warm and brisk, with a light lift."),
+    ("phonon-zoey", "Zoey", "en-US", "Playful and upbeat."),
+];
+
+/// One spoken reply, already rewritten for listening.
+pub struct SpeakRequest {
+    /// This utterance's id for the helper and its events.
+    pub token: String,
+    pub text: String,
+    /// 0.8 to 1.2.
+    pub pace: f64,
+    /// Which Phonon voice; the Mac voice is picked by the helper.
+    #[cfg_attr(not(feature = "phonon-tts"), allow(dead_code))]
+    pub voice_id: String,
+}
+
+/// A way to speak. Progress comes back as events the module turns into 'speech'.
+pub trait Backend: Send + Sync {
+    fn ready(&self, app: &AppHandle, voice_id: &str) -> bool;
+    fn speak<'a>(&'a self, app: &'a AppHandle, request: &'a SpeakRequest) -> BoxFuture<'a, Result<(), String>>;
+    fn stop(&self, app: &AppHandle);
+}
+
+/// The Mac's voice through the Swift helper (`voice.speak` and friends).
+pub struct AppleBackend;
+
+impl Backend for AppleBackend {
+    fn ready(&self, app: &AppHandle, _voice_id: &str) -> bool {
+        cfg!(target_os = "macos") && app.try_state::<AppState>().is_some_and(|s| s.engine.is_available())
+    }
+
+    fn speak<'a>(&'a self, app: &'a AppHandle, request: &'a SpeakRequest) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let state = app.try_state::<AppState>().ok_or("The app is still starting.")?;
+            let params = json!({ "id": request.token, "text": request.text, "rate": request.pace });
+            state.engine.request("voice.speak", params, Duration::from_secs(5)).await.map(|_| ()).map_err(|e| format!("The Mac voice could not speak: {e}"))
+        })
+    }
+
+    /// One `voice.stop` stops the helper's Mac voice and streamed audio alike.
+    fn stop(&self, app: &AppHandle) {
+        if let Some(state) = app.try_state::<AppState>() {
+            state.engine.fire("voice.stop", json!({}), Duration::from_secs(2));
+        }
+    }
+}
+
+/// Phonon 31M: ready when this build has the runtime, the files are
+/// downloaded, the model has not failed to load, and the helper can play audio.
+pub struct PhononBackend;
+
+impl Backend for PhononBackend {
+    fn ready(&self, app: &AppHandle, voice_id: &str) -> bool {
+        PHONON_RUNTIME
+            && !phonon_load_failed()
+            && PHONON_VOICES.iter().any(|(id, ..)| *id == voice_id)
+            && app.try_state::<AppState>().is_some_and(|s| s.engine.is_available() && crate::models::ready_path(&s.paths.models(), VOICE_MODEL_ID).is_some())
+    }
+
+    #[cfg(feature = "phonon-tts")]
+    fn speak<'a>(&'a self, app: &'a AppHandle, request: &'a SpeakRequest) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(phonon::speak(app, request))
+    }
+
+    #[cfg(not(feature = "phonon-tts"))]
+    fn speak<'a>(&'a self, _app: &'a AppHandle, _request: &'a SpeakRequest) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Err(PHONON_NOTE.to_string()) })
+    }
+
+    /// Stops generation; the helper stops playing on `voice.stop` or the next reply.
+    fn stop(&self, _app: &AppHandle) {
+        #[cfg(feature = "phonon-tts")]
+        phonon::cancel();
+    }
+}
+
+fn phonon_load_failed() -> bool {
+    #[cfg(feature = "phonon-tts")]
+    return phonon::load_failed();
+    #[cfg(not(feature = "phonon-tts"))]
+    return false;
+}
+
+/// Called when the voice model's files were downloaded again or removed: the
+/// loaded model is dropped and a failed load is forgotten.
+pub fn model_changed() {
+    #[cfg(feature = "phonon-tts")]
+    phonon::forget();
+}
+
+/// What is being said now, with the helper's token for it.
+struct Current {
+    token: String,
+    state: SpeechState,
+}
+
+/// Managed state: what is being said now.
+#[derive(Default)]
+pub struct VoiceState {
+    current: Mutex<Option<Current>>,
+    listening: AtomicBool,
+}
+
+impl VoiceState {
+    fn current(&self) -> MutexGuard<'_, Option<Current>> {
+        self.current.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// Every voice with whether it can speak now.
+pub fn list(app: &AppHandle) -> Vec<VoiceInfo> {
+    let mut out: Vec<VoiceInfo> = PHONON_VOICES
+        .iter()
+        .map(|(id, name, locale, description)| VoiceInfo {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: description.to_string(),
+            locale: locale.to_string(),
+            engine: "phonon",
+            model_id: Some(VOICE_MODEL_ID),
+            ready: PhononBackend.ready(app, id),
+        })
+        .collect();
+    out.push(VoiceInfo {
+        id: APPLE_VOICE.into(),
+        name: "Mac voice".into(),
+        description: "The spoken content voice from System Settings. Ready now, nothing to download.".into(),
+        locale: "system".into(),
+        engine: "apple",
+        model_id: None,
+        ready: AppleBackend.ready(app, APPLE_VOICE),
+    });
+    out
+}
+
+/// The voice that will actually speak: the chosen one when it is ready,
+/// otherwise the Mac voice. None when nothing can speak here.
+pub fn effective_voice(chosen: &str, phonon_ready: bool, apple_ready: bool) -> Option<&'static str> {
+    if phonon_ready
+        && let Some((id, ..)) = PHONON_VOICES.iter().find(|(id, ..)| *id == chosen)
+    {
+        return Some(id);
+    }
+    apple_ready.then_some(APPLE_VOICE)
+}
+
+fn emit(app: &AppHandle, state: &SpeechState) {
+    if let Err(e) = app.emit("speech", state) {
+        log::warn!("voice: could not send the speech state: {e}");
+    }
+}
+
+/// Ends the current reply locally (no engine call) with `status`, if it is
+/// the utterance `token` (or any reply, when `token` is None).
+fn finish(app: &AppHandle, token: Option<&str>, status: SpeechStatus) {
+    let Some(voice) = app.try_state::<VoiceState>() else { return };
+    let ended = {
+        let mut current = voice.current();
+        match current.as_ref() {
+            Some(c) if token.is_none_or(|t| c.token == t) => current.take(),
+            _ => None,
+        }
+    };
+    if let Some(Current { mut state, .. }) = ended {
+        state.state = status;
+        state.range = None;
+        emit(app, &state);
+        crate::escape::set_speaking(false);
+    }
+}
+
+/// True while utterance `token` is the one being spoken.
+fn is_speaking(app: &AppHandle, token: &str) -> bool {
+    app.try_state::<VoiceState>().is_some_and(|v| v.current().as_ref().is_some_and(|c| c.token == token))
+}
+
+/// Moves the caption highlight of utterance `token` to `range`.
+fn set_range(app: &AppHandle, token: &str, range: [usize; 2]) {
+    let Some(voice) = app.try_state::<VoiceState>() else { return };
+    let update = {
+        let mut current = voice.current();
+        match current.as_mut() {
+            Some(c) if c.token == token && c.state.state == SpeechStatus::Speaking => {
+                c.state.range = Some(range);
+                Some(c.state.clone())
+            }
+            _ => None,
+        }
+    };
+    if let Some(state) = update {
+        emit(app, &state);
+    }
+}
+
+/// Stops whatever Flow is saying, at once.
+pub fn stop(app: &AppHandle) {
+    let speaking = app.try_state::<VoiceState>().is_some_and(|v| v.current().is_some());
+    finish(app, None, SpeechStatus::Stopped);
+    PhononBackend.stop(app);
+    if speaking {
+        AppleBackend.stop(app);
+    }
+}
+
+/// Makes `text` the reply being spoken, as a new utterance, and says so.
+fn start(app: &AppHandle, id: &str, text: &str, voice_id: &str, pace: f64) -> SpeakRequest {
+    let token = crate::db::new_id();
+    let state = SpeechState { id: id.to_string(), text: text.to_string(), state: SpeechStatus::Speaking, range: None, voice_id: voice_id.to_string() };
+    if let Some(voice) = app.try_state::<VoiceState>() {
+        *voice.current() = Some(Current { token: token.clone(), state: state.clone() });
+        listen(app, &voice);
+    }
+    emit(app, &state);
+    crate::escape::set_speaking(true);
+    SpeakRequest { token, text: text.to_string(), pace, voice_id: voice_id.to_string() }
+}
+
+/// Says `raw` (rewritten for listening) with the chosen voice or the given one.
+/// A new reply interrupts the last.
+pub async fn speak(app: &AppHandle, id: String, raw: &str, voice: Option<String>) -> Result<(), String> {
+    let text = flowship_core::spoken::for_speech(raw);
+    // The helper cuts off its own last utterance when the next one starts; here
+    // the old reply just ends, and any Phonon generation stops.
+    finish(app, None, SpeechStatus::Stopped);
+    PhononBackend.stop(app);
+    if text.is_empty() {
+        return Ok(());
+    }
+    let settings = app.try_state::<AppState>().ok_or("The app is still starting.")?.settings.get();
+    let chosen = voice.unwrap_or(settings.agent_voice);
+    let apple_ready = AppleBackend.ready(app, APPLE_VOICE);
+    let voice_id = effective_voice(&chosen, PhononBackend.ready(app, &chosen), apple_ready).ok_or("No voice can speak on this computer yet.")?;
+    let backend: &dyn Backend = if voice_id == APPLE_VOICE { &AppleBackend } else { &PhononBackend };
+    let request = start(app, &id, &text, voice_id, settings.voice_pace);
+    match backend.speak(app, &request).await {
+        Ok(()) => Ok(()),
+        // Phonon could not start this reply (it played nothing): the Mac voice says it.
+        Err(e) if voice_id != APPLE_VOICE && apple_ready && is_speaking(app, &request.token) => {
+            log::info!("voice: Phonon did not speak ({e}); using the Mac voice");
+            let retry = start(app, &id, &text, APPLE_VOICE, settings.voice_pace);
+            AppleBackend.speak(app, &retry).await.inspect_err(|_| finish(app, Some(&retry.token), SpeechStatus::Stopped))
+        }
+        Err(e) => {
+            finish(app, Some(&request.token), SpeechStatus::Stopped);
+            Err(e)
+        }
+    }
+}
+
+/// Speaks an Agent reply when spoken replies are on. Never blocks the caller.
+pub fn say_reply(app: &AppHandle, plan_id: &str, reply: &str) {
+    let on = app.try_state::<AppState>().is_some_and(|s| s.settings.get().speak_replies);
+    if !on {
+        return;
+    }
+    let (app, id, reply) = (app.clone(), plan_id.to_string(), reply.to_string());
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = speak(&app, id, &reply, None).await {
+            log::info!("voice: a reply was not spoken: {e}");
+        }
+    });
+}
+
+/// Turns the helper's voice events into 'speech' events. Started once.
+fn listen(app: &AppHandle, voice: &VoiceState) {
+    if voice.listening.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Some(state) = app.try_state::<AppState>() else {
+        voice.listening.store(false, Ordering::SeqCst);
+        return;
+    };
+    let mut events = state.engine.subscribe();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let event = match events.recv().await {
+                Ok(event) => event,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            match event.name.as_str() {
+                "voiceWord" => word(&app, &event.data),
+                "voiceDone" => finish(&app, event.data.get("id").and_then(Value::as_str), SpeechStatus::Done),
+                "voiceStopped" => finish(&app, event.data.get("id").and_then(Value::as_str), SpeechStatus::Stopped),
+                // The helper restarted mid-sentence: that reply is over.
+                "engine-exited" => finish(&app, None, SpeechStatus::Stopped),
+                _ => {}
+            }
+        }
+    });
+}
+
+/// The word the Mac voice is saying now, for the caption highlight.
+fn word(app: &AppHandle, data: &Value) {
+    let Some(range) = word_range(data) else { return };
+    set_range(app, data.get("id").and_then(Value::as_str).unwrap_or(""), range);
+}
+
+/// `{location, length}` (UTF-16, from NSRange) as `[start, end]`.
+pub fn word_range(data: &Value) -> Option<[usize; 2]> {
+    let location = usize::try_from(data.get("location")?.as_u64()?).ok()?;
+    let length = usize::try_from(data.get("length")?.as_u64()?).ok()?;
+    Some([location, location + length])
+}
+
+#[tauri::command]
+pub async fn voice_list(app: AppHandle) -> Result<Vec<VoiceInfo>, String> {
+    Ok(list(&app))
+}
+
+/// Says the sample line in a voice. A voice that is not ready falls back to
+/// the Mac voice, like a reply would.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn voice_preview(app: AppHandle, voice_id: String) -> Result<(), String> {
+    speak(&app, "preview".into(), SAMPLE_LINE, Some(voice_id)).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn voice_speak(app: AppHandle, text: String, id: Option<String>, voice_id: Option<String>) -> Result<(), String> {
+    let id = id.filter(|i| !i.trim().is_empty()).unwrap_or_else(crate::db::new_id);
+    speak(&app, id, &text, voice_id).await
+}
+
+#[tauri::command]
+pub async fn voice_stop(app: AppHandle) -> Result<(), String> {
+    stop(&app);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chosen_voice_falls_back_to_the_mac_voice() {
+        assert_eq!(effective_voice("phonon-zoey", true, true), Some("phonon-zoey"));
+        assert_eq!(effective_voice("phonon-zoey", false, true), Some(APPLE_VOICE));
+        assert_eq!(effective_voice("someone-else", true, true), Some(APPLE_VOICE));
+        assert_eq!(effective_voice(APPLE_VOICE, false, true), Some(APPLE_VOICE));
+        assert_eq!(effective_voice("phonon-hadley", false, false), None);
+    }
+
+    #[test]
+    fn speech_states_match_the_bridge() {
+        let state = SpeechState { id: "p1".into(), text: "Opened apps.apple.com.".into(), state: SpeechStatus::Speaking, range: Some([0, 6]), voice_id: APPLE_VOICE.into() };
+        assert_eq!(serde_json::to_value(&state).unwrap(), json!({"id": "p1", "text": "Opened apps.apple.com.", "state": "speaking", "range": [0, 6], "voiceId": "apple-system"}));
+        let done = SpeechState { state: SpeechStatus::Done, range: None, ..state };
+        assert_eq!(serde_json::to_value(&done).unwrap()["state"], "done");
+        assert!(serde_json::to_value(&done).unwrap().get("range").is_none());
+        assert_eq!(word_range(&json!({"id": "p1", "location": 7, "length": 4})), Some([7, 11]));
+        assert_eq!(word_range(&json!({"id": "p1"})), None);
+    }
+
+    #[test]
+    fn the_catalogue_matches_the_ui() {
+        let ids: Vec<&str> = PHONON_VOICES.iter().map(|(id, ..)| *id).collect();
+        assert_eq!(ids, ["phonon-hadley", "phonon-preston", "phonon-hugh", "phonon-bryony", "phonon-zoey"]);
+        assert!(ids.contains(&crate::settings::DEFAULT_VOICE));
+        let info = VoiceInfo { id: "phonon-hugh".into(), name: "Hugh".into(), description: "d".into(), locale: "en-GB".into(), engine: "phonon", model_id: Some(VOICE_MODEL_ID), ready: false };
+        assert_eq!(serde_json::to_value(&info).unwrap()["modelId"], VOICE_MODEL_ID);
+    }
+}

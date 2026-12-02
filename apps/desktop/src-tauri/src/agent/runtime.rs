@@ -76,15 +76,22 @@ pub type Screen = Arc<dyn Fn() -> Rect + Send + Sync>;
 /// approved folders applies to the next step.
 pub type FilesFactory = Arc<dyn Fn() -> FileEnv + Send + Sync>;
 
+/// Called with a plan id and its new reply, to speak it when spoken replies are on.
+pub type Say = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
 /// Where the runtime reports to.
 #[derive(Clone)]
 pub struct Hooks {
     pub emit: Emit,
     pub visual: Visual,
     pub screen: Screen,
+    pub say: Say,
     /// How long Watch mode lets an app come forward before looking for its window.
     pub front_wait: Duration,
 }
+
+/// Replies are kept to about one breath.
+const REPLY_CHARS: usize = 220;
 
 struct Entry {
     plan: AgentPlan,
@@ -109,6 +116,8 @@ pub struct Runtime {
     windows: bool,
     /// Oldest first. Each plan has its own lock, held while its steps run.
     plans: Mutex<Vec<Arc<Slot>>>,
+    /// The plan whose run is on screen (running or waiting for an OK), for Esc.
+    active: Mutex<Option<String>>,
 }
 
 /// Plain words for a placeholder that has no value yet.
@@ -123,7 +132,56 @@ fn needed(name: &str) -> String {
 
 impl Runtime {
     pub fn new(host: Arc<dyn Host>, log: ActionLog, files: FilesFactory, hooks: Hooks, windows: bool) -> Runtime {
-        Runtime { host, log, files, hooks, windows, plans: Mutex::new(Vec::new()) }
+        Runtime { host, log, files, hooks, windows, plans: Mutex::new(Vec::new()), active: Mutex::new(None) }
+    }
+
+    fn set_active(&self, plan_id: Option<&str>) {
+        let mut active = self.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *active = plan_id.map(str::to_string);
+    }
+
+    /// Stops the run on screen, if there is one (Esc). True when one was stopped.
+    pub fn stop_active(&self, mode: Mode) -> bool {
+        let id = self.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        match id {
+            Some(id) => self.stop(&id, mode).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Sets what Flow says about the plan, announces it, and hands it to be
+    /// spoken. An unchanged reply is not said again.
+    fn set_reply(&self, entry: &mut Entry, text: &str) {
+        let reply = flowship_core::spoken::one_breath(text, REPLY_CHARS);
+        if reply.is_empty() || entry.plan.reply.as_deref() == Some(reply.as_str()) {
+            return;
+        }
+        entry.plan.reply = Some(reply.clone());
+        (self.hooks.emit)(&entry.plan);
+        (self.hooks.say)(&entry.plan.id, &reply);
+    }
+
+    /// The run is over: the overlay goes away and Flow says how it went.
+    /// `failed` is the step that stopped the run, if one did.
+    fn finish_run(&self, entry: &mut Entry, mode: Mode, failed: Option<usize>) {
+        self.hide(mode);
+        let steps = &entry.plan.steps;
+        let reply = match failed {
+            Some(i) => format!(
+                "I could not {}. {}",
+                flowship_core::spoken::lower_first(&steps[i].title),
+                steps[i].result.as_deref().unwrap_or("")
+            ),
+            None => {
+                const NOTE: &str = "I skipped a step I'm never allowed to do.";
+                let blocked = steps.iter().any(|s| s.verdict == Some(VerdictKind::Block));
+                let room = if blocked { REPLY_CHARS - NOTE.len() - 1 } else { REPLY_CHARS };
+                let last = steps.iter().rev().find(|s| s.status == StepStatus::Done).and_then(|s| s.result.as_deref());
+                let outcome = last.map(|r| flowship_core::spoken::one_breath(r, room)).unwrap_or_else(|| "All done.".into());
+                if blocked { format!("{outcome} {NOTE}") } else { outcome }
+            }
+        };
+        self.set_reply(entry, reply.trim());
     }
 
     fn plans(&self) -> MutexGuard<'_, Vec<Arc<Slot>>> {
@@ -136,6 +194,10 @@ impl Runtime {
     pub fn insert(&self, built: BuiltPlan, vars: Vars, policy: &Policy) -> AgentPlan {
         let mut entry = Entry { resolved: vec![None; built.plan.steps.len()], plan: built.plan, args: built.args, vars };
         self.redecide(&mut entry, policy);
+        // The plan in one breath: its own reply when it has one, else its summary.
+        let said = entry.plan.reply.take().unwrap_or_else(|| entry.plan.summary.clone());
+        let reply = flowship_core::spoken::one_breath(&said, REPLY_CHARS);
+        entry.plan.reply = (!reply.is_empty()).then_some(reply);
         let plan = entry.plan.clone();
         {
             let mut plans = self.plans();
@@ -144,6 +206,9 @@ impl Runtime {
             plans.drain(..extra);
         }
         (self.hooks.emit)(&plan);
+        if let Some(reply) = &plan.reply {
+            (self.hooks.say)(&plan.id, reply);
+        }
         plan
     }
 
@@ -193,6 +258,7 @@ impl Runtime {
         if !slot.stop.load(Ordering::SeqCst) {
             self.redecide(&mut entry, &prefs.policy);
             (self.hooks.emit)(&entry.plan);
+            self.set_active(Some(plan_id));
         }
         self.advance(&slot, &mut entry, prefs).await;
         Ok(entry.plan.clone())
@@ -208,6 +274,7 @@ impl Runtime {
         }
         log::info!("agent: step {step_id} ({}) approved", entry.plan.steps[i].tool);
         let mode = prefs.mode;
+        self.set_active(Some(plan_id));
         let ok = self.execute(&slot, &mut entry, i, mode).await;
         let step = entry.plan.steps[i].clone();
         if slot.stop.load(Ordering::SeqCst) {
@@ -215,7 +282,7 @@ impl Runtime {
         } else if ok {
             self.advance(&slot, &mut entry, prefs).await;
         } else {
-            self.hide(mode);
+            self.finish_run(&mut entry, mode, Some(i));
         }
         Ok(step)
     }
@@ -275,6 +342,7 @@ impl Runtime {
     }
 
     fn hide(&self, mode: Mode) {
+        self.set_active(None);
         (self.hooks.visual)(&AgentVisual { active: false, mode, label: None, cursor: None, target: None });
     }
 
@@ -304,7 +372,7 @@ impl Runtime {
                 Err(missing) => {
                     let message = format!("This step needed {} from an earlier step, which did not finish.", needed(&missing));
                     self.finish(entry, i, StepOutcome::failed(message));
-                    self.hide(mode);
+                    self.finish_run(entry, mode, Some(i));
                     return;
                 }
             };
@@ -321,9 +389,11 @@ impl Runtime {
                     (self.hooks.emit)(&entry.plan);
                     continue;
                 }
-                Verdict::Pause(_) => {
+                Verdict::Pause(reason) => {
                     entry.plan.steps[i].status = StepStatus::WaitingApproval;
                     (self.hooks.emit)(&entry.plan);
+                    let ask = format!("I need your OK to {}. {reason}", flowship_core::spoken::lower_first(&title));
+                    self.set_reply(entry, ask.trim());
                     // Flow keeps thinking on screen while it waits for the user.
                     self.show(mode, &title, self.park(), CursorAction::Think, None);
                     return;
@@ -334,7 +404,7 @@ impl Runtime {
                 if slot.stop.load(Ordering::SeqCst) {
                     self.apply_stop(entry, mode);
                 } else {
-                    self.hide(mode);
+                    self.finish_run(entry, mode, Some(i));
                 }
                 return;
             }
@@ -342,7 +412,7 @@ impl Runtime {
         if slot.stop.load(Ordering::SeqCst) {
             self.apply_stop(entry, mode);
         } else {
-            self.hide(mode);
+            self.finish_run(entry, mode, None);
         }
     }
 
@@ -438,6 +508,7 @@ mod tests {
         host: Arc<FakeHost>,
         events: Arc<Mutex<Vec<AgentPlan>>>,
         visuals: Arc<Mutex<Vec<AgentVisual>>>,
+        said: Arc<Mutex<Vec<String>>>,
         sandbox: Sandbox,
     }
 
@@ -445,11 +516,13 @@ mod tests {
         let host = Arc::new(host);
         let events: Arc<Mutex<Vec<AgentPlan>>> = Arc::default();
         let visuals: Arc<Mutex<Vec<AgentVisual>>> = Arc::default();
-        let (plans_sink, visual_sink) = (events.clone(), visuals.clone());
+        let said: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (plans_sink, visual_sink, said_sink) = (events.clone(), visuals.clone(), said.clone());
         let hooks = Hooks {
             emit: Arc::new(move |plan: &AgentPlan| plans_sink.lock().unwrap().push(plan.clone())),
             visual: Arc::new(move |v: &AgentVisual| visual_sink.lock().unwrap().push(v.clone())),
             screen: Arc::new(|| SCREEN),
+            say: Arc::new(move |_plan: &str, text: &str| said_sink.lock().unwrap().push(text.to_string())),
             front_wait: Duration::ZERO,
         };
         let sandbox = Sandbox::new();
@@ -457,7 +530,11 @@ mod tests {
         let files: FilesFactory = Arc::new(move || env.clone());
         let log = ActionLog::new(Arc::new(Db::open_in_memory().unwrap()));
         let rt = Arc::new(Runtime::new(host.clone(), log, files, hooks, false));
-        Harness { rt, host, events, visuals, sandbox }
+        Harness { rt, host, events, visuals, said, sandbox }
+    }
+
+    fn said(h: &Harness) -> Vec<String> {
+        h.said.lock().unwrap().clone()
     }
 
     fn harness() -> Harness {
@@ -777,6 +854,64 @@ mod tests {
             assert_eq!(ran.steps[2].status, StepStatus::WaitingApproval, "changes ask by default");
             assert!(h.sandbox.path("Downloads/Text").is_dir());
             assert!(h.host.ran.lock().unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn flow_says_the_plan_asks_for_its_ok_and_reports_the_outcome() {
+        let h = harness();
+        tauri::async_runtime::block_on(async {
+            let p = plan(&h, "install the best ad blocker extension", Err("unavailable".into()));
+            let opening = "Here's my plan: find your default browser, pick a trusted ad blocker for it, and open its store page. You'll click Install yourself.";
+            assert_eq!(p.reply.as_deref(), Some(opening));
+            assert_eq!(said(&h), vec![opening.to_string()]);
+            let ran = h.rt.run(&p.id, &watch()).await.unwrap();
+            let ask = "I need your OK to install it (you click Install in the store). Installing software changes your Mac.";
+            assert_eq!(ran.reply.as_deref(), Some(ask));
+            assert_eq!(said(&h).last().map(String::as_str), Some(ask));
+            // Pressing Run again while it waits says nothing new.
+            h.rt.run(&p.id, &watch()).await.unwrap();
+            assert_eq!(said(&h).len(), 2);
+            h.rt.approve(&p.id, "s4", &watch()).await.unwrap();
+            assert_eq!(said(&h).last().cloned(), Some(tools::handoff_text()), "the outcome is the last result");
+            // A finished plan run again does not repeat itself.
+            h.rt.run(&p.id, &watch()).await.unwrap();
+            assert_eq!(said(&h).len(), 3);
+        });
+    }
+
+    #[test]
+    fn failures_and_blocked_steps_are_explained() {
+        let h = harness();
+        tauri::async_runtime::block_on(async {
+            let missing = json!({"summary": "Open the store", "steps": [{"title": "Open the store page", "tool": "open.url", "args": {"url": "{recommendation.url}"}}]});
+            let p = plan(&h, "open the store page", Ok(missing));
+            assert_eq!(p.reply.as_deref(), Some("Open the store"), "an on-device plan is said as its summary");
+            h.rt.run(&p.id, &watch()).await.unwrap();
+            let last = said(&h).last().cloned().unwrap();
+            assert!(last.starts_with("I could not open the store page. This step needed the recommended extension"), "{last}");
+
+            let blocked = json!({"summary": "Keychain and docs", "steps": [
+                {"title": "Look up a saved password", "tool": "script.applescript", "args": {"source": "tell application \"Keychain Access\" to activate"}},
+                {"title": "Open the docs", "tool": "open.url", "args": {"url": "https://example.com/docs"}}
+            ]});
+            let p = plan(&h, "keychain and docs", Ok(blocked));
+            h.rt.run(&p.id, &watch()).await.unwrap();
+            assert_eq!(said(&h).last().map(String::as_str), Some("Opened https://example.com/docs. I skipped a step I'm never allowed to do."));
+        });
+    }
+
+    #[test]
+    fn escape_stops_the_run_on_screen() {
+        let h = harness();
+        tauri::async_runtime::block_on(async {
+            let p = plan(&h, "docs and an old file", Ok(three_steps()));
+            assert!(!h.rt.stop_active(Mode::Watch), "nothing is running yet");
+            h.rt.run(&p.id, &watch()).await.unwrap();
+            assert!(h.rt.stop_active(Mode::Watch), "a plan waiting for its OK is still on screen");
+            let last = h.events.lock().unwrap().last().cloned().unwrap();
+            assert_eq!(last.steps[2].status, StepStatus::Skipped);
+            assert!(!h.rt.stop_active(Mode::Watch));
         });
     }
 }
