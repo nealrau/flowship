@@ -4,19 +4,17 @@
 //   node packages/ui/scripts/build-icons.mjs
 //
 // Sources:
-//   packages/art/src/logo.ts          the ship mark (renderLogo), greys only
-//   packages/art/src/badge.ts         the plate greys (PLATE_COLORS.day)
-//   packages/ui/src/icons/app-icon.ts the plate and which drawing each size shows
+//   packages/ui/src/icons/app-icon.ts the black plate, the white ship mark, and each size's grid
 //   packages/ui/src/icons/tray.ts     the 18 x 18 menu bar template icons
 //
 // Outputs, in apps/desktop/src-tauri/icons/ (everything tauri.conf.json,
 // src/tray.rs, and the NSIS installer reference):
-//   source/app-icon-1024.png   1024, the large plate at 16x, macOS margin
-//   icon.png                   512, at 8x
-//   128x128@2x.png             256, at 4x
-//   128x128.png                128, at 2x
-//   32x32.png                  32, the small plate at 1x
-//   icon.icns                  16 (logo alone), 32, 64, 128, 256, 512, 1024
+//   source/app-icon-1024.png   1024, the 32 unit grid at 32x, macOS margin
+//   icon.png                   512, at 16x
+//   128x128@2x.png             256, at 8x
+//   128x128.png                128, at 4x
+//   32x32.png                  32, the 16 unit grid at 2x
+//   icon.icns                  16, 32, 64, 128, 256, 512, 1024
 //   icon.ico                   16, 24, 32, 48, 64, 256 (the app, taskbar, installer)
 //   tray/tray-<state>.png      18, template image
 //   tray/tray-<state>@2x.png   36, template image

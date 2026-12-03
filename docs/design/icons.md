@@ -1,6 +1,6 @@
 # Pixel icons
 
-FlowShip draws every icon itself, by hand, on a pixel grid. There is no icon font, no icon library (no lucide, heroicons, radix icons), no CDN image, and no emoji anywhere in the product. Icons are plain data in TypeScript, rendered by one small React component. The same pipeline builds the app icon around the logo from `@flowship/art`, and the menu bar icons.
+FlowShip draws every icon itself, by hand, on a pixel grid. There is no icon font, no icon library (no lucide, heroicons, radix icons), no CDN image, and no emoji anywhere in the product. Icons are plain data in TypeScript, rendered by one small React component. The same pipeline builds the app icon (a white ship on a black plate) and the menu bar icons.
 
 ## Where things live
 
@@ -9,13 +9,13 @@ FlowShip draws every icon itself, by hand, on a pixel grid. There is no icon fon
 | `packages/ui/src/icons/icons.ts` | The 114 icon grids: a typed record of name to 16 strings of 16 characters. |
 | `packages/ui/src/icons/PixelIcon.tsx` | `PixelIcon`, the React component. |
 | `packages/ui/src/icons/paths.ts` | Grid to SVG path data (pixel runs merged into rectangles). Shared by the component and the scripts. |
-| `packages/ui/src/icons/app-icon.ts` | The app icon's grey plate and which logo drawing each size shows. The ship itself comes from `@flowship/art`. |
+| `packages/ui/src/icons/app-icon.ts` | The app icon: the white ship marks, the black plate, and each size's grid. |
 | `packages/ui/src/icons/tray.ts` | 18 x 18 menu bar template icons: `idle` and `listening`. |
 | `packages/ui/src/icons/cursor.ts` | Flow's pixel mouse: 24 x 24 sprite frames, legend, hotspot, and frame counts. |
 | `packages/ui/src/icons/FlowCursor.tsx` | `FlowCursor`, the React component that draws a cursor frame. |
 | `packages/ui/src/icons/index.ts` | Barrel export for all of the above. |
 | `packages/ui/scripts/build-icons.mjs` | Writes every icon file the desktop app ships: the PNGs, `icon.icns`, `icon.ico`, and the tray PNGs. |
-| `packages/ui/scripts/app-icon-raster.mjs` | Composes the app icon from `renderLogo` and the plate, and encodes the ICNS and ICO containers. |
+| `packages/ui/scripts/app-icon-raster.mjs` | Renders the app icon from `app-icon.ts`, and encodes the ICNS and ICO containers. |
 | `packages/ui/scripts/preview-icons.mjs` | Writes contact sheets to `packages/ui/preview/` (gitignored, review only). |
 | `packages/ui/scripts/icons.test.mjs` | `node --test` checks for every grid and every built file. |
 
@@ -174,30 +174,17 @@ Give each marker a `title` (or an `aria-label` on its trigger), because no visib
 
 ### App icon
 
-The app icon is the FlowShip logo, the two-masted ship from `@flowship/art` (`src/logo.ts`), on a raised grey plate drawn like the logo badge (`src/badge.ts`). The plate has a front face with a 1 plate pixel border and stepped corners, a white highlight inside the top and left edges, and a shade inside the bottom and right. Below and to the right sits an extrusion (a grey side and a darker underside, outlined) and a hard drop shadow. Greys only, like the logo: white, black, and a neutral ramp, with no hue anywhere.
+The app icon is minimal on purpose: a white ship on a black plate, and nothing else. No greys, no bevel, no shadow, no water. The ship is a mark of its own, drawn for the icon on a unit grid in one color: two masts with blocky square sails (a top sail and a course on each), a pennant on the main mast, a bowsprit, and the hull. It echoes the two-masted logo from `@flowship/art`, which stays detailed and grey on the site and in the docs; the icon has to read at 16 px in a Finder list as well as at 1024 in the Dock, and one flat color does that.
 
-Nothing is copied. `packages/ui/scripts/app-icon-raster.mjs` takes the ship from `renderLogo` and the plate greys from the badge's `PLATE_COLORS.day`, so the icon follows the logo when it changes. `app-icon.ts` only describes the plate and which drawing each size shows.
+`packages/ui/src/icons/app-icon.ts` holds both marks (`APP_ICON_MARKS`: the large one, 16 x 13 units, and a small one, 12 x 9, for 16 to 48 px), the plate for each grid (`APP_ICON_ARTS`), and the two colors (`APP_ICON_COLORS`: plate `#000000`, ship `#FFFFFF`). The plate is a square with stepped corners, the pixel-drawn version of the macOS rounded square. Every size is a whole-number scale of one grid, and nothing is resampled:
 
-| Plate role | Grey | Badge color |
-|---|---|---|
-| Border and slab outline | `#1F1F1F` | `border` |
-| Face | `#F2F2F2` | `face` |
-| Highlight, top and left | `#FFFFFF` | `highlight` |
-| Shade, bottom and right | `#E0E0E0` | `shade` |
-| Extrusion side | `#BDBDBD` | `side` |
-| Extrusion underside | `#9E9E9E` | `under` |
-| Drop shadow | `#4D4D4D` | `shadow` |
+| Size | Grid | Plate | Mark | Scale |
+|---|---|---|---|---|
+| 16, 32, 48 | 16 units | 14 units, corners step 2, 1 | small | 1x, 2x, 3x |
+| 24 (Windows) | 24 units | 20 units, corners step 2, 1 | small | 1x |
+| 64, 128, 256, 512, 1024 | 32 units | 26 units, corners step 5, 3, 2, 1, 1 | large | 2x, 4x, 8x, 16x, 32x |
 
-The ship keeps the logo's own day greys. Every size is a whole-number scale of a pixel drawing, and nothing is resampled:
-
-| Size | Art | Scale |
-|---|---|---|
-| 16 | The logo's 16 px drawing alone: there is no room for a plate | 1x |
-| 24, 32 | The 16 px drawing on the small plate (face 22 px, corners step 2, 1). At 32 the plate leaves a 4 px margin | 1x |
-| 48 | The small plate (Windows only) | 2x |
-| 64, 128, 256, 512, 1024 | The 32 px drawing on the large plate (face 24 plate pixels of 2 logo pixels each, corners step 5, 3, 2, 1, 1) | 1x, 2x, 4x, 8x, 16x |
-
-The large plate's footprint is 54 logo pixels, so at 1024 it is 864 px inside an 80 px transparent margin. Its face and extrusion come to 832 px, the 824 px body of the macOS icon grid, and the hard shadow falls in the margin where the system draws its own. The ship sits on the face with 8 logo pixels around it, aligned to the plate's 2 pixel grid.
+At 1024 the plate is 832 px, the 824 px body of the macOS icon grid, inside a 96 px transparent margin where the system draws its own shadow. The tests check that every size lands on whole pixels, that each mark is one connected shape centered across its plate with a unit of black around it, and that the icon holds only black, white, and clear pixels.
 
 `build-icons.mjs` writes every file the desktop app uses into `apps/desktop/src-tauri/icons/`:
 
@@ -321,6 +308,7 @@ The set was reviewed on contact sheets in three passes, plus later additions:
 4. **Added on request.** `github`, a pixel version of GitHub's mark, drawn to a grid supplied and reviewed by the user. It is used only to link to the repository, so `branch` stays the icon for source code in general. It is heavier than the outline icons by design, like the mark it stands for.
 5. **Monochrome app icon.** Following the logo feedback (white, blacks, greys), the colored speech-bubble boat was retired. The app icon is now the logo's ship on the badge's grey plate, built from `renderLogo` so it cannot drift from the logo. The menu bar icons are the same ship in one bit, over calm water when idle and a sound wave while listening. I compared corner steps (4, 2, 1, 1 against 5, 3, 2, 1, 1) and face sizes (22 against 24 plate pixels) at every size. The rounder corner and the 24 pixel face match the macOS body size best, at the cost of a slightly smaller ship.
 6. **The `ship` icon follows the logo.** Redrawn from the logo's 16 px drawing (`renderLogo` at 16) without the sea. Spars, edges, hull and pennant are tone 1, the shaded half of each sail is tone 2, and the lit half is clear. The logo fills the whole 16 px square, so the icon drops the 2 px bowsprit and one hull row to keep the 1 px padding. Of the rows I could drop (keel, lower hull, wale, pennant), the lower hull row keeps both the speech-bubble pennant and a tapered keel. I checked both places it appears at their real sizes and backgrounds, light and dark: onboarding's last step (16 px, ink, beside muted text) and Settings, About (32 px, ink on the quiet panel).
+7. **Minimal app icon (D78).** On the request for a minimalistic icon with a black back and a white logo, the grey plate, its bevel and shadow, and the detailed grey ship were replaced by one white ship on one black plate. Thresholding the logo to one color came out noisy (outlines and shading turned into stray specks), so the ship was redrawn for the icon: two masts, blocky sails separated by single-unit gaps where the yards are, a pennant, a bowsprit, and a hull, with a smaller drawing for 16 to 48 px. Checked at 16, 24, 32, 48, 64, and 1024 on a mid grey page.
 7. **New mode marks.** At the user's request the nib, star and prompt became a quill, a cursor character and a computer. The quill is cut from a leaf profile along a 45 degree rachis, so its outline stays continuous. The cursor borrows the kite and bevel of Flow's cursor sprite, so the Agent mark and the on-screen cursor are one character. The computer's first drafts spilled past the padding, so its depth is one top row and one side column. I checked all three at 16 and 32 px, light and dark, in every coloring they get: ink with the accent as tone 2 (the site tabs), plain `currentColor`, the desktop `ModeMark` in pigment (switcher, history, approvals, onboarding), the moss `agent` icons in Agent mode, and paper on ink in the primary button.
 8. **Connection marks.** Three original marks for the app families in Connect an app, with `ember` added to the tokens for them. The tile and bubble are filled and their C and prompt are knocked out, so they survive one-color rendering. A stray knocked-out column in the first bubble draft made `>_` read as a box, and was filled in. I checked them at 16 and 32 px, light and dark, on paper and on a raised card, with ember and with `currentColor`.
 9. **Where it runs.** `runs-local` and `runs-cloud`, icon-only markers for feature and mode titles. A check beat a house on the laptop screen: at 16 px the house turned into a blob. The cloud lost its dotted trail, which made it read as an umbrella. I checked both beside a title at 16 and 32 px, light and dark, tinted and in `currentColor`, and in a row with the look-alikes.

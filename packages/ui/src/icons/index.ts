@@ -7,14 +7,17 @@ export { icons, iconNames, type IconName, type PixelGrid } from './icons';
 export { gridPath, gridRects, type PixelRect } from './paths';
 export { tray, trayStates, type TrayGrid, type TrayState } from './tray';
 export {
-  APP_ICON_PLATES,
+  APP_ICON_ARTS,
+  APP_ICON_COLORS,
+  APP_ICON_MARKS,
   APP_ICON_SIZES,
-  appIconFootprint,
-  appIconPlate,
+  appIconGrid,
+  steppedSquare,
   type AppIconArt,
-  type AppIconPlate,
+  type AppIconArtName,
+  type AppIconMark,
   type AppIconSize,
-  type PlateRole,
+  type MarkRows,
 } from './app-icon';
 export {
   FlowCursor,

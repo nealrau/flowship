@@ -8,9 +8,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { icons, iconNames } from '../src/icons/icons.ts';
 import { tray, trayStates } from '../src/icons/tray.ts';
-import { APP_ICON_PLATES, APP_ICON_SIZES, appIconFootprint, appIconPlate } from '../src/icons/app-icon.ts';
+import { APP_ICON_ARTS, APP_ICON_MARKS, APP_ICON_SIZES, steppedSquare } from '../src/icons/app-icon.ts';
 import {
-  appIconLayout, renderAppIcon, logoDrawing, ICNS_ENTRIES, ICNS_PNG_SIZES, ICO_SIZES, icnsUnrle, PLATE_ROLE_COLORS,
+  appIconLayout, renderAppIcon, ICNS_ENTRIES, ICNS_PNG_SIZES, ICO_SIZES, icnsUnrle,
 } from './app-icon-raster.mjs';
 
 const REQUIRED = [
@@ -98,63 +98,61 @@ test('menu bar icons are 18 x 18 template grids and states differ in shape', () 
 });
 
 // --- app icon ---------------------------------------------------------------------
-test('every app icon size from 16 to 1024 lands on whole pixels', () => {
+test('every app icon size from 16 to 1024 is a whole-number scale of its grid', () => {
   assert.deepEqual(APP_ICON_SIZES.map((s) => s.size), [16, 24, 32, 48, 64, 128, 256, 512, 1024]);
   for (const { size, art, scale } of APP_ICON_SIZES) {
     assert.ok(Number.isInteger(scale) && scale >= 1, `${size}: scale ${scale}`);
-    const layout = appIconLayout(size); // throws if any offset is fractional
-    if (art === 'bare') continue;
-    const footprint = appIconFootprint(APP_ICON_PLATES[art]) * scale;
-    assert.ok(footprint <= size, `${size}: plate ${footprint} px overflows the canvas`);
-    assert.equal(layout.plateOffset * 2 + footprint, size, `${size}: plate is centred`);
+    const layout = appIconLayout(size); // throws if the grid or the margin is off
+    assert.equal(APP_ICON_ARTS[art].grid * scale, size);
+    assert.equal(layout.plateOffset * 2 + APP_ICON_ARTS[art].face * scale, size, `${size}: plate is centred`);
   }
 });
 
 test('the large plate follows the macOS icon grid', () => {
-  const plate = APP_ICON_PLATES.large;
-  const body = (plate.face + plate.depth) * plate.unit * 16; // face and extrusion at 1024
+  const art = APP_ICON_ARTS.large;
+  const body = art.face * (1024 / art.grid);
   assert.ok(Math.abs(body - 824) <= 16, `body ${body} px should be about the template's 824 px`);
   const { plateOffset } = appIconLayout(1024);
   assert.ok(plateOffset >= 64, `margin ${plateOffset} px leaves room for the system shadow`);
 });
 
-test('plates are closed: every face pixel is walled in by the border or the slab', () => {
-  for (const [name, plate] of Object.entries(APP_ICON_PLATES)) {
-    const rows = appIconPlate(plate);
-    const at = (x, y) => rows[y]?.[x] ?? '.';
-    rows.forEach((row, y) => [...row].forEach((role, x) => {
-      if (!'fhd'.includes(role)) return;
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) assert.notEqual(at(x + dx, y + dy), '.', `${name}: face pixel ${x},${y} touches the outside`);
+test('each mark is one connected ship, centred across, and sits on the plate with room around it', () => {
+  for (const [name, art] of Object.entries(APP_ICON_ARTS)) {
+    const mark = APP_ICON_MARKS[art.mark];
+    const width = mark[0].length;
+    assert.ok(mark.every((row) => row.length === width), `${art.mark}: rows differ in length`);
+    const [mx, my] = art.markAt;
+    assert.equal(mx * 2 + width, art.grid, `${name}: mark is centred across`);
+    const margin = (art.grid - art.face) / 2;
+    mark.forEach((row, y) => [...row].forEach((ch, x) => {
+      if (ch !== 'X') return;
+      for (const [dx, dy] of [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]]) {
+        assert.ok(steppedSquare(mx + x + dx - margin, my + y + dy - margin, art.face, art.notch), `${name}: mark pixel ${x},${y} is too close to the plate's edge`);
+      }
     }));
-    assert.ok(rows.join('').includes('x') === plate.shadow > 0, `${name}: shadow drawn only when asked for`);
+  }
+  for (const [name, mark] of Object.entries(APP_ICON_MARKS)) {
+    const on = new Set();
+    mark.forEach((row, y) => [...row].forEach((ch, x) => ch === 'X' && on.add(`${x},${y}`)));
+    const seen = new Set();
+    const queue = [[...on][0]];
+    while (queue.length) {
+      const key = queue.pop();
+      if (seen.has(key) || !on.has(key)) continue;
+      seen.add(key);
+      const [x, y] = key.split(',').map(Number);
+      queue.push(`${x + 1},${y}`, `${x - 1},${y}`, `${x},${y + 1}`, `${x},${y - 1}`);
+    }
+    assert.equal(seen.size, on.size, `${name}: the mark falls apart into pieces`);
   }
 });
 
-test('the app icon is greys only, with no anti-aliasing', () => {
+test('the app icon is black and white only, with no anti-aliasing', () => {
   for (const { size } of APP_ICON_SIZES) {
     const px = renderAppIcon(size);
     for (let i = 0; i < px.length; i += 4) {
-      assert.ok(px[i + 3] === 0 || px[i + 3] === 255, `${size}: pixel ${i / 4} is half transparent`);
-      if (px[i + 3]) assert.ok(px[i] === px[i + 1] && px[i + 1] === px[i + 2], `${size}: pixel ${i / 4} is not a neutral grey`);
-    }
-  }
-  for (const hex of Object.values(PLATE_ROLE_COLORS)) assert.match(hex, /^#([0-9A-F]{2})\1\1$/i, `${hex} is not neutral`);
-});
-
-test('the ship on the app icon is the logo, pixel for pixel, at a whole-number scale', () => {
-  for (const size of [16, 32, 48, 64, 1024]) {
-    const { ship } = appIconLayout(size);
-    const art = logoDrawing(ship.drawing);
-    const px = renderAppIcon(size);
-    for (let y = 0; y < ship.drawing; y++) {
-      for (let x = 0; x < ship.drawing; x++) {
-        const s = (y * ship.drawing + x) * 4;
-        if (!art[s + 3]) continue;
-        for (const [dx, dy] of [[0, 0], [ship.scale - 1, ship.scale - 1]]) {
-          const o = ((ship.y + y * ship.scale + dy) * size + ship.x + x * ship.scale + dx) * 4;
-          assert.deepEqual([...px.subarray(o, o + 4)], [...art.subarray(s, s + 4)], `${size}: logo pixel ${x},${y}`);
-        }
-      }
+      const [r, g, b, a] = px.subarray(i, i + 4);
+      assert.ok(a === 0 || (a === 255 && ((r === 0 && g === 0 && b === 0) || (r === 255 && g === 255 && b === 255))), `${size}: pixel ${i / 4} is ${[r, g, b, a]}`);
     }
   }
 });
