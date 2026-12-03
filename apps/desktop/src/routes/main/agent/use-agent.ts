@@ -128,6 +128,25 @@ const unlisten = bridge.on('agent-plan', (next) => {
 });
 import.meta.hot?.dispose(unlisten);
 
+// A plan the wake word started while the user dictated (D85): it is shown here
+// like one asked in the box, and runs while the native side runs it.
+const unlistenWake = bridge.on('agent-wake', ({ plan, running }) => {
+  ticket++;
+  askingFor = null;
+  patch({ asked: plan.request, answers: {}, error: null, planning: false, stopped: false, runInFlight: running });
+  setPlan(copyPlan(plan));
+});
+const unlistenWorking = bridge.on('agent-working', (work) => {
+  if (!work.active && work.planId && store.get().plan?.id === work.planId && store.get().runInFlight) {
+    patch({ runInFlight: false });
+    refreshLog();
+  }
+});
+import.meta.hot?.dispose(() => {
+  unlistenWake();
+  unlistenWorking();
+});
+
 function setRequest(request: string) {
   patch({ request });
 }

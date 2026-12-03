@@ -103,6 +103,8 @@ let settings: Settings = {
   voicePaceV2: true,
   cleanupV2: true,
   context: mockContextSettings(),
+  wakeEnabled: true,
+  wakeWord: 'Hey Flow',
 };
 
 const contextMock = mockContext(emit, () => settings.context);

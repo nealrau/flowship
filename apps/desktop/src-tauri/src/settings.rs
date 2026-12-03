@@ -411,7 +411,19 @@ pub struct Settings {
     pub cleanup_v2: bool,
     /// What Flow may learn from this Mac (D83).
     pub context: ContextSettings,
+    /// Saying the wake word while dictating hands what follows to Flow (D85).
+    pub wake_enabled: bool,
+    /// "Hey Flow" unless the user chose their own words.
+    pub wake_word: String,
 }
+
+/// The wake word everyone starts with: "Hey" and the assistant's name (D85).
+pub fn default_wake_word() -> String {
+    format!("Hey {}", crate::brand::assistant_name())
+}
+
+/// Longest wake word kept.
+const MAX_WAKE: usize = 40;
 
 /// What Flow may learn from this Mac (D83). Nothing is read until the user
 /// allows it; each source can be turned off on its own, which forgets what
@@ -525,6 +537,8 @@ impl Default for Settings {
             voice_pace_v2: true,
             cleanup_v2: true,
             context: ContextSettings::default(),
+            wake_enabled: true,
+            wake_word: default_wake_word(),
         }
     }
 }
@@ -570,6 +584,10 @@ impl Settings {
             self.agent_voice = DEFAULT_VOICE.into();
         }
         self.display_name = self.display_name.trim().chars().take(MAX_NAME).collect();
+        self.wake_word = self.wake_word.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_WAKE).collect();
+        if !self.wake_word.chars().any(char::is_alphanumeric) {
+            self.wake_word = default_wake_word();
+        }
         self.agent_folders = self.agent_folders.iter().map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect();
         self
     }
@@ -749,6 +767,7 @@ mod tests {
         assert_eq!(v["speakReplies"], json!(true));
         assert_eq!(v["agentVoice"], json!("phonon-hadley"));
         assert_eq!(v["voicePace"], json!(1.2));
+        assert_eq!((v["wakeEnabled"].clone(), v["wakeWord"].clone()), (json!(true), json!("Hey Flow")));
         assert_eq!(
             v["context"],
             json!({ "allowed": false, "asked": false, "contacts": true, "apps": true, "folders": true, "browser": true, "dictation": true, "tasks": true })
@@ -774,7 +793,7 @@ mod tests {
             "pushKey", "handsFree", "commandModifier", "sounds", "soundVolume", "bubble", "cleanup", "backtrack", "spokenFormatting", "smartMode",
             "promptMode", "learnCorrections", "styles", "language", "speechEngine", "polishModel", "historyRetentionDays", "launchAtLogin", "theme", "displayName",
             "checkForUpdates", "updateChannel", "agentExecution", "agentPermission", "agentCustomRules", "agentFolders", "agentRemoteModel",
-            "mcpEnabled", "mcpPermission", "speakReplies", "agentVoice", "voicePace", "voicePaceV2", "cleanupV2", "context",
+            "mcpEnabled", "mcpPermission", "speakReplies", "agentVoice", "voicePace", "voicePaceV2", "cleanupV2", "context", "wakeEnabled", "wakeWord",
         ];
         let obj = v.as_object().unwrap();
         assert_eq!(obj.len(), fields.len());

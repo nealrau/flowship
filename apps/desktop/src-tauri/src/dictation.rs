@@ -629,6 +629,18 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
         return;
     }
 
+    // The wake word (D85): what follows "Hey Flow" goes to Flow; what came before is typed as usual.
+    let wake = if mode != Mode::Command && settings.wake_enabled { flowship_core::wake::find_wake(&transcript.text, &settings.wake_word) } else { None };
+    if let Some(w) = &wake
+        && w.before.trim().is_empty()
+    {
+        state.bubble.finish(BubbleState::Inserted, Some(format!("{} is on it", crate::brand::assistant_name())), Duration::from_millis(1600));
+        play(state, "done");
+        crate::wake::hand_to_flow(app, w.clone(), crate::wake::Dictated { app: ctx.app.name.clone(), title: ctx.window_title.clone(), text: String::new() });
+        return;
+    }
+    let heard = wake.as_ref().map_or_else(|| transcript.text.clone(), |w| w.before.clone());
+
     let mut on_screen: Vec<String> = Vec::new();
     let (text, edits, kind, replace, history_mode) = if mode == Mode::Command {
         let selection = ctx
@@ -671,7 +683,7 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
             lexicon,
         };
         let plan = scribe::plan(&settings, dictionary_entries(state), snippet_entries(state), target, crate::llm::ready(&state.paths.models()));
-        let out = scribe::run(&state.paths.models(), &transcript.text, &plan).await;
+        let out = scribe::run(&state.paths.models(), &heard, &plan).await;
         (out.text, out.edits, plan.kind, false, "dictation")
     };
     if text.trim().is_empty() {
@@ -702,6 +714,7 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
     };
     match method {
         InsertMethod::Clipboard => state.bubble.finish(BubbleState::Copied, Some(text.trim().to_string()), Duration::from_secs(6)),
+        _ if wake.is_some() => state.bubble.finish(BubbleState::Inserted, Some(format!("Inserted. {} is on it", crate::brand::assistant_name())), Duration::from_millis(1800)),
         _ => state.bubble.finish(BubbleState::Inserted, None, Duration::from_millis(1200)),
     }
     play(state, "done");
@@ -712,7 +725,7 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
         created_at: crate::db::now_iso(),
         app: app_ref(&ctx),
         mode: history_mode.to_string(),
-        raw: transcript.text.clone(),
+        raw: heard.clone(),
         text: text.clone(),
         duration_ms: transcript.duration_ms,
         words: text.split_whitespace().count() as u32,
@@ -738,6 +751,10 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
         let knowledge = state.knowledge.clone();
         let (app_name, bundle, url, title, said) = (ctx.app.name.clone(), ctx.app.id.clone(), ctx.url.clone(), ctx.window_title.clone(), text.clone());
         tauri::async_runtime::spawn_blocking(move || knowledge.learn_dictation(&app_name, &bundle, url.as_deref(), &title, &on_screen, &said));
+    }
+
+    if let Some(w) = wake {
+        crate::wake::hand_to_flow(app, w, crate::wake::Dictated { app: ctx.app.name.clone(), title: ctx.window_title.clone(), text: text.clone() });
     }
 
     let typed = matches!(method, InsertMethod::Paste | InsertMethod::Accessibility | InsertMethod::Typing);

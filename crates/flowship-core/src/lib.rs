@@ -20,6 +20,7 @@ pub mod text;
 pub mod token;
 pub mod ui_risk;
 pub mod update;
+pub mod wake;
 
 pub use known::{Known, KnownKind, Lexicon};
 pub use pipeline::{Cleanup, Context, Options, Output, process};

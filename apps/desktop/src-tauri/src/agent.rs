@@ -38,7 +38,7 @@ use runtime::{FilesFactory, Hooks, Policy, RunPrefs, Runtime, TaskHook, TaskRequ
 pub use task::{TaskAnswers, TaskNotes};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tools::{SystemHost, Vars};
 use types::{AgentPlan, PlanStep};
 // For the `uia` layer, which shows the same cursor and writes to the same log.
@@ -148,7 +148,17 @@ fn prefs(state: &AppState) -> RunPrefs {
 }
 
 #[tauri::command]
-pub async fn agent_plan(state: State<'_, AppState>, agent: State<'_, AgentState>, code: State<'_, crate::code::CodeState>, request: String) -> Result<AgentPlan, String> {
+pub async fn agent_plan(app: AppHandle, request: String) -> Result<AgentPlan, String> {
+    plan_request(&app, request, None).await
+}
+
+/// Plans a request, from the Ask box or from the wake word (D85). `context`
+/// goes to a screen task with the request (what the user had just dictated,
+/// for "send this email"), never into the plan the user sees.
+pub async fn plan_request(app: &AppHandle, request: String, context: Option<String>) -> Result<AgentPlan, String> {
+    let state = app.state::<AppState>();
+    let agent = app.state::<AgentState>();
+    let code = app.state::<crate::code::CodeState>();
     let request = request.trim().to_string();
     if request.is_empty() {
         return Err("Type or say what you want done first.".into());
@@ -185,7 +195,11 @@ pub async fn agent_plan(state: State<'_, AppState>, agent: State<'_, AgentState>
     let keys = state.db.keys_list().unwrap_or_default();
     let screen = if windows { Err("Screen tasks are not on Windows yet.".to_string()) } else { crate::code::choose(&keys) };
     let policy = prefs(&state).policy;
-    let screen_plan = |choice: &crate::code::Choice| plan::screen_task_plan(&request, &plan::screen_model_label(&choice.provider, &choice.name, &choice.model), new_id(), now_iso());
+    let goal = match &context {
+        Some(context) => format!("{request}\n\n{context}"),
+        None => request.clone(),
+    };
+    let screen_plan = |choice: &crate::code::Choice| plan::screen_task_plan(&request, &goal, &plan::screen_model_label(&choice.provider, &choice.name, &choice.model), new_id(), now_iso());
     let fit = if windows { plan::Fit::Local } else { plan::fit(&request, &mentioned) };
     if fit == plan::Fit::Screen || (fit == plan::Fit::ScreenIfKey && screen.is_ok()) {
         let built = match &screen {
@@ -336,13 +350,51 @@ pub fn open_for_mcp(target: OpenTarget, background: bool) -> Result<String, Stri
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn agent_run(state: State<'_, AppState>, agent: State<'_, AgentState>, plan_id: String) -> Result<AgentPlan, String> {
+pub async fn agent_run(app: AppHandle, plan_id: String) -> Result<AgentPlan, String> {
+    run_plan(&app, &plan_id, None).await
+}
+
+/// Runs a plan in the mode set in Settings, or in the mode the request said
+/// ("in ninja mode", D85).
+pub async fn run_plan(app: &AppHandle, plan_id: &str, mode: Option<Mode>) -> Result<AgentPlan, String> {
+    let state = app.state::<AppState>();
+    let agent = app.state::<AgentState>();
+    let mut prefs = prefs(&state);
+    if let Some(mode) = mode {
+        prefs.mode = mode;
+    }
     // The screen ring stays up from the first step to the last (overlay.rs).
-    let prefs = prefs(&state);
-    agent.overlay.begin_work(&plan_id, prefs.mode);
-    let plan = agent.runtime.run(&plan_id, &prefs).await;
-    agent.overlay.end_work(&plan_id);
+    agent.overlay.begin_work(plan_id, prefs.mode);
+    let plan = agent.runtime.run(plan_id, &prefs).await;
+    agent.overlay.end_work(plan_id);
     plan
+}
+
+/// Plans started by the wake word (D85): when one needs the user's OK, the
+/// main window comes up, since the user is in another app.
+static WAKE_PLANS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn mark_wake(plan_id: &str) {
+    if let Ok(mut plans) = WAKE_PLANS.lock() {
+        plans.push(plan_id.to_string());
+        let extra = plans.len().saturating_sub(20);
+        plans.drain(..extra);
+    }
+}
+
+pub fn is_wake(plan_id: &str) -> bool {
+    WAKE_PLANS.lock().is_ok_and(|plans| plans.iter().any(|p| p == plan_id))
+}
+
+/// A plan stopped at a step that waits for the user's OK.
+pub fn waiting_for_ok(plan: &AgentPlan) -> bool {
+    plan.steps.iter().any(|s| s.status == types::StepStatus::WaitingApproval)
+}
+
+/// Brings up the Agent screen for a plan the wake word started.
+pub fn show_wake_plan(app: &AppHandle) {
+    crate::ui::show_main(app);
+    let _ = app.emit("navigate", serde_json::json!({ "route": "/agent" }));
 }
 
 /// Where the overlay banner's buttons are on screen, so they take clicks.

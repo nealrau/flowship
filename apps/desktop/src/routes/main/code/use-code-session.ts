@@ -5,6 +5,7 @@
  * and the task draft live in module stores, so switching modes mid-session
  * and coming back finds the transcript and any open question where they were.
  */
+import { useEffect, useRef } from 'react';
 import { bridge } from '@/bridge';
 import type { CodeEvent, StructuredTask } from '@/bridge/types';
 import { errorText } from '../agent/panel';
@@ -191,6 +192,35 @@ const actions = { start, answer, stop, clear };
 
 export function useCodeSession() {
   return { session: useStore(session), ...actions };
+}
+
+// A coding request said after the wake word while dictating (D85), kept until
+// the Code screen takes it: the window may still be opening when it arrives.
+let wakeRequest: string | null = null;
+const WAKE_EVENT = 'flowship:code-wake';
+const unlistenWake = bridge.on('flow-wake', ({ target, request }) => {
+  if (target !== 'code') return;
+  wakeRequest = request;
+  window.dispatchEvent(new Event(WAKE_EVENT));
+});
+import.meta.hot?.dispose(unlistenWake);
+
+/** Calls `take` with a wake-word request for Code once `ready`, now and whenever one arrives. */
+export function useWakeRequest(take: (request: string) => void, ready: boolean) {
+  const latest = useRef(take);
+  latest.current = take;
+  useEffect(() => {
+    if (!ready) return;
+    const pull = () => {
+      const request = wakeRequest;
+      if (!request) return;
+      wakeRequest = null;
+      latest.current(request);
+    };
+    pull();
+    window.addEventListener(WAKE_EVENT, pull);
+    return () => window.removeEventListener(WAKE_EVENT, pull);
+  }, [ready]);
 }
 
 export type CodeSession = ReturnType<typeof useCodeSession>;

@@ -377,6 +377,10 @@ impl Run {
                 let answers = self.app.state::<TaskAnswers>();
                 let rx = answers.register(&request_id);
                 emit(&self.app, TaskEvent::Ask { plan_id: self.plan_id.clone(), request_id: request_id.clone(), title: title.to_string(), reason: reason.clone() });
+                // Started by the wake word, the user is in another app: bring up the question (D85).
+                if crate::agent::is_wake(&self.plan_id) {
+                    crate::agent::show_wake_plan(&self.app);
+                }
                 let stop = self.stop.clone();
                 let answer = tokio::select! {
                     a = rx => a.unwrap_or(false),

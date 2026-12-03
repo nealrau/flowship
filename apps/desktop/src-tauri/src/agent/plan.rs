@@ -389,7 +389,8 @@ pub fn needs_key_plan(request: &str, why: &str, id: String, created_at: String) 
 
 /// A screen task (D79): one step that works on screen with the model on the
 /// user's key (`model`, from `screen_model_label`) until the request is done.
-pub fn screen_task_plan(request: &str, model: &str, id: String, created_at: String) -> BuiltPlan {
+/// `goal` is what the task is told: the request, and any context with it.
+pub fn screen_task_plan(request: &str, goal: &str, model: &str, id: String, created_at: String) -> BuiltPlan {
     let step = PlanStep {
         id: "s1".into(),
         title: "Work on it on screen".into(),
@@ -414,7 +415,7 @@ pub fn screen_task_plan(request: &str, model: &str, id: String, created_at: Stri
             model: model.into(),
             created_at,
         },
-        args: vec![vec![("goal".to_string(), request.to_string())]],
+        args: vec![vec![("goal".to_string(), goal.to_string())]],
     }
 }
 

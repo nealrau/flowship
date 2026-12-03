@@ -31,6 +31,7 @@ mod ui;
 mod uia;
 mod updater;
 mod voice;
+mod wake;
 
 use crate::bubble::Bubble;
 use crate::dictation::DictationHandle;

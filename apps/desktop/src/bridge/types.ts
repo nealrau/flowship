@@ -184,6 +184,10 @@ export interface Settings {
   cleanupV2?: boolean;
   /** What Flow may learn from this Mac (D83). Nothing is read until `allowed`. */
   context: ContextSettings;
+  /** Saying the wake word while dictating hands what follows to Flow (D85). */
+  wakeEnabled: boolean;
+  /** "Hey Flow" unless the user chose their own words. */
+  wakeWord: string;
 }
 
 /* ---------- What Flow knows (D83) ---------- */
@@ -520,6 +524,10 @@ export interface BridgeEvents {
   'agent-note-open': Record<string, never>;
   /** What Flow knows changed: a scan started or ended, or names were removed. */
   'context-status': ContextStatus;
+  /** The wake word started an Agent plan (D85); `running` while it runs. */
+  'agent-wake': { plan: AgentPlan; running: boolean };
+  /** The wake word asked for coding work: Code takes the request (D85). */
+  'flow-wake': { target: 'code'; request: string };
   speech: SpeechState;
   /** Usage changed after a dictation. */
   stats: UsageStats;
