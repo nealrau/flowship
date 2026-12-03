@@ -12,6 +12,7 @@
  */
 import { brand } from '@site/brand';
 import { FramedScene } from '@site/components/framed-scene';
+import { WifiTickDown } from '@site/components/wifi-tick-down';
 
 const STEPS = [
   {
@@ -45,7 +46,8 @@ export function Local() {
         <div className="grid items-center gap-8 lg:grid-cols-[1fr_514px] lg:gap-12">
           <div className="grid max-w-2xl gap-4">
             <h2 id="local-title" className="h-disp-2 text-ink">
-              Your voice stays on your Mac. <span className="text-ink-muted">Dictation and Agent work with networking off.</span>
+              Your voice stays on your Mac. <WifiTickDown className="-mt-1 ml-1" />
+              <span className="sr-only"> Dictation and Agent work with Wi-Fi off.</span>
             </h2>
             <p className="prose-body text-ink">
               {brand.name} is local first. Speech recognition, cleanup, Smart mode, and Agent all run on the device, so they keep working on a

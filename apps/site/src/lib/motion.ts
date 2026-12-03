@@ -75,6 +75,11 @@ export function motionChoice(): 'on' | 'off' | null {
   return pref;
 }
 
+/** The visitor's own choice as a hook; re-renders when they flip the Motion switch. */
+export function useMotionChoice(): 'on' | 'off' | null {
+  return useSyncExternalStore(subscribe, motionChoice, () => null);
+}
+
 /**
  * Mirrors the switch onto <html data-motion> while the site is mounted: "off"
  * whenever motion is not allowed, so CSS treats it exactly like reduced

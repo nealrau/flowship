@@ -364,6 +364,44 @@
   .site-menuitem:is(:hover, :focus) .site-menucaret {
     visibility: visible;
   }
+
+  /*
+   * The hero's rotating word (components/rotating-word.tsx), the one smooth
+   * motion on the site, asked for by name: the current word slides up and
+   * fades out while the next slides up from below and fades in, 350 ms
+   * ease-out. Every word sits in the same grid cell, so the box keeps the
+   * widest word's width and the line never moves. Ink with a 4 px mark
+   * underline, like the tabs' accent bars.
+   */
+  .site-rotor {
+    display: inline-grid;
+    white-space: nowrap;
+  }
+  .site-rotor > span {
+    grid-area: 1 / 1;
+    justify-self: start;
+    color: var(--ink);
+    text-decoration-line: underline;
+    text-decoration-color: var(--mark);
+    text-decoration-thickness: 4px;
+    text-underline-offset: 4px;
+    text-decoration-skip-ink: none;
+    transition:
+      translate 350ms ease-out,
+      opacity 350ms ease-out,
+      visibility 350ms;
+  }
+  .site-rotor > [data-state="leaving"] {
+    translate: 0 -0.6em;
+    opacity: 0;
+    visibility: hidden;
+  }
+  .site-rotor > [data-state="waiting"] {
+    translate: 0 0.6em;
+    opacity: 0;
+    visibility: hidden;
+    transition: none;
+  }
 }
 
 /* Reduced motion: staged blocks appear together and arrows stay still. */
@@ -387,4 +425,20 @@ html[data-motion="off"] .site-root *::after {
 }
 html[data-motion="off"] .site-root :is(.site-nudge, .site-nudge-ext) {
   translate: none !important;
+}
+
+/*
+ * The hero's rotating word still changes under reduced motion (changing text is not
+ * movement), but without the slide: a short cross-fade in place. When the visitor turns
+ * the Motion switch off, RotatingWord stops on one word, so nothing here runs.
+ */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="on"]) .site-root .site-rotor > span {
+    translate: none !important;
+    transition: opacity 200ms linear, visibility 200ms !important;
+  }
+}
+html[data-motion="off"] .site-root .site-rotor > span {
+  translate: none !important;
+  transition: opacity 200ms linear, visibility 200ms !important;
 }

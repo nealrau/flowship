@@ -107,5 +107,49 @@ export function wordmarkRgba(mark: Wordmark, unit: number, palette: PaletteName)
   return { width, height, rgba };
 }
 
+/** Greys for the large wordmark's raised letters: the face, then the two steps of its depth. */
+export const WORDMARK_DEPTH_GREYS: Readonly<Record<PaletteName, { readonly face: string; readonly side: string; readonly under: string }>> = {
+  day: { face: '#1F1F1F', side: '#A3A3A3', under: '#6B6B6B' },
+  dusk: { face: '#EDEDED', side: '#5C5C5C', under: '#3D3D3D' },
+};
+
+/**
+ * The wordmark as raised letters, one image pixel per letter pixel: the face
+ * in the theme's ink and a stepped extrusion `depth` letter pixels down and to
+ * the right (a lighter step, then a darker last step), like the badge's
+ * plate. Greys only. The image is the mark plus `depth` each way.
+ */
+export function raisedWordmark(mark: Wordmark, depth: number, palette: PaletteName): { width: number; height: number; rgba: Uint8ClampedArray } {
+  const d = Math.max(0, Math.round(depth));
+  const width = mark.width + d;
+  const height = mark.height + d;
+  const greys = WORDMARK_DEPTH_GREYS[palette];
+  const rgb = (hex: string): number[] => {
+    const n = Number.parseInt(hex.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255, 255];
+  };
+  const face = rgb(greys.face);
+  const side = rgb(greys.side);
+  const under = rgb(greys.under);
+  const ink = (x: number, y: number): boolean => x >= 0 && y >= 0 && x < mark.width && y < mark.height && mark.ink[y * mark.width + x] === 1;
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let c: number[] | null = null;
+      if (ink(x, y)) c = face;
+      else {
+        for (let k = 1; k <= d; k++) {
+          if (ink(x - k, y - k)) {
+            c = k === d ? under : side;
+            break;
+          }
+        }
+      }
+      if (c) rgba.set(c, (y * width + x) * 4);
+    }
+  }
+  return { width, height, rgba };
+}
+
 /** Every character the alphabet draws. */
 export const WORDMARK_CHARS: readonly string[] = Object.keys(GLYPHS);

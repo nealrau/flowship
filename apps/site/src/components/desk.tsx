@@ -19,10 +19,18 @@
  *   window, fixed, at most 1,280 px wide, inset 48 px (16 px on phones). Esc,
  *   the veil, or the same control restores it at once. Focus is trapped and
  *   the page does not scroll while maximized.
- * - Drag (wide screens): the title bar is the handle, with a 4 px threshold,
- *   whole-pixel moves, at least 48 px of the bar kept on the desk, Esc to put
- *   it back. The title is focusable: arrow keys move 8 px, Shift + arrow 32 px.
+ * - Drag (wide screens with a mouse or trackpad): the title bar is the
+ *   handle, with a 4 px threshold and whole-pixel moves. The whole window
+ *   stays on the desk, so nothing runs off the page (where focus could scroll
+ *   it sideways) or covers what follows the desk. Esc puts it back. The title
+ *   is focusable: arrow keys move 8 px, Shift + arrow 32 px.
+ * - Cards (touch screens and screens under 768 px): no dragging, no maximize,
+ *   no close. Windows stack as cards whose whole title bar is one 44 px button
+ *   that collapses and expands the card, with no stripes or grab cursor.
  * Without motion, outlines and the shade steps are skipped; states are kept.
+ *
+ * A desk inside a hidden tab panel measures 0, so it keeps its last sizes and
+ * measures again in the same commit that shows it (`active`), before paint.
  */
 import {
   createContext,
@@ -52,8 +60,12 @@ import { boxOf, motionAllowed, outlineFrames, zoomRects, type Box } from '@site/
 /* ------------------------------------------------------------------ desk */
 
 interface DeskApi {
-  /** Wide screens: windows sit at their own positions and can be dragged. */
+  /** Wide screens with a fine pointer: windows sit at their own positions and can be dragged. */
   free: boolean;
+  /** Touch screens and narrow screens: windows are stacked cards. */
+  cards: boolean;
+  /** The desk is showing (its tab panel is selected). */
+  active: boolean;
   width: number;
   height: number;
   order: string[];
@@ -65,8 +77,21 @@ interface DeskApi {
 
 const DeskContext = createContext<DeskApi | null>(null);
 
-export function Desk({ children, className, label }: { children: ReactNode; className?: string; label: string }) {
-  const free = useMedia('(min-width: 1024px)');
+export function Desk({
+  children,
+  className,
+  label,
+  active = true,
+}: {
+  children: ReactNode;
+  className?: string;
+  label: string;
+  /** False while the desk's tab panel is hidden. */
+  active?: boolean;
+}) {
+  const cards = useMedia('(pointer: coarse), (max-width: 767px)');
+  const wide = useMedia('(min-width: 1024px)');
+  const free = wide && !cards;
   const [order, setOrder] = useState<string[]>([]);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [width, setWidth] = useState(0);
@@ -74,15 +99,19 @@ export function Desk({ children, className, label }: { children: ReactNode; clas
   const bottoms = useRef(new Map<string, number>());
   const ref = useRef<HTMLDivElement>(null);
 
+  // Measured in the commit that shows the desk, so the first frame already has the right layout.
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
-    const read = () => setWidth(Math.floor(el.clientWidth));
+    if (!el || !active) return;
+    const read = () => {
+      const w = Math.floor(el.clientWidth);
+      if (w > 0) setWidth(w);
+    };
     read();
     const ro = new ResizeObserver(read);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [active]);
 
   const raise = useCallback((id: string) => {
     setOrder((o) => (o[o.length - 1] === id ? o : [...o.filter((x) => x !== id), id]));
@@ -106,8 +135,8 @@ export function Desk({ children, className, label }: { children: ReactNode; clas
   }, []);
 
   const api = useMemo(
-    () => ({ free, width, height, order, focusedId, raise, register, reportBottom }),
-    [free, width, height, order, focusedId, raise, register, reportBottom],
+    () => ({ free, cards, active, width, height, order, focusedId, raise, register, reportBottom }),
+    [free, cards, active, width, height, order, focusedId, raise, register, reportBottom],
   );
 
   return (
@@ -190,10 +219,11 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 export function Window({ id, title, at, launcherIcon = 'app-window', draggable = true, bodyClassName, children }: WindowProps) {
   const desk = useContext(DeskContext);
   if (!desk) throw new Error('Window must be inside a Desk');
-  const { free, width: deskW, height: deskH, order, focusedId, raise, register, reportBottom } = desk;
+  const { free, cards, active, width: deskW, height: deskH, order, focusedId, raise, register, reportBottom } = desk;
   const { play } = useSound();
   const titleId = useId();
   const hintId = useId();
+  const bodyId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLDivElement>(null);
   const launcherRef = useRef<HTMLButtonElement>(null);
@@ -208,33 +238,52 @@ export function Window({ id, title, at, launcherIcon = 'app-window', draggable =
   const [placeholder, setPlaceholder] = useState(0);
   const lastBox = useRef<Box | null>(null);
   const focusLauncher = useRef(false);
-  const drag = useRef<{ pointerId: number; sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null);
+  const drag = useRef<{ pointerId: number; sx: number; sy: number; ox: number; oy: number; h: number; moved: boolean } | null>(null);
+  /** The window's full height, last measured while it showed. */
+  const heightRef = useRef(24);
+  /** When the last drag that moved ended, so the clicks that made it do not count as a double-click. */
+  const draggedAt = useRef(-Infinity);
 
   useEffect(() => register(id), [id, register]);
 
   const focused = focusedId === id;
   const z = 10 + Math.max(0, order.indexOf(id));
   const anchorX = at.x === 'right' ? Math.max(0, deskW - at.w) : at.x;
+  // The whole window stays on the desk: nothing runs off the page or covers what follows the desk.
   const bounds = useCallback(
-    (x: number, y: number) => ({
-      x: clamp(Math.round(x), 48 - at.w, Math.max(48 - at.w, deskW - 48)),
-      y: clamp(Math.round(y), 0, Math.max(0, deskH - 24)),
+    (x: number, y: number, h: number) => ({
+      x: clamp(Math.round(x), 0, Math.max(0, deskW - at.w)),
+      y: clamp(Math.round(y), 0, Math.max(0, deskH - h)),
     }),
     [at.w, deskW, deskH],
   );
-  const place = pos ? bounds(pos.x, pos.y) : { x: anchorX, y: at.y };
+  const place = pos ? bounds(pos.x, pos.y, heightRef.current) : { x: anchorX, y: at.y };
   const canDrag = free && draggable && !maximized;
 
-  // Report how far down this window reaches, so the desk reserves the space (not while shaded, closed, or maximized).
+  // Report how far down this window reaches, so the desk reserves the space (not while hidden, shaded, closed, or maximized).
   useLayoutEffect(() => {
     const el = rootRef.current;
-    if (!el || !free || !open || shaded || maximized) return;
-    const report = () => reportBottom(id, at.y + el.offsetHeight);
+    if (!el || !free || !active || !open || shaded || maximized) return;
+    const report = () => {
+      const h = el.offsetHeight;
+      if (h === 0) return;
+      heightRef.current = h;
+      reportBottom(id, at.y + h);
+    };
     report();
     const ro = new ResizeObserver(report);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [free, open, shaded, maximized, id, at.y, reportBottom]);
+  }, [free, active, open, shaded, maximized, id, at.y, reportBottom]);
+
+  // Cards cannot be closed or maximized: a window that was, when the screen turns into cards, comes back as a card.
+  useEffect(() => {
+    if (!cards) return;
+    setOpen(true);
+    setMaximized(false);
+    setVeil(false);
+    setPlaceholder(0);
+  }, [cards]);
 
   /* ---- close and reopen ---- */
 
@@ -245,8 +294,16 @@ export function Window({ id, title, at, launcherIcon = 'app-window', draggable =
     setOpen(false);
   };
 
-  useEffect(() => {
-    if (open || !focusLauncher.current) return;
+  // Focus moves in the same commit that swaps the window and its launcher, so it never drops to the page.
+  const focusTitle = useRef(false);
+  useLayoutEffect(() => {
+    if (open) {
+      if (!focusTitle.current) return;
+      focusTitle.current = false;
+      (titleRef.current ?? rootRef.current)?.focus();
+      return;
+    }
+    if (!focusLauncher.current) return;
     focusLauncher.current = false;
     const launcher = launcherRef.current;
     if (!launcher) return;
@@ -259,9 +316,9 @@ export function Window({ id, title, at, launcherIcon = 'app-window', draggable =
     const launcher = launcherRef.current;
     play('open');
     if (launcher && lastBox.current) await outlineFrames(zoomRects(boxOf(launcher), lastBox.current));
+    focusTitle.current = true;
     setOpen(true);
     raise(id);
-    window.setTimeout(() => (titleRef.current ?? rootRef.current)?.focus(), 0);
   };
 
   /* ---- shade ---- */
@@ -297,6 +354,12 @@ export function Window({ id, title, at, launcherIcon = 'app-window', draggable =
     }
     const el = rootRef.current;
     if (!el) return;
+    // A collapsed window opens up as it fills the screen.
+    if (shaded) {
+      window.clearTimeout(shadeTimer.current);
+      setShaded(false);
+      setShadeAnim(null);
+    }
     const from = boxOf(el);
     if (!free) setPlaceholder(Math.round(from.height));
     setVeil(true);
@@ -305,6 +368,15 @@ export function Window({ id, title, at, launcherIcon = 'app-window', draggable =
     raise(id);
     maxCtlRef.current?.focus();
   };
+
+  // While maximized, the box follows the viewport.
+  const [, setViewport] = useState(0);
+  useEffect(() => {
+    if (!maximized) return;
+    const onResize = () => setViewport((n) => n + 1);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [maximized]);
 
   // While maximized: Esc restores, Tab stays inside, focus that escapes comes back, the page does not scroll.
   useEffect(() => {
@@ -346,6 +418,7 @@ export function Window({ id, title, at, launcherIcon = 'app-window', draggable =
   /* ---- drag ---- */
 
   const endDrag = () => {
+    if (drag.current?.moved) draggedAt.current = performance.now();
     drag.current = null;
     document.documentElement.style.removeProperty('cursor');
   };
@@ -358,7 +431,8 @@ export function Window({ id, title, at, launcherIcon = 'app-window', draggable =
     } catch {
       /* the pointer is already gone */
     }
-    drag.current = { pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, ox: place.x, oy: place.y, moved: false };
+    const h = rootRef.current?.offsetHeight || heightRef.current;
+    drag.current = { pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, ox: place.x, oy: place.y, h, moved: false };
   };
 
   const onBarPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -371,15 +445,17 @@ export function Window({ id, title, at, launcherIcon = 'app-window', draggable =
       d.moved = true;
       document.documentElement.style.cursor = 'grabbing';
     }
-    setPos(bounds(d.ox + dx, d.oy + dy));
+    setPos(bounds(d.ox + dx, d.oy + dy, d.h));
   };
 
   // Moves build on the latest position, so quick repeated keys all count.
-  const nudge = (dx: number, dy: number) =>
+  const nudge = (dx: number, dy: number) => {
+    const h = rootRef.current?.offsetHeight || heightRef.current;
     setPos((p) => {
       const from = p ?? { x: anchorX, y: at.y };
-      return bounds(from.x + dx, from.y + dy);
+      return bounds(from.x + dx, from.y + dy, h);
     });
+  };
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -404,6 +480,45 @@ export function Window({ id, title, at, launcherIcon = 'app-window', draggable =
   };
 
   /* ---- render ---- */
+
+  const body = (
+    <div
+      id={bodyId}
+      className={cn('site-window-body', bodyClassName, shadeAnim === 'out' && 'site-shade-out', shadeAnim === 'in' && 'site-shade-in')}
+      hidden={shaded && shadeAnim !== 'out'}
+      inert={shaded}
+      onAnimationEnd={(e) => {
+        if (e.target === e.currentTarget) setShadeAnim(null);
+      }}
+    >
+      {children}
+    </div>
+  );
+
+  // A card: the whole title bar is one button that collapses and expands it; nothing to drag, close, or maximize.
+  if (cards) {
+    return (
+      <div ref={rootRef} role="group" aria-labelledby={titleId} className="site-window w-full" style={{ maxWidth: at.w }}>
+        <div className="px-shadow">
+          <div className="px-frame-lg">
+            <button
+              type="button"
+              aria-expanded={!shaded}
+              aria-controls={bodyId}
+              onClick={toggleShade}
+              className="site-card-bar flex min-h-11 w-full items-center gap-3 border-b border-ink px-3 text-left text-ink focus-visible:outline-offset-[-4px]"
+            >
+              <span id={titleId} className="label-px min-w-0 flex-1 truncate leading-5">
+                {title}
+              </span>
+              <Icon name={shaded ? 'chevron-down' : 'chevron-up'} />
+            </button>
+            {body}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!open) {
     return (
@@ -452,13 +567,14 @@ export function Window({ id, title, at, launcherIcon = 'app-window', draggable =
         <div className={cn(focused && 'px-shadow')}>
           <div className="px-frame-lg">
             <div
-              className={cn('flex h-6 items-stretch border-b border-ink', canDrag && 'cursor-grab touch-none')}
+              className={cn('flex h-6 select-none items-stretch border-b border-ink', canDrag && 'cursor-grab touch-none')}
               onPointerDown={onBarPointerDown}
               onPointerMove={onBarPointerMove}
               onPointerUp={endDrag}
               onPointerCancel={endDrag}
               onDoubleClick={(e) => {
-                if (!(e.target as HTMLElement).closest('button')) toggleShade();
+                if ((e.target as HTMLElement).closest('button') || performance.now() - draggedAt.current < 500) return;
+                toggleShade();
               }}
             >
               <div
@@ -495,21 +611,7 @@ export function Window({ id, title, at, launcherIcon = 'app-window', draggable =
                 <Control label={`Close ${title}`} tip="Close" icon="close" onClick={close} focused={focused} />
               </div>
             </div>
-            <div
-              className={cn(
-                'site-window-body',
-                bodyClassName,
-                shadeAnim === 'out' && 'site-shade-out',
-                shadeAnim === 'in' && 'site-shade-in',
-              )}
-              hidden={shaded && shadeAnim !== 'out'}
-              inert={shaded}
-              onAnimationEnd={(e) => {
-                if (e.target === e.currentTarget) setShadeAnim(null);
-              }}
-            >
-              {children}
-            </div>
+            {body}
           </div>
         </div>
         {canDrag && (

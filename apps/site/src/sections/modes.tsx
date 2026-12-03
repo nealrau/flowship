@@ -9,39 +9,46 @@
  * and lucide icons are replaced by a hand-written WAI-ARIA tab set (roving
  * tabindex, arrow keys, Home and End, deep links with #scribe, #agent,
  * #code), the tabs sit in a row above full-width panels so the Scribe demo
- * has room, each tab shows its mode's orb shape (drop, star, cursor) in its
- * pigment, and every surface is a stepped pixel frame.
+ * has room, each tab and panel heading shows its mode's pixel icon with the
+ * mode's accent, and every surface is a stepped pixel frame.
  */
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { VoiceOrb, type VoiceOrbShape } from '@ui/components/orb/voice-orb';
 import type { IconName } from '@ui/icons/icons';
 import { cn } from '@ui/lib/utils';
 import { brand } from '@site/brand';
 import { useSound } from '@site/lib/sound';
-import { useDarkTheme } from '@site/lib/media';
 import { WindowScene } from '@site/components/framed-scene';
+import { MODE_ACCENT, ModeIcon, type ModeId } from '@site/components/mode-icon';
+import { RunsMarker, type Runs } from '@site/components/runs-marker';
 import { Desk, Window } from '@site/components/desk';
 import { Typed, Typing, useSegmentStarted, useTypingDone } from '@site/components/typing';
 import { Icon } from '@site/components/icon';
 import { ScribeDemo } from '@site/components/scribe-demo';
 import { SmartModeExamples } from '@site/components/smart-mode';
 
-type ModeId = 'scribe' | 'agent' | 'code';
-
-const MODES: { id: ModeId; title: string; summary: string; shape: VoiceOrbShape }[] = [
-  { id: 'scribe', title: 'Scribe', summary: 'Talk, and clean text lands at your cursor.', shape: 'drop' },
-  { id: 'agent', title: 'Agent', summary: `${brand.assistantName} does light work on your Mac.`, shape: 'star' },
-  { id: 'code', title: 'Code', summary: 'A coding terminal on your own API key.', shape: 'cursor' },
+const MODES: { id: ModeId; title: string; summary: string; runs: Runs }[] = [
+  { id: 'scribe', title: 'Scribe', summary: 'Talk, and clean text lands at your cursor.', runs: 'local' },
+  { id: 'agent', title: 'Agent', summary: `${brand.assistantName} does light work on your Mac.`, runs: 'local' },
+  { id: 'code', title: 'Code', summary: 'A coding terminal on your own API key.', runs: 'cloud' },
 ];
+
+/** Each panel's desk measures itself again in the commit that shows it. */
+interface PanelProps {
+  active: boolean;
+}
 
 const isMode = (v: string): v is ModeId => MODES.some((m) => m.id === v);
 
 /* ------------------------------------------------------------------ shared */
 
-function PanelHeading({ title, rest }: { title: string; rest: string }) {
+/** The panel's heading with its mode's icon hanging beside it, centered on the first 48 px line. */
+function PanelHeading({ mode, title, rest }: { mode: ModeId; title: string; rest: string }) {
   return (
-    <h3 className="h-disp-2 text-ink">
-      {title} <span className="text-ink-muted">{rest}</span>
+    <h3 className="h-disp-2 flex items-start gap-3 text-ink">
+      <ModeIcon id={mode} size={32} className="mt-2" />
+      <span>
+        {title} <span className="text-ink-muted">{rest}</span>
+      </span>
     </h3>
   );
 }
@@ -74,12 +81,12 @@ function AfterTyping({ children, index }: { children: ReactNode; index: number }
 
 /* ------------------------------------------------------------------ Scribe */
 
-function ScribePanel() {
+function ScribePanel({ active }: PanelProps) {
   return (
     <div className="grid gap-14">
       <div className="grid items-start gap-8 lg:grid-cols-2 lg:gap-12">
         <div className="grid gap-6">
-          <PanelHeading title="Scribe" rest="writes down what you say." />
+          <PanelHeading mode="scribe" title="Scribe" rest="writes down what you say." />
           <p className="prose-body text-ink">
             Hold <kbd className="label-px px-frame px-1.5 py-0.5 align-[1px]">fn</kbd>, talk, and let go. Your words appear in whatever app has
             the cursor, already cleaned up: fillers dropped, punctuation in place, spoken lists turned into lists, and corrections like “at
@@ -98,7 +105,7 @@ function ScribePanel() {
         />
       </div>
 
-      <Desk label="Scribe windows">
+      <Desk label="Scribe windows" active={active}>
         <Window id="scribe-scene" title="logbook.png" at={{ x: 0, y: 0, w: 514 }} launcherIcon="file">
           <WindowScene id="scribe" />
         </Window>
@@ -165,12 +172,12 @@ function PlanBody() {
   );
 }
 
-function AgentPanel() {
+function AgentPanel({ active }: PanelProps) {
   return (
     <div className="grid gap-14">
       <div className="grid items-start gap-8 lg:grid-cols-2 lg:gap-12">
         <div className="grid gap-6">
-          <PanelHeading title="Agent" rest="does light work on your Mac." />
+          <PanelHeading mode="agent" title="Agent" rest="does light work on your Mac." />
           <p className="prose-body text-ink">
             Ask {brand.assistantName} by voice or text to open apps and sites, run your Shortcuts, find a setting, or tidy files in folders you
             approve. {brand.assistantName} always shows its plan first, and it asks before anything that installs, deletes, sends, spends, or
@@ -189,7 +196,7 @@ function AgentPanel() {
           ]}
         />
       </div>
-      <Desk label="Agent windows">
+      <Desk label="Agent windows" active={active}>
         <Window id="agent-scene" title="deckhand.png" at={{ x: 0, y: 0, w: 514 }} launcherIcon="file">
           <WindowScene id="agent" />
         </Window>
@@ -262,12 +269,12 @@ function TerminalBody() {
   );
 }
 
-function CodePanel() {
+function CodePanel({ active }: PanelProps) {
   return (
     <div className="grid gap-14">
       <div className="grid items-start gap-8 lg:grid-cols-2 lg:gap-12">
         <div className="grid gap-6">
-          <PanelHeading title="Code" rest="runs on the API key you already have." />
+          <PanelHeading mode="code" title="Code" rest="runs on the API key you already have." />
           <p className="prose-body text-ink">
             A coding terminal that works with Anthropic first, plus OpenAI-compatible providers. Keys live in the macOS Keychain. Code reads
             and edits files only in a folder you choose, runs commands only with your permission, and shows every change as a diff.
@@ -280,7 +287,7 @@ function CodePanel() {
           <p className="prose-body text-ink-muted">Code talks to your provider over the network. It is the one mode that does.</p>
         </div>
       </div>
-      <Desk label="Code windows">
+      <Desk label="Code windows" active={active}>
         <Window id="code-scene" title="chartroom.png" at={{ x: 0, y: 0, w: 514 }} launcherIcon="file">
           <WindowScene id="code" />
         </Window>
@@ -294,15 +301,13 @@ function CodePanel() {
 
 /* ------------------------------------------------------------------ tabs */
 
-const PANELS: Record<ModeId, () => ReactNode> = { scribe: ScribePanel, agent: AgentPanel, code: CodePanel };
+const PANELS: Record<ModeId, (props: PanelProps) => ReactNode> = { scribe: ScribePanel, agent: AgentPanel, code: CodePanel };
 
 export function Modes() {
   const [selected, setSelected] = useState<ModeId>('scribe');
   const tabRefs = useRef<Record<ModeId, HTMLButtonElement | null>>({ scribe: null, agent: null, code: null });
   const scrollOnSelect = useRef(false);
   const { play } = useSound();
-  // Still orbs never redraw on their own, so they are re-created when the theme flips.
-  const dark = useDarkTheme();
 
   const select = (id: ModeId, opts: { focus?: boolean; sound?: boolean } = {}) => {
     if (opts.focus) tabRefs.current[id]?.focus();
@@ -345,7 +350,7 @@ export function Modes() {
   };
 
   return (
-    <section id="modes" aria-labelledby="modes-title" className="border-t border-ink bg-paper py-20 sm:py-28">
+    <section id="modes" aria-labelledby="modes-title" className="bg-paper py-20 sm:py-28">
       <div className="mx-auto grid max-w-6xl gap-10 px-4 sm:px-6 md:gap-14">
         <div className="grid max-w-2xl gap-4">
           <h2 id="modes-title" className="h-disp-2 text-ink">
@@ -382,15 +387,16 @@ export function Modes() {
                     )}
                   >
                     <span className="flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:gap-3">
-                      <span className={cn('shrink-0', !active && 'opacity-80')} aria-hidden="true">
-                        <VoiceOrb key={dark ? 'dusk' : 'day'} state="idle" shape={mode.shape} grid={16} scale={2} fps={0} label="" />
+                      <ModeIcon id={mode.id} size={32} />
+                      <span className="flex items-center gap-2">
+                        <span className="h-disp-1 text-ink">{mode.title}</span>
+                        <RunsMarker runs={mode.runs} />
                       </span>
-                      <span className="h-disp-1 text-ink">{mode.title}</span>
                     </span>
                     <span className="hidden text-[16px] leading-6 text-ink-muted md:block">{mode.summary}</span>
                     <span
                       aria-hidden="true"
-                      className={cn('block h-1 w-8', active ? (mode.id === 'scribe' ? 'bg-sepia' : mode.id === 'agent' ? 'bg-moss' : 'bg-slate') : 'bg-transparent')}
+                      className={cn('block h-1 w-8', active ? MODE_ACCENT[mode.id].bar : 'bg-transparent')}
                     />
                   </button>
                 </span>
@@ -410,7 +416,7 @@ export function Modes() {
                 tabIndex={0}
                 className="scroll-mt-24 focus-visible:outline-offset-8"
               >
-                <Panel />
+                <Panel active={mode.id === selected} />
               </div>
             );
           })}

@@ -22,7 +22,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { ParallaxTracker, parallaxLayers, scrollTravel } from './layers.ts';
-import type { LayerOffset } from './layers.ts';
+import type { LayerOffset, ParallaxLayer } from './layers.ts';
 import { motionAllowed, watchMotion } from './motion.ts';
 import { getScene } from './scenes/index.ts';
 import type { SceneId } from './scenes/index.ts';
@@ -38,8 +38,27 @@ export function useScrollParallax(
   scale: number,
   options: ScrollParallaxOptions = {},
 ): readonly LayerOffset[] {
+  return useParallax(ref, parallaxLayers(scene), scale, { ...options, fps: getScene(scene).fps });
+}
+
+export interface ParallaxOptions extends ScrollParallaxOptions {
+  /** Steps per second for the pointer lean's walk. Defaults to 6. */
+  fps?: number;
+}
+
+/**
+ * The same, for any list of layers (keep the list's identity stable, for
+ * example with useMemo): what useScrollParallax runs for a scene, and what an
+ * Ornament runs for its single layer.
+ */
+export function useParallax(
+  ref: RefObject<Element | null>,
+  layers: readonly ParallaxLayer[],
+  scale: number,
+  options: ParallaxOptions = {},
+): readonly LayerOffset[] {
   const enabled = options.enabled ?? true;
-  const layers = parallaxLayers(scene);
+  const fps = options.fps ?? 6;
   const trackerRef = useRef<ParallaxTracker | null>(null);
   if (!trackerRef.current || trackerRef.current.layers !== layers) trackerRef.current = new ParallaxTracker(layers);
   const tracker = trackerRef.current;
@@ -50,7 +69,6 @@ export function useScrollParallax(
       setOffsets(tracker.update(false, 0, 0));
       return;
     }
-    const fps = getScene(scene).fps;
     const fine = window.matchMedia('(pointer: fine)');
     let allowed = motionAllowed();
     let pointer = 0;
@@ -108,7 +126,7 @@ export function useScrollParallax(
       fine.removeEventListener('change', onFine);
       unwatch();
     };
-  }, [ref, scene, scale, enabled, tracker]);
+  }, [ref, fps, scale, enabled, tracker]);
 
   return enabled ? offsets : tracker.rest;
 }

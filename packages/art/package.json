@@ -18,7 +18,14 @@
     "./wordmark": "./src/wordmark.ts",
     "./layers": "./src/layers.ts",
     "./useScrollParallax": "./src/useScrollParallax.ts",
-    "./motion": "./src/motion.ts"
+    "./motion": "./src/motion.ts",
+    "./DitherFade": "./src/DitherFade.tsx",
+    "./fade": "./src/fade.ts",
+    "./Ornament": "./src/Ornament.tsx",
+    "./ornaments": "./src/ornaments.ts",
+    "./WordmarkBanner": "./src/WordmarkBanner.tsx",
+    "./SeaStrip": "./src/SeaStrip.tsx",
+    "./strip": "./src/strip.ts"
   },
   "files": [
     "src"

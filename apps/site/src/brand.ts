@@ -20,6 +20,9 @@ export const links = {
   /** Dev channel: prereleases built from every push to the dev branch. */
   devReleases: `${repoUrl}/releases?q=dev&expanded=true`,
   clone: `${repoUrl}.git`,
+  /** Docs in the repository, as they stand on the stable branch. */
+  mcpDocs: `${repoUrl}/blob/${brand.channels.stable.branch}/docs/mcp.md`,
+  privacy: `${repoUrl}/blob/${brand.channels.stable.branch}/docs/privacy.md`,
 } as const;
 
 export const files = {

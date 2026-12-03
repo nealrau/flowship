@@ -10,6 +10,11 @@
  * without motion). role="tooltip", referenced by the target's
  * aria-describedby. Rendered in a portal so a window frame's clip-path can
  * never cut it off.
+ *
+ * Two opt-ins for markers that sit inside another control (the mode tabs'
+ * where-it-runs markers): `showOnHostFocus` opens it when the control around
+ * it takes keyboard focus, and `tap` lets a touch or pen press toggle it,
+ * since touch has no hover; a press anywhere else closes it.
  */
 import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
@@ -46,11 +51,17 @@ export function Tooltip({
   children,
   className,
   style,
+  tap = false,
+  showOnHostFocus = false,
 }: {
   label: string;
   children: ReactElement<{ 'aria-describedby'?: string }>;
   className?: string;
   style?: CSSProperties;
+  /** A touch or pen press toggles the tooltip instead of only hiding it. */
+  tap?: boolean;
+  /** Also show while the focusable element around the trigger has keyboard focus. */
+  showOnHostFocus?: boolean;
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -80,6 +91,38 @@ export function Tooltip({
   };
 
   useEffect(() => clear, []);
+
+  // The control around the trigger: keyboard focus on it shows the tooltip, leaving it hides it.
+  useEffect(() => {
+    if (!showOnHostFocus) return;
+    const host = wrap.current?.parentElement?.closest<HTMLElement>('button, a[href], [tabindex]');
+    if (!host) return;
+    const onFocus = () => {
+      if (host.matches(':focus-visible')) show(true);
+    };
+    const onBlur = () => hide(true);
+    host.addEventListener('focus', onFocus);
+    host.addEventListener('blur', onBlur);
+    return () => {
+      host.removeEventListener('focus', onFocus);
+      host.removeEventListener('blur', onBlur);
+    };
+    // show and hide only read refs and setters
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showOnHostFocus]);
+
+  // Opened by a tap: a press anywhere else closes it.
+  useEffect(() => {
+    if (!open || !tap) return;
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (!wrap.current?.contains(t) && !tip.current?.contains(t)) hide(true);
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    return () => document.removeEventListener('pointerdown', onDown, true);
+    // hide only reads refs and setters
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, tap]);
 
   useEffect(() => {
     if (!open) return;
@@ -126,7 +169,12 @@ export function Tooltip({
       style={style}
       onPointerEnter={(e) => e.pointerType === 'mouse' && show()}
       onPointerLeave={(e) => e.pointerType === 'mouse' && hide()}
-      onPointerDown={() => hide(true)}
+      onPointerDown={(e) => {
+        if (tap && e.pointerType !== 'mouse') {
+          if (open) hide(true);
+          else show(true);
+        } else hide(true);
+      }}
       onFocus={(e) => {
         if ((e.target as HTMLElement).matches(':focus-visible')) show(true);
       }}

@@ -28,6 +28,7 @@ import { SoundToggle } from '@site/components/sound-toggle';
 import { MotionToggle } from '@site/components/motion-toggle';
 import { PxLink } from '@site/components/px';
 import { Icon } from '@site/components/icon';
+import { ModeIcon, type ModeId } from '@site/components/mode-icon';
 import { PixelGlyph } from '@ui/components/pixel';
 import { focusableIn } from '@ui/components/hooks';
 import { cn } from '@ui/lib/utils';
@@ -37,6 +38,8 @@ interface MenuItem {
   label: string;
   href: string;
   external?: boolean;
+  /** A mode's link shows that mode's icon. */
+  mode?: ModeId;
 }
 
 type Top =
@@ -49,9 +52,9 @@ const TOP: Top[] = [
     id: 'modes',
     label: 'Modes',
     items: [
-      { label: 'Scribe', href: '#scribe' },
-      { label: 'Agent', href: '#agent' },
-      { label: 'Code', href: '#code' },
+      { label: 'Scribe', href: '#scribe', mode: 'scribe' },
+      { label: 'Agent', href: '#agent', mode: 'agent' },
+      { label: 'Code', href: '#code', mode: 'code' },
     ],
   },
   { kind: 'link', label: 'Local', href: '#local' },
@@ -72,10 +75,10 @@ const TOP: Top[] = [
 ];
 
 /** The flat list for the phone menu. */
-const FLAT: { label: string; href: string; github?: boolean; srHint?: string }[] = [
-  { label: 'Scribe', href: '#scribe' },
-  { label: 'Agent', href: '#agent' },
-  { label: 'Code', href: '#code' },
+const FLAT: { label: string; href: string; github?: boolean; srHint?: string; mode?: ModeId }[] = [
+  { label: 'Scribe', href: '#scribe', mode: 'scribe' },
+  { label: 'Agent', href: '#agent', mode: 'agent' },
+  { label: 'Code', href: '#code', mode: 'code' },
   { label: 'Local', href: '#local' },
   { label: 'Specs', href: '#specs' },
   { label: 'Open source', href: links.source, github: true, srHint: ', on GitHub' },
@@ -345,6 +348,7 @@ function MenuBar() {
                         className={cn('site-menuitem px-frame label-px flex items-center gap-2 px-2 py-2 text-ink', confirm === key && 'site-confirm')}
                       >
                         <PixelGlyph name="caret" className="site-menucaret shrink-0" />
+                        {item.mode && <ModeIcon id={item.mode} />}
                         <span className="flex-1 whitespace-nowrap">{item.label}</span>
                         {item.external && (
                           <span className="site-nudge-ext text-ink-muted">
@@ -482,6 +486,7 @@ export function Nav() {
                     className="label-px flex items-center gap-2 py-4 text-ink underline-offset-4 hover:underline"
                   >
                     {l.github && <Icon name="github" />}
+                    {l.mode && <ModeIcon id={l.mode} />}
                     {l.label}
                     {l.srHint && <span className="sr-only">{l.srHint}</span>}
                   </a>

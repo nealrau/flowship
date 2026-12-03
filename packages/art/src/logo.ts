@@ -254,16 +254,17 @@ export function logoPose(drawing: LogoDrawing, frame: number): { bob: number; fl
 
 /**
  * Draw one frame of a drawing into a raster of exactly drawing x drawing
- * pixels, as role indices (see LOGO_ROLES); clear pixels stay CLEAR.
+ * pixels, as role indices (see LOGO_ROLES); clear pixels stay CLEAR. Pass
+ * `water` false for the ship alone (with its foam), to set it on other water.
  */
-export function drawLogo(fb: Raster, drawing: LogoDrawing, frame = LOGO_STILL): void {
+export function drawLogo(fb: Raster, drawing: LogoDrawing, frame = LOGO_STILL, water = true): void {
   if (fb.width !== drawing || fb.height !== drawing) throw new Error(`drawLogo needs a ${drawing} x ${drawing} raster`);
   const p = art(drawing);
   const pose = logoPose(drawing, frame);
   const flag = p.art.flags[pose.flag] as Layer;
   const foam = p.art.foam[pose.foam] as Layer;
   fb.fill(CLEAR);
-  fb.blit(p.water, p.art.water.x, p.art.water.y);
+  if (water) fb.blit(p.water, p.art.water.x, p.art.water.y);
   fb.blit(p.ship, p.art.ship.x, p.art.ship.y + pose.bob);
   fb.blit(p.flags[pose.flag] as Sprite, flag.x, flag.y + pose.bob);
   fb.blit(p.foam[pose.foam] as Sprite, foam.x, foam.y);

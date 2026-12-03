@@ -11,7 +11,7 @@ export { LogoBadge } from './LogoBadge.tsx';
 export type { LogoBadgeProps } from './LogoBadge.tsx';
 export { BADGE, PLATE, PLATE_COLORS, badgeLayout, drawBadge, drawPlate } from './badge.ts';
 export type { BadgeImage, BadgeLayout, BadgeSize, BadgeSpec, PlateColors, PlateImage } from './badge.ts';
-export { WORDMARK_CHARS, WORDMARK_INK, WORDMARK_ROWS, WORDMARK_TRACK, wordmark, wordmarkRgba, wordmarkText } from './wordmark.ts';
+export { WORDMARK_CHARS, WORDMARK_DEPTH_GREYS, WORDMARK_INK, WORDMARK_ROWS, WORDMARK_TRACK, raisedWordmark, wordmark, wordmarkRgba, wordmarkText } from './wordmark.ts';
 export type { Wordmark } from './wordmark.ts';
 export type { ArtTheme } from './theme.ts';
 
@@ -37,8 +37,21 @@ export type { RenderedFrame } from './render.ts';
 
 export { DISPERSE_SPAN, LAYER_PAD, MAX_LEAN, ParallaxTracker, parallaxLayers, parallaxOffsets, renderLayers, scrollTravel } from './layers.ts';
 export type { LayerFrame, LayerImage, LayerOffset, ParallaxInput, ParallaxLayer } from './layers.ts';
-export { useScrollParallax } from './useScrollParallax.ts';
-export type { ScrollParallaxOptions } from './useScrollParallax.ts';
+export { useParallax, useScrollParallax } from './useScrollParallax.ts';
+export type { ParallaxOptions, ScrollParallaxOptions } from './useScrollParallax.ts';
+export { DitherFade } from './DitherFade.tsx';
+export type { DitherFadeProps } from './DitherFade.tsx';
+export { FADE_ROWS, ditherFade, ditherFadeRgba, fadeCoverage, fadeHeights, raggedRows, resolveColor } from './fade.ts';
+export type { FadeDirection, FadeZone, RaggedFade } from './fade.ts';
+export { ORNAMENT_MAX_LAG, Ornament } from './Ornament.tsx';
+export type { OrnamentProps } from './Ornament.tsx';
+export { ORNAMENTS, ORNAMENT_NAMES, drawOrnament, getOrnament, ornamentToRgba, renderOrnament } from './ornaments.ts';
+export { WordmarkBanner } from './WordmarkBanner.tsx';
+export type { WordmarkBannerProps } from './WordmarkBanner.tsx';
+export { SeaStrip } from './SeaStrip.tsx';
+export type { SeaStripProps } from './SeaStrip.tsx';
+export { STRIP_FPS, STRIP_ROWS, drawStrip, stripFrames } from './strip.ts';
+export type { OrnamentDef, OrnamentName } from './ornaments.ts';
 export { motionAllowed, watchMotion } from './motion.ts';
 
 export { scenes, sceneIds, getScene } from './scenes/index.ts';

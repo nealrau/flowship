@@ -6,18 +6,24 @@
  *
  * Structure from "Hero Section" by redrob-labs on 21st.dev
  * (https://21st.dev/@redrob-labs/components/hero, MIT): one statement, one
- * supporting lede, one action, and the second path as a plain link rather than
+ * supporting line, one action, and the second path as a plain link rather than
  * a second button; motion is withheld under reduced motion. Changed: the
  * background film is the pixel scene, the "mark" slot above the statement is
  * dropped (no labels above headings), the statement's second clause drops into
  * muted ink instead, and everything is restyled to the FlowShip pixel system.
+ *
+ * The supporting line ends in a rotating word (components/rotating-word.tsx);
+ * screen readers get one static sentence in its place.
  */
 import { useState, type CSSProperties } from 'react';
 import { brand, links } from '@site/brand';
 import { SceneView, sceneMeta, type SceneLayout } from '@site/components/scene-view';
+import { DitherFade } from '@art/DitherFade.tsx';
+import type { RaggedFade } from '@art/fade.ts';
 import { PxLink } from '@site/components/px';
 import { Icon } from '@site/components/icon';
 import { HeroFlow } from '@site/components/hero-flow';
+import { RotatingWord } from '@site/components/rotating-word';
 import { useSound } from '@site/lib/sound';
 import { useMedia } from '@site/lib/media';
 import { cn } from '@ui/lib/utils';
@@ -26,6 +32,29 @@ import { cn } from '@ui/lib/utils';
 const BOAT = [268, 160] as const;
 /** On wide screens, keep the calm left side and let the right edge crop first. */
 const WIDE_FOCUS = [150, 108] as const;
+
+/**
+ * How the scene's bottom dissolves into the page: unevenly, about 24 art rows
+ * under the boat rising to 64 to 96 toward the sides of what is on screen,
+ * wavering with seeded noise, and kept low under the boat (its bubble, hull
+ * and reflection) and the sun's path on the water. Art columns.
+ */
+const HERO_FADE: RaggedFade = {
+  base: 24,
+  edge: 56,
+  noise: 16,
+  wavelength: 40,
+  seed: 7,
+  min: 12,
+  zones: [
+    { from: 226, to: 300, max: 18 },
+    { from: 166, to: 226, max: 30 },
+  ],
+};
+
+/** The supporting line's rotating word, in order; with motion off it rests on Dictation. */
+const ROTATING = ['Wispr Flow', 'Dictation', 'Agent', 'Coding'] as const;
+const ROTATING_REST = 1;
 
 function splitTagline(tagline: string): [string, string] {
   const i = tagline.indexOf('. ');
@@ -42,8 +71,10 @@ function HeroCopy({ big }: { big: boolean }) {
         {second && <span className="block text-ink-muted">{second}</span>}
       </h1>
       <p className="prose-body text-ink">
-        Hold <kbd className="label-px px-frame px-1.5 py-0.5 align-[1px] text-ink">fn</kbd>, talk, let go. Your words appear wherever the
-        cursor is, cleaned up. Dictation runs on your Mac with networking off.
+        <span className="sr-only">Your open source, free Wispr Flow alternative for dictation, agent work, and coding.</span>
+        <span aria-hidden="true">
+          Your open source, free <RotatingWord words={ROTATING} rest={ROTATING_REST} />
+        </span>
       </p>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-4">
         <PxLink href={links.macDmg} onClick={() => play('tick')}>
@@ -89,6 +120,11 @@ export function Hero() {
         onFrame={setFrame}
         placeholderSize={[384, 216]}
       >
+        {layout && (
+          // The scene's bottom dissolves into the page through a Bayer dither on the scene's own pixel grid,
+          // so the section below starts on plain paper with no edge.
+          <DitherFade ragged={HERO_FADE} scale={layout.scale} offsetX={layout.left} style={{ position: 'absolute', left: 0, right: 0, bottom: 0 }} />
+        )}
         <HeroFlow layout={layout} frame={frame} copySpace={space} copyOver={wide} />
       </SceneView>
     </section>
