@@ -25,7 +25,8 @@
     "./ornaments": "./src/ornaments.ts",
     "./WordmarkBanner": "./src/WordmarkBanner.tsx",
     "./SeaStrip": "./src/SeaStrip.tsx",
-    "./strip": "./src/strip.ts"
+    "./strip": "./src/strip.ts",
+    "./banner": "./src/banner.ts"
   },
   "files": [
     "src"

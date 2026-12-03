@@ -47,6 +47,8 @@ export { ORNAMENT_MAX_LAG, Ornament } from './Ornament.tsx';
 export type { OrnamentProps } from './Ornament.tsx';
 export { ORNAMENTS, ORNAMENT_NAMES, drawOrnament, getOrnament, ornamentToRgba, renderOrnament } from './ornaments.ts';
 export { WordmarkBanner } from './WordmarkBanner.tsx';
+export { BANNER_COLORS, BANNER_DEPTH, BANNER_ROWS, bannerMark, contrast, drawBanner } from './banner.ts';
+export type { BannerColors, BannerMark } from './banner.ts';
 export type { WordmarkBannerProps } from './WordmarkBanner.tsx';
 export { SeaStrip } from './SeaStrip.tsx';
 export type { SeaStripProps } from './SeaStrip.tsx';

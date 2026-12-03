@@ -2,11 +2,13 @@
  * Footer: pixel art all the way down.
  *
  * No rule at the top: the section above dissolves into the footer's sunken
- * paper through the art package's Bayer dither fade. Then the name in large
- * raised pixel capitals (the wordmark alphabet, greys only, as wide as the
- * column allows at a whole-number pixel size), a strip of sea with the ship
+ * paper through the art package's Bayer dither fade. Then the name in tall
+ * raised pixel capitals colored like the hero's sunset (as wide as the column
+ * allows at a whole-number pixel size), a strip of sunset sea with the ship
  * sailing slowly across, and the important links as pixel-framed boxes in
- * three short groups. The licenses and Back to top close it.
+ * three short groups. The licenses and Back to top close it. Every canvas
+ * stays inside its own clipping box, and the footer clips sideways too, so
+ * nothing here can widen the page.
  *
  * The art moves only while motion is allowed (the Motion switch, or the OS
  * setting when the switch has not been touched): DitherFade is still, and the
@@ -15,6 +17,7 @@
 import type { ReactNode } from 'react';
 import { brand, links } from '@site/brand';
 import { useSound } from '@site/lib/sound';
+import { useMedia } from '@site/lib/media';
 import { Icon } from '@site/components/icon';
 import { ModeIcon } from '@site/components/mode-icon';
 import { DitherFade } from '@art/DitherFade.tsx';
@@ -87,13 +90,15 @@ function LinkBox({ item, onClick }: { item: Item; onClick: () => void }) {
 export function Footer() {
   const { play } = useSound();
   const tick = () => play('tick');
+  // whole art pixels: 3 CSS px each from the small breakpoint up, 2 on phones
+  const roomy = useMedia('(min-width: 640px)');
   return (
-    <footer className="bg-paper-sunken">
+    <footer className="overflow-x-clip bg-paper-sunken">
       <DitherFade rows={16} scale={3} from="var(--paper)" to="var(--paper-sunken)" />
       <div className="mx-auto max-w-6xl px-4 pt-8 sm:px-6 sm:pt-12">
         <WordmarkBanner />
       </div>
-      <SeaStrip scale={3} className="mt-6 sm:mt-8" />
+      <SeaStrip scale={roomy ? 3 : 2} className="mt-6 sm:mt-8" />
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
         <nav aria-label="Footer" className="grid gap-10 pt-12 md:grid-cols-3 md:gap-8">
           {GROUPS.map((group) => (

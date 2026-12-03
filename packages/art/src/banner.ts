@@ -19,8 +19,8 @@ import { dither4 } from './raster.ts';
 import { WORDMARK_ROWS, wordmark } from './wordmark.ts';
 
 export const BANNER_ROWS = 13;
-/** Blank columns between letters. */
-const TRACK = 2;
+/** Blank columns between letters: room for each letter's extrusion. */
+const TRACK = 3;
 
 /** '#' is ink. Rows are 13; every row of a glyph has the glyph's width. */
 const GLYPHS: Readonly<Record<string, readonly string[]>> = {
@@ -221,7 +221,7 @@ export const BANNER_COLORS: Readonly<Record<PaletteName, BannerColors>> = {
 };
 
 /** Default extrusion depth in art pixels. */
-export const BANNER_DEPTH = 4;
+export const BANNER_DEPTH = 3;
 
 /**
  * Draw the banner for `text` (capitals) at one image pixel per art pixel.
@@ -246,13 +246,13 @@ export function drawBanner(text: string, palette: PaletteName, depth = BANNER_DE
     const my = y - pad;
     return mx >= 0 && my >= 0 && mx < m.width && my < m.height ? (m.letter[my * m.width + mx] as number) : 0;
   };
-  // the face color of letter i (1-based) at a pixel: stepping along the ramp, dithered between stops
-  const face = (i: number, x: number, y: number): RGB => {
-    const u = m.letters > 1 ? ((i - 1) / (m.letters - 1)) * (ramp.length - 1) : 0;
+  // the face color of letter i (1-based): one step of the ramp per letter, solid
+  const faces = Array.from({ length: m.letters }, (_, n) => {
+    const u = m.letters > 1 ? (n / (m.letters - 1)) * (ramp.length - 1) : 0;
     const j = Math.min(ramp.length - 2, Math.floor(u));
-    const f = u - j;
-    return dither4(x, y, f) ? (ramp[j + 1] as RGB) : (ramp[j] as RGB);
-  };
+    return mix(ramp[j] as RGB, ramp[j + 1] as RGB, u - j);
+  });
+  const face = (i: number): RGB => faces[i - 1] as RGB;
   // which letter the extrusion at (x, y) belongs to, and how deep: 0 if none
   const extrusion = (x: number, y: number): { i: number; k: number } => {
     for (let k = 1; k <= D; k++) {
@@ -270,20 +270,20 @@ export function drawBanner(text: string, palette: PaletteName, depth = BANNER_DE
     for (let x = 0; x < width; x++) {
       const i = at(x, y);
       if (i) {
-        const base = face(i, x, y);
+        const base = face(i);
         const top = !at(x, y - 1) || !at(x - 1, y);
         const bottom = !at(x, y + 1) || !at(x + 1, y);
-        if (top && !bottom) put(x, y, mix(base, light, 0.55));
-        else if (bottom && !top) put(x, y, mix(base, deep, 0.3));
+        if (top && !bottom) put(x, y, mix(base, light, 0.6));
+        else if (bottom && !top) put(x, y, mix(base, deep, 0.25));
         else put(x, y, base);
         continue;
       }
       const e = extrusion(x, y);
       if (e.i) {
-        // stepped, deeper hues of the letter's own color, dithered between steps
-        const base = face(e.i, x - e.k, y - e.k);
-        const step = (e.k + (dither4(x, y, 0.5) && e.k < D ? 0.5 : 0)) / (D + 1);
-        put(x, y, mix(base, deep, 0.35 + step * 0.6));
+        // stepped, deeper hues of the letter's own color; a light dither where two steps meet
+        const base = face(e.i);
+        const k = e.k + (e.k < D && dither4(x, y, 0.25) ? 1 : 0);
+        put(x, y, mix(base, deep, 0.25 + (k / D) * 0.45));
         continue;
       }
       // a dark outline hugging the letters and their extrusion
