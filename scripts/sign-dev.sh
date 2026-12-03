@@ -8,7 +8,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HASH="$(sh "$ROOT/scripts/dev-cert.sh")"
 ENT="$ROOT/apps/desktop/src-tauri/entitlements.plist"
 for helper in "$APP"/Contents/MacOS/*; do
-  case "$helper" in */flowship-engine) codesign --force --options runtime --keychain "$KC" --sign "$HASH" "$helper" ;; esac
+  case "$helper" in
+    */flowship-engine | */flowship-voice | */flowship-mcp) codesign --force --options runtime --keychain "$KC" --sign "$HASH" "$helper" ;;
+  esac
 done
 codesign --force --options runtime --entitlements "$ENT" --keychain "$KC" --sign "$HASH" "$APP"
 codesign --verify --strict --verbose=1 "$APP"
