@@ -10,9 +10,20 @@ import type {
 import type { ApprovalDecision } from '@ui/components/approval-card';
 import type { FlowMode } from '@ui/components/pixel';
 import type { Practice } from './use-practice';
+import type { LearnedItem } from './chat-learn';
 import type { Platform, StepId } from './steps';
 
 export interface Memory {
+  /** Getting to know you: where the conversation is, the answer being written, and what Flow learned. */
+  chat: {
+    phase: 'intro' | 'ask' | 'react' | 'summary';
+    index: number;
+    answer: string;
+    /** The last spoken answer, for pace and fillers. */
+    heard: HistoryEntry | null;
+    reaction: string;
+    learned: LearnedItem[];
+  };
   practice: {
     entry: HistoryEntry | null;
     /** The practice field's text. */
@@ -41,6 +52,7 @@ export const SPOKEN_TASK =
 
 export function initialMemory(): Memory {
   return {
+    chat: { phase: 'intro', index: 0, answer: '', heard: null, reaction: '', learned: [] },
     practice: { entry: null, text: '', lessons: { talk: false, handsFree: false, cancel: false } },
     modes: { tab: 'scribe' },
     scribe: { entry: null, text: '' },

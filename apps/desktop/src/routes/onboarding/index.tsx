@@ -34,7 +34,7 @@ import { KeyStep } from './step-key';
 import { ModelsStep } from './step-models';
 import { ModesStep } from './step-modes';
 import { PermissionsStep } from './step-permissions';
-import { PracticeStep } from './step-practice';
+import { ChatStep } from './step-chat';
 import { ReadyStep } from './step-ready';
 import { usePractice } from './use-practice';
 import { APP, appendText, copyPlan, keyOk, permissionsOk, speechOk, stepFromRoute, STEPS, stepTitle, type Platform, type StepId } from './steps';
@@ -86,8 +86,8 @@ function StepView({ step }: { step: StepId }): ReactNode {
       return <KeyStep />;
     case 'models':
       return <ModelsStep />;
-    case 'practice':
-      return <PracticeStep />;
+    case 'chat':
+      return <ChatStep />;
     case 'modes':
       return <ModesStep />;
     case 'ready':
@@ -140,34 +140,22 @@ export function Onboarding() {
   const goTo = useCallback((id: StepId) => goToIndex(STEPS.indexOf(id)), [goToIndex]);
 
   // The practice microphone is open for business on the Practice step and the Scribe task.
-  const practiceOn = step === 'practice' || (step === 'modes' && memory.modes.tab === 'scribe');
+  const practiceOn = (step === 'chat' && memory.chat.phase === 'ask') || (step === 'modes' && memory.modes.tab === 'scribe');
   const practice = usePractice(practiceOn, {
     onHistory: (entry) => {
-      if (step === 'practice') {
-        setMemory((m) => ({
-          ...m,
-          practice: {
-            ...m.practice,
-            entry,
-            // In the app the words are pasted into the focused field; the preview writes them in itself.
-            text: native ? m.practice.text : appendText(m.practice.text, entry.text),
-            lessons: { ...m.practice.lessons, talk: true },
-          },
-        }));
+      if (step === 'chat') {
+        // In the app the words are pasted into the focused reply box; the preview writes them in itself.
+        setMemory((m) => ({ ...m, chat: { ...m.chat, heard: entry, answer: native ? m.chat.answer : appendText(m.chat.answer, entry.text) } }));
       } else {
         setMemory((m) => ({ ...m, scribe: { entry, text: native ? m.scribe.text : appendText(m.scribe.text, entry.text) } }));
       }
       announce(`Typed: ${entry.text}`);
     },
     onHandsFree: () => {
-      if (step !== 'practice') return;
-      setMemory((m) => ({ ...m, practice: { ...m.practice, lessons: { ...m.practice.lessons, handsFree: true } } }));
-      announce('Hands-free is on. Tap again to finish.');
+      if (step === 'chat') announce('Hands-free is on. Tap again to finish.');
     },
     onCancelled: () => {
-      if (step !== 'practice') return;
-      setMemory((m) => ({ ...m, practice: { ...m.practice, lessons: { ...m.practice.lessons, cancel: true } } }));
-      announce('Cancelled. Nothing was typed.');
+      if (step === 'chat') announce('Cancelled. Nothing was typed.');
     },
   });
 
@@ -223,7 +211,7 @@ export function Onboarding() {
     permissions: permissionsOk(permissions, platform),
     key: keyOk(permissions, settings, platform),
     models: speechOk(models, settings),
-    practice: true,
+    chat: true,
     modes: true,
     ready: true,
   };

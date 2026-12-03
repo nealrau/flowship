@@ -10,7 +10,7 @@ import brand from '../../../../../brand.json';
 export const APP = brand.name;
 export const FLOW = brand.assistantName;
 
-export const STEPS = ['hello', 'permissions', 'key', 'models', 'practice', 'modes', 'ready'] as const;
+export const STEPS = ['hello', 'permissions', 'key', 'models', 'chat', 'modes', 'ready'] as const;
 export type StepId = (typeof STEPS)[number];
 export type Platform = 'macos' | 'windows';
 
@@ -24,8 +24,8 @@ export function stepTitle(step: StepId, platform: Platform): string {
       return platform === 'windows' ? 'Talk key' : 'fn key';
     case 'models':
       return 'Speech model';
-    case 'practice':
-      return 'Practice';
+    case 'chat':
+      return 'Getting to know you';
     case 'modes':
       return 'Try each mode';
     case 'ready':

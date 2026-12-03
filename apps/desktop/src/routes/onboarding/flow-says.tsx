@@ -25,12 +25,12 @@ const BEAT_MS = 200;
 /** Lines already spoken in this session appear at once when a step is revisited. */
 const spoken = new Set<string>();
 
-interface Unit {
+export interface Unit {
   node: ReactNode;
   at: number;
 }
 
-function toUnits(parts: readonly SpeechPart[]): Unit[] {
+export function toUnits(parts: readonly SpeechPart[]): Unit[] {
   const units: Unit[] = [];
   let t = 0;
   for (const part of parts) {
@@ -48,12 +48,12 @@ function toUnits(parts: readonly SpeechPart[]): Unit[] {
   return units;
 }
 
-function textKey(parts: readonly SpeechPart[]): string {
+export function textKey(parts: readonly SpeechPart[]): string {
   return parts.map((p) => (typeof p === 'string' ? p : `[${String(p.key ?? '')}]`)).join('');
 }
 
 /** How many units are showing: all at once when reduced or already spoken, else stepping up. */
-function useReveal(units: readonly Unit[], key: string, instant: boolean): number {
+export function useReveal(units: readonly Unit[], key: string, instant: boolean): number {
   const total = units.length;
   const start = instant || spoken.has(key) ? total : 0;
   const [state, setState] = useState({ key, shown: start });
