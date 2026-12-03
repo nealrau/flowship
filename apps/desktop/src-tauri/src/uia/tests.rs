@@ -198,6 +198,15 @@ type Logged = Arc<Mutex<Vec<(Option<String>, String, String, Outcome)>>>;
 type Shown = Arc<Mutex<Vec<AgentVisual>>>;
 
 fn uia() -> (Arc<Uia<Fake>>, Logged, Shown) {
+    uia_in(Mode::Ninja)
+}
+
+/// Watch mode: Flow works in the front app with the user watching.
+fn uia_watch() -> (Arc<Uia<Fake>>, Logged, Shown) {
+    uia_in(Mode::Watch)
+}
+
+fn uia_in(mode: Mode) -> (Arc<Uia<Fake>>, Logged, Shown) {
     let logged: Logged = Arc::default();
     let visuals: Shown = Arc::default();
     let (l, v) = (logged.clone(), visuals.clone());
@@ -205,7 +214,7 @@ fn uia() -> (Arc<Uia<Fake>>, Logged, Shown) {
         log: Arc::new(move |client, tool, description, outcome| lock(&l).push((client.map(str::to_string), tool.into(), description.into(), outcome))),
         visual: Arc::new(move |visual| lock(&v).push(visual.clone())),
         say: Arc::new(|_| true),
-        ..Hooks::quiet(Mode::Ninja)
+        ..Hooks::quiet(mode)
     };
     (Arc::new(Uia::new(world(), hooks)), logged, visuals)
 }
@@ -322,7 +331,7 @@ fn secret_fields_are_refused_in_every_mode() {
 
 #[test]
 fn a_password_field_with_the_keyboard_stops_typing_and_most_keys() {
-    let (u, ..) = uia();
+    let (u, ..) = uia_watch();
     let o = u.outline(None, 100).unwrap();
     u.platform().w().secure_input = true;
     let area = o.elements.iter().find(|e| e.role == "text area").unwrap().id.clone();
@@ -365,8 +374,22 @@ fn presses_use_the_elements_own_action() {
 }
 
 #[test]
+fn ninja_mode_never_types_or_presses_keys_in_the_app_the_user_is_using() {
+    let (u, logged, _) = uia();
+    let o = u.outline(None, 100).unwrap();
+    let area = o.elements.iter().find(|e| e.role == "text area").unwrap().id.clone();
+    let typed = u.act(&Act::Type { text: "hi".into(), element: Some(area) }, &Permit::run("ok"), None);
+    assert_eq!(typed.err(), Some(UiaError::UserBusy("TextEdit".into())));
+    let key = u.act(&Act::Key { keys: "return".into(), repeat: 1, app: None }, &Permit::run("ok"), None);
+    assert_eq!(key.err(), Some(UiaError::UserBusy("TextEdit".into())));
+    assert!(done(&u).is_empty(), "no key or text went out");
+    assert_eq!(UiaError::UserBusy("TextEdit".into()).code(), "user_busy");
+    assert!(lock(&logged).iter().all(|(_, _, _, o)| *o == Outcome::Failed));
+}
+
+#[test]
 fn stop_ends_a_run_of_keys() {
-    let (u, ..) = uia();
+    let (u, ..) = uia_watch();
     u.platform().w().key_delay_ms = 10;
     let stopper = u.clone();
     let handle = std::thread::spawn(move || {
@@ -414,7 +437,7 @@ fn describe_gives_the_classifier_what_it_reads() {
 
 #[test]
 fn menus_scrolls_values_and_typing_reach_the_platform() {
-    let (u, ..) = uia();
+    let (u, ..) = uia_watch();
     let run = Permit::run("ok");
     let menu = |path: &[&str]| Act::Menu { path: path.iter().map(|s| s.to_string()).collect(), app: Some("TextEdit".into()) };
     assert_eq!(u.act(&menu(&["format", "FONT", "show fonts"]), &run, None).unwrap().message, "Chose format > FONT > show fonts in TextEdit.");

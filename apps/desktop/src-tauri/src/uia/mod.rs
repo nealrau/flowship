@@ -30,6 +30,7 @@
 
 mod keys;
 mod registry;
+pub mod sight;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -94,6 +95,15 @@ pub struct Info {
     /// Accessibility action names, such as "AXPress".
     pub actions: Vec<String>,
     pub value_settable: bool,
+    /// A selected tab, row, or item (`AXSelected`).
+    pub selected: bool,
+    /// The element is still loading (`AXElementBusy`, set on web areas).
+    pub busy: bool,
+    /// What the app calls this kind of element, such as "video" or "tab".
+    pub role_description: String,
+    /// Where it sits in its parent's math: "base", "sub", "sup", "under",
+    /// "over", "index", "radicand", "numerator", "denominator"; else empty.
+    pub slot: &'static str,
 }
 
 /// One element of a walk, with its nesting level (0 is the window).
@@ -184,6 +194,14 @@ pub trait Platform: Send + Sync + 'static {
     fn activate(&self, app: &AppRef) -> bool;
     /// The point shows this app (so Flow's cursor would be over it, not over another window).
     fn visible_at(&self, x: f64, y: f64, pid: i32) -> bool;
+    /// Browser tabs in every window of the app: the tab, what it says, and its window's title.
+    fn tabs(&self, _app: &AppRef) -> Vec<(Self::Handle, Info, String)> {
+        Vec::new()
+    }
+    /// Makes this window its app's main window (without activating the app).
+    fn raise_window_of(&self, _element: &Self::Handle) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -212,6 +230,9 @@ pub enum UiaError {
     NeedsApproval(String),
     #[error("Flow was stopped.")]
     Stopped,
+    /// Ninja mode: the user is working in this app, so keys would land in their work.
+    #[error("You are using {0} right now. In Ninja mode Flow does not press keys or type in the app you are using; it waits until you switch to another app.")]
+    UserBusy(String),
     #[error("{0}")]
     NotPossible(String),
     #[error("{0}")]
@@ -229,6 +250,7 @@ impl UiaError {
             UiaError::Refused(_) | UiaError::Blocked(_) => "blocked",
             UiaError::NeedsApproval(_) => "denied",
             UiaError::Stopped => "stopped",
+            UiaError::UserBusy(_) => "user_busy",
             UiaError::Failed(_) => "internal_error",
         }
     }
@@ -949,6 +971,9 @@ impl<P: Platform> Uia<P> {
                     return Err(UiaError::Refused("A password field has the keyboard right now, so Flow will not type.".into()));
                 }
                 permit.check()?;
+                if (self.hooks.mode)() == Mode::Ninja && self.platform.is_front(&app) {
+                    return Err(UiaError::UserBusy(app.name.clone()));
+                }
                 if element.is_some() {
                     self.platform.focus(&handle)?;
                 }
@@ -975,6 +1000,9 @@ impl<P: Platform> Uia<P> {
                     return Err(UiaError::Refused("A password field has the keyboard, so Flow will not press keys there.".into()));
                 }
                 permit.check()?;
+                if (self.hooks.mode)() == Mode::Ninja && self.platform.is_front(&app_ref) {
+                    return Err(UiaError::UserBusy(app_ref.name.clone()));
+                }
                 self.bring_forward(&app_ref);
                 let at = focused.as_ref().and_then(|i| i.frame).map(center);
                 self.show(&format!("Pressing {keys}"), at, focused.as_ref().and_then(|i| i.frame), CursorAction::Click, client, app_ref.pid, LINGER);
@@ -1178,6 +1206,151 @@ fn element(id: String, info: &Info, depth: usize) -> Element {
         depth,
         ax_role: info.role.clone(),
         subrole: info.subrole.clone(),
+    }
+}
+
+/// A reading of a window as text: the outline `sight` makes of it.
+#[derive(Clone, Debug)]
+pub struct Sight {
+    pub app: AppRef,
+    pub window: Option<WindowRef>,
+    pub lines: Vec<sight::Line>,
+    /// What was left out to keep the reading short.
+    pub note: Option<String>,
+    /// A web page in the window is still loading.
+    pub busy: bool,
+    /// The id of the element with the keyboard focus.
+    pub focused: Option<String>,
+}
+
+impl Sight {
+    /// The reading for a model: which app and window, then the outline.
+    pub fn render(&self) -> String {
+        let mut out = match &self.window {
+            Some(w) if !w.title.is_empty() => format!("{} window \"{}\"", self.app.name, w.title),
+            Some(_) => format!("{} window", self.app.name),
+            None => format!("{} has no open window.", self.app.name),
+        };
+        if self.busy {
+            out.push_str(" (still loading)");
+        }
+        if !self.lines.is_empty() {
+            out.push('\n');
+            out.push_str(&sight::text(&self.lines));
+        }
+        if let Some(note) = &self.note {
+            out.push('\n');
+            out.push_str(note);
+        }
+        out
+    }
+}
+
+/// One browser tab.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Tab {
+    pub title: String,
+    pub window: String,
+    pub selected: bool,
+}
+
+/// Picks the tab a query names: an exact title first, then the first title containing it.
+pub fn pick_tab(titles: &[String], query: &str) -> Option<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    titles.iter().position(|t| t.trim().to_lowercase() == q).or_else(|| titles.iter().position(|t| t.to_lowercase().contains(&q)))
+}
+
+impl<P: Platform> Uia<P> {
+    /// Reads the front window, or the named app's (a name, a bundle id, or
+    /// "pid:123"), as text. Controls, fields, pictures, and media get ids that
+    /// `act`, `look`, and `point` take, the same ids `outline` gives.
+    pub fn sight(&self, app: Option<&str>, options: sight::SightOptions) -> Result<Sight, UiaError> {
+        self.ready()?;
+        let app_ref = self.app(app)?;
+        self.platform.prepare(&app_ref);
+        let Some((root, window)) = self.platform.front_window(&app_ref) else {
+            return Ok(Sight { app: app_ref, window: None, lines: Vec::new(), note: None, busy: false, focused: None });
+        };
+        let nodes = self.platform.walk(&root, WALK_NODES);
+        let mut registry = lock(&self.registry);
+        registry.enter(Scope { pid: app_ref.pid, window: root, front: app.is_none() }, |a, b| self.platform.same(a, b));
+        let mut seen = Vec::with_capacity(nodes.len());
+        let mut focused = None;
+        let mut busy = false;
+        for node in nodes {
+            busy |= node.info.role == "AXWebArea" && node.info.busy;
+            let id = if sight::wants_id(&node.info) {
+                let hash = self.platform.hash(&node.handle);
+                registry.add(node.handle, node.info.clone(), hash, |a, b| self.platform.same(a, b))
+            } else {
+                None
+            };
+            if node.info.focused && id.is_some() {
+                focused = id.clone();
+            }
+            seen.push(sight::SightNode { id, info: node.info, depth: node.depth });
+        }
+        drop(registry);
+        let (lines, note) = sight::read(&seen, Some(window.frame), options);
+        Ok(Sight { app: app_ref, window: Some(window), lines, note, busy, focused })
+    }
+
+    /// Reads again until the window holds still (two readings alike and no
+    /// page loading) or `max` passes, and returns the last reading. This is
+    /// how Flow waits for an app to react without a timer for every case.
+    pub fn settle(&self, app: Option<&str>, options: sight::SightOptions, max: Duration, stopped: &dyn Fn() -> bool) -> Result<Sight, UiaError> {
+        let start = std::time::Instant::now();
+        std::thread::sleep(Duration::from_millis(120));
+        let mut last = self.sight(app, options)?;
+        loop {
+            if stopped() || start.elapsed() >= max {
+                return Ok(last);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            let next = self.sight(app, options)?;
+            let still = next.lines == last.lines && !next.busy;
+            last = next;
+            if still {
+                return Ok(last);
+            }
+        }
+    }
+
+    /// The browser tabs of an app, in every window.
+    pub fn tabs(&self, app: &str) -> Result<(AppRef, Vec<Tab>), UiaError> {
+        self.ready()?;
+        let app_ref = self.platform.find_app(app)?;
+        let tabs = self.platform.tabs(&app_ref).into_iter().map(|(_, info, window)| Tab { title: info.title.clone(), window, selected: info.selected || info.value.as_deref() == Some("1") }).collect();
+        Ok((app_ref, tabs))
+    }
+
+    /// Shows the tab whose title matches `query` (exact, else containing it)
+    /// and makes its window the app's main window. In Ninja mode it will not
+    /// switch the tab in front of the user while they are using the app.
+    pub fn show_tab(&self, app: &str, query: &str, permit: &Permit, client: Option<&str>) -> Result<Acted, UiaError> {
+        self.ready()?;
+        let app_ref = self.platform.find_app(app)?;
+        let tabs = self.platform.tabs(&app_ref);
+        let titles: Vec<String> = tabs.iter().map(|(_, info, _)| info.title.clone()).collect();
+        let index = pick_tab(&titles, query).ok_or_else(|| UiaError::NotFound(format!("No tab in {} has \"{query}\" in its title.", app_ref.name)))?;
+        let (handle, info, _) = &tabs[index];
+        permit.check()?;
+        let ninja = (self.hooks.mode)() == Mode::Ninja;
+        let already = info.selected || info.value.as_deref() == Some("1");
+        if ninja && self.platform.is_front(&app_ref) && !already {
+            return Err(UiaError::UserBusy(app_ref.name.clone()));
+        }
+        self.bring_forward(&app_ref);
+        if !already {
+            self.platform.perform(handle, "AXPress")?;
+        }
+        self.platform.raise_window_of(handle);
+        let message = format!("Showing the tab \"{}\" in {}.", truncate(&info.title, 120), app_ref.name);
+        (self.hooks.log)(client, "ui.tab", &message, Outcome::Done);
+        Ok(self.done(message, None))
     }
 }
 

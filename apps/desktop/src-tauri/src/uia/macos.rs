@@ -9,7 +9,12 @@
 //!   tagged so FlowShip's own key tap ignores them. The pointer never moves.
 //! - Typing into the front app uses FlowShip's dictation insertion
 //!   (`platform::insert_text`); into a background app, `AXSelectedText`, then
-//!   keystrokes posted to the process.
+//!   keystrokes posted to the process. Text for a web page is always typed as
+//!   keystrokes: pages only react to key events (an inserted string never
+//!   reaches their scripts, which leaves math editors and checked answers empty).
+//! - Math in web pages: scripts, roots, and fractions name which child is the
+//!   base, the exponent, the index (`AXMathBase`, `AXMathSuperscript`, ...);
+//!   the walk records it in `Info::slot` so the text reading gets it right.
 //! - Web content: Chrome-family browsers get `AXEnhancedUserInterface` for
 //!   ten seconds at a time (left on, it upsets window managers); Electron apps
 //!   get `AXManualAccessibility`.
@@ -294,7 +299,31 @@ fn ax_value<T: Default>(value: &CFType, kind: u32) -> Option<T> {
     }
 }
 
-const ATTRIBUTES: [&str; 12] = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXPlaceholderValue", "AXIdentifier", "AXHelp", "AXEnabled", "AXFocused", "AXPosition", "AXSize"];
+const ATTRIBUTES: [&str; 15] = [
+    "AXRole",
+    "AXSubrole",
+    "AXTitle",
+    "AXDescription",
+    "AXValue",
+    "AXPlaceholderValue",
+    "AXIdentifier",
+    "AXHelp",
+    "AXEnabled",
+    "AXFocused",
+    "AXPosition",
+    "AXSize",
+    "AXSelected",
+    "AXElementBusy",
+    "AXRoleDescription",
+];
+
+/// Math layouts whose children have named places, and the attributes that name them.
+const MATH_SLOTS: &[(&str, &[(&str, &str)])] = &[
+    ("AXMathSubscriptSuperscript", &[("AXMathBase", "base"), ("AXMathSubscript", "sub"), ("AXMathSuperscript", "sup")]),
+    ("AXMathUnderOver", &[("AXMathBase", "base"), ("AXMathUnder", "under"), ("AXMathOver", "over")]),
+    ("AXMathRoot", &[("AXMathRootRadicand", "radicand"), ("AXMathRootIndex", "index")]),
+    ("AXMathFraction", &[("AXMathFractionNumerator", "numerator"), ("AXMathFractionDenominator", "denominator")]),
+];
 
 /// Roles whose actions are worth a second round trip.
 fn may_act(role: &str) -> bool {
@@ -358,6 +387,10 @@ fn read_info(element: &Ax) -> Result<Option<Info>, ()> {
         frame,
         actions,
         value_settable,
+        selected: get(12).and_then(|v| as_bool(&v)).unwrap_or(false),
+        busy: get(13).and_then(|v| as_bool(&v)).unwrap_or(false),
+        role_description: text(14),
+        slot: "",
         role,
     }))
 }
@@ -525,21 +558,29 @@ impl Platform for Mac {
     fn walk(&self, root: &Ax, max_nodes: usize) -> Vec<Node<Ax>> {
         let deadline = Instant::now() + WALK_BUDGET;
         let mut out = Vec::new();
-        let mut stack = vec![(root.clone(), 0usize)];
-        while let Some((element, depth)) = stack.pop() {
+        let mut stack = vec![(root.clone(), 0usize, "")];
+        while let Some((element, depth, slot)) = stack.pop() {
             if out.len() >= max_nodes || Instant::now() >= deadline {
                 break;
             }
-            let info = match read_info(&element) {
+            let mut info = match read_info(&element) {
                 Ok(Some(info)) => info,
                 Ok(None) => continue,
                 // The app stopped answering: keep what was read.
                 Err(()) => break,
             };
+            info.slot = slot;
             if depth < MAX_DEPTH {
+                // Scripts, roots, and fractions name which child is which.
+                let places: Vec<(Ax, &'static str)> = MATH_SLOTS
+                    .iter()
+                    .find(|(subrole, _)| *subrole == info.subrole)
+                    .map(|(_, attributes)| attributes.iter().filter_map(|(attribute, name)| element.element(attribute).map(|e| (e, *name))).collect())
+                    .unwrap_or_default();
                 let children = element.elements("AXChildren", max_nodes.saturating_sub(out.len()));
                 for child in children.into_iter().rev() {
-                    stack.push((child, depth + 1));
+                    let place = places.iter().find(|(e, _)| self.same(e, &child)).map(|(_, name)| *name).unwrap_or("");
+                    stack.push((child, depth + 1, place));
                 }
             }
             out.push(Node { handle: element, info, depth });
@@ -688,8 +729,11 @@ impl Platform for Mac {
                 };
             }
         }
-        // In the background: insert at the element's caret, else type it to the app.
-        if target.set("AXSelectedText", &CFString::new(text).as_CFType()) == kAXErrorSuccess {
+        // In the background: insert at the element's caret, else type it to the
+        // app. Web pages only notice real key events (an inserted string never
+        // reaches their scripts, so math editors and checked answer boxes stay
+        // empty), so text in a web page is always typed.
+        if !in_web_page(target) && target.set("AXSelectedText", &CFString::new(text).as_CFType()) == kAXErrorSuccess {
             return Ok("accessibility");
         }
         let units: Vec<u16> = text.encode_utf16().collect();
@@ -747,6 +791,53 @@ impl Platform for Mac {
         })
     }
 
+    fn tabs(&self, app: &AppRef) -> Vec<(Ax, Info, String)> {
+        let Ok(element) = self.app_element(app) else { return Vec::new() };
+        let deadline = Instant::now() + WALK_BUDGET;
+        let mut out = Vec::new();
+        for window in element.elements("AXChildren", 64) {
+            if window.string("AXRole").as_deref() != Some("AXWindow") {
+                continue;
+            }
+            let title = window.string("AXTitle").unwrap_or_default();
+            // Only the window's chrome: the tab bar sits outside the page.
+            let mut stack = vec![(window.clone(), 0usize)];
+            while let Some((e, depth)) = stack.pop() {
+                if Instant::now() >= deadline {
+                    return out;
+                }
+                let Ok(Some(info)) = read_info(&e) else { continue };
+                if info.role == "AXRadioButton" && info.subrole == "AXTabButton" {
+                    out.push((e, info, title.clone()));
+                    continue;
+                }
+                if depth >= 8 || matches!(info.role.as_str(), "AXWebArea" | "AXScrollArea" | "AXTextField" | "AXTextArea" | "AXMenuBar" | "AXMenu") {
+                    continue;
+                }
+                for child in e.elements("AXChildren", 500).into_iter().rev() {
+                    stack.push((child, depth + 1));
+                }
+            }
+        }
+        out
+    }
+
+    fn raise_window_of(&self, element: &Ax) -> bool {
+        let mut current = element.clone();
+        for _ in 0..40 {
+            if current.string("AXRole").as_deref() == Some("AXWindow") {
+                let raised = current.perform("AXRaise") == kAXErrorSuccess;
+                current.set("AXMain", &CFBoolean::true_value().as_CFType());
+                return raised;
+            }
+            match current.element("AXParent") {
+                Some(parent) => current = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
     fn visible_at(&self, x: f64, y: f64, pid: i32) -> bool {
         let Some(system) = Ax::system() else { return false };
         let mut raw: AXUIElementRef = ptr::null_mut();
@@ -757,6 +848,20 @@ impl Platform for Mac {
         }
         Ax::owned(raw).and_then(|e| e.pid()) == Some(pid)
     }
+}
+
+/// The element sits inside a web page (an `AXWebArea` above it).
+fn in_web_page(element: &Ax) -> bool {
+    let mut current = element.element("AXParent");
+    for _ in 0..60 {
+        let Some(e) = current else { return false };
+        match e.string("AXRole").as_deref() {
+            Some("AXWebArea") => return true,
+            Some("AXWindow") | Some("AXApplication") => return false,
+            _ => current = e.element("AXParent"),
+        }
+    }
+    false
 }
 
 fn post_key(pid: i32, code: u16, flags: u64) -> Result<(), UiaError> {
