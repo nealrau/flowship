@@ -14,6 +14,8 @@ Talk, it types. FlowShip is a free, local, open-source dictation app for the Mac
 - Natural edits ("at three, actually four" becomes "at four"), spoken formatting, filler removal.
 - Smart mode: spells names the way they appear on screen (Ashlee, not Ashley), adapts the style to the app, and switches to Prompt Mode in AI chat apps.
 - Learns words from your corrections, snippets, per-app styles, voice edits on selected text, quiet speech, many languages, and a searchable history kept on your Mac.
+- A dictation streak: an animated pixel flame in the sidebar counts the days in a row you dictated, with tokens dictated and money saved against a $12-a-month dictation subscription.
+- Setup is a conversation: Flow asks six quick questions (your name, the people and words you use, where you dictate, how you sign off, how you talk) and sets itself up from your answers, by voice or typing.
 
 **Agent** (Flow does things on your Mac)
 - Ask by voice or text. Flow shows the plan first, then runs it.
@@ -32,14 +34,14 @@ Talk, it types. FlowShip is a free, local, open-source dictation app for the Mac
 
 ## Local first
 
-Speech is recognized on your Mac (Apple's on-device engine, or an open model you download). Cleanup, planning, and voices run on your Mac. Models are never bundled: they download on demand to `~/Library/Application Support/FlowShip/models`, with their size shown first. FlowShip has no accounts, analytics, or telemetry. The network is used only for model downloads, update checks, Code mode with your own key, and the optional remote model for Agent: off by default and labeled as leaving your device, it plans Agent requests with your Code key's provider (Anthropic first) and sends only the request, Flow's tool list, and the app and browser names it plans with, never screen or file contents; planning on your Mac stays the fallback. Details: [docs/privacy.md](docs/privacy.md).
+Speech is recognized on your Mac by an open model: Parakeet TDT 0.6B v2 for English, v3 for 25 European languages, and Whisper large-v3-turbo for the rest, picked from your system languages and downloaded during setup. Apple's speech engine is only a choice you can make in Settings. Cleanup, planning, and voices run on your Mac. Models are never bundled: they download on demand to `~/Library/Application Support/FlowShip/models`, with their size shown first. FlowShip has no accounts, analytics, or telemetry. The network is used only for model downloads, update checks, Code mode with your own key, and the optional remote model for Agent: off by default and labeled as leaving your device, it plans Agent requests with your Code key's provider (Anthropic first) and sends only the request, Flow's tool list, and the app and browser names it plans with, never screen or file contents; planning on your Mac stays the fallback. Details: [docs/privacy.md](docs/privacy.md).
 
 ## Status, honestly
 
 Built and tested on the build Mac (Apple M6, macOS 27.2):
-- Unit and integration tests: core 73, app 169, Flow MCP bridge 41, voice worker 5, pixel art 64, UI icons 23, plus typechecks for every package and a site build.
+- Unit and integration tests: core 76, app 216, Flow MCP bridge 41, voice worker 5, pixel art 86, UI icons 23, plus typechecks for every package and a site build.
 - The app launched earlier in the build with the speech engine ready and its windows created.
-- Speech engines benchmarked on fixtures ([docs/benchmarks.md](docs/benchmarks.md)): Apple's hybrid recognizer with contextual names is the default; Parakeet remains the open option.
+- Speech models benchmarked on recorded fixtures ([docs/benchmarks.md](docs/benchmarks.md)): Parakeet v2 is the English default, with key release to text in 54 to 61 ms for a 2-second utterance (audio files fed to the engine, not a live microphone).
 - Flow's Phonon voices spoke through the real audio path (checked by events, timing, and speech recognition, not by ear); about 75 to 105 ms from a reply to sound.
 - Esc was captured from the front app while an Agent run was active, using synthetic key events.
 
