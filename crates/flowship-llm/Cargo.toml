@@ -1,0 +1,25 @@
+[package]
+name = "flowship-llm"
+description = "Flow's on-device language model worker: polish, voice edits, Agent plans, and Code task shaping on an open model sized for the Mac, in its own process."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "flowship_llm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "flowship-llm"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+
+# llama.cpp on Metal (D80). OpenMP is off: Apple's clang has none and the GPU does the work.
+# `common` brings llama.cpp's JSON schema to grammar converter, which keeps plans valid JSON.
+[target.'cfg(target_os = "macos")'.dependencies]
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["metal", "common"] }

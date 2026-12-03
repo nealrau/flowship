@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/flowship-core", "crates/flowship-mcp", "crates/flowship-voice", "apps/desktop/src-tauri"]
+members = ["crates/flowship-core", "crates/flowship-mcp", "crates/flowship-voice", "crates/flowship-llm", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -31,6 +31,10 @@ opt-level = 3
 
 # The same for the Phonon voice runtime in flowship-voice (ptts and its tensor crates):
 # unoptimized, a spoken reply takes many times longer to make than to play.
+# llama.cpp (flowship-llm, D80) is unusable unoptimized, like transcribe.cpp.
+[profile.dev.package.llama-cpp-sys-2]
+opt-level = 3
+
 [profile.dev.package.ptts]
 opt-level = 3
 [profile.dev.package.xn]
