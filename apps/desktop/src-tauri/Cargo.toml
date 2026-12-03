@@ -26,6 +26,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 flowship-core = { path = "../../../crates/flowship-core" }
+# The Flow MCP bridge's wire types (the app is the other end of its socket).
+flowship-mcp = { path = "../../../crates/flowship-mcp" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-updater = "2"
 tauri-plugin-single-instance = "2"

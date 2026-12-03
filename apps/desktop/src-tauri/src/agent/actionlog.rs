@@ -56,6 +56,17 @@ impl ActionLog {
 
     /// Adds an entry. A step's outcome never depends on the log being saved.
     pub fn record(&self, plan_id: &str, step_id: &str, description: &str, outcome: Outcome, undo: Option<UndoAction>) -> ActionLogEntry {
+        self.add(plan_id, step_id, description, outcome, undo, None)
+    }
+
+    /// Adds an entry for an action on the interface (`uia`), naming the agent
+    /// that asked for it through Flow MCP, if any. These cannot be undone.
+    pub fn record_ui(&self, client: Option<&str>, tool: &str, description: &str, outcome: Outcome) -> ActionLogEntry {
+        let plan = if client.is_some() { "mcp" } else { "ui" };
+        self.add(plan, tool, description, outcome, None, client.map(str::to_string))
+    }
+
+    fn add(&self, plan_id: &str, step_id: &str, description: &str, outcome: Outcome, undo: Option<UndoAction>, client: Option<String>) -> ActionLogEntry {
         let entry = ActionLogEntry {
             id: new_id(),
             at: now_iso(),
@@ -64,6 +75,7 @@ impl ActionLog {
             description: description.into(),
             outcome,
             undoable: undo.is_some() && outcome == Outcome::Done,
+            client,
         };
         let _guard = self.guard();
         let mut records = self.load();

@@ -312,6 +312,13 @@ pub struct Settings {
     pub agent_custom_rules: AgentCustomRules,
     /// Folders Agent's file tools may touch (D71). `~` is the home folder.
     pub agent_folders: Vec<String>,
+    /// Agent plans with the provider of a saved Code key (Anthropic first)
+    /// instead of the on-device model. Off by default; it leaves the device.
+    pub agent_remote_model: bool,
+    /// Let other agents (Claude Code, Codex, any MCP client) use Flow (D72). Off by default.
+    pub mcp_enabled: bool,
+    /// Permission mode for what other agents ask Flow to do; Custom uses `agent_custom_rules`.
+    pub mcp_permission: AgentPermission,
     /// Agent says its replies out loud (D68); they are always shown too.
     pub speak_replies: bool,
     /// A voice id from `voice_list`.
@@ -357,6 +364,9 @@ impl Default for Settings {
             agent_permission: AgentPermission::Auto,
             agent_custom_rules: AgentCustomRules::default(),
             agent_folders: default_agent_folders(),
+            agent_remote_model: false,
+            mcp_enabled: false,
+            mcp_permission: AgentPermission::Auto,
             speak_replies: true,
             agent_voice: DEFAULT_VOICE.into(),
             voice_pace: 1.0,
@@ -538,6 +548,9 @@ mod tests {
             })
         );
         assert_eq!(v["agentFolders"], json!(["~/Desktop", "~/Documents", "~/Downloads"]));
+        assert_eq!(v["agentRemoteModel"], json!(false));
+        assert_eq!(v["mcpEnabled"], json!(false));
+        assert_eq!(v["mcpPermission"], json!("auto"));
         assert_eq!(v["speakReplies"], json!(true));
         assert_eq!(v["agentVoice"], json!("phonon-hadley"));
         assert_eq!(v["voicePace"], json!(1.0));
@@ -556,8 +569,8 @@ mod tests {
         let fields = [
             "pushKey", "handsFree", "commandModifier", "sounds", "soundVolume", "bubble", "cleanup", "backtrack", "spokenFormatting", "smartMode",
             "promptMode", "learnCorrections", "styles", "language", "speechEngine", "polishModel", "historyRetentionDays", "launchAtLogin", "theme",
-            "checkForUpdates", "updateChannel", "agentExecution", "agentPermission", "agentCustomRules", "agentFolders", "speakReplies",
-            "agentVoice", "voicePace",
+            "checkForUpdates", "updateChannel", "agentExecution", "agentPermission", "agentCustomRules", "agentFolders", "agentRemoteModel",
+            "mcpEnabled", "mcpPermission", "speakReplies", "agentVoice", "voicePace",
         ];
         let obj = v.as_object().unwrap();
         assert_eq!(obj.len(), fields.len());
@@ -644,6 +657,33 @@ mod tests {
             assert_eq!(serde_json::to_value(s.agent_permission).unwrap(), json!(id));
         }
         assert!(merge_patch(&base, &json!({ "agentPermission": "yolo" })).is_err());
+    }
+
+    #[test]
+    fn other_agents_are_off_until_turned_on() {
+        use flowship_core::permissions::PermissionMode;
+        let base = Settings::default();
+        assert!(!base.mcp_enabled);
+        assert_eq!(base.mcp_permission.core(), PermissionMode::Auto);
+        let next = merge_patch(&base, &json!({ "mcpEnabled": true, "mcpPermission": "manual" })).unwrap();
+        assert!(next.mcp_enabled);
+        assert_eq!(next.mcp_permission.core(), PermissionMode::Manual);
+        assert_eq!(next.agent_permission.core(), PermissionMode::Auto, "Flow's own mode is separate");
+        assert!(merge_patch(&base, &json!({ "mcpPermission": "yolo" })).is_err());
+        assert!(merge_patch(&base, &json!({ "mcpEnabled": "yes" })).is_err());
+    }
+
+    #[test]
+    fn the_remote_model_for_agent_is_off_until_turned_on() {
+        let base = Settings::default();
+        assert!(!base.agent_remote_model);
+        let next = merge_patch(&base, &json!({ "agentRemoteModel": true })).unwrap();
+        assert!(next.agent_remote_model);
+        assert!(merge_patch(&base, &json!({ "agentRemoteModel": "on" })).is_err());
+        // Settings saved before the field existed read as off.
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("agentRemoteModel");
+        assert!(!serde_json::from_value::<Settings>(old).unwrap().agent_remote_model);
     }
 
     #[test]

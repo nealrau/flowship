@@ -86,6 +86,9 @@ pub struct ActionLogEntry {
     pub description: String,
     pub outcome: Outcome,
     pub undoable: bool,
+    /// Set when another agent asked for this through Flow MCP, for example "Claude Code".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
 }
 
 /// Tool arguments as name and value pairs, the shape `flowship_core::agent` uses.
@@ -139,6 +142,9 @@ pub struct AgentVisual {
     pub cursor: Option<Cursor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<Rect>,
+    /// Set when another agent is driving Flow through MCP; the ring's label names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
 }
 
 #[cfg(test)]
@@ -197,17 +203,21 @@ mod tests {
             description: "d".into(),
             outcome: Outcome::Undone,
             undoable: false,
+            client: None,
         };
         assert_eq!(
             serde_json::to_value(&entry).unwrap(),
             json!({ "id": "e", "at": "t", "planId": "p", "stepId": "s1", "description": "d", "outcome": "undone", "undoable": false })
         );
+        let from_mcp = ActionLogEntry { client: Some("Claude Code".into()), ..entry };
+        assert_eq!(serde_json::to_value(&from_mcp).unwrap()["client"], "Claude Code");
         let visual = AgentVisual {
             active: true,
             mode: Mode::Ninja,
             label: Some("Open the store page".into()),
             cursor: Some(Cursor { x: 10.0, y: 20.5, action: CursorAction::Point }),
             target: Some(Rect { x: 0.0, y: 25.0, width: 800.0, height: 600.0 }),
+            client: None,
         };
         assert_eq!(
             serde_json::to_value(&visual).unwrap(),
@@ -217,7 +227,9 @@ mod tests {
                 "target": { "x": 0.0, "y": 25.0, "width": 800.0, "height": 600.0 }
             })
         );
-        let off = AgentVisual { active: false, mode: Mode::Watch, label: None, cursor: None, target: None };
+        let off = AgentVisual { active: false, mode: Mode::Watch, label: None, cursor: None, target: None, client: None };
         assert_eq!(serde_json::to_value(&off).unwrap(), json!({ "active": false, "mode": "watch" }));
+        let mcp = AgentVisual { client: Some("Codex".into()), ..off };
+        assert_eq!(serde_json::to_value(&mcp).unwrap()["client"], "Codex");
     }
 }

@@ -214,6 +214,24 @@ Result: `{}` once the samples are scheduled. Playback starts with the first chun
 
 No params. Stops the Mac voice and any streamed reply at once; each reports `voiceStopped`. Result: `{}`.
 
+### screen.permission, screen.requestPermission
+
+No params. Result: `{ granted }`, whether FlowShip has Screen Recording. `requestPermission` shows the system prompt the first time it is called and only reports afterwards; FlowShip calls it once, the first time `look` is used.
+
+### screen.look
+
+Captures one window with ScreenCaptureKit (only that window, so Flow's overlay is never in it) and reads it with Vision text recognition at the fast level.
+
+| Param | Type | Default |
+|---|---|---|
+| `pid` | int | required: the window's process |
+| `frame` | `[x, y, width, height]` | required: the window's frame in screen points (top-left origin), to pick the window |
+| `region` | `[x, y, width, height]` | none: keep only this part (an element), in screen points |
+| `ocr` | bool | `true` |
+| `maxEdge` | int | `1568`: longest side of the returned image, in pixels |
+
+Result: `{ frame, image: { mime_type, width, height, data }, ocr?: [{ text, frame, confidence }], latencyMs }`. `frame` is the captured area in screen points; `data` is a base64 JPEG; OCR frames are in screen points (Vision's boxes are approximate). Errors: `screen_permission` (Screen Recording is missing), `window_not_found`, `look_failed`.
+
 ### llm.status
 
 No params. Result: `{ availability, reason?, contextSize }` with `availability` as in `hello.appleIntelligence`.
@@ -351,6 +369,9 @@ No params. Replies `{}`, then stops any recording and exits with status 0.
 | `install_failed` | `speech.install` failed |
 | `sound_error` | No audio output |
 | `voice_error` | Spoken replies could not start the audio output |
+| `screen_permission` | `screen.look` without Screen Recording |
+| `window_not_found` | `screen.look` found no such window on screen |
+| `look_failed` | The capture could not be scaled or encoded |
 | `voice_stopped` | `voice.chunk` for a reply that was stopped or replaced |
 | `llm_unavailable` | Apple Intelligence unavailable (`data.availability`) |
 | `timeout` | The request's deadline passed |

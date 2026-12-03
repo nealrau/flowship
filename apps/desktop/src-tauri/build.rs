@@ -8,14 +8,14 @@
 //!    release profile a failed Swift build fails the build.
 //!    Set `FLOWSHIP_SKIP_ENGINE_BUILD=1` to skip the Swift build (a placeholder
 //!    is written only when no engine binary exists yet).
-//! 2. On macOS targets, builds the Phonon voice worker (`crates/flowship-voice`,
-//!    D73) with a nested `cargo build` into its own target folder (the outer
-//!    build holds the lock on the shared one) and copies it to
-//!    `binaries/flowship-voice-<target triple>`, the second `externalBin`
-//!    sidecar. Without the `phonon-tts` feature, or with
-//!    `FLOWSHIP_SKIP_VOICE_BUILD=1`, a placeholder stands in. A failed build
-//!    leaves the placeholder in a debug profile (Flow then speaks with the Mac
-//!    voice) and fails a release build.
+//! 2. On macOS targets, builds the Rust sidecars with a nested `cargo build`
+//!    each, into their own target folders (the outer build holds the lock on
+//!    the shared one), and copies them to `binaries/<name>-<target triple>`
+//!    for `externalBin`: the Phonon voice worker (`crates/flowship-voice`,
+//!    D73; with the `phonon-tts` feature) and the Flow MCP bridge
+//!    (`crates/flowship-mcp`, D72). `FLOWSHIP_SKIP_VOICE_BUILD=1` and
+//!    `FLOWSHIP_SKIP_MCP_BUILD=1` skip them. A placeholder stands in for one
+//!    that is skipped or fails in a debug profile; a release build fails.
 //! 3. Detects the tray icon PNGs. When both exist they are embedded; otherwise
 //!    the app draws a simple fallback icon at runtime.
 //! 4. Runs `tauri_build::build()`.
@@ -36,7 +36,8 @@ fn main() {
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         engine(&manifest_dir, &target);
-        voice_worker(&manifest_dir, &target);
+        sidecar(&manifest_dir, &target, &VOICE);
+        sidecar(&manifest_dir, &target, &MCP);
     }
 
     tauri_build::build();
@@ -157,83 +158,116 @@ fn build_swift(engine_dir: &Path, release: bool) -> Result<PathBuf, String> {
     }
 }
 
-const VOICE_PLACEHOLDER: &str = r#"#!/bin/sh
+/// A Rust binary of the workspace shipped next to the app as an `externalBin` sidecar.
+struct Sidecar {
+    package: &'static str,
+    /// The cargo feature of this crate that ships it, if it is optional.
+    feature: Option<&'static str>,
+    /// Set to skip building it (a placeholder stands in).
+    skip_env: &'static str,
+    /// What a build without it tells the app.
+    placeholder: &'static str,
+    /// What the app does without it, for the warning.
+    without: &'static str,
+}
+
+const VOICE: Sidecar = Sidecar {
+    package: "flowship-voice",
+    feature: Some("CARGO_FEATURE_PHONON_TTS"),
+    skip_env: "FLOWSHIP_SKIP_VOICE_BUILD",
+    placeholder: r#"#!/bin/sh
 # Placeholder written by apps/desktop/src-tauri/build.rs: this build has no Phonon
 # voice worker, so FlowShip speaks Agent replies with the Mac voice instead.
 exit 1
-"#;
+"#,
+    without: "Flow will speak with the Mac voice until it builds",
+};
 
-fn voice_worker(manifest_dir: &Path, target: &str) {
+const MCP: Sidecar = Sidecar {
+    package: "flowship-mcp",
+    feature: None,
+    skip_env: "FLOWSHIP_SKIP_MCP_BUILD",
+    placeholder: r#"#!/bin/sh
+# Placeholder written by apps/desktop/src-tauri/build.rs: this build has no Flow MCP
+# bridge, so other agents cannot use Flow through it.
+echo '{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"This build of FlowShip has no Flow MCP bridge."}}'
+exit 1
+"#,
+    without: "other agents cannot reach Flow until it builds",
+};
+
+fn sidecar(manifest_dir: &Path, target: &str, car: &Sidecar) {
     let workspace = manifest_dir.join("..").join("..").join("..");
-    println!("cargo::rerun-if-changed={}", workspace.join("crates").join("flowship-voice").display());
+    println!("cargo::rerun-if-changed={}", workspace.join("crates").join(car.package).display());
     println!("cargo::rerun-if-changed={}", workspace.join("Cargo.lock").display());
     println!("cargo::rerun-if-changed={}", workspace.join("Cargo.toml").display());
-    println!("cargo::rerun-if-env-changed=FLOWSHIP_SKIP_VOICE_BUILD");
+    println!("cargo::rerun-if-env-changed={}", car.skip_env);
 
     let binaries = manifest_dir.join("binaries");
-    let dest = binaries.join(format!("flowship-voice-{target}"));
+    let dest = binaries.join(format!("{}-{target}", car.package));
     let release = env::var("PROFILE").as_deref() == Ok("release");
     if let Err(e) = fs::create_dir_all(&binaries) {
-        fail_voice(release, &format!("could not create {}: {e}", binaries.display()));
+        fail_sidecar(release, car, &format!("could not create {}: {e}", binaries.display()));
         return;
     }
     let placeholder = || {
         if !dest.exists() || is_placeholder(&dest) {
-            write_script(&dest, VOICE_PLACEHOLDER);
+            write_script(&dest, car.placeholder);
         }
     };
-    if env::var_os("CARGO_FEATURE_PHONON_TTS").is_none() {
-        // Tauri still expects the sidecar file. A worker from a build with the
+    if car.feature.is_some_and(|f| env::var_os(f).is_none()) {
+        // Tauri still expects the sidecar file. A binary from a build with the
         // feature stays (this build never starts it), so switching features back
         // does not leave the other build with a placeholder.
         placeholder();
         return;
     }
-    if env::var("FLOWSHIP_SKIP_VOICE_BUILD").is_ok_and(|v| !v.is_empty() && v != "0") {
+    if env::var(car.skip_env).is_ok_and(|v| !v.is_empty() && v != "0") {
         if release {
-            panic!("FLOWSHIP_SKIP_VOICE_BUILD is set, but a release build with phonon-tts needs the voice worker.");
+            panic!("{} is set, but a release build needs {}.", car.skip_env, car.package);
         }
         placeholder();
-        println!("cargo::warning=Skipped the voice worker build (FLOWSHIP_SKIP_VOICE_BUILD is set).");
+        println!("cargo::warning=Skipped building {} ({} is set).", car.package, car.skip_env);
         return;
     }
-    match build_voice(&workspace, target, release) {
+    match build_package(&workspace, car.package, target, release) {
         Ok(product) => {
             if let Err(e) = fs::copy(&product, &dest) {
-                fail_voice(release, &format!("could not copy {} to {}: {e}", product.display(), dest.display()));
+                fail_sidecar(release, car, &format!("could not copy {} to {}: {e}", product.display(), dest.display()));
                 placeholder();
             } else if release {
                 match Command::new("strip").arg("-x").arg(&dest).status() {
                     Ok(s) if s.success() => {}
-                    Ok(s) => println!("cargo::warning=strip -x on the voice worker exited with {s}; keeping it unstripped"),
-                    Err(e) => println!("cargo::warning=could not run strip on the voice worker ({e}); keeping it unstripped"),
+                    Ok(s) => println!("cargo::warning=strip -x on {} exited with {s}; keeping it unstripped", car.package),
+                    Err(e) => println!("cargo::warning=could not run strip on {} ({e}); keeping it unstripped", car.package),
                 }
             }
         }
         Err(message) => {
-            fail_voice(release, &message);
-            // Keep a previously built worker if there is one; otherwise leave the placeholder.
+            fail_sidecar(release, car, &message);
+            // Keep a previously built binary if there is one; otherwise leave the placeholder.
             placeholder();
         }
     }
 }
 
-/// Builds flowship-voice with the same cargo, profile, and target, in its own
-/// target folder, and returns the built executable.
-fn build_voice(workspace: &Path, target: &str, release: bool) -> Result<PathBuf, String> {
+/// Builds one workspace package with the same cargo, profile, and target, in
+/// its own target folder (the outer build holds the lock on the shared one),
+/// and returns the built executable.
+fn build_package(workspace: &Path, package: &str, target: &str, release: bool) -> Result<PathBuf, String> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    // OUT_DIR sits under <target dir>/[<triple>/]<profile>/build/; the worker gets
+    // OUT_DIR sits under <target dir>/[<triple>/]<profile>/build/; the package gets
     // its own folder beside the profile folders.
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("OUT_DIR is not set")?);
     let build_dir = out_dir.ancestors().find(|p| p.file_name().is_some_and(|n| n == "build")).ok_or("unexpected OUT_DIR")?;
-    let target_dir = build_dir.parent().and_then(Path::parent).ok_or("unexpected OUT_DIR")?.join("flowship-voice-build");
+    let target_dir = build_dir.parent().and_then(Path::parent).ok_or("unexpected OUT_DIR")?.join(format!("{package}-build"));
     let build = |offline: bool| {
         let mut command = Command::new(&cargo);
         command
             .current_dir(workspace)
-            .args(["build", "--locked", "-p", "flowship-voice", "--target", target, "--target-dir"])
+            .args(["build", "--locked", "-p", package, "--bin", package, "--target", target, "--target-dir"])
             .arg(&target_dir)
-            // Clippy's wrapper belongs to the outer build; under it the worker would rebuild on every switch.
+            // Clippy's wrapper belongs to the outer build; under it the package would rebuild on every switch.
             .env_remove("RUSTC_WORKSPACE_WRAPPER");
         if release {
             command.arg("--release");
@@ -247,20 +281,20 @@ fn build_voice(workspace: &Path, target: &str, release: bool) -> Result<PathBuf,
     // network first (everything is usually cached), then let cargo fetch what is missing.
     let status = match build(true) {
         Ok(s) if s.success() => s,
-        _ => build(false).map_err(|e| format!("could not run cargo for the voice worker ({e})"))?,
+        _ => build(false).map_err(|e| format!("could not run cargo for {package} ({e})"))?,
     };
     if !status.success() {
-        return Err(format!("`cargo build -p flowship-voice` failed with {status}"));
+        return Err(format!("`cargo build -p {package}` failed with {status}"));
     }
-    let product = target_dir.join(target).join(if release { "release" } else { "debug" }).join("flowship-voice");
+    let product = target_dir.join(target).join(if release { "release" } else { "debug" }).join(package);
     if product.is_file() { Ok(product) } else { Err(format!("cargo reported success but {} does not exist", product.display())) }
 }
 
-fn fail_voice(release: bool, message: &str) {
+fn fail_sidecar(release: bool, car: &Sidecar, message: &str) {
     if release {
-        panic!("FlowShip voice worker build failed: {message}");
+        panic!("{} build failed: {message}", car.package);
     }
-    println!("cargo::warning=FlowShip voice worker build failed: {message}. Flow will speak with the Mac voice until it builds.");
+    println!("cargo::warning={} build failed: {message}. A placeholder stands in; {}.", car.package, car.without);
 }
 
 fn fail(release: bool, message: &str) {

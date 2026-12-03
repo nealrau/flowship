@@ -32,7 +32,7 @@ Talk, it types. FlowShip is a free, local, open-source dictation app for the Mac
 
 ## Local first
 
-Speech is recognized on your Mac (Apple's on-device engine, or an open model you download). Cleanup, planning, and voices run on your Mac. Models are never bundled: they download on demand to `~/Library/Application Support/FlowShip/models`, with their size shown first. FlowShip has no accounts, analytics, or telemetry. The network is used only for model downloads, update checks, and Code mode with your own key. An optional remote model for Agent, off by default and labeled as leaving your device, is planned; its switch in Settings is not wired yet. Details: [docs/privacy.md](docs/privacy.md).
+Speech is recognized on your Mac (Apple's on-device engine, or an open model you download). Cleanup, planning, and voices run on your Mac. Models are never bundled: they download on demand to `~/Library/Application Support/FlowShip/models`, with their size shown first. FlowShip has no accounts, analytics, or telemetry. The network is used only for model downloads, update checks, Code mode with your own key, and the optional remote model for Agent: off by default and labeled as leaving your device, it plans Agent requests with your Code key's provider (Anthropic first) and sends only the request, Flow's tool list, and the app and browser names it plans with, never screen or file contents; planning on your Mac stays the fallback. Details: [docs/privacy.md](docs/privacy.md).
 
 ## Status, honestly
 

@@ -8,6 +8,7 @@ This describes the Rust app core in `apps/desktop/src-tauri`: the threads and ta
 |---|---|
 | `FlowShip` (Rust, Tauri v2) | Menu bar app. Owns the dictation state machine, the text pipeline, storage, settings, model downloads, updates, and every command the UI calls. Hosts three webviews: `main`, `bubble`, `onboarding`. |
 | `flowship-engine` (Swift, macOS only) | Sidecar started by the app with no arguments. Microphone capture, Apple on-device speech, interface sounds, Apple Foundation Models, Flow's spoken replies (the Mac voice, and playback of Phonon audio). JSON lines over stdin and stdout. |
+| `flowship-mcp` (Rust, macOS only for now) | Started by an MCP client (Claude Code, Codex, Claude Desktop), not by the app. Speaks MCP on stdio and relays each tool call to the app's Unix socket (`flow.sock` in the data folder, mode 0600), where `mcp/` answers it (D72; docs/mcp-protocol.md). Shipped next to the app as an `externalBin` sidecar so setup commands can name it (`mcp_server_path`). |
 | `flowship-voice` (Rust, macOS only for now) | Sidecar from `crates/flowship-voice` (D73). Started on the first Phonon reply, makes each reply's audio with the Phonon 31M model and streams it back as JSON lines, and is closed 90 s after the last reply so the model's memory goes back to the system. |
 
 On Windows there is no engine: audio is captured with cpal and transcribed with transcribe-cpp (open models only), and there are no interface sounds yet.
@@ -32,7 +33,11 @@ On Windows there is no engine: audio is captured with cpal and transcribed with 
 | `keys.rs` | Code mode keys in the system keychain (service "FlowShip Code"); masked hints in SQLite. |
 | `updater.rs` | Background checks every 6 hours, download, "Update FlowShip", install and relaunch. |
 | `commands.rs` | The commands in `bridge/tauri.ts` (plus `dictation_undo` and `dictation_copy_last`). |
-| `agent.rs`, `code/` | Placeholders that return "not built yet" until the Agent and Code runtimes land. |
+| `agent.rs`, `code/` | The Agent runtime (plans, permission modes, Watch and Ninja, the action log) and the Code runtime (provider-neutral tool loop). |
+| `uia/` | Flow's see-and-act layer (D72): outlines of the front window as accessibility elements with expiring ids, find, press, values, focus, typing, keys and scrolling posted to one process, menu commands, `look` (window capture and OCR in the Swift helper), and `point` with Flow's cursor. A `Platform` trait with the macOS implementation (`uia/macos.rs`); other systems say it is not available yet. Never moves the pointer; refuses password-like fields in every mode. |
+| `mcp/` | FlowShip's end of Flow MCP: the socket server (only while `mcpEnabled` is on), the client list and its approvals, each tool on `uia/` under `ui_risk::decide_ui`, waiting events while the user decides, Esc and `mcp_stop`, and action-log entries with the client's name. |
+| `escape.rs` | One Esc for dictation, Agent runs, actions through Flow MCP, and speech. |
+| `voice.rs`, `voice/` | Spoken replies: the Mac voice and the Phonon voices (through the `flowship-voice` worker). |
 
 ## Threads and tasks
 
@@ -45,6 +50,7 @@ On Windows there is no engine: audio is captured with cpal and transcribed with 
 | Dictation worker (async task) | Takes `Start`, `Stop`, `Cancel`, `Undo` in order: reads the field, records, recognizes, runs the pipeline, inserts, saves history. Ordering means a cancel never overtakes its start. | speech, engine, platform, db, dictation thread |
 | Engine supervisor (async) | Spawns `flowship-engine`, reads stdout (responses to pending requests, events to a broadcast), restarts with backoff (0.5 s doubling to 30 s), fails pending requests on exit | engine process |
 | Engine writer and stderr tasks (async) | Write request lines; log engine stderr at debug level | engine process |
+| Flow MCP socket (async) | Accepts bridge connections while "Let other agents use Flow" is on; one reader and one writer task per connection, one task per call (actions run one at a time; `uia` work goes to the blocking pool) | bridges, `uia`, Agent screen (approvals), action log |
 | Speech pump (async) | Routes engine events for the active recording (`recording`, `level`, `partial`, `sessionError`) to the sink; remembers a `recording` that arrives before `audio.start` returns | dictation thread, bubble, webviews |
 | Blocking pool | Field context reads, insertion, keychain calls, transcribe-cpp runs, file hashing | platform, keyring, transcribe-cpp |
 | Background tasks (async) | Update checks (20 s after launch, then every 6 hours), daily retention and audio cleanup, model downloads, permission watching after a Settings link, correction checks | network, db |

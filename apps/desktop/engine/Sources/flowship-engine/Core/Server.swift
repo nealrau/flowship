@@ -112,6 +112,12 @@ final class Server: Sendable {
             return ["status": .string(Permissions.microphoneStatus())]
         case "permissions.requestMicrophone":
             return ["status": .string(await Permissions.requestMicrophone())]
+        case "screen.permission":
+            return ScreenLook.permission()
+        case "screen.requestPermission":
+            return ScreenLook.requestPermission()
+        case "screen.look":
+            return try await ScreenLook.look(p)
         case "voice.list":
             return VoiceOutput.shared.voices()
         case "voice.speak":

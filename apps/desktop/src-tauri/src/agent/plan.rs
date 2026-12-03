@@ -177,6 +177,29 @@ pub fn build_plan(request: &str, engine: Result<Value, String>, windows: bool, i
     Ok(built)
 }
 
+/// A plan from the remote model (`model` names it), through the same
+/// validation as an on-device plan. An error means the caller should ask the
+/// on-device model instead: the answer was unusable, or it found no steps for
+/// a request a built-in plan covers.
+pub fn build_remote(request: &str, answer: &Value, model: &str, windows: bool, id: String, created_at: String) -> Result<BuiltPlan, String> {
+    let answer = read_engine_answer(answer)?;
+    if answer.steps.is_empty() {
+        if fallback_plan(request).is_some() {
+            return Err("the remote model found no steps".into());
+        }
+        let summary = if answer.summary.is_empty() { "Flow's tools cannot do that yet.".to_string() } else { answer.summary };
+        return Ok(BuiltPlan {
+            plan: AgentPlan { id, request: request.into(), summary, reasoning: answer.reasoning, reply: None, steps: Vec::new(), model: model.into(), created_at },
+            args: Vec::new(),
+        });
+    }
+    let drafts: Vec<StepDraft> = answer.steps.iter().map(|(d, _)| d.clone()).collect();
+    validate(&drafts, windows).map_err(|e| format!("the remote plan was not valid ({e:?})"))?;
+    let details = answer.steps.iter().map(|(_, detail)| detail.clone()).collect();
+    let summary = if answer.summary.is_empty() { request.to_string() } else { answer.summary };
+    Ok(assemble(request, &drafts, details, summary, answer.reasoning, model.into(), windows, id, created_at))
+}
+
 /// The summary, the reasoning, and what Flow says about a built-in plan.
 fn builtin_summary(drafts: &[StepDraft]) -> (String, Option<String>, String) {
     if drafts.iter().any(|d| d.tool == "handoff.install") {
@@ -325,5 +348,27 @@ mod tests {
         assert_eq!(steps[2].detail, None, "the store address is not known until the recommendation runs");
         assert_eq!(steps[3].detail.as_deref(), Some("You click Install in the store. FlowShip never installs on its own.".replace("FlowShip", crate::brand::app_name()).as_str()));
         assert!(built.plan.reasoning.is_some());
+    }
+
+    #[test]
+    fn remote_plans_pass_the_same_checks_and_name_their_model() {
+        let model = "claude-opus-5-5 on Anthropic (remote)";
+        let remote = |answer: Value, request: &str| build_remote(request, &answer, model, false, "p2".into(), "2026-12-02T10:00:00.000Z".into());
+        let good = json!({ "summary": "Open the page.", "reasoning": "It is a link.", "steps": [{ "tool": "open.url", "title": "Open the page", "args": { "url": "https://example.com" } }] });
+        let built = remote(good, "open example.com").unwrap();
+        assert_eq!(built.plan.model, model);
+        assert_eq!(built.plan.steps[0].tool, "open.url");
+        assert_eq!(built.plan.steps[0].risk, "read", "the catalog sets the risk, never the model");
+        // A tool the catalog does not have, or a shell command off the read-only list, is not used.
+        // (Addresses and arguments are checked when the step runs, as for on-device plans.)
+        assert!(remote(json!({ "summary": "", "reasoning": "", "steps": [{ "tool": "shell.rm", "title": "x", "args": {} }] }), "x").is_err());
+        assert!(remote(json!({ "summary": "", "reasoning": "", "steps": [{ "tool": "shell.run", "title": "x", "args": { "command": "rm -rf ~" } }] }), "x").is_err());
+        // No steps: the built-in plan gets its turn when one exists...
+        assert!(remote(json!({ "summary": "Can't.", "reasoning": "", "steps": [] }), "install an ad blocker").is_err());
+        // ...and otherwise the remote model's answer stands.
+        let none = remote(json!({ "summary": "Flow cannot order food.", "reasoning": "", "steps": [] }), "order me a pizza").unwrap();
+        assert!(none.plan.steps.is_empty());
+        assert_eq!(none.plan.summary, "Flow cannot order food.");
+        assert!(remote(json!({ "summary": "no list" }), "x").is_err());
     }
 }

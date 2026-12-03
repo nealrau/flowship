@@ -1,41 +1,34 @@
 /*
- * Agent's optional remote model. Off by default. The native side has no
- * setting for it yet, so for now the choice lives in this window's storage;
- * any screen can read it with useAgentRemoteModel() and stays in sync.
+ * Agent's optional remote model, the Settings field agentRemoteModel (off by
+ * default). When it is on and a Code key is saved, the native side plans with
+ * that provider and keeps the on-device model as the fallback. Any screen can
+ * read it with useAgentRemoteModel().
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useContext, useEffect } from 'react';
+import { MainContext } from './context';
 
-const KEY = 'flowship-agent-remote-model';
-const EVENT = 'flowship:agent-remote-model';
+/** Where earlier builds kept the switch, before the setting existed. */
+const OLD_KEY = 'flowship-agent-remote-model';
 
-function read(): boolean {
-  try {
-    return window.localStorage.getItem(KEY) === 'on';
-  } catch {
-    return false;
-  }
-}
-
-/** [on, set]. Storage can be unavailable; the switch still works for this session. */
+/** [on, set]. */
 export function useAgentRemoteModel(): [boolean, (on: boolean) => void] {
-  const [on, setOn] = useState(read);
+  const main = useContext(MainContext);
+  const settings = main?.settings;
+  const on = settings?.agentRemoteModel ?? false;
+  const set = useCallback((next: boolean) => void main?.updateSettings({ agentRemoteModel: next }), [main]);
+
+  // Carry over a switch turned on in an earlier build, once.
   useEffect(() => {
-    const sync = () => setOn(read());
-    window.addEventListener(EVENT, sync);
-    window.addEventListener('storage', sync);
-    return () => {
-      window.removeEventListener(EVENT, sync);
-      window.removeEventListener('storage', sync);
-    };
-  }, []);
-  const set = useCallback((next: boolean) => {
+    if (!settings) return;
     try {
-      window.localStorage.setItem(KEY, next ? 'on' : 'off');
+      const old = window.localStorage.getItem(OLD_KEY);
+      if (old === null) return;
+      window.localStorage.removeItem(OLD_KEY);
+      if (old === 'on' && !settings.agentRemoteModel) set(true);
     } catch {
-      /* Private windows can refuse storage; keep the choice in memory. */
+      /* Storage can be unavailable; the setting is what counts. */
     }
-    setOn(next);
-    window.dispatchEvent(new Event(EVENT));
-  }, []);
+  }, [settings, set]);
+
   return [on, set];
 }

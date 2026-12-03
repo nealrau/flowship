@@ -38,7 +38,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
 use tools::{SystemHost, Vars};
-use types::{ActionLogEntry, AgentPlan, AgentVisual, Mode, PlanStep};
+use types::{AgentPlan, PlanStep};
+// For the `uia` layer, which shows the same cursor and writes to the same log.
+pub use actionlog::ActionLog;
+pub use types::{ActionLogEntry, AgentVisual, Cursor, CursorAction, Mode, Outcome, Rect};
 
 /// How long Watch mode lets an app come forward before looking for its window.
 const FRONT_WAIT: Duration = Duration::from_millis(600);
@@ -47,6 +50,7 @@ const FRONT_WAIT: Duration = Duration::from_millis(600);
 pub struct AgentState {
     runtime: Runtime,
     settings: Arc<SettingsStore>,
+    overlay: Arc<overlay::Overlay>,
 }
 
 impl AgentState {
@@ -57,6 +61,7 @@ impl AgentState {
         crate::escape::install(app.clone());
         let plan_app = app.clone();
         let overlay = Arc::new(overlay::Overlay::new(app.clone()));
+        let run_overlay = overlay.clone();
         let screen_app = app.clone();
         let say_app = app.clone();
         let hooks = Hooks {
@@ -68,7 +73,7 @@ impl AgentState {
             visual: Arc::new(move |visual: &AgentVisual| {
                 // While a run is on screen, Esc belongs to Agent (escape.rs).
                 crate::escape::set_agent(visual.active);
-                overlay.apply(visual);
+                run_overlay.apply(visual);
             }),
             screen: Arc::new(move || overlay::main_screen(&screen_app)),
             say: Arc::new(move |plan_id: &str, reply: &str| crate::voice::say_reply(&say_app, plan_id, reply)),
@@ -77,7 +82,22 @@ impl AgentState {
         let folders = settings.clone();
         let files: FilesFactory = Arc::new(move || files::system_env(&folders.get().agent_folders));
         let runtime = Runtime::new(Arc::new(SystemHost), actionlog::ActionLog::new(db), files, hooks, cfg!(target_os = "windows"));
-        AgentState { runtime, settings }
+        AgentState { runtime, settings, overlay }
+    }
+
+    /// Shows Flow's cursor for an action that is not part of a plan (the `uia`
+    /// layer). Esc capture for those is set by `uia` itself.
+    pub fn show_visual(&self, visual: &AgentVisual) {
+        self.overlay.apply(visual);
+    }
+
+    /// The action log, shared with the `uia` layer.
+    pub fn action_log(&self) -> ActionLog {
+        self.runtime.action_log()
+    }
+
+    pub fn log_entries(&self) -> Vec<ActionLogEntry> {
+        self.runtime.log_entries()
     }
 
     /// Stops the run on screen, if there is one (Esc).
@@ -97,7 +117,7 @@ fn prefs(state: &AppState) -> RunPrefs {
 }
 
 #[tauri::command]
-pub async fn agent_plan(state: State<'_, AppState>, agent: State<'_, AgentState>, request: String) -> Result<AgentPlan, String> {
+pub async fn agent_plan(state: State<'_, AppState>, agent: State<'_, AgentState>, code: State<'_, crate::code::CodeState>, request: String) -> Result<AgentPlan, String> {
     let request = request.trim().to_string();
     if request.is_empty() {
         return Err("Type or say what you want done first.".into());
@@ -116,11 +136,30 @@ pub async fn agent_plan(state: State<'_, AppState>, agent: State<'_, AgentState>
     .unwrap_or_else(|_| plan::Context { windows, ..plan::Context::default() });
 
     let params = plan::engine_params(&request, &ctx);
-    let engine = state.engine.request("llm.plan", params, Duration::from_millis(plan::ENGINE_WAIT_MS)).await.map_err(|e| e.code().to_string());
-    if let Err(code) = &engine {
-        log::info!("agent: the on-device model did not plan ({code})");
+    // With "Use a remote model for Agent" on and a Code key saved, that provider
+    // plans first; the on-device model and the built-in plans stay the fallback.
+    let mut remote = None;
+    if state.settings.get().agent_remote_model {
+        let keys = state.db.keys_list().unwrap_or_default();
+        match crate::code::plan_remotely(&code, &keys, &params).await {
+            Ok(Some((answer, model))) => match plan::build_remote(&request, &answer, &model, windows, new_id(), now_iso()) {
+                Ok(built) => remote = Some(built),
+                Err(e) => log::info!("agent: {e}; asking the on-device model"),
+            },
+            Ok(None) => log::info!("agent: the remote model is on but no Code key is saved; asking the on-device model"),
+            Err(e) => log::info!("agent: the remote model did not plan ({e}); asking the on-device model"),
+        }
     }
-    let built = plan::build_plan(&request, engine, windows, new_id(), now_iso())?;
+    let built = match remote {
+        Some(built) => built,
+        None => {
+            let engine = state.engine.request("llm.plan", params, Duration::from_millis(plan::ENGINE_WAIT_MS)).await.map_err(|e| e.code().to_string());
+            if let Err(code) = &engine {
+                log::info!("agent: the on-device model did not plan ({code})");
+            }
+            plan::build_plan(&request, engine, windows, new_id(), now_iso())?
+        }
+    };
 
     let mut vars = Vars::new();
     if let Some(b) = &ctx.default_browser {
@@ -136,13 +175,63 @@ pub async fn agent_plan(state: State<'_, AppState>, agent: State<'_, AgentState>
 
 /// Runs one waiting step, once; the next step that pauses asks again.
 #[tauri::command(rename_all = "camelCase")]
-pub async fn agent_approve(state: State<'_, AppState>, agent: State<'_, AgentState>, plan_id: String, step_id: String) -> Result<PlanStep, String> {
+pub async fn agent_approve(app: AppHandle, state: State<'_, AppState>, agent: State<'_, AgentState>, plan_id: String, step_id: String) -> Result<PlanStep, String> {
+    if crate::mcp::is_approval(&plan_id) {
+        return answer_mcp(&app, &plan_id, &step_id, true);
+    }
     agent.runtime.approve(&plan_id, &step_id, &prefs(&state)).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn agent_deny(state: State<'_, AppState>, agent: State<'_, AgentState>, plan_id: String, step_id: String) -> Result<PlanStep, String> {
+pub async fn agent_deny(app: AppHandle, state: State<'_, AppState>, agent: State<'_, AgentState>, plan_id: String, step_id: String) -> Result<PlanStep, String> {
+    if crate::mcp::is_approval(&plan_id) {
+        return answer_mcp(&app, &plan_id, &step_id, false);
+    }
     agent.runtime.deny(&plan_id, &step_id, mode(&state)).await
+}
+
+/// Another agent's action waiting for the user's OK is shown as a one-step
+/// plan; the answer goes back to the Flow MCP call that asked.
+fn answer_mcp(app: &AppHandle, plan_id: &str, step_id: &str, allow: bool) -> Result<PlanStep, String> {
+    let (title, tool) = crate::mcp::answer(app, plan_id, allow)?;
+    Ok(PlanStep {
+        id: step_id.to_string(),
+        title,
+        detail: None,
+        tool,
+        risk: "change".into(),
+        needs_approval: true,
+        status: if allow { types::StepStatus::Running } else { types::StepStatus::Skipped },
+        result: (!allow).then(|| "You said no.".to_string()),
+        verdict: Some(types::VerdictKind::Pause),
+        reason: None,
+        args: None,
+    })
+}
+
+/// What Flow MCP's `open` opens.
+pub enum OpenTarget<'a> {
+    App(&'a str),
+    Url(&'a str),
+    Settings(&'a str),
+}
+
+/// Opens an app, a web address, or a settings page the way Agent's own open
+/// tools do (`open -g` in the background for Ninja). For Flow MCP.
+pub fn open_for_mcp(target: OpenTarget, background: bool) -> Result<String, String> {
+    use tools::Host;
+    let host = SystemHost;
+    match target {
+        OpenTarget::App(name) => host.open_app(name, background).map(|()| format!("Opened {name}.")),
+        OpenTarget::Url(raw) => {
+            let url = tools::checked_url(raw)?;
+            host.open_url(&url, None, background).map(|()| format!("Opened {url}."))
+        }
+        OpenTarget::Settings(page) => {
+            let target = tools::settings_target(page, cfg!(target_os = "windows"));
+            host.open_settings(&target, background).map(|()| format!("Opened the {page} settings."))
+        }
+    }
 }
 
 #[tauri::command(rename_all = "camelCase")]

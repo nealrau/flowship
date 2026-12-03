@@ -15,6 +15,7 @@ mod engine;
 mod escape;
 mod keys;
 mod logging;
+mod mcp;
 mod models;
 mod paths;
 mod platform;
@@ -24,6 +25,7 @@ mod speech;
 mod state;
 mod tray;
 mod ui;
+mod uia;
 mod updater;
 mod voice;
 
@@ -102,6 +104,11 @@ pub fn run() {
             voice::voice_preview,
             voice::voice_speak,
             voice::voice_stop,
+            mcp::mcp_clients,
+            mcp::mcp_set_client,
+            mcp::mcp_forget,
+            mcp::mcp_stop,
+            mcp::mcp_server_path,
             keys::code_keys,
             keys::code_save_key,
             keys::code_remove_key,
@@ -152,6 +159,10 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     app.manage(agent::AgentState::new(handle.clone(), db.clone(), settings.clone()));
     app.manage(code::CodeState::default());
     app.manage(voice::VoiceState::default());
+    app.manage(uia::UiaState::new(handle.clone()));
+    let mcp = mcp::McpState::new(handle.clone());
+    mcp.sync(current.mcp_enabled);
+    app.manage(mcp);
     app.manage(AppState::new(paths, settings, db, engine, speech.clone(), bubble, dictation.clone(), models, updates));
 
     if let Err(e) = ui::create_bubble(&handle) {
@@ -248,6 +259,9 @@ fn on_run_event(app: &AppHandle, event: RunEvent) {
                 state.engine.shutdown();
             }
             voice::shutdown();
+            if let Some(mcp) = app.try_state::<mcp::McpState>() {
+                mcp.shutdown();
+            }
             log::info!("FlowShip quit");
         }
         _ => {}

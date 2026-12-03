@@ -1,8 +1,9 @@
 //! One Esc for the whole app, routed on the existing key listener (no second
 //! event tap). While dictating, Esc cancels dictation exactly as before.
-//! Otherwise, while an Agent run is on screen (Watch or Ninja) or Flow is
-//! speaking, Esc stops the run and the speech, system-wide. Esc is captured
-//! (kept from the front app) only while one of those is true.
+//! Otherwise, while an Agent run is on screen (Watch or Ninja), another agent
+//! is acting through Flow (the `uia` layer), or Flow is speaking, Esc stops
+//! all of it, system-wide. Esc is captured (kept from the front app) only
+//! while one of those is true.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +11,8 @@ use tauri::{AppHandle, Manager};
 
 static DICTATION: AtomicBool = AtomicBool::new(false);
 static AGENT: AtomicBool = AtomicBool::new(false);
+/// An action through the `uia` layer is on screen.
+static UI: AtomicBool = AtomicBool::new(false);
 static SPEAKING: AtomicBool = AtomicBool::new(false);
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
@@ -40,8 +43,13 @@ pub fn capture_for(dictation: bool, agent: bool, speaking: bool) -> bool {
     dictation || agent || speaking
 }
 
+/// An Agent run or a `uia` action has Esc.
+fn acting() -> bool {
+    AGENT.load(Ordering::SeqCst) || UI.load(Ordering::SeqCst)
+}
+
 fn apply() {
-    crate::platform::set_capture_escape(capture_for(DICTATION.load(Ordering::SeqCst), AGENT.load(Ordering::SeqCst), SPEAKING.load(Ordering::SeqCst)));
+    crate::platform::set_capture_escape(capture_for(DICTATION.load(Ordering::SeqCst), acting(), SPEAKING.load(Ordering::SeqCst)));
 }
 
 /// Lets the router stop Agent runs and speech. Called once at startup.
@@ -62,6 +70,13 @@ pub fn set_agent(on: bool) {
     }
 }
 
+/// Another agent's action through the `uia` layer is on screen or not.
+pub fn set_ui(on: bool) {
+    if UI.swap(on, Ordering::SeqCst) != on {
+        apply();
+    }
+}
+
 /// Flow is speaking or not.
 pub fn set_speaking(on: bool) {
     if SPEAKING.swap(on, Ordering::SeqCst) != on {
@@ -70,15 +85,21 @@ pub fn set_speaking(on: bool) {
 }
 
 pub fn route() -> Route {
-    route_for(DICTATION.load(Ordering::SeqCst), AGENT.load(Ordering::SeqCst), SPEAKING.load(Ordering::SeqCst))
+    route_for(DICTATION.load(Ordering::SeqCst), acting(), SPEAKING.load(Ordering::SeqCst))
 }
 
 /// Esc while Agent or speech has it: stop the run on screen and the speech.
 pub fn stop_agent_and_speech() {
     let Some(app) = APP.get() else { return };
-    log::info!("escape: stopping the Agent run and speech");
+    log::info!("escape: stopping the Agent run, actions through Flow, and speech");
     if let Some(agent) = app.try_state::<crate::agent::AgentState>() {
         agent.stop_active();
+    }
+    if let Some(uia) = app.try_state::<crate::uia::UiaState>() {
+        uia.stop(None);
+    }
+    if let Some(mcp) = app.try_state::<crate::mcp::McpState>() {
+        mcp.stop(None);
     }
     crate::voice::stop(app);
 }

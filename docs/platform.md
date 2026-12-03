@@ -154,3 +154,30 @@ Windows, all of it. In particular:
   - `bubble_position` returned (656, 837) through AppKit in 4 ms, and (656, 854) through the CoreGraphics fallback when the main thread was blocked.
   - The key tap, AX reads, paste and the overlay were not run, to avoid permission prompts and changes to the clipboard.
 - Windows: type-checked and clippy-clean on macOS against the real `windows` 0.61.3 bindings. This used a scratch harness: the crate-level `cfg(windows)` gates were removed, `std` was turned off, and a stub supplied the six `tauri::WebviewWindow` methods with Tauri 2.12's exact signatures. The 23 Windows unit tests pass there. It is not the real Windows target, so CI may still find target-specific issues.
+
+## See-and-act layer (`src/uia`)
+
+Flow's native see-and-act layer (D72) lives beside the platform layer, in `src/uia/`, and serves Flow MCP (`src/mcp/`) and Agent pointing. It has its own small Accessibility wrapper so the two can change separately; it calls into this layer only for typing into the front app (`capture_context` and `insert_text`).
+
+| Part | macOS behavior |
+|---|---|
+| Apps | The front app from the system-wide `AXFocusedApplication` (falling back to `NSWorkspace`); a named app by name or bundle id from `NSWorkspace.runningApplications`, then by asking `NSRunningApplication` about every process id (`proc_listallpids`), because the workspace list only updates while a main run loop runs. |
+| Outline | The app's `AXFocusedWindow`, else `AXMainWindow`, else its first window, walked depth first: role, subrole, title, description, value, placeholder, identifier, help, enabled, focused, position, and size in one `AXUIElementCopyMultipleAttributeValues` round trip per element, action names where the role can act, and `AXValue` settability for value-taking roles. Every element gets a 0.5 s messaging timeout, a walk stops after 2.5 s or 4,000 elements, and `kAXErrorCannotComplete` ends it. Unlabeled layout groups and zero-size elements are left out. |
+| Ids | `e<generation>-<n>`, registered per outline. Reading the same window again keeps them; another window, another app in front (for a front-app outline), or a vanished element makes them stale (`stale_element`). |
+| Secrets | `AXSecureTextField` (role or subrole) and text entries labeled like a password, passcode, PIN, one-time or verification code, CVV, card number, recovery or API key, token, secret, or seed phrase: their values are never read out or matched, and press, value, focus, and typing are refused in every mode. Typing and keys are refused while Secure Event Input is on, except Tab, Escape, and the arrows. |
+| Press | `AXPress`, or `AXPick` or `AXConfirm` where that is the element's action; `show_menu`, `increment`, `decrement`, `confirm`, `cancel`, `pick`, and `raise` when the element lists them. Disabled elements are not pressed. |
+| Values and focus | `AXValue` as the type it already has (number, boolean, or text); a pop-up button picks its item by title through its menu. Focus sets `AXFocused` (windows get `AXMain` and `AXRaise`). |
+| Menus | The app's `AXMenuBar`, matched title by title (case ignored, three dots match the ellipsis), then `AXPress` on the item without opening the menus. A miss lists what is there. |
+| Typing | Into the front app through dictation's insertion (paste with clipboard restore, or AX); into a background app with `AXSelectedText`, then keystrokes carrying the text posted to the process. |
+| Keys and scrolling | `CGEventPostToPid` to the target process only, tagged with FlowShip's synthetic-event value so its own key tap ignores them. Scroll wheel events carry the target's location; the pointer never moves. Letter shortcuts use ANSI key positions. |
+| Web content | Chrome-family browsers get `AXEnhancedUserInterface` for ten seconds at a time (it upsets window managers if left on; it is left alone when VoiceOver set it); Electron apps (an `Electron Framework.framework` in the bundle) get `AXManualAccessibility` once. |
+| Watch and Ninja | Watch brings the target app forward (`AXFrontmost`, then `NSRunningApplication.activate`). Ninja acts in the background and shows Flow's cursor only where a hit test at the target finds the target app. |
+| Look | The Swift helper captures one window with ScreenCaptureKit (`desktopIndependentWindow`, so the overlay is never in it), runs Vision text recognition at the fast level, and returns a JPEG at most 1,568 pixels on the long side (docs/engine-protocol.md). It needs Screen Recording, which is asked for once, the first time `look` is used. |
+
+Verified live on the development Mac (macOS 27.2.1, Accessibility granted to the session; `src/uia/tests.rs`):
+
+- Finder's outline: its desktop (scroll area, group, and icons), six elements in 70 to 130 ms.
+- System Settings, opened in the background: 84 elements, the sidebar buttons labeled.
+- TextEdit, five full runs: File > New by menu, a sentence typed into the text area by element (through paste when TextEdit was in front, through `AXSelectedText` when it was not; both read back from the document), Format > Font > Show Fonts, Cmd+W posted to the process, the unsaved-document sheet's Delete pressed, and TextEdit > Quit TextEdit.
+- The same through the real `flowship-mcp` binary over stdio (`src/mcp/tests.rs`), including a press on the format bar's bold checkbox and Delete waiting for an approval.
+- Not verified: `look` beyond its permission check (Screen Recording is not granted to this session, and it was not requested), Chrome and Electron web content, scrolling, pop-up picking, and anything in a password field (by design, nothing was tried).

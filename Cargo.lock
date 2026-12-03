@@ -1325,6 +1325,7 @@ dependencies = [
  "core-graphics",
  "cpal",
  "flowship-core",
+ "flowship-mcp",
  "futures-util",
  "hex",
  "keyring",

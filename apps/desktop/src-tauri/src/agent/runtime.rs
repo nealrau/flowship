@@ -320,6 +320,11 @@ impl Runtime {
         Ok(())
     }
 
+    /// The shared action log, for actions that do not come from a plan (Flow MCP).
+    pub fn action_log(&self) -> ActionLog {
+        self.log.clone()
+    }
+
     pub fn log_entries(&self) -> Vec<ActionLogEntry> {
         self.log.list()
     }
@@ -338,12 +343,12 @@ impl Runtime {
     }
 
     fn show(&self, mode: Mode, label: &str, at: (f64, f64), action: CursorAction, target: Option<Rect>) {
-        (self.hooks.visual)(&AgentVisual { active: true, mode, label: Some(label.to_string()), cursor: Some(Cursor { x: at.0, y: at.1, action }), target });
+        (self.hooks.visual)(&AgentVisual { active: true, mode, label: Some(label.to_string()), cursor: Some(Cursor { x: at.0, y: at.1, action }), target, client: None });
     }
 
     fn hide(&self, mode: Mode) {
         self.set_active(None);
-        (self.hooks.visual)(&AgentVisual { active: false, mode, label: None, cursor: None, target: None });
+        (self.hooks.visual)(&AgentVisual { active: false, mode, label: None, cursor: None, target: None, client: None });
     }
 
     /* ----------------------------------------------------------- the loop */

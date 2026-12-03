@@ -149,6 +149,8 @@ export interface Settings {
   agentCustomRules: AgentCustomRules;
   /** Folders Agent's file tools may touch. Anything outside them is refused in every mode. */
   agentFolders: string[];
+  /** Agent plans with the provider of a saved Code key (Anthropic first) instead of the on-device model. Off by default; the request, the tool list, and the app and browser names leave the device. The on-device model stays the fallback. */
+  agentRemoteModel: boolean;
   /** Let other agents (Claude Code, Codex, any MCP client) use Flow for computer use. Off by default. */
   mcpEnabled: boolean;
   /** Permission mode for actions other agents ask Flow to take. Defaults to Auto; hard limits always apply. */

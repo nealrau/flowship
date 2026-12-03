@@ -91,6 +91,7 @@ let settings: Settings = {
   agentPermission: 'auto',
   agentCustomRules: DEFAULT_CUSTOM_RULES,
   agentFolders: ['~/Desktop', '~/Documents', '~/Downloads'],
+  agentRemoteModel: false,
   mcpEnabled: false,
   mcpPermission: 'auto',
   speakReplies: true,

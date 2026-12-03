@@ -361,6 +361,6 @@ The classifier matches whole words and phrases after splitting camelCase and dro
 
 ## Not verified yet
 
-- FlowShip's side of the socket is not built yet; everything here was tested against the fake app.
+- FlowShip's side of the socket is built (`apps/desktop/src-tauri/src/mcp/`, on the `uia` layer) and was run end to end with the real `flowship-mcp` binary on the development Mac: initialize, tools/list, status, screen on Finder, point, and a new TextEdit document with typing, a press, Cmd+W, and Delete waiting for an approval (answered by the test). An action that waits for the user's OK is sent to the window as a one-step `agent-plan` whose id starts with `mcp-`, answered with the Agent's approve and deny; the Agent screen still has to show plans it did not ask for.
 - No real MCP client (Claude Code, Codex, Claude Desktop) has been run against the bridge on this Mac.
 - On Windows the bridge builds, and every tool returns an error saying it needs FlowShip for macOS.

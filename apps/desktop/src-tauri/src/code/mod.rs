@@ -19,6 +19,7 @@ mod anthropic;
 mod events;
 mod net;
 mod openai;
+mod remote_plan;
 mod session;
 mod sse;
 mod tools;
@@ -174,6 +175,26 @@ pub fn choose(keys: &[ProviderKeyStatus]) -> Result<Choice, String> {
         None => return Err(format!("Choose a model for {name} in Settings, Code.")),
     };
     Ok(Choice { provider: key.provider.clone(), name, base_url, model })
+}
+
+/// Agent planning with the remote model (Settings, "Use a remote model for
+/// Agent"): the provider of the user's Code key, Anthropic first. `None` when
+/// there is no key; an error when the provider could not plan, so the caller
+/// falls back to the on-device model. Returns the plan JSON and a label for it.
+pub async fn plan_remotely(code: &CodeState, keys: &[ProviderKeyStatus], params: &Value) -> Result<Option<(Value, String)>, String> {
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    let choice = choose(keys)?;
+    let http = code.http.clone()?;
+    let provider = choice.provider.clone();
+    let key = tauri::async_runtime::spawn_blocking(move || crate::keys::load_secret(&provider))
+        .await
+        .map_err(|_| "The keychain did not answer.".to_string())??
+        .ok_or_else(|| format!("The {} key is missing from the Keychain.", choice.name))?;
+    log::info!("agent: planning with {} on {} (remote model)", choice.model, choice.name);
+    let plan = remote_plan::request(&http, &choice, &key, params).await?;
+    Ok(Some((plan, format!("{} on {} (remote)", choice.model, choice.name))))
 }
 
 #[tauri::command]

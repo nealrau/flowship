@@ -178,6 +178,9 @@ fn apply_side_effects(app: &AppHandle, state: &AppState, previous: &Settings, ne
     if previous.speech_engine != next.speech_engine || previous.language != next.language {
         state.speech.prewarm(&next.speech_engine, &next.language, false);
     }
+    if previous.mcp_enabled != next.mcp_enabled {
+        crate::mcp::enabled_changed(app, next.mcp_enabled);
+    }
 }
 
 /// Registers or removes the login item.
