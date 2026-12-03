@@ -22,6 +22,7 @@ import { SceneView, sceneMeta, type SceneLayout } from '@site/components/scene-v
 import { PxLink } from '@site/components/px';
 import { Icon } from '@site/components/icon';
 import { Snippet } from '@site/components/snippet';
+import { Deco } from '@site/components/deco';
 
 /** Keep the calm left column on wide screens; the crate and the ship on narrow ones. */
 const WIDE_FOCUS = [96, 72] as const;
@@ -89,7 +90,9 @@ export function Download() {
   }
 
   return (
-    <section id="download" aria-labelledby="download-title" className="border-t border-ink bg-paper py-20 sm:py-28">
+    <section id="download" aria-labelledby="download-title" className="relative bg-paper py-20 sm:py-28">
+      {/* The lighthouse: in the top band on the right, or in the left margin beside the banner on wide screens. */}
+      <Deco name="lighthouse" depth={0.02} className="right-[6%] top-10 sm:block xl:right-[calc(50%+576px)] xl:top-28" />
       <div className="mx-auto grid max-w-6xl gap-12 px-4 sm:px-6">
         {!wide && <DownloadHeader />}
         <div className="relative">

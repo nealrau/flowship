@@ -6,6 +6,7 @@ import { useSound } from '@site/lib/sound';
 import { PxLink } from '@site/components/px';
 import { Icon } from '@site/components/icon';
 import { Snippet } from '@site/components/snippet';
+import { Deco } from '@site/components/deco';
 
 const FACTS: { term: string; detail: string }[] = [
   { term: 'Price', detail: 'Free' },
@@ -17,7 +18,9 @@ const FACTS: { term: string; detail: string }[] = [
 export function OpenSource() {
   const { play } = useSound();
   return (
-    <section id="open-source" aria-labelledby="oss-title" className="border-t border-ink bg-paper py-20 sm:py-28">
+    <section id="open-source" aria-labelledby="oss-title" className="relative bg-paper py-20 sm:py-28">
+      {/* Sparkles: in the top band toward the right, or in the right margin beside the facts card on wide screens. */}
+      <Deco name="sparkles" depth={0} className="right-[22%] top-12 sm:block xl:left-[calc(50%+576px)] xl:right-auto xl:top-32" />
       <div className="mx-auto grid max-w-6xl items-start gap-10 px-4 sm:px-6 lg:grid-cols-2 lg:gap-16">
         <div className="grid gap-6">
           <h2 id="oss-title" className="h-disp-2 text-ink">

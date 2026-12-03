@@ -21,6 +21,7 @@ import { WindowScene } from '@site/components/framed-scene';
 import { MODE_ACCENT, ModeIcon, type ModeId } from '@site/components/mode-icon';
 import { RunsMarker, type Runs } from '@site/components/runs-marker';
 import { Desk, Window } from '@site/components/desk';
+import { Deco } from '@site/components/deco';
 import { Typed, Typing, useSegmentStarted, useTypingDone } from '@site/components/typing';
 import { Icon } from '@site/components/icon';
 import { ScribeDemo } from '@site/components/scribe-demo';
@@ -350,8 +351,14 @@ export function Modes() {
   };
 
   return (
-    <section id="modes" aria-labelledby="modes-title" className="bg-paper py-20 sm:py-28">
-      <div className="mx-auto grid max-w-6xl gap-10 px-4 sm:px-6 md:gap-14">
+    <section id="modes" aria-labelledby="modes-title" className="relative bg-paper py-20 sm:py-28">
+      {/* Where the hero's sea dissolves into the page: a buoy in the left margin and the paper boat on the right. */}
+      <Deco name="buoy" depth={0.03} className="top-12 xl:block xl:right-[calc(50%+576px)]" />
+      <Deco name="paperBoat" depth={0.03} className="right-[5%] top-14 sm:block xl:left-[calc(50%+576px)] xl:right-auto xl:top-16" />
+      <div className="relative mx-auto grid max-w-6xl gap-10 px-4 sm:px-6 md:gap-14">
+        {/* Beside the heading, in the space its column leaves on the right: gulls high, the speech bubble lower. */}
+        <Deco name="gulls" depth={0.05} className="right-[12%] top-0 lg:block" />
+        <Deco name="bubble" depth={0.02} className="right-6 top-[120px] lg:block" />
         <div className="grid max-w-2xl gap-4">
           <h2 id="modes-title" className="h-disp-2 text-ink">
             Three modes. <span className="text-ink-muted">One small app.</span>

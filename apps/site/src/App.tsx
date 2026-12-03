@@ -9,6 +9,7 @@ import { Specs } from '@site/sections/specs';
 import { OpenSource } from '@site/sections/open-source';
 import { Download } from '@site/sections/download';
 import { Footer } from '@site/sections/footer';
+import { Deco } from '@site/components/deco';
 
 export function App() {
   // Mirrors the Motion switch onto <html data-motion> while the site is mounted.
@@ -21,7 +22,11 @@ export function App() {
           <Hero />
           <Modes />
           <Local />
-          <Specs />
+          {/* The compass rose by Specs: in its top band toward the right, or in the left margin beside its heading on wide screens. */}
+          <div className="relative">
+            <Specs />
+            <Deco name="compass" depth={0.02} className="right-[18%] top-10 sm:block xl:right-[calc(50%+576px)] xl:top-28" />
+          </div>
           <OpenSource />
           <Download />
         </main>

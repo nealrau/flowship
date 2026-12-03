@@ -13,6 +13,7 @@
 import { brand } from '@site/brand';
 import { FramedScene } from '@site/components/framed-scene';
 import { WifiTickDown } from '@site/components/wifi-tick-down';
+import { Deco } from '@site/components/deco';
 
 const STEPS = [
   {
@@ -41,7 +42,11 @@ const NETWORK = [
 
 export function Local() {
   return (
-    <section id="local" aria-labelledby="local-title" className="border-t border-ink bg-paper py-20 sm:py-28">
+    <section id="local" aria-labelledby="local-title" className="relative bg-paper py-20 sm:py-28">
+      {/* The anchor: in the top band on the right, or in the left margin beside the heading on wide screens. */}
+      <Deco name="anchor" depth={0.02} className="right-[8%] top-10 sm:block xl:right-[calc(50%+576px)] xl:top-28" />
+      {/* Sparkles in the right margin beside the network card. */}
+      <Deco name="sparkles" depth={0} className="bottom-44 xl:block xl:left-[calc(50%+576px)]" />
       <div className="mx-auto grid max-w-6xl gap-14 px-4 sm:px-6">
         <div className="grid items-center gap-8 lg:grid-cols-[1fr_514px] lg:gap-12">
           <div className="grid max-w-2xl gap-4">
