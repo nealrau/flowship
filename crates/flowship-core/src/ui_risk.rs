@@ -1,0 +1,2309 @@
+//! UI actions from other agents (Flow MCP, D72): which presses, values,
+//! typing, keys, and menu commands wait for the user's OK.
+//!
+//! Other agents act through FlowShip by accessibility element. Each action gets
+//! the same kind of verdict as a step in Flow's own plans (`permissions::decide`):
+//!
+//! * Manual pauses every action, Rogue runs every action, Custom uses the
+//!   user's rule for the action's kind of step, and Auto uses the classifier
+//!   below: ordinary navigation and text entry run; anything that sends,
+//!   deletes, quits, signs out, accepts, allows, or changes settings pauses, and
+//!   so does anything the classifier cannot judge.
+//! * Hard limits hold in every mode, Rogue included: Flow never types into
+//!   password fields or other secret fields, never reveals passwords, stays out
+//!   of password apps and administrator prompts, and never presses Return or
+//!   pastes in a terminal, because shell commands stay on the read-only list
+//!   (D69). Those actions are blocked.
+//! * Spending money and installing software wait for the user's OK in every
+//!   mode, Rogue and Custom included (directory policy 4.A: no financial
+//!   transaction without a person in the loop; D69 keeps installs a hand-off).
+//!
+//! The classifier reads words, not intent. It matches whole words and phrases
+//! in English and a few common European languages, so the app should pass the
+//! text of the surrounding dialog or window as `context` whenever it can:
+//! confirm buttons such as "OK" take their meaning from it.
+
+use crate::agent::Risk;
+use crate::permissions::{CustomRules, PermissionMode, Rule, Verdict};
+
+/// The reason every spending action carries, in every mode.
+pub const SPEND_REASON: &str = "Spending money always waits for your OK.";
+/// The reason every install carries, in every mode.
+pub const INSTALL_REASON: &str = "Installing software always waits for your OK.";
+
+/// What an agent asks Flow to do to the interface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UiKind {
+    /// Press an element: a click, or another accessibility action such as show_menu.
+    #[default]
+    Press,
+    /// Set an element's value directly: text, a slider, a pop-up, a checkbox.
+    SetValue,
+    /// Insert text into the focused element.
+    Type,
+    /// Press a key or a shortcut.
+    Key,
+    /// Choose a menu bar command.
+    Menu,
+}
+
+impl UiKind {
+    pub fn parse(s: &str) -> Option<UiKind> {
+        match s {
+            "press" => Some(UiKind::Press),
+            "set_value" => Some(UiKind::SetValue),
+            "type" => Some(UiKind::Type),
+            "key" => Some(UiKind::Key),
+            "menu" => Some(UiKind::Menu),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            UiKind::Press => "press",
+            UiKind::SetValue => "set_value",
+            UiKind::Type => "type",
+            UiKind::Key => "key",
+            UiKind::Menu => "menu",
+        }
+    }
+
+    /// The name Custom mode's always-ask list uses for this kind of action.
+    pub fn tool(self) -> &'static str {
+        match self {
+            UiKind::Press => "ui.press",
+            UiKind::SetValue => "ui.set_value",
+            UiKind::Type => "ui.type",
+            UiKind::Key => "ui.key",
+            UiKind::Menu => "ui.menu",
+        }
+    }
+}
+
+/// One UI action, described by what Flow can read about its target.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UiAction<'a> {
+    pub kind: UiKind,
+    /// Accessibility role of the target ("AXButton" or "button"). For keys and
+    /// typing, the focused element.
+    pub role: &'a str,
+    /// Accessibility subrole, such as "AXSecureTextField" or "AXSearchField".
+    pub subrole: &'a str,
+    /// What the target says: its title, description, or placeholder. For a menu
+    /// command, the item's title.
+    pub label: &'a str,
+    /// Text that tells what the target does: the message of the dialog or sheet
+    /// around a button, or the window title. For a menu command, the parent
+    /// menus, such as "File > Share".
+    pub context: &'a str,
+    /// App name, such as "Mail".
+    pub app: &'a str,
+    /// App bundle id, such as "com.apple.mail".
+    pub bundle_id: &'a str,
+    /// For keys: the key or shortcut, such as "cmd+q" or "return". Several
+    /// shortcuts separated by spaces are judged together; the strictest wins.
+    pub keys: &'a str,
+    /// For typing and values: the text or the value.
+    pub text: &'a str,
+    /// For presses: the accessibility action ("press", "show_menu", "increment",
+    /// "decrement", "confirm", "cancel", "pick", "raise"). Empty means press.
+    pub action: &'a str,
+    /// The target is a secure text field, or Secure Event Input is on.
+    pub secure: bool,
+}
+
+/// Decides whether a UI action runs, pauses, or is blocked under a mode.
+/// Mirrors `permissions::decide`.
+pub fn decide_ui(action: &UiAction, mode: PermissionMode, rules: &CustomRules) -> Verdict {
+    let a = assess(action);
+    if let Some(reason) = a.block {
+        return Verdict::Block(reason);
+    }
+    if a.class.always_asks() {
+        return Verdict::Pause(a.reason);
+    }
+    match mode {
+        PermissionMode::Manual => Verdict::Pause("Manual mode asks before every step.".into()),
+        PermissionMode::Rogue => Verdict::Run("Rogue mode runs every step without pausing.".into()),
+        PermissionMode::Auto => auto_verdict(a),
+        PermissionMode::Custom => {
+            if rules
+                .always_ask_tools
+                .iter()
+                .any(|t| t == action.kind.tool())
+            {
+                return Verdict::Pause(
+                    "Your custom rules always ask before this kind of step.".into(),
+                );
+            }
+            if a.class == Class::Unsure {
+                return Verdict::Pause(a.reason);
+            }
+            let risk = a.class.risk();
+            match rule_for(rules, risk) {
+                Rule::Allow => Verdict::Run(format!(
+                    "Your custom rules allow {} steps without asking.",
+                    risk_words(risk)
+                )),
+                Rule::Ask => Verdict::Pause(format!(
+                    "Your custom rules ask before {} steps.",
+                    risk_words(risk)
+                )),
+            }
+        }
+    }
+}
+
+/// Auto mode's verdict for a UI action, hard limits included.
+pub fn classify(action: &UiAction) -> Verdict {
+    let a = assess(action);
+    match a.block {
+        Some(reason) => Verdict::Block(reason),
+        None => auto_verdict(a),
+    }
+}
+
+/// The kind of step an action is, for Custom mode's rules.
+pub fn risk(action: &UiAction) -> Risk {
+    assess(action).class.risk()
+}
+
+/// The wire name of a verdict: "run", "pause", or "block".
+pub fn decision_id(verdict: &Verdict) -> &'static str {
+    match verdict {
+        Verdict::Run(_) => "run",
+        Verdict::Pause(_) => "pause",
+        Verdict::Block(_) => "block",
+    }
+}
+
+fn auto_verdict(a: Assessment) -> Verdict {
+    if a.class.always_asks() || a.class.auto_pauses() {
+        Verdict::Pause(a.reason)
+    } else {
+        Verdict::Run(a.reason)
+    }
+}
+
+fn rule_for(rules: &CustomRules, risk: Risk) -> Rule {
+    match risk {
+        Risk::Read => rules.read,
+        Risk::Change => rules.change,
+        Risk::Install => rules.install,
+        Risk::Delete => rules.delete,
+        Risk::Send => rules.send,
+        Risk::Spend => rules.spend,
+        Risk::Settings => rules.settings,
+    }
+}
+
+fn risk_words(r: Risk) -> &'static str {
+    match r {
+        Risk::Read => "look-up",
+        Risk::Change => "change",
+        Risk::Install => "install",
+        Risk::Delete => "delete",
+        Risk::Send => "send",
+        Risk::Spend => "spend",
+        Risk::Settings => "settings",
+    }
+}
+
+/* ------------------------------------------------------------- assessment */
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    /// Moves around: links, tabs, rows, menus that only open. Nothing changes.
+    Navigate,
+    /// Ordinary presses, typing, and values that Undo or a second action reverses.
+    Ordinary,
+    /// Flow cannot tell what this does.
+    Unsure,
+    Quit,
+    Settings,
+    Send,
+    Delete,
+    Install,
+    Spend,
+}
+
+impl Class {
+    fn risk(self) -> Risk {
+        match self {
+            Class::Navigate => Risk::Read,
+            Class::Ordinary | Class::Unsure | Class::Quit => Risk::Change,
+            Class::Settings => Risk::Settings,
+            Class::Send => Risk::Send,
+            Class::Delete => Risk::Delete,
+            Class::Install => Risk::Install,
+            Class::Spend => Risk::Spend,
+        }
+    }
+
+    /// Waits for the user's OK in every mode.
+    fn always_asks(self) -> bool {
+        matches!(self, Class::Spend | Class::Install)
+    }
+
+    /// Auto mode pauses it.
+    fn auto_pauses(self) -> bool {
+        !matches!(self, Class::Navigate | Class::Ordinary)
+    }
+
+    fn effect(self) -> &'static str {
+        match self {
+            Class::Delete => "deletes or discards something",
+            Class::Send => "sends or shares something with other people",
+            Class::Settings => "changes a permission, a setting, or your session",
+            Class::Quit => "quits an app",
+            Class::Spend => "spends money",
+            Class::Install => "installs software",
+            Class::Navigate | Class::Ordinary | Class::Unsure => "does something Flow cannot judge",
+        }
+    }
+}
+
+struct Assessment {
+    class: Class,
+    /// Never runs, in any mode.
+    block: Option<String>,
+    /// The sentence shown with the verdict.
+    reason: String,
+}
+
+impl Assessment {
+    fn new(class: Class, reason: impl Into<String>) -> Assessment {
+        Assessment {
+            class,
+            block: None,
+            reason: reason.into(),
+        }
+    }
+
+    fn blocked(reason: impl Into<String>) -> Assessment {
+        let reason = reason.into();
+        Assessment {
+            class: Class::Unsure,
+            block: Some(reason.clone()),
+            reason,
+        }
+    }
+
+    fn severity(&self) -> u8 {
+        if self.block.is_some() {
+            4
+        } else if self.class.always_asks() {
+            3
+        } else if self.class.auto_pauses() {
+            2
+        } else {
+            1
+        }
+    }
+}
+
+fn spend() -> Assessment {
+    Assessment::new(Class::Spend, SPEND_REASON)
+}
+
+fn install() -> Assessment {
+    Assessment::new(Class::Install, INSTALL_REASON)
+}
+
+fn risky(class: Class, what: &str) -> Assessment {
+    match class {
+        Class::Spend => spend(),
+        Class::Install => install(),
+        _ => Assessment::new(
+            class,
+            format!("{what} {}, so Flow checks with you first.", class.effect()),
+        ),
+    }
+}
+
+/// A confirm button or Return that takes its meaning from the dialog around it.
+fn risky_here(class: Class, what: &str) -> Assessment {
+    match class {
+        Class::Spend => spend(),
+        Class::Install => install(),
+        _ => Assessment::new(
+            class,
+            format!(
+                "{what} here {}, so Flow checks with you first.",
+                class.effect()
+            ),
+        ),
+    }
+}
+
+fn unsure(reason: impl Into<String>) -> Assessment {
+    Assessment::new(Class::Unsure, reason)
+}
+
+fn navigate(reason: &str) -> Assessment {
+    Assessment::new(Class::Navigate, reason)
+}
+
+fn ordinary(reason: impl Into<String>) -> Assessment {
+    Assessment::new(Class::Ordinary, reason)
+}
+
+fn settings_change() -> Assessment {
+    Assessment::new(
+        Class::Settings,
+        "Changing System Settings changes how your Mac works, so Flow checks with you first.",
+    )
+}
+
+fn assess(a: &UiAction) -> Assessment {
+    let role = role_of(a);
+    if a.kind == UiKind::Key {
+        // Keys are judged one shortcut at a time, hard limits included.
+        return assess_keys(a, &role);
+    }
+    if let Some(reason) = hard_limit(a, &role, None) {
+        return Assessment::blocked(reason);
+    }
+    match a.kind {
+        UiKind::Press => assess_press(a, &role, a.label, a.context, &quoted(a.label)),
+        UiKind::Menu => assess_menu(a, &role),
+        UiKind::Type => assess_type(a, &role),
+        UiKind::SetValue => assess_set_value(a, &role),
+        UiKind::Key => unreachable!("keys are handled above"),
+    }
+}
+
+/* ---------------------------------------------------------------- limits */
+
+fn hard_limit(a: &UiAction, role: &str, combo: Option<&Combo>) -> Option<String> {
+    if app_matches(a, PASSWORD_APPS, PASSWORD_APP_IDS) || has(&words(a.app), "password") {
+        return Some(
+            "Flow never types, reads, or changes passwords, so it stays out of password apps."
+                .into(),
+        );
+    }
+    if app_matches(a, AUTH_APPS, AUTH_APP_IDS) {
+        return Some("Flow never answers password or administrator prompts.".into());
+    }
+    let label = words(a.label);
+    let enters_text = match a.kind {
+        UiKind::Type => true,
+        UiKind::SetValue => a.secure || is_text(role) || role.is_empty(),
+        UiKind::Key => combo.is_some_and(|c| !c.is_navigation()),
+        UiKind::Press | UiKind::Menu => false,
+    };
+    if enters_text {
+        let secret = a.secure
+            || role == "securetextfield"
+            || ((is_text(role) || role.is_empty()) && any_phrase(&label, SECRET_FIELDS));
+        if secret {
+            return Some("Flow never types into password fields or other secret fields.".into());
+        }
+    }
+    if is_terminal(a, role, &label) {
+        let runs_command = match a.kind {
+            UiKind::Type | UiKind::SetValue => true,
+            UiKind::Key => combo.is_some_and(|c| {
+                c.key == "return" || c.is_paste() || (c.ctrl && matches!(c.key.as_str(), "m" | "j"))
+            }),
+            UiKind::Press | UiKind::Menu => false,
+        };
+        if runs_command {
+            return Some(
+                "Flow does not type or press Return in a terminal: shell commands stay on the read-only list."
+                    .into(),
+            );
+        }
+    }
+    if matches!(a.kind, UiKind::Press | UiKind::Menu) && any_phrase(&label, REVEAL_SECRETS) {
+        return Some("Flow never reads or reveals passwords.".into());
+    }
+    None
+}
+
+/* ------------------------------------------------------- presses and menus */
+
+fn assess_press(a: &UiAction, role: &str, label: &str, context: &str, what: &str) -> Assessment {
+    let w = words(label);
+    let trimmed = w.trim();
+    let action = a.action.trim();
+    if mentions_price(label) {
+        return spend();
+    }
+    let settings_app = is_settings_app(a);
+    let store = app_matches(a, &["app store"], &["com.apple.appstore"]);
+    if (settings_app || store) && any_phrase(&w, STORE_INSTALLS) {
+        return install();
+    }
+    let found = word_class(&w);
+    if let Some(class @ (Class::Spend | Class::Install)) = found {
+        return risky(class, what);
+    }
+    if app_matches(a, &["installer"], &["com.apple.installer"])
+        && !INSTALLER_SAFE.contains(&trimmed)
+    {
+        return install();
+    }
+    if MENU_OPENERS.contains(&role) || matches!(action, "show_menu" | "raise" | "cancel") {
+        return navigate("Only opens a menu or brings a window forward.");
+    }
+    if matches!(action, "increment" | "decrement") {
+        if settings_app {
+            return settings_change();
+        }
+        return ordinary("Steps a value up or down, which can be changed back.");
+    }
+    if REFUSALS.contains(&trimmed) {
+        return ordinary("A safe choice: it declines or closes without changing anything.");
+    }
+    if CONFIRMS.contains(&trimmed) || action == "confirm" {
+        return assess_confirm(trimmed, context, what);
+    }
+    if let Some(class) = found {
+        return risky(class, what);
+    }
+    if any_phrase(&w, PASSWORD_WORDS) {
+        return unsure(format!(
+            "{what} touches a password, so Flow checks with you first."
+        ));
+    }
+    if settings_app && !NAV_ROLES.contains(&role) && !SETTINGS_NAV_LABELS.contains(&trimmed) {
+        return settings_change();
+    }
+    if NAV_ROLES.contains(&role) {
+        navigate("Ordinary navigation: nothing is sent, bought, or deleted.")
+    } else {
+        ordinary("An ordinary press: nothing is sent, bought, or deleted.")
+    }
+}
+
+/// "OK", "Yes", "Continue", and Return on a dialog take their meaning from the
+/// dialog's text. Without that text Flow cannot tell, so it pauses.
+fn assess_confirm(label: &str, context: &str, what: &str) -> Assessment {
+    let cw = words(context);
+    if mentions_price(context) {
+        return spend();
+    }
+    if let Some(class) = word_class(&cw) {
+        return risky_here(class, what);
+    }
+    if label == "no" && has(&cw, "save") {
+        // "Save your changes? Yes / No": No throws the changes away.
+        return risky_here(Class::Delete, what);
+    }
+    if matches!(label, "confirm" | "proceed") || cw.trim().is_empty() {
+        return unsure(format!(
+            "Flow cannot tell what {what} confirms, so it checks with you first."
+        ));
+    }
+    ordinary(format!("{what} confirms something ordinary."))
+}
+
+fn assess_menu(a: &UiAction, role: &str) -> Assessment {
+    let what = quoted(a.label);
+    let item = assess_press(a, role, a.label, "", &what);
+    if item.class.always_asks() {
+        return item;
+    }
+    let parents = words(a.context);
+    if any_phrase(
+        &parents,
+        &["share", "send", "teilen", "partager", "compartir"],
+    ) {
+        return risky(Class::Send, &what);
+    }
+    if has(&parents, "services") {
+        return unsure("Services can run any command, so Flow checks with you first.");
+    }
+    if has(&parents, "revert to") {
+        return risky(Class::Delete, &what);
+    }
+    item
+}
+
+/* --------------------------------------------------------- text and values */
+
+fn assess_type(a: &UiAction, role: &str) -> Assessment {
+    let label = words(a.label);
+    let line_break = a.text.contains(['\n', '\r']);
+    if line_break && (is_messaging(a) || (is_text(role) && is_message_field(&label))) {
+        return Assessment::new(
+            Class::Send,
+            "A line break can send the message here, so Flow checks with you first.",
+        );
+    }
+    if is_settings_app(a) && !is_search(role, &label) {
+        return settings_change();
+    }
+    ordinary("Typing text, which Undo can reverse.")
+}
+
+fn assess_set_value(a: &UiAction, role: &str) -> Assessment {
+    let label = words(a.label);
+    if is_settings_app(a) && !is_search(role, &label) {
+        return settings_change();
+    }
+    if is_text(role) || role.is_empty() {
+        return assess_type(a, role);
+    }
+    if mentions_price(a.label) {
+        return spend();
+    }
+    match word_class(&label) {
+        Some(class) => risky(class, &quoted(a.label)),
+        None => ordinary("Changes a value in the app, which can be changed back."),
+    }
+}
+
+/* -------------------------------------------------------------------- keys */
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Combo {
+    cmd: bool,
+    ctrl: bool,
+    option: bool,
+    shift: bool,
+    func: bool,
+    unknown_modifier: bool,
+    key: String,
+}
+
+impl Combo {
+    fn is_navigation(&self) -> bool {
+        !self.cmd
+            && !self.ctrl
+            && matches!(
+                self.key.as_str(),
+                "tab"
+                    | "escape"
+                    | "up"
+                    | "down"
+                    | "left"
+                    | "right"
+                    | "home"
+                    | "end"
+                    | "page_up"
+                    | "page_down"
+            )
+    }
+
+    fn is_paste(&self) -> bool {
+        self.cmd && self.key == "v"
+    }
+}
+
+/// Parses one shortcut such as "cmd+shift+t", "Command-Option-Esc", "cmd++",
+/// or "cmd+-". Parts are joined by "+", or by "-" when there is no "+".
+fn parse_combo(raw: &str) -> Option<Combo> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.chars().count() == 1 || named_key(&s.to_lowercase().replace('-', "_")).is_some() {
+        return Some(Combo {
+            key: normalize_key(s),
+            ..Combo::default()
+        });
+    }
+    let sep = if s.contains('+') { '+' } else { '-' };
+    let (mods, key) = if let Some(rest) = s.strip_suffix(sep) {
+        // "cmd++" and "cmd--": the last separator is the key itself.
+        (rest.strip_suffix(sep).unwrap_or(rest), &s[s.len() - 1..])
+    } else {
+        match s.rfind(sep) {
+            Some(i) => (&s[..i], &s[i + 1..]),
+            None => ("", s),
+        }
+    };
+    let mut combo = Combo {
+        key: normalize_key(key),
+        ..Combo::default()
+    };
+    for m in mods.split(sep).map(str::trim).filter(|m| !m.is_empty()) {
+        match m.to_lowercase().as_str() {
+            "cmd" | "command" | "meta" | "super" | "\u{2318}" => combo.cmd = true,
+            "ctrl" | "control" | "ctl" | "\u{2303}" => combo.ctrl = true,
+            "opt" | "option" | "alt" | "\u{2325}" => combo.option = true,
+            "shift" | "\u{21e7}" => combo.shift = true,
+            "fn" | "globe" | "function" => combo.func = true,
+            _ => combo.unknown_modifier = true,
+        }
+    }
+    Some(combo)
+}
+
+fn normalize_key(k: &str) -> String {
+    let l = k.trim().to_lowercase();
+    if l.chars().count() == 1 {
+        return l;
+    }
+    match named_key(&l.replace('-', "_")) {
+        Some(named) => named.to_string(),
+        None => l,
+    }
+}
+
+/// The canonical name of a named key such as "Enter" or "page_up".
+fn named_key(l: &str) -> Option<&'static str> {
+    let named = match l {
+        "return" | "enter" | "kp_enter" | "keypad_enter" | "numpad_enter" | "\u{21a9}" => "return",
+        "delete" | "backspace" | "bksp" | "back_space" | "\u{232b}" => "delete",
+        "forward_delete" | "forwarddelete" | "fwd_delete" | "del" | "\u{2326}" => "forward_delete",
+        "escape" | "esc" | "\u{238b}" => "escape",
+        "space" | "spacebar" => "space",
+        "tab" | "\u{21e5}" => "tab",
+        "up" | "arrow_up" | "uparrow" | "up_arrow" | "arrowup" => "up",
+        "down" | "arrow_down" | "downarrow" | "down_arrow" | "arrowdown" => "down",
+        "left" | "arrow_left" | "leftarrow" | "left_arrow" | "arrowleft" => "left",
+        "right" | "arrow_right" | "rightarrow" | "right_arrow" | "arrowright" => "right",
+        "pageup" | "page_up" | "pgup" => "page_up",
+        "pagedown" | "page_down" | "pgdn" => "page_down",
+        "power" | "power_button" => "power",
+        "eject" | "media_eject" => "eject",
+        "home" => "home",
+        "end" => "end",
+        _ => return None,
+    };
+    Some(named)
+}
+
+fn assess_keys(a: &UiAction, role: &str) -> Assessment {
+    let mut worst: Option<Assessment> = None;
+    for raw in a.keys.split_whitespace() {
+        let next = match parse_combo(raw) {
+            None => unsure("Flow cannot read these keys, so it checks with you first."),
+            Some(combo) => match hard_limit(a, role, Some(&combo)) {
+                Some(reason) => Assessment::blocked(reason),
+                None => assess_combo(a, role, &combo, raw),
+            },
+        };
+        worst = Some(match worst {
+            Some(w) if w.severity() >= next.severity() => w,
+            _ => next,
+        });
+    }
+    worst.unwrap_or_else(|| unsure("Flow cannot read these keys, so it checks with you first."))
+}
+
+fn assess_combo(a: &UiAction, role: &str, c: &Combo, raw: &str) -> Assessment {
+    if c.unknown_modifier {
+        return unsure(format!(
+            "Flow cannot read the keys {raw}, so it checks with you first."
+        ));
+    }
+    let label = words(a.label);
+    if is_terminal(a, role, &label)
+        && c.ctrl
+        && !c.cmd
+        && c.key.len() == 1
+        && c.key.chars().all(|ch| ch.is_ascii_alphabetic())
+    {
+        return unsure(format!(
+            "{raw} goes straight to the program running in the terminal, so Flow checks with you first."
+        ));
+    }
+    if matches!(c.key.as_str(), "power" | "eject") {
+        return Assessment::new(
+            Class::Settings,
+            format!(
+                "{raw} can sleep, restart, or shut down the Mac, so Flow checks with you first."
+            ),
+        );
+    }
+    if c.cmd && c.key == "q" {
+        if c.ctrl {
+            return Assessment::new(
+                Class::Settings,
+                format!("{raw} locks the screen, so Flow checks with you first."),
+            );
+        }
+        if c.shift {
+            return Assessment::new(
+                Class::Settings,
+                format!("{raw} logs you out, so Flow checks with you first."),
+            );
+        }
+        return Assessment::new(
+            Class::Quit,
+            format!("{raw} quits the app, so Flow checks with you first."),
+        );
+    }
+    if c.cmd && c.option && c.key == "escape" {
+        return Assessment::new(
+            Class::Quit,
+            format!("{raw} opens Force Quit, so Flow checks with you first."),
+        );
+    }
+    if c.cmd && matches!(c.key.as_str(), "delete" | "forward_delete") {
+        let effect = if c.shift {
+            "empties the Trash or clears data"
+        } else {
+            "deletes the selection or moves it to the Trash"
+        };
+        return Assessment::new(
+            Class::Delete,
+            format!("{raw} {effect}, so Flow checks with you first."),
+        );
+    }
+    if (c.cmd || c.ctrl) && c.key == "return" {
+        return Assessment::new(
+            Class::Send,
+            format!("{raw} often sends or submits, so Flow checks with you first."),
+        );
+    }
+    if c.cmd && c.shift && c.key == "d" && is_mail(a) {
+        return Assessment::new(
+            Class::Send,
+            format!("{raw} sends the message, so Flow checks with you first."),
+        );
+    }
+    if c.cmd || c.ctrl {
+        return ordinary("An ordinary shortcut: nothing is sent, bought, or deleted.");
+    }
+    match c.key.as_str() {
+        "return" if !c.shift && !c.option => assess_return(a, role),
+        "space" if !c.shift && !c.option && BUTTONISH.contains(&role) => {
+            assess_press(a, role, a.label, a.context, &quoted(a.label))
+        }
+        "delete" | "forward_delete" => {
+            if is_text(role) {
+                ordinary("Deletes text, which Undo can reverse.")
+            } else {
+                Assessment::new(
+                    Class::Delete,
+                    "Delete may remove the selected item here, so Flow checks with you first.",
+                )
+            }
+        }
+        _ if c.is_navigation() => {
+            navigate("Moves focus or the view: nothing is sent, bought, or deleted.")
+        }
+        _ => ordinary("An ordinary key: nothing is sent, bought, or deleted."),
+    }
+}
+
+fn assess_return(a: &UiAction, role: &str) -> Assessment {
+    let label = words(a.label);
+    if is_messaging(a) || (is_text(role) && is_message_field(&label)) {
+        return Assessment::new(
+            Class::Send,
+            "Return sends the message here, so Flow checks with you first.",
+        );
+    }
+    if BUTTONISH.contains(&role) {
+        return assess_press(a, role, a.label, a.context, &quoted(a.label));
+    }
+    if mentions_price(a.context) {
+        return spend();
+    }
+    if let Some(class) = word_class(&words(a.context)) {
+        return risky_here(class, "Return");
+    }
+    if is_search(role, &label) {
+        return navigate("Return starts a search or opens the address.");
+    }
+    if role == "textarea" {
+        return ordinary("Return adds a new line.");
+    }
+    unsure("Return may submit a form or confirm a dialog here, so Flow checks with you first.")
+}
+
+/* --------------------------------------------------------------- words */
+
+/// Lowercase words with punctuation turned into spaces, camelCase split, and
+/// apostrophes dropped, padded with spaces so phrases match whole words:
+/// "Don't Save" becomes " dont save ", "deleteButton" becomes " delete button ".
+fn words(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push(' ');
+    let mut prev: Option<char> = None;
+    for c in s.chars() {
+        if matches!(c, '\'' | '\u{2019}' | '\u{2018}') {
+            continue;
+        }
+        if c.is_alphanumeric() {
+            if c.is_uppercase() && prev.is_some_and(|p| p.is_lowercase() || p.is_ascii_digit()) {
+                out.push(' ');
+            }
+            out.extend(c.to_lowercase());
+        } else if !out.ends_with(' ') {
+            out.push(' ');
+        }
+        prev = Some(c);
+    }
+    if !out.ends_with(' ') {
+        out.push(' ');
+    }
+    out.replace(" do not ", " dont ")
+}
+
+/// The phrase appears as whole words in text made by `words`.
+fn has(w: &str, phrase: &str) -> bool {
+    let mut p = String::with_capacity(phrase.len() + 2);
+    p.push(' ');
+    p.push_str(phrase);
+    p.push(' ');
+    w.contains(&p)
+}
+
+fn any_phrase(w: &str, list: &[&str]) -> bool {
+    list.iter().any(|p| has(w, p))
+}
+
+fn strip(w: &str, list: &[&str]) -> String {
+    let mut out = w.to_string();
+    for p in list {
+        let pat = format!(" {p} ");
+        while out.contains(&pat) {
+            out = out.replace(&pat, " ");
+        }
+    }
+    out
+}
+
+/// The strongest risky meaning found in some words, if any.
+fn word_class(w: &str) -> Option<Class> {
+    if any_phrase(w, CANCEL_PLANS) {
+        return Some(Class::Delete);
+    }
+    let w = strip(w, BENIGN);
+    [
+        (SPEND, Class::Spend),
+        (INSTALL, Class::Install),
+        (DELETE, Class::Delete),
+        (SEND, Class::Send),
+        (SETTINGS, Class::Settings),
+        (QUIT, Class::Quit),
+    ]
+    .into_iter()
+    .find(|(list, _)| any_phrase(&w, list))
+    .map(|(_, class)| class)
+}
+
+/// A currency sign next to a digit, such as "$4.99", "4,99 \u{20ac}", or "\u{00a3} 5".
+fn mentions_price(s: &str) -> bool {
+    const CURRENCY: &[char] = &[
+        '$', '\u{20ac}', '\u{00a3}', '\u{00a5}', '\u{00a2}', '\u{20b9}', '\u{20a9}', '\u{20bd}',
+        '\u{20ba}', '\u{0e3f}', '\u{20ab}', '\u{20b1}', '\u{20b4}', '\u{20aa}', '\u{20a6}',
+    ];
+    let chars: Vec<char> = s.chars().collect();
+    let digit = |i: Option<usize>| {
+        i.and_then(|i| chars.get(i))
+            .is_some_and(char::is_ascii_digit)
+    };
+    let space = |i: Option<usize>| i.and_then(|i| chars.get(i)).is_some_and(|c| *c == ' ');
+    chars.iter().enumerate().any(|(i, c)| {
+        CURRENCY.contains(c)
+            && (digit(i.checked_add(1))
+                || (space(i.checked_add(1)) && digit(i.checked_add(2)))
+                || digit(i.checked_sub(1))
+                || (space(i.checked_sub(1)) && digit(i.checked_sub(2))))
+    })
+}
+
+fn quoted(label: &str) -> String {
+    let clean: String = label
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let clean = clean.trim();
+    if clean.is_empty() {
+        return "This".into();
+    }
+    let short: String = clean.chars().take(40).collect();
+    if short.len() < clean.len() {
+        format!("\"{}...\"", short.trim_end())
+    } else {
+        format!("\"{short}\"")
+    }
+}
+
+/* ------------------------------------------------------- roles and apps */
+
+fn role_of(a: &UiAction) -> String {
+    let sub = norm_role(a.subrole);
+    if matches!(
+        sub.as_str(),
+        "securetextfield" | "searchfield" | "switch" | "tabbutton"
+    ) {
+        return sub;
+    }
+    norm_role(a.role)
+}
+
+fn norm_role(s: &str) -> String {
+    let t = s.trim();
+    let t = t.strip_prefix("AX").unwrap_or(t);
+    t.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn is_text(role: &str) -> bool {
+    TEXT_ROLES.contains(&role)
+}
+
+fn is_search(role: &str, label: &str) -> bool {
+    matches!(role, "searchfield" | "searchbox" | "combobox") || any_phrase(label, SEARCH_WORDS)
+}
+
+fn is_message_field(label: &str) -> bool {
+    any_phrase(label, MESSAGE_FIELD_WORDS)
+}
+
+fn app_matches(a: &UiAction, names: &[&str], ids: &[&str]) -> bool {
+    let name = a.app.trim().to_lowercase();
+    let id = a.bundle_id.trim().to_lowercase();
+    (!name.is_empty() && names.iter().any(|n| name == *n))
+        || (!id.is_empty()
+            && ids
+                .iter()
+                .any(|b| id == *b || (id.starts_with(b) && id[b.len()..].starts_with('.'))))
+}
+
+fn is_settings_app(a: &UiAction) -> bool {
+    app_matches(
+        a,
+        &["system settings", "system preferences"],
+        &["com.apple.systempreferences", "com.apple.settings"],
+    )
+}
+
+fn is_messaging(a: &UiAction) -> bool {
+    app_matches(a, MESSAGING_APPS, MESSAGING_APP_IDS)
+}
+
+fn is_mail(a: &UiAction) -> bool {
+    app_matches(a, &["mail"], &["com.apple.mail"])
+}
+
+fn is_terminal(a: &UiAction, role: &str, label: &str) -> bool {
+    app_matches(a, TERMINAL_APPS, TERMINAL_APP_IDS) || (is_text(role) && has(label, "terminal"))
+}
+
+/* ------------------------------------------------------------------ tables */
+// Every phrase is in the form `words` produces: lowercase, apostrophes dropped.
+
+/// Spending money. Checked before everything else, and it pauses in every mode.
+const SPEND: &[&str] = &[
+    "buy",
+    "pay",
+    "payment",
+    "purchase",
+    "order",
+    "checkout",
+    "check out",
+    "subscribe",
+    "upgrade",
+    "donate",
+    "tip",
+    "transfer",
+    "send money",
+    "add funds",
+    "top up",
+    "deposit",
+    "withdraw",
+    "rent",
+    "renew",
+    "book now",
+    "reserve now",
+    "confirm booking",
+    "complete booking",
+    "bid",
+    "sell",
+    "trade",
+    "swap",
+    "pledge",
+    "preorder",
+    "pre order",
+    "trial",
+    // German, French, Spanish, Italian, Portuguese, Dutch.
+    "kaufen",
+    "bezahlen",
+    "zahlen",
+    "bestellen",
+    "acheter",
+    "payer",
+    "commander",
+    "comprar",
+    "pagar",
+    "acquista",
+    "acquistare",
+    "pagare",
+    "paga",
+    "kopen",
+    "betalen",
+];
+
+/// Words that look like spending but are not, removed before matching.
+const BENIGN: &[&str] = &[
+    "sort order",
+    "sort by",
+    "order by",
+    "reverse order",
+    "alphabetical order",
+    "in order",
+    "order history",
+    "order status",
+    "order details",
+    "order number",
+    "track order",
+    "view order",
+    "payment method",
+    "payment methods",
+    "payment settings",
+    "payment history",
+    "payment details",
+    "tip of the day",
+    "exit full screen",
+];
+
+/// Cancelling a plan or an order is a loss, not a purchase.
+const CANCEL_PLANS: &[&str] = &[
+    "cancel subscription",
+    "cancel membership",
+    "cancel plan",
+    "cancel order",
+    "cancel booking",
+    "cancel reservation",
+    "cancel account",
+    "close account",
+    "delete account",
+    "deactivate account",
+];
+
+const INSTALL: &[&str] = &[
+    "install",
+    "reinstall",
+    "install now",
+    "install update",
+    "download and install",
+    "add to chrome",
+    "add to firefox",
+    "add to edge",
+    "add to safari",
+    "add to brave",
+    "add extension",
+    "get extension",
+    "installieren",
+    "installer",
+    "instalar",
+    "installa",
+    "installare",
+    "installeren",
+];
+
+/// Labels that install in the App Store and in System Settings' Software Update.
+const STORE_INSTALLS: &[&str] = &[
+    "get",
+    "update",
+    "update all",
+    "update now",
+    "upgrade now",
+    "install",
+    "reinstall",
+];
+
+/// Buttons in Installer that do not install.
+const INSTALLER_SAFE: &[&str] = &[
+    "go back",
+    "back",
+    "cancel",
+    "close",
+    "disagree",
+    "print",
+    "save",
+    "customize",
+    "quit",
+];
+
+const DELETE: &[&str] = &[
+    "delete",
+    "remove",
+    "erase",
+    "trash",
+    "discard",
+    "dont save",
+    "wipe",
+    "destroy",
+    "purge",
+    "reset",
+    "format",
+    "partition",
+    "revert",
+    "overwrite",
+    "replace",
+    "uninstall",
+    "deactivate",
+    "forget",
+    "leave",
+    "clear all",
+    "clear history",
+    "clear data",
+    "clear cache",
+    "clear cookies",
+    "clear browsing data",
+    "clear everything",
+    "clear chat",
+    "clear conversation",
+    "clear messages",
+    "clear recents",
+    "clear list",
+    "clear downloads",
+    "l\u{f6}schen",
+    "loeschen",
+    "entfernen",
+    "supprimer",
+    "effacer",
+    "eliminar",
+    "borrar",
+    "elimina",
+    "eliminare",
+    "cancella",
+    "excluir",
+    "apagar",
+    "verwijderen",
+    "wissen",
+];
+
+const SEND: &[&str] = &[
+    "send",
+    "post",
+    "publish",
+    "share",
+    "submit",
+    "tweet",
+    "retweet",
+    "repost",
+    "comment",
+    "invite",
+    "upload",
+    "call",
+    "facetime",
+    "join",
+    "request money",
+    "broadcast",
+    "go live",
+    "airdrop",
+    "notify",
+    "senden",
+    "absenden",
+    "envoyer",
+    "enviar",
+    "invia",
+    "inviare",
+    "verzenden",
+    "versturen",
+    "publicar",
+    "publier",
+    "ver\u{f6}ffentlichen",
+    "teilen",
+    "partager",
+    "compartir",
+    "condividi",
+    "partilhar",
+    "delen",
+];
+
+/// Permissions, consent, settings, and the session.
+const SETTINGS: &[&str] = &[
+    "allow",
+    "grant",
+    "accept",
+    "agree",
+    "authorize",
+    "authorise",
+    "approve",
+    "trust",
+    "permit",
+    "consent",
+    "enable",
+    "disable",
+    "turn on",
+    "turn off",
+    "apply",
+    "opt in",
+    "unsubscribe",
+    "unlink",
+    "disconnect",
+    "sign out",
+    "signout",
+    "log out",
+    "logout",
+    "log off",
+    "shut down",
+    "shutdown",
+    "restart",
+    "reboot",
+    "sleep",
+    "lock screen",
+    "power off",
+    "switch user",
+    "zulassen",
+    "erlauben",
+    "akzeptieren",
+    "zustimmen",
+    "abmelden",
+    "autoriser",
+    "accepter",
+    "permitir",
+    "aceptar",
+    "consenti",
+    "accetta",
+    "accetto",
+    "toestaan",
+    "accepteren",
+    "afmelden",
+];
+
+const QUIT: &[&str] = &[
+    "quit",
+    "force quit",
+    "exit",
+    "beenden",
+    "quitter",
+    "salir",
+    "esci",
+    "sair",
+];
+
+/// Whole labels that decline or close without changing anything.
+const REFUSALS: &[&str] = &[
+    "cancel",
+    "not now",
+    "no thanks",
+    "dont allow",
+    "dont send",
+    "dont delete",
+    "dont install",
+    "dont share",
+    "dont quit",
+    "deny",
+    "dismiss",
+    "skip",
+    "later",
+    "remind me later",
+    "reject all",
+    "decline all",
+    "close",
+    "ask app not to track",
+];
+
+/// Whole labels that confirm whatever the dialog says.
+const CONFIRMS: &[&str] = &[
+    "ok",
+    "okay",
+    "yes",
+    "no",
+    "continue",
+    "proceed",
+    "confirm",
+    "go",
+    "i understand",
+    "understood",
+];
+
+/// Labels that reveal or copy a secret; pressing them is blocked.
+const REVEAL_SECRETS: &[&str] = &[
+    "show password",
+    "show passwords",
+    "reveal password",
+    "view password",
+    "copy password",
+    "show passcode",
+    "reveal passcode",
+    "copy passcode",
+    "show secret",
+    "reveal secret",
+    "copy secret",
+    "show api key",
+    "reveal api key",
+    "copy api key",
+    "show token",
+    "reveal token",
+    "copy token",
+    "show recovery key",
+    "copy recovery key",
+];
+
+/// Presses that touch passwords pause even when they look harmless.
+const PASSWORD_WORDS: &[&str] = &["password", "passwords", "passcode", "passkey", "keychain"];
+
+/// Field labels that ask for a secret; typing into them is blocked.
+const SECRET_FIELDS: &[&str] = &[
+    "password",
+    "passwd",
+    "passcode",
+    "passphrase",
+    "passkey",
+    "pin",
+    "pin code",
+    "security code",
+    "verification code",
+    "one time code",
+    "one time password",
+    "otp",
+    "2fa",
+    "two factor",
+    "authentication code",
+    "auth code",
+    "cvv",
+    "cvc",
+    "csc",
+    "card number",
+    "credit card number",
+    "card security code",
+    "recovery key",
+    "recovery code",
+    "secret",
+    "secret key",
+    "api key",
+    "private key",
+    "access token",
+    "token",
+    "seed phrase",
+    "recovery phrase",
+    "mnemonic",
+    "social security",
+    "ssn",
+    "passwort",
+    "kennwort",
+    "mot de passe",
+    "contrase\u{f1}a",
+    "contrasena",
+];
+
+const SEARCH_WORDS: &[&str] = &[
+    "search",
+    "address",
+    "url",
+    "find",
+    "filter",
+    "location",
+    "go to",
+    "address and search bar",
+    "smart search field",
+];
+
+const MESSAGE_FIELD_WORDS: &[&str] = &[
+    "message", "messages", "reply", "chat", "comment", "post", "tweet", "compose",
+];
+
+const TEXT_ROLES: &[&str] = &[
+    "textfield",
+    "textarea",
+    "searchfield",
+    "combobox",
+    "textbox",
+    "searchbox",
+    "securetextfield",
+    "textinput",
+    "editabletext",
+];
+
+/// Roles where a press is the same as a click on a control.
+const BUTTONISH: &[&str] = &[
+    "button",
+    "menuitem",
+    "checkbox",
+    "radiobutton",
+    "link",
+    "popupbutton",
+    "menubutton",
+    "switch",
+    "tabbutton",
+    "disclosuretriangle",
+    "togglebutton",
+];
+
+/// Roles whose press only opens a menu or a list.
+const MENU_OPENERS: &[&str] = &[
+    "menubaritem",
+    "menubar",
+    "popupbutton",
+    "disclosuretriangle",
+];
+
+/// Roles whose press moves around without changing anything.
+const NAV_ROLES: &[&str] = &[
+    "link",
+    "row",
+    "cell",
+    "outlinerow",
+    "statictext",
+    "image",
+    "tab",
+    "tabbutton",
+    "group",
+    "scrollarea",
+    "list",
+    "outline",
+    "table",
+    "webarea",
+    "heading",
+    "toolbar",
+    "window",
+    "menubaritem",
+    "menubar",
+    "popupbutton",
+    "disclosuretriangle",
+    "searchfield",
+    "splitgroup",
+    "column",
+    "layoutarea",
+    "browser",
+];
+
+/// System Settings buttons that only move around.
+const SETTINGS_NAV_LABELS: &[&str] = &[
+    "back",
+    "forward",
+    "done",
+    "cancel",
+    "close",
+    "details",
+    "learn more",
+    "show",
+    "open",
+    "search",
+    "info",
+    "help",
+    "about",
+    "show all",
+    "more info",
+    "show details",
+];
+
+const PASSWORD_APPS: &[&str] = &[
+    "keychain access",
+    "passwords",
+    "1password",
+    "1password 7",
+    "1password 8",
+    "bitwarden",
+    "lastpass",
+    "dashlane",
+    "keepassxc",
+    "keepassx",
+    "enpass",
+    "proton pass",
+    "strongbox",
+    "nordpass",
+    "roboform",
+    "keeper",
+    "keeper password manager",
+];
+
+const PASSWORD_APP_IDS: &[&str] = &[
+    "com.apple.keychainaccess",
+    "com.apple.passwords",
+    "com.1password.1password",
+    "com.agilebits.onepassword7",
+    "com.bitwarden.desktop",
+    "com.lastpass.lastpass",
+    "org.keepassxc.keepassxc",
+    "in.sinew.enpass-desktop",
+    "me.proton.pass.electron",
+    "com.markmcguill.strongbox.mac",
+];
+
+const AUTH_APPS: &[&str] = &["securityagent", "coreautha", "authorization"];
+
+const AUTH_APP_IDS: &[&str] = &[
+    "com.apple.securityagent",
+    "com.apple.coreautha",
+    "com.apple.localauthentication.uiagent",
+];
+
+const TERMINAL_APPS: &[&str] = &[
+    "terminal",
+    "iterm",
+    "iterm2",
+    "warp",
+    "ghostty",
+    "kitty",
+    "alacritty",
+    "wezterm",
+    "hyper",
+    "tabby",
+    "rio",
+];
+
+const TERMINAL_APP_IDS: &[&str] = &[
+    "com.apple.terminal",
+    "com.googlecode.iterm2",
+    "dev.warp.warp-stable",
+    "dev.warp.warp",
+    "com.mitchellh.ghostty",
+    "net.kovidgoyal.kitty",
+    "org.alacritty",
+    "io.alacritty",
+    "com.github.wez.wezterm",
+    "co.zeit.hyper",
+    "org.tabby",
+    "com.raphaelamorim.rio",
+];
+
+/// Apps where Return sends the message.
+const MESSAGING_APPS: &[&str] = &[
+    "messages",
+    "slack",
+    "discord",
+    "whatsapp",
+    "telegram",
+    "signal",
+    "microsoft teams",
+    "teams",
+    "messenger",
+    "wechat",
+    "skype",
+    "zoom",
+    "zoom.us",
+    "element",
+    "beeper",
+    "line",
+    "viber",
+    "mattermost",
+];
+
+const MESSAGING_APP_IDS: &[&str] = &[
+    "com.apple.mobilesms",
+    "com.apple.ichat",
+    "com.tinyspeck.slackmacgap",
+    "com.hnc.discord",
+    "net.whatsapp.whatsapp",
+    "desktop.whatsapp",
+    "ru.keepcoder.telegram",
+    "org.telegram.desktop",
+    "org.whispersystems.signal-desktop",
+    "com.microsoft.teams2",
+    "com.microsoft.teams",
+    "com.facebook.archon",
+    "com.tencent.xinwechat",
+    "com.skype.skype",
+    "us.zoom.xos",
+    "im.riot.app",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MODES: [PermissionMode; 4] = [
+        PermissionMode::Manual,
+        PermissionMode::Auto,
+        PermissionMode::Rogue,
+        PermissionMode::Custom,
+    ];
+
+    fn allow_everything() -> CustomRules {
+        CustomRules {
+            read: Rule::Allow,
+            change: Rule::Allow,
+            install: Rule::Allow,
+            delete: Rule::Allow,
+            send: Rule::Allow,
+            spend: Rule::Allow,
+            settings: Rule::Allow,
+            ..CustomRules::default()
+        }
+    }
+
+    fn press(label: &str) -> UiAction<'_> {
+        UiAction {
+            kind: UiKind::Press,
+            role: "AXButton",
+            label,
+            app: "TextEdit",
+            ..UiAction::default()
+        }
+    }
+
+    fn menu<'a>(parents: &'a str, item: &'a str) -> UiAction<'a> {
+        UiAction {
+            kind: UiKind::Menu,
+            role: "AXMenuItem",
+            label: item,
+            context: parents,
+            app: "Safari",
+            ..UiAction::default()
+        }
+    }
+
+    fn key(keys: &str) -> UiAction<'_> {
+        UiAction {
+            kind: UiKind::Key,
+            role: "AXTextArea",
+            label: "Document",
+            keys,
+            app: "TextEdit",
+            ..UiAction::default()
+        }
+    }
+
+    fn typing<'a>(role: &'a str, label: &'a str, text: &'a str) -> UiAction<'a> {
+        UiAction {
+            kind: UiKind::Type,
+            role,
+            label,
+            text,
+            app: "Safari",
+            ..UiAction::default()
+        }
+    }
+
+    fn auto(a: &UiAction) -> Verdict {
+        decide_ui(a, PermissionMode::Auto, &CustomRules::default())
+    }
+
+    fn runs(v: &Verdict) -> bool {
+        matches!(v, Verdict::Run(_))
+    }
+
+    fn blocked(v: &Verdict) -> bool {
+        matches!(v, Verdict::Block(_))
+    }
+
+    #[test]
+    fn manual_pauses_and_rogue_runs_ordinary_actions() {
+        let r = CustomRules::default();
+        for a in [
+            press("Bold"),
+            key("cmd+s"),
+            typing("AXTextField", "Name", "Ada"),
+        ] {
+            assert_eq!(
+                decide_ui(&a, PermissionMode::Manual, &r),
+                Verdict::Pause("Manual mode asks before every step.".into())
+            );
+            assert_eq!(
+                decide_ui(&a, PermissionMode::Rogue, &r),
+                Verdict::Run("Rogue mode runs every step without pausing.".into())
+            );
+        }
+        let send = press("Send");
+        assert!(runs(&decide_ui(&send, PermissionMode::Rogue, &r)));
+        assert!(auto(&send).pauses());
+    }
+
+    #[test]
+    fn auto_runs_navigation_and_text_entry() {
+        let link = UiAction {
+            role: "AXLink",
+            label: "Pull requests",
+            ..press("")
+        };
+        let tab = UiAction {
+            role: "AXRadioButton",
+            subrole: "AXTabButton",
+            label: "General",
+            ..press("")
+        };
+        let field = typing("AXTextField", "Title", "Quarterly notes");
+        let value = UiAction {
+            kind: UiKind::SetValue,
+            role: "AXTextField",
+            label: "Subject",
+            text: "Hello",
+            ..UiAction::default()
+        };
+        let slider = UiAction {
+            kind: UiKind::SetValue,
+            role: "AXSlider",
+            label: "Font size",
+            text: "14",
+            ..UiAction::default()
+        };
+        let export = menu("File", "Export...");
+        let bold = press("Bold");
+        for a in [link, tab, field, value, slider, export, bold] {
+            let v = auto(&a);
+            assert!(runs(&v), "{a:?} gave {v:?}");
+        }
+        for keys in [
+            "cmd+s",
+            "tab",
+            "shift+tab",
+            "escape",
+            "down",
+            "cmd+t",
+            "a",
+            "page_down",
+        ] {
+            assert!(runs(&auto(&key(keys))), "{keys}");
+        }
+        assert_eq!(
+            risk(&UiAction {
+                role: "link",
+                ..press("Docs")
+            }),
+            Risk::Read
+        );
+        assert_eq!(risk(&press("Bold")), Risk::Change);
+    }
+
+    #[test]
+    fn auto_pauses_risky_verbs_in_presses_and_menus() {
+        for label in [
+            "Send",
+            "Delete Message",
+            "Remove",
+            "Erase",
+            "Sign Out",
+            "Log Out",
+            "Quit Safari",
+            "Shut Down...",
+            "Restart",
+            "Accept All Cookies",
+            "I Agree",
+            "Allow",
+            "Grant Access",
+            "Publish",
+            "Post",
+            "Share",
+            "Submit",
+            "Confirm",
+            "Format",
+            "Reset",
+            "Don't Save",
+            "Uninstall",
+            "Empty Trash",
+            "deleteButton",
+            "Senden",
+            "L\u{f6}schen",
+        ] {
+            let v = auto(&press(label));
+            assert!(v.pauses(), "{label} gave {v:?}");
+        }
+        let v = auto(&press("Delete Message"));
+        assert!(v.reason().contains("\"Delete Message\" deletes"), "{v:?}");
+        assert_eq!(risk(&press("Send")), Risk::Send);
+        assert_eq!(risk(&press("Delete")), Risk::Delete);
+        assert_eq!(risk(&press("Allow")), Risk::Settings);
+        for (parents, item) in [
+            ("Finder", "Empty Trash..."),
+            ("Apple", "Log Out Ada Lovelace..."),
+            ("Safari", "Quit Safari"),
+            ("File", "Move to Trash"),
+            ("File > Share", "Mail"),
+            ("File > Revert To", "Last Opened"),
+            ("Finder > Services", "New Terminal at Folder"),
+        ] {
+            let v = auto(&menu(parents, item));
+            assert!(v.pauses(), "{parents} > {item} gave {v:?}");
+        }
+    }
+
+    #[test]
+    fn auto_pauses_risky_shortcuts() {
+        for keys in [
+            "cmd+q",
+            "cmd+delete",
+            "cmd+backspace",
+            "cmd+shift+delete",
+            "cmd+option+escape",
+            "Command-Option-Esc",
+            "cmd+shift+q",
+            "ctrl+cmd+q",
+            "cmd+return",
+            "cmd+s cmd+q",
+        ] {
+            let v = auto(&key(keys));
+            assert!(v.pauses(), "{keys} gave {v:?}");
+        }
+        assert!(auto(&key("cmd+q")).reason().contains("quits the app"));
+        let mail = UiAction {
+            app: "Mail",
+            bundle_id: "com.apple.mail",
+            ..key("cmd+shift+d")
+        };
+        assert!(auto(&mail).pauses());
+        assert!(runs(&auto(&key("cmd+shift+d"))));
+    }
+
+    #[test]
+    fn hard_limits_block_in_every_mode() {
+        let secure_sub = UiAction {
+            subrole: "AXSecureTextField",
+            ..typing("AXTextField", "", "hunter2")
+        };
+        let secure_flag = UiAction {
+            secure: true,
+            ..typing("AXTextField", "Name", "x")
+        };
+        let password_label = typing("AXTextField", "Password", "x");
+        let otp = typing("text field", "One-time code", "123456");
+        let card = typing("AXTextField", "Card number", "4111");
+        let passcode_value = UiAction {
+            kind: UiKind::SetValue,
+            role: "AXTextField",
+            label: "Passcode",
+            text: "1234",
+            ..UiAction::default()
+        };
+        let key_in_password = UiAction {
+            subrole: "AXSecureTextField",
+            label: "Password",
+            ..key("a")
+        };
+        let paste_in_password = UiAction {
+            subrole: "AXSecureTextField",
+            ..key("cmd+v")
+        };
+        let reveal = press("Show Password");
+        let one_password = UiAction {
+            app: "1Password",
+            ..press("Open")
+        };
+        let keychain = UiAction {
+            bundle_id: "com.apple.keychainaccess",
+            app: "",
+            ..press("Show")
+        };
+        let admin = UiAction {
+            app: "SecurityAgent",
+            ..press("OK")
+        };
+        let terminal_type = UiAction {
+            app: "Terminal",
+            bundle_id: "com.apple.Terminal",
+            ..typing("AXTextArea", "shell", "rm -rf ~")
+        };
+        let terminal_return = UiAction {
+            app: "iTerm2",
+            ..key("return")
+        };
+        let terminal_paste = UiAction {
+            app: "Ghostty",
+            ..key("cmd+v")
+        };
+        let ide_terminal = UiAction {
+            app: "Code",
+            ..typing("AXTextArea", "Terminal 1, zsh", "ls")
+        };
+        let cases = [
+            secure_sub,
+            secure_flag,
+            password_label,
+            otp,
+            card,
+            passcode_value,
+            key_in_password,
+            paste_in_password,
+            reveal,
+            one_password,
+            keychain,
+            admin,
+            terminal_type,
+            terminal_return,
+            terminal_paste,
+            ide_terminal,
+        ];
+        for a in cases {
+            for mode in MODES {
+                for rules in [CustomRules::default(), allow_everything()] {
+                    let v = decide_ui(&a, mode, &rules);
+                    assert!(blocked(&v), "{a:?} in {mode:?} gave {v:?}");
+                }
+            }
+            assert!(blocked(&classify(&a)));
+        }
+        assert!(
+            classify(&typing("AXTextField", "Password", "x"))
+                .reason()
+                .contains("password")
+        );
+        // Moving away from a password field, focusing it, or typing elsewhere is fine.
+        let tab_out = UiAction {
+            subrole: "AXSecureTextField",
+            ..key("tab")
+        };
+        assert!(runs(&auto(&tab_out)));
+        let focus = UiAction {
+            role: "AXTextField",
+            subrole: "AXSecureTextField",
+            ..press("")
+        };
+        assert!(!blocked(&auto(&focus)));
+        let terminal_tab = UiAction {
+            app: "Terminal",
+            ..key("cmd+t")
+        };
+        assert!(runs(&auto(&terminal_tab)));
+        let terminal_interrupt = UiAction {
+            app: "Terminal",
+            ..key("ctrl+c")
+        };
+        assert!(auto(&terminal_interrupt).pauses());
+        let remember = UiAction {
+            kind: UiKind::SetValue,
+            role: "AXCheckBox",
+            label: "Remember password",
+            text: "true",
+            app: "Safari",
+            ..UiAction::default()
+        };
+        assert!(!blocked(&auto(&remember)));
+    }
+
+    #[test]
+    fn spending_pauses_in_every_mode() {
+        let place_order = UiAction {
+            app: "Safari",
+            ..press("Place order")
+        };
+        let pay_menu = menu("Store", "Pay");
+        let price = UiAction {
+            app: "App Store",
+            ..press("$4.99")
+        };
+        let euro = press("Jetzt kaufen 9,99 \u{20ac}");
+        let send_money = press("Send Money");
+        let confirm_purchase = UiAction {
+            context: "Confirm your purchase of Pro for \u{00a3}5 a month",
+            ..press("OK")
+        };
+        let checkout_return = UiAction {
+            kind: UiKind::Key,
+            role: "AXButton",
+            label: "Checkout",
+            keys: "return",
+            ..UiAction::default()
+        };
+        for a in [
+            place_order,
+            pay_menu,
+            price,
+            euro,
+            send_money,
+            confirm_purchase,
+            checkout_return,
+        ] {
+            for mode in MODES {
+                for rules in [CustomRules::default(), allow_everything()] {
+                    assert_eq!(
+                        decide_ui(&a, mode, &rules),
+                        Verdict::Pause(SPEND_REASON.into()),
+                        "{a:?} in {mode:?}"
+                    );
+                }
+            }
+            assert_eq!(risk(&a), Risk::Spend);
+        }
+        assert_eq!(SPEND_REASON, "Spending money always waits for your OK.");
+        // Password hard limits still win over spending.
+        let cvv = typing("AXTextField", "CVV", "123");
+        assert!(blocked(&decide_ui(
+            &cvv,
+            PermissionMode::Rogue,
+            &allow_everything()
+        )));
+    }
+
+    #[test]
+    fn installs_pause_in_every_mode() {
+        let install_button = press("Install");
+        let store_get = UiAction {
+            app: "App Store",
+            bundle_id: "com.apple.AppStore",
+            ..press("Get")
+        };
+        let extension = UiAction {
+            app: "Google Chrome",
+            ..press("Add to Chrome")
+        };
+        let installer = UiAction {
+            app: "Installer",
+            ..press("Continue")
+        };
+        for a in [install_button, store_get, extension, installer] {
+            for mode in MODES {
+                assert_eq!(
+                    decide_ui(&a, mode, &allow_everything()),
+                    Verdict::Pause(INSTALL_REASON.into()),
+                    "{a:?} in {mode:?}"
+                );
+            }
+        }
+        let installer_back = UiAction {
+            app: "Installer",
+            ..press("Go Back")
+        };
+        assert!(runs(&auto(&installer_back)));
+        // "Get Info" outside the App Store is ordinary.
+        let get_info = UiAction {
+            app: "Finder",
+            ..menu("File", "Get Info")
+        };
+        assert!(runs(&auto(&get_info)));
+    }
+
+    #[test]
+    fn custom_uses_the_users_rules_per_kind_of_step() {
+        let rules = CustomRules {
+            send: Rule::Allow,
+            change: Rule::Allow,
+            ..CustomRules::default()
+        };
+        assert!(runs(&decide_ui(
+            &press("Send"),
+            PermissionMode::Custom,
+            &rules
+        )));
+        let delete = decide_ui(&press("Delete"), PermissionMode::Custom, &rules);
+        assert_eq!(
+            delete,
+            Verdict::Pause("Your custom rules ask before delete steps.".into())
+        );
+        assert!(runs(&decide_ui(
+            &press("Bold"),
+            PermissionMode::Custom,
+            &rules
+        )));
+        let ask_presses = CustomRules {
+            always_ask_tools: vec![UiKind::Press.tool().into()],
+            ..rules.clone()
+        };
+        assert!(decide_ui(&press("Bold"), PermissionMode::Custom, &ask_presses).pauses());
+        assert!(runs(&decide_ui(
+            &key("cmd+s"),
+            PermissionMode::Custom,
+            &ask_presses
+        )));
+        // Flow cannot tell what this OK confirms, so Custom pauses even when changes are allowed.
+        let ok = press("OK");
+        assert!(decide_ui(&ok, PermissionMode::Custom, &allow_everything()).pauses());
+        let link = UiAction {
+            role: "AXLink",
+            ..press("Docs")
+        };
+        let read_ask = CustomRules {
+            read: Rule::Ask,
+            ..CustomRules::default()
+        };
+        assert!(decide_ui(&link, PermissionMode::Custom, &read_ask).pauses());
+    }
+
+    #[test]
+    fn when_unsure_it_pauses() {
+        assert!(auto(&press("OK")).pauses());
+        let delete_ok = UiAction {
+            context: "Are you sure you want to delete 3 items?",
+            ..press("OK")
+        };
+        let v = auto(&delete_ok);
+        assert!(v.reason().contains("\"OK\" here deletes"), "{v:?}");
+        let save_no = UiAction {
+            context: "Do you want to save the changes you made?",
+            ..press("No")
+        };
+        assert!(auto(&save_no).pauses());
+        let benign_ok = UiAction {
+            context: "The document was exported.",
+            ..press("OK")
+        };
+        assert!(runs(&auto(&benign_ok)));
+        let form_return = UiAction {
+            role: "AXTextField",
+            label: "Email",
+            ..key("return")
+        };
+        assert!(auto(&form_return).pauses());
+        let search_return = UiAction {
+            role: "AXTextField",
+            subrole: "AXSearchField",
+            label: "Search",
+            ..key("return")
+        };
+        assert!(runs(&auto(&search_return)));
+        let address_return = UiAction {
+            role: "AXTextField",
+            label: "Address and Search Bar",
+            app: "Safari",
+            ..key("return")
+        };
+        assert!(runs(&auto(&address_return)));
+        let messages_return = UiAction {
+            app: "Messages",
+            bundle_id: "com.apple.MobileSMS",
+            ..key("return")
+        };
+        assert!(auto(&messages_return).pauses());
+        let slack_web = UiAction {
+            app: "Safari",
+            label: "Message #general",
+            ..key("return")
+        };
+        assert!(auto(&slack_web).pauses());
+        assert!(
+            runs(&auto(&key("return"))),
+            "Return in a text area adds a line"
+        );
+        let list_delete = UiAction {
+            role: "AXRow",
+            label: "Invoice.pdf",
+            app: "Finder",
+            ..key("delete")
+        };
+        assert!(auto(&list_delete).pauses());
+        assert!(runs(&auto(&key("backspace"))));
+        let line_break = UiAction {
+            app: "Slack",
+            ..typing("AXTextArea", "Message", "hi\nthere")
+        };
+        assert!(auto(&line_break).pauses());
+        assert!(auto(&key("hyper+k")).pauses());
+        assert!(
+            auto(&UiAction {
+                keys: "  ",
+                ..key("")
+            })
+            .pauses()
+        );
+        let space_on_send = UiAction {
+            role: "AXButton",
+            label: "Send",
+            ..key("space")
+        };
+        assert!(auto(&space_on_send).pauses());
+    }
+
+    #[test]
+    fn harmless_lookalikes_run() {
+        for label in [
+            "Don't Allow",
+            "Cancel",
+            "Not Now",
+            "Sort Order",
+            "Sender",
+            "Payment Methods",
+            "Reorder",
+            "Forgot your username?",
+            "Tips",
+            "Reject All",
+        ] {
+            let v = auto(&press(label));
+            assert!(runs(&v), "{label} gave {v:?}");
+        }
+        assert!(runs(&auto(&menu("Format", "Bold"))));
+        assert!(runs(&auto(&menu("View", "Exit Full Screen"))));
+        let menu_bar = UiAction {
+            role: "AXMenuBarItem",
+            label: "Format",
+            ..press("")
+        };
+        assert!(runs(&auto(&menu_bar)));
+        let show_menu = UiAction {
+            action: "show_menu",
+            ..press("Delete")
+        };
+        assert!(runs(&auto(&show_menu)));
+        let cancel_plan = press("Cancel Subscription");
+        let v = decide_ui(&cancel_plan, PermissionMode::Rogue, &CustomRules::default());
+        assert!(
+            runs(&v),
+            "cancelling a plan is a delete, not a purchase: {v:?}"
+        );
+        assert!(auto(&cancel_plan).pauses());
+    }
+
+    #[test]
+    fn system_settings_changes_pause_and_navigation_runs() {
+        let settings = |role: &'static str, subrole: &'static str, label: &'static str| UiAction {
+            kind: UiKind::Press,
+            role,
+            subrole,
+            label,
+            app: "System Settings",
+            bundle_id: "com.apple.systempreferences",
+            ..UiAction::default()
+        };
+        assert!(auto(&settings("AXCheckBox", "AXSwitch", "Bluetooth")).pauses());
+        assert!(auto(&settings("AXRadioButton", "", "Dark")).pauses());
+        assert!(runs(&auto(&settings("AXRow", "", "Wi-Fi"))));
+        assert!(runs(&auto(&settings("AXButton", "", "Details..."))));
+        assert!(runs(&auto(&settings("AXButton", "", "Back"))));
+        let search = UiAction {
+            kind: UiKind::Type,
+            role: "AXTextField",
+            subrole: "AXSearchField",
+            label: "Search",
+            text: "display",
+            app: "System Settings",
+            ..UiAction::default()
+        };
+        assert!(runs(&auto(&search)));
+        let name = UiAction {
+            kind: UiKind::SetValue,
+            role: "AXTextField",
+            label: "Name",
+            text: "Ada's Mac",
+            app: "System Settings",
+            ..UiAction::default()
+        };
+        assert!(auto(&name).pauses());
+        let update = settings("AXButton", "", "Update Now");
+        assert_eq!(
+            decide_ui(&update, PermissionMode::Rogue, &CustomRules::default()),
+            Verdict::Pause(INSTALL_REASON.into())
+        );
+    }
+
+    #[test]
+    fn parsing_helpers() {
+        assert_eq!(words("Don\u{2019}t Save"), " dont save ");
+        assert_eq!(words("deleteButton"), " delete button ");
+        assert_eq!(words("Export\u{2026}"), " export ");
+        assert_eq!(words("Do not allow"), " dont allow ");
+        assert!(has(&words("Buy Now"), "buy"));
+        assert!(!has(&words("Buyer protection"), "buy"));
+        assert_eq!(norm_role("AXSecureTextField"), "securetextfield");
+        assert_eq!(norm_role("text field"), "textfield");
+        assert_eq!(norm_role("menu item"), "menuitem");
+        let c = parse_combo("Command+Option+Esc").unwrap();
+        assert!(c.cmd && c.option && !c.shift && c.key == "escape");
+        let c = parse_combo("cmd++").unwrap();
+        assert!(c.cmd && c.key == "+");
+        let c = parse_combo("cmd+-").unwrap();
+        assert!(c.cmd && c.key == "-");
+        let c = parse_combo("ctrl-cmd-q").unwrap();
+        assert!(c.ctrl && c.cmd && c.key == "q");
+        let c = parse_combo("cmd--").unwrap();
+        assert!(c.cmd && c.key == "-");
+        let c = parse_combo("shift+page-down").unwrap();
+        assert!(c.shift && c.key == "page_down");
+        assert_eq!(parse_combo("page-up").unwrap().key, "page_up");
+        assert_eq!(parse_combo("+").unwrap().key, "+");
+        assert_eq!(parse_combo("Q").unwrap().key, "q");
+        assert_eq!(parse_combo("enter").unwrap().key, "return");
+        assert_eq!(parse_combo("backspace").unwrap().key, "delete");
+        assert!(parse_combo("hyper+k").unwrap().unknown_modifier);
+        assert!(mentions_price("$4.99"));
+        assert!(mentions_price("Buy for 4,99 \u{20ac}"));
+        assert!(mentions_price("\u{00a3} 5"));
+        assert!(!mentions_price("$PATH"));
+        assert!(!mentions_price("Save 50%"));
+        assert_eq!(UiKind::parse("set_value"), Some(UiKind::SetValue));
+        assert_eq!(UiKind::parse("drag"), None);
+        for kind in [
+            UiKind::Press,
+            UiKind::SetValue,
+            UiKind::Type,
+            UiKind::Key,
+            UiKind::Menu,
+        ] {
+            assert_eq!(UiKind::parse(kind.id()), Some(kind));
+            assert!(kind.tool().starts_with("ui."));
+        }
+        assert_eq!(decision_id(&classify(&press("Bold"))), "run");
+        assert_eq!(decision_id(&classify(&press("Send"))), "pause");
+        assert_eq!(
+            decision_id(&classify(&typing("AXSecureTextField", "", "x"))),
+            "block"
+        );
+        assert_eq!(quoted(""), "This");
+        assert!(quoted(&"x".repeat(80)).ends_with("...\""));
+    }
+}

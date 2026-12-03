@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/flowship-core", "crates/flowship-voice", "apps/desktop/src-tauri"]
+members = ["crates/flowship-core", "crates/flowship-mcp", "crates/flowship-voice", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

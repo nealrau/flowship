@@ -16,6 +16,7 @@ pub mod spoken;
 pub mod task;
 pub mod text;
 pub mod token;
+pub mod ui_risk;
 pub mod update;
 
 pub use pipeline::{Cleanup, Context, Options, Output, process};

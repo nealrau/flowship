@@ -1,0 +1,22 @@
+[package]
+name = "flowship-mcp"
+description = "Native computer use on macOS through the FlowShip app: read the front window's accessibility outline, press, type, use menus and keys, and point Flow's cursor."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "flowship_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "flowship-mcp"
+path = "src/main.rs"
+
+# Standard library plus serde and serde_json only: the bridge builds offline (D65)
+# and stays small enough to ship inside FlowShip.app.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
