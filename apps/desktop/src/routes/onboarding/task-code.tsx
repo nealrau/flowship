@@ -169,8 +169,8 @@ export function CodeTask() {
           label="Describe a task out loud"
           hint={
             native
-              ? `Click in the box and hold ${words} to dictate one, or shape the example.`
-              : 'Edit the example if you like, then shape it.'
+              ? `Hold ${words} in the box to dictate one, or shape the example.`
+              : 'Edit the example, or shape it as it is.'
           }
         >
           <Textarea rows={3} autoGrow maxRows={6} value={code.spoken} onChange={(event) => remember('code', { spoken: event.target.value, task: null })} />

@@ -1,29 +1,33 @@
 /*
  * Settings > Other agents (decision D72): let apps like Claude Code and Codex
  * use Flow for computer use through FlowShip's MCP server. Off by default.
- * Once on: the permission mode for their actions (the same picker as Agent),
- * the apps that asked, and how to connect each kind of app. McpRequests is the
- * prompt that appears, wherever you are in the window, when a new app asks.
+ * Three pages: the switch and the permission mode for their actions (the same
+ * picker as Agent), the apps that asked (paged), and how to connect each
+ * family of apps. McpRequests is the prompt that appears, wherever you are in
+ * the window, when a new app asks.
  */
 import { useContext, useEffect, useId, useRef, useState } from 'react';
 import { bridge } from '@/bridge';
 import type { McpClient } from '@/bridge/types';
-import { setupRecipes, type SetupRecipe } from '@/lib/mcp-setup';
+import { setupGroups, type SetupGroup, type SetupGroupId, type SetupOption } from '@/lib/mcp-setup';
 import { Button } from '@ui/components/button';
+import { cn } from '@ui/components/cn';
 import { Dialog } from '@ui/components/dialog';
 import { FrameLayer } from '@ui/components/pixel';
 import { SegmentedControl } from '@ui/components/segmented-control';
 import { Switch } from '@ui/components/switch';
 import { PixelIcon, type IconName } from '@ui/icons/PixelIcon';
 import { MainContext } from '../context';
-import { CopyButton, LinkButton, Panel, Section, copyText } from '../kit';
-import { sectionDomId } from '../routes';
+import { CopyButton, LinkButton, MarkNote, Panel, RadioCards, copyText } from '../kit';
+import { PagePanel, PageTabs, Pager, SettingsPage, useFitCount, usePaging } from '../pages';
+import { sectionPages } from '../routes';
+import { RunsWhere } from '../runs-where';
 import { FLOW, APP } from './flow';
 import { answerClient, forgetClient, useMcpClients, useMcpPermission, whenText } from './mcp';
 import { PERMISSION_INFO, PermissionLine, PermissionPicker } from './permission';
 
 const STATUS: Record<McpClient['status'], { word: string; icon: IconName }> = {
-  waiting: { word: 'Asked to use Flow, waiting for you', icon: 'help' },
+  waiting: { word: 'Waiting for you', icon: 'help' },
   allowed: { word: 'Allowed', icon: 'check' },
   denied: { word: 'Not allowed', icon: 'close' },
 };
@@ -57,7 +61,7 @@ export function McpRequests() {
     setBusy(true);
     try {
       await answerClient(asking.id, allow);
-      main?.notify({ kind: allow ? 'success' : 'info', title: allow ? `${asking.name} can use ${FLOW}` : `${asking.name} was not allowed`, message: 'Change it any time in Settings, Other agents.' });
+      main?.notify({ kind: allow ? 'success' : 'info', title: allow ? `${asking.name} can use ${FLOW}` : `${asking.name} was not allowed` });
     } finally {
       setBusy(false);
     }
@@ -120,21 +124,23 @@ function ClientRow({ client }: { client: McpClient }) {
   };
   const status = STATUS[client.status];
   return (
-    <li className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 border-b border-rule py-3 last:border-b-0">
-      <div className="flex min-w-[14rem] flex-1 flex-col gap-1">
-        <p className="flex flex-wrap items-baseline gap-x-2">
-          <span className="font-pixel text-px-1 text-ink">{client.name}</span>
-          {client.version && <span className="text-[13px] leading-5 text-ink-muted">version {client.version}</span>}
+    <li className="flex h-[76px] items-center justify-between gap-x-4 border-b border-rule last:border-b-0">
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <p className="flex min-w-0 items-baseline gap-x-2">
+          <span className="truncate font-pixel text-px-1 text-ink">{client.name}</span>
+          {client.version && <span className="shrink-0 text-[13px] leading-5 text-ink-muted">{client.version}</span>}
         </p>
-        <p className="flex items-center gap-1.5 text-[13px] leading-5 text-ink">
+        <p className="flex min-w-0 items-center gap-1.5 text-[13px] leading-5 text-ink">
           <PixelIcon name={status.icon} className="shrink-0" />
-          {status.word}
-        </p>
-        <p className="text-[13px] leading-5 text-ink-muted">
-          Last used: {whenText(client.lastSeen)}. {client.actions} {client.actions === 1 ? 'action' : 'actions'} through {FLOW}.
+          <span className="truncate">
+            {status.word}
+            <span className="text-ink-muted">
+              . {whenText(client.lastSeen)}, {client.actions} {client.actions === 1 ? 'action' : 'actions'}
+            </span>
+          </span>
         </p>
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
         {client.status !== 'allowed' && (
           <Button size="sm" variant="primary" loading={busy === 'allow'} disabled={Boolean(busy)} onClick={() => void act('allow', () => answerClient(client.id, true))} aria-label={`Allow ${client.name}`}>
             Allow
@@ -169,7 +175,7 @@ function CopyBlock({ text, label, multiline = false }: { text: string; label: st
     <div className="flex items-start gap-2">
       <div className="relative isolate min-w-0 flex-1">
         <FrameLayer className="[--frame-fill:var(--paper-sunken)]" />
-        <pre aria-label={label} className="overflow-x-auto px-3 py-2 font-pixel text-px-1 leading-5 text-ink" tabIndex={0}>
+        <pre aria-label={label} className="max-h-40 overflow-auto px-3 py-2 font-pixel text-px-1 leading-5 text-ink" tabIndex={0}>
           {multiline ? text : <code>{text}</code>}
         </pre>
       </div>
@@ -178,7 +184,7 @@ function CopyBlock({ text, label, multiline = false }: { text: string; label: st
   );
 }
 
-function RecipePanel({ recipe }: { recipe: SetupRecipe }) {
+function RecipePanel({ recipe }: { recipe: SetupOption }) {
   return (
     <div className="flex flex-col gap-3">
       <p className="text-[13px] leading-5 text-ink-muted">{recipe.line}</p>
@@ -198,11 +204,24 @@ function RecipePanel({ recipe }: { recipe: SetupRecipe }) {
   );
 }
 
-function Setup() {
+/** FlowShip's own mark for a family of apps. Claude and OpenAI take the ember second tone. */
+function GroupMark({ group, className }: { group: SetupGroup; className?: string }) {
+  return (
+    <PixelIcon
+      name={group.icon}
+      className={cn('shrink-0', group.icon === 'client-other' ? '[--pixel-icon-2:var(--ink-muted)]' : '[--pixel-icon-2:var(--ember)]', className)}
+    />
+  );
+}
+
+const FIRST_OPTION: Record<SetupGroupId, SetupOption['id']> = { claude: 'claude-code-plugin', openai: 'codex-plugin', other: 'vscode' };
+
+function ConnectPage() {
   const [path, setPath] = useState<string | null>(null);
-  const [tab, setTab] = useState<SetupRecipe['id']>('claude-code-plugin');
+  const [groupId, setGroupId] = useState<SetupGroupId>('claude');
+  const [choice, setChoice] = useState<Record<SetupGroupId, SetupOption['id']>>(FIRST_OPTION);
   const base = useId();
-  const headingId = useId();
+  const cardsId = useId();
   useEffect(() => {
     let live = true;
     bridge.mcp
@@ -214,95 +233,148 @@ function Setup() {
     };
   }, []);
   if (!path) return null;
-  const recipes = setupRecipes(path);
-  const current = recipes.find((r) => r.id === tab) ?? recipes[0];
+  const groups = setupGroups(path);
+  const group = groups.find((g) => g.id === groupId) ?? groups[0];
+  if (!group) return null;
+  const option = group.options.find((o) => o.id === choice[group.id]) ?? group.options[0];
   const ids = (id: string) => ({ tab: `${base}-tab-${id}`, panel: `${base}-panel-${id}` });
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-3">
-      <h3 id={headingId} className="font-pixel text-px-1 text-ink">
-        Connect an app
-      </h3>
-      <SegmentedControl<SetupRecipe['id']>
-        kind="tabs"
-        size="sm"
-        aria-label="Apps to connect"
-        value={tab}
-        onValueChange={setTab}
-        className="flex-wrap self-start"
-        options={recipes.map((r) => ({ value: r.id, label: r.title, id: ids(r.id).tab, controls: ids(r.id).panel }))}
+    <div className="flex flex-col gap-3">
+      <span id={cardsId} className="sr-only">
+        Which app
+      </span>
+      <RadioCards<SetupGroupId>
+        aria-labelledby={cardsId}
+        className="grid grid-cols-3"
+        value={group.id}
+        onValueChange={setGroupId}
+        options={groups.map((g) => ({
+          value: g.id,
+          label: (
+            <span className="flex items-center gap-2">
+              <GroupMark group={g} />
+              {g.title}
+            </span>
+          ),
+          description: <span className="hidden @xl:inline">{g.line}</span>,
+        }))}
       />
-      {current && (
-        <div role="tabpanel" id={ids(current.id).panel} aria-labelledby={ids(current.id).tab}>
-          <RecipePanel recipe={current} />
+      <Panel tone="quiet" className="flex flex-col gap-3 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <p className="flex min-w-0 items-center gap-2 text-[13px] leading-5 text-ink-muted">
+            <GroupMark group={group} />
+            <span className="min-w-0">{group.line}</span>
+          </p>
+          {group.options.length > 1 && (
+            <SegmentedControl<SetupOption['id']>
+              kind="tabs"
+              size="sm"
+              aria-label={`Ways to connect ${group.title}`}
+              value={option?.id}
+              onValueChange={(id) => setChoice((c) => ({ ...c, [group.id]: id }))}
+              options={group.options.map((o) => ({ value: o.id, label: o.short, id: ids(o.id).tab, controls: ids(o.id).panel }))}
+            />
+          )}
         </div>
-      )}
-    </section>
+        {option && (
+          <div role="tabpanel" id={ids(option.id).panel} aria-labelledby={ids(option.id).tab}>
+            <RecipePanel recipe={option} />
+          </div>
+        )}
+      </Panel>
+    </div>
   );
 }
 
 /* ---------------------------------------------------------- the section */
 
-export function OtherAgentsSection() {
+function ConnectionPage() {
   const main = useContext(MainContext);
   const settings = main?.settings;
   const enabled = settings?.mcpEnabled ?? false;
   const permission = useMcpPermission();
-  const clients = useMcpClients();
   const lineId = useId();
-  const listId = useId();
-  const id = sectionDomId('other-agents');
-
   return (
-    <Section
-      id={id}
-      headingId={`${id}-title`}
-      title="Other agents"
-      description={`Let apps like Claude Code and Codex use ${FLOW} for computer use on this Mac.`}
-      className="scroll-mt-6"
-    >
+    <div className="flex flex-col gap-4">
       <Panel tone="quiet" className="px-4 py-4">
         <Switch
           checked={enabled}
           disabled={!settings}
           onCheckedChange={(mcpEnabled) => void main?.updateSettings({ mcpEnabled })}
           label={`Let other agents use ${FLOW}`}
-          description={`Apps like Claude Code and Codex can read and press things on screen through ${FLOW}. ${APP} still asks first for anything risky, payments always wait for your OK, it never types passwords, and Esc stops them. Off unless you turn it on.`}
+          description={`Apps like Claude Code and Codex can see your screen and press and type through ${FLOW}. Risky actions wait for your OK, payments always do, passwords are never typed, and Esc stops them.`}
         />
       </Panel>
-
       {enabled && (
-        <>
-          <Panel tone="quiet" className="flex flex-col gap-3 px-4 py-4">
-            <PermissionPicker permission={permission} subject="clients" label="When they pause" describedBy={lineId} className="justify-between" />
-            <PermissionLine mode={permission.mode} subject="clients" id={lineId} />
-            {permission.mode === 'custom' && (
-              <p className="text-[13px] leading-5 text-ink-muted">
-                Custom uses the same rules as {FLOW}&apos;s own plans.{' '}
-                <LinkButton onClick={() => main?.go('settings', { section: 'agent', focus: true })}>Edit them in Agent</LinkButton>
-              </p>
-            )}
-          </Panel>
-
-          <Panel tone="quiet" className="flex flex-col gap-2 px-4 py-4">
-            <h3 id={listId} className="font-pixel text-px-1 text-ink">
-              Apps that asked
-            </h3>
-            {clients.length === 0 ? (
-              <p className="py-2 text-[13px] leading-5 text-ink-muted">No app has asked yet. Connect one below, then ask it to use {FLOW}; it will ask you here first.</p>
-            ) : (
-              <ul aria-labelledby={listId} className="flex flex-col">
-                {clients.map((client) => (
-                  <ClientRow key={client.id} client={client} />
-                ))}
-              </ul>
-            )}
-          </Panel>
-
-          <Panel tone="quiet" className="px-4 py-4">
-            <Setup />
-          </Panel>
-        </>
+        <Panel tone="quiet" className="flex flex-col gap-3 px-4 py-4">
+          <PermissionPicker permission={permission} subject="clients" label="When they pause" describedBy={lineId} className="justify-between" />
+          <PermissionLine mode={permission.mode} subject="clients" id={lineId} />
+          {permission.mode === 'custom' && (
+            <p className="text-[13px] leading-5 text-ink-muted">
+              Custom uses the same rules as {FLOW}&apos;s own plans.{' '}
+              <LinkButton onClick={() => main?.go('settings', { section: 'agent', page: 'rules', focus: true })}>Edit the rules</LinkButton>
+            </p>
+          )}
+        </Panel>
       )}
-    </Section>
+    </div>
+  );
+}
+
+function AppsPage() {
+  const main = useContext(MainContext);
+  const clients = useMcpClients();
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const perPage = useFitCount(listRef, { row: 76, reserve: 72 });
+  const paging = usePaging(clients, perPage);
+  const listId = useId();
+  return (
+    <div className="flex flex-col gap-3">
+      <h2 id={listId} className="sr-only">
+        Apps that asked
+      </h2>
+      {clients.length === 0 && (
+        <p className="text-[14px] leading-6 text-ink-muted">
+          No app has asked yet. A connected app asks here before its first action.{' '}
+          <LinkButton onClick={() => main?.go('settings', { section: 'other-agents', page: 'connect' })}>Connect an app</LinkButton>
+        </p>
+      )}
+      <ul ref={listRef} aria-labelledby={listId} className="flex flex-col">
+        {paging.items.map((client) => (
+          <ClientRow key={client.id} client={client} />
+        ))}
+      </ul>
+      <Pager page={paging.page} pageCount={paging.pageCount} onPage={paging.setPage} label="Apps that asked" />
+    </div>
+  );
+}
+
+export function OtherAgentsSection({ page }: { page?: string } = {}) {
+  const main = useContext(MainContext);
+  const enabled = main?.settings?.mcpEnabled ?? false;
+  const pages = sectionPages('other-agents');
+  const current = pages.some((p) => p.id === page) ? (page as string) : 'connection';
+  const idBase = 'settings-other-agents';
+  return (
+    <SettingsPage
+      section="other-agents"
+      title="Other agents"
+      marker={<RunsWhere where="cloud" what={`what ${FLOW} sees goes to the other agent's provider`} />}
+      tabs={<PageTabs view="settings" section="other-agents" pages={pages} current={current} label="Other agents pages" idBase={idBase} />}
+    >
+      <PagePanel idBase={idBase} page={current} className="gap-4">
+        {current !== 'connection' && !enabled && (
+          <div className="flex flex-wrap items-center gap-3">
+            <MarkNote>Other agents are off, so connected apps cannot use {FLOW}.</MarkNote>
+            <Button size="sm" onClick={() => void main?.updateSettings({ mcpEnabled: true })}>
+              Turn on
+            </Button>
+          </div>
+        )}
+        {current === 'connection' && <ConnectionPage />}
+        {current === 'apps' && <AppsPage />}
+        {current === 'connect' && <ConnectPage />}
+      </PagePanel>
+    </SettingsPage>
   );
 }

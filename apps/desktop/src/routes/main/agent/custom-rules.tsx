@@ -63,16 +63,17 @@ function previewLine(name: string, steps: Sample[], rules: AgentCustomRules): st
   const parts: string[] = [];
   parts.push(paused.length ? `pauses at: ${joinTitles(paused)}` : 'runs every step without pausing');
   if (blocked.length) parts.push(`and never runs: ${joinTitles(blocked)}`);
-  return `With these rules, the ${name} plan ${parts.join(', ')}.`;
+  return `The ${name} plan ${parts.join(', ')}.`;
 }
 
 /* ------------------------------------------------------------- pieces */
 
-function Group({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+function Group({ title, hint, quiet = false, children }: { title: string; hint?: string; quiet?: boolean; children: ReactNode }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className="flex flex-col gap-2">
-      <h3 id={id} className="font-pixel text-px-1 text-ink">
+      {/* quiet: the tab above already shows the title. */}
+      <h3 id={id} className={quiet ? 'sr-only' : 'font-pixel text-px-1 text-ink'}>
         {title}
       </h3>
       {hint && <p className="text-[13px] leading-5 text-ink-muted">{hint}</p>}
@@ -179,13 +180,14 @@ function normalizeSite(raw: string): { value: string } | { error: string } {
   return { value: host };
 }
 
-/** A pixel checkbox row for one tool id. */
-function ToolCheck({ tool, checked, onToggle }: { tool: string; checked: boolean; onToggle: () => void }) {
+/** A pixel checkbox row: a tool id in Inkstep Mono, or a kind of step in body text. */
+function ToolCheck({ tool, checked, onToggle, plain = false, describedBy }: { tool: string; checked: boolean; onToggle: () => void; plain?: boolean; describedBy?: string }) {
   return (
     <button
       type="button"
       role="checkbox"
       aria-checked={checked}
+      aria-describedby={describedBy}
       onClick={onToggle}
       className="group/check flex w-full cursor-pointer items-center gap-2 py-1 text-left"
     >
@@ -193,7 +195,7 @@ function ToolCheck({ tool, checked, onToggle }: { tool: string; checked: boolean
         <FrameLayer className={checked ? '[--frame-fill:var(--paper)]' : '[--frame-fill:var(--paper-sunken)] group-hover/check:[--frame-fill:var(--paper)]'} />
         {checked && <PixelIcon name="check" />}
       </span>
-      <span className="min-w-0 truncate font-pixel text-px-1 text-ink">{tool}</span>
+      <span className={cn('min-w-0 truncate text-ink', plain ? 'text-[14px] leading-5' : 'font-pixel text-px-1')}>{tool}</span>
     </button>
   );
 }
@@ -208,84 +210,105 @@ export interface CustomRulesEditorProps {
   className?: string;
 }
 
+type Part = 'steps' | 'trusted' | 'tools';
+
+const PARTS: { value: Part; label: string }[] = [
+  { value: 'steps', label: 'Kinds of step' },
+  { value: 'trusted', label: 'Trusted' },
+  { value: 'tools', label: 'Always ask' },
+];
+
 export function CustomRulesEditor({ rules, onChange, seenTools = [], className }: CustomRulesEditorProps) {
   const tools = Array.from(new Set([...KNOWN_TOOLS, ...seenTools, ...rules.alwaysAskTools])).sort();
   const setRisk = (risk: RiskLevel, rule: PermissionRule) => onChange({ ...rules, byRisk: { ...rules.byRisk, [risk]: rule } });
   const previewId = useId();
+  const base = useId();
+  const [part, setPart] = useState<Part>('steps');
+  const ids = (p: Part) => ({ tab: `${base}-tab-${p}`, panel: `${base}-panel-${p}` });
 
   return (
-    <div className={cn('flex flex-col gap-5', className)}>
+    <div className={cn('flex flex-col gap-3', className)}>
       <div id={previewId} role="status" className="relative isolate flex flex-col gap-1 px-3 py-2">
         <FrameLayer className="[--frame-fill:var(--paper-sunken)] [--frame-color:var(--rule)]" />
         <p className="text-[13px] leading-5 text-ink">{previewLine('ad blocker', AD_BLOCKER, rules)}</p>
         <p className="text-[13px] leading-5 text-ink">{previewLine('screenshot tidy', TIDY_SCREENSHOTS, rules)}</p>
       </div>
 
-      <Group title="Each kind of step" hint={`Ask pauses for your OK. Allow lets ${FLOW} go ahead.`}>
-        <ul className="flex flex-col">
-          {RISKS.map((risk) => (
-            <li key={risk} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-rule py-1.5 last:border-b-0">
-              <span id={`${previewId}-${risk}`} className="text-[14px] leading-5 text-ink">
-                {RISK_LABEL[risk]}
-              </span>
-              <SegmentedControl<PermissionRule>
-                kind="radio"
-                size="sm"
-                aria-labelledby={`${previewId}-${risk}`}
-                aria-describedby={previewId}
-                value={rules.byRisk[risk]}
-                onValueChange={(rule) => setRisk(risk, rule)}
-                options={[
-                  { value: 'ask', label: 'Ask' },
-                  { value: 'allow', label: 'Allow' },
-                ]}
+      <SegmentedControl<Part>
+        kind="tabs"
+        size="sm"
+        aria-label="Custom rules"
+        value={part}
+        onValueChange={setPart}
+        className="self-start"
+        options={PARTS.map((p) => ({ value: p.value, label: p.label, id: ids(p.value).tab, controls: ids(p.value).panel }))}
+      />
+
+      <div role="tabpanel" id={ids(part).panel} aria-labelledby={ids(part).tab} className="flex flex-col gap-4">
+        {part === 'steps' && (
+          <Group title="Ask first for" hint={`Checked kinds of step pause for your OK. ${FLOW} goes ahead with the rest.`}>
+            <div className="grid grid-cols-1 gap-x-4 @md:grid-cols-2">
+              {RISKS.map((risk) => (
+                <ToolCheck
+                  key={risk}
+                  plain
+                  tool={RISK_LABEL[risk]}
+                  checked={rules.byRisk[risk] === 'ask'}
+                  describedBy={previewId}
+                  onToggle={() => setRisk(risk, rules.byRisk[risk] === 'ask' ? 'allow' : 'ask')}
+                />
+              ))}
+            </div>
+          </Group>
+        )}
+
+        {part === 'trusted' && (
+          <>
+            <Group title="Trusted folders" hint="File steps inside these run without asking.">
+              <ListEditor
+                items={rules.trustedFolders}
+                onChange={(trustedFolders) => onChange({ ...rules, trustedFolders })}
+                placeholder="~/Downloads"
+                addLabel="Add"
+                itemLabel="Folder to trust"
+                normalize={normalizeFolder}
+                empty="None yet."
               />
-            </li>
-          ))}
-        </ul>
-      </Group>
-
-      <Group title="Trusted folders" hint="File steps that stay inside these folders run without asking.">
-        <ListEditor
-          items={rules.trustedFolders}
-          onChange={(trustedFolders) => onChange({ ...rules, trustedFolders })}
-          placeholder="~/Downloads"
-          addLabel="Add"
-          itemLabel="Folder to trust"
-          normalize={normalizeFolder}
-          empty="No trusted folders."
-        />
-      </Group>
-
-      <Group title="Trusted sites" hint="Pages on these sites open without asking.">
-        <ListEditor
-          items={rules.trustedSites}
-          onChange={(trustedSites) => onChange({ ...rules, trustedSites })}
-          placeholder="apps.apple.com"
-          addLabel="Add"
-          itemLabel="Site to trust"
-          normalize={normalizeSite}
-          empty="No trusted sites."
-        />
-      </Group>
-
-      <Group title="Tools that always ask" hint="These pause every time, whatever the rules above say.">
-        <div className="grid grid-cols-1 gap-x-4 @md:grid-cols-2">
-          {tools.map((tool) => {
-            const checked = rules.alwaysAskTools.includes(tool);
-            return (
-              <ToolCheck
-                key={tool}
-                tool={tool}
-                checked={checked}
-                onToggle={() =>
-                  onChange({ ...rules, alwaysAskTools: checked ? rules.alwaysAskTools.filter((t) => t !== tool) : [...rules.alwaysAskTools, tool] })
-                }
+            </Group>
+            <Group title="Trusted sites" hint="Pages on these sites open without asking.">
+              <ListEditor
+                items={rules.trustedSites}
+                onChange={(trustedSites) => onChange({ ...rules, trustedSites })}
+                placeholder="apps.apple.com"
+                addLabel="Add"
+                itemLabel="Site to trust"
+                normalize={normalizeSite}
+                empty="None yet."
               />
-            );
-          })}
-        </div>
-      </Group>
+            </Group>
+          </>
+        )}
+
+        {part === 'tools' && (
+          <Group title="Tools that always ask" hint="These pause every time, whatever the other rules say.">
+            <div className="grid grid-cols-1 gap-x-4 @md:grid-cols-2 @2xl:grid-cols-3">
+              {tools.map((tool) => {
+                const checked = rules.alwaysAskTools.includes(tool);
+                return (
+                  <ToolCheck
+                    key={tool}
+                    tool={tool}
+                    checked={checked}
+                    onToggle={() =>
+                      onChange({ ...rules, alwaysAskTools: checked ? rules.alwaysAskTools.filter((t) => t !== tool) : [...rules.alwaysAskTools, tool] })
+                    }
+                  />
+                );
+              })}
+            </div>
+          </Group>
+        )}
+      </div>
     </div>
   );
 }

@@ -44,7 +44,7 @@ export function ScribeTask() {
   return (
     <div className="flex flex-col gap-4">
       <p className="text-[14px] leading-5 text-ink">
-        Write to Ashlee. Click into the message, hold {words}, and say something like{' '}
+        Write to Ashlee. Hold {words} in the message and say something like{' '}
         <q className="font-semibold">Hey Ashlee, can we move the sync to three, actually four?</q>
       </p>
       <Card lg className="flex flex-col gap-4 p-5">

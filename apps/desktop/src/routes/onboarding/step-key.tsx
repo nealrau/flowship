@@ -1,9 +1,10 @@
 /*
  * Step 3, the talk key. On a Mac that is fn, and the Globe key's own action
  * (emoji picker, input source, Apple Dictation) gets in the way unless
- * "Press Globe key to" is set to Do Nothing. FlowShip reads that setting but
- * never writes another app's preferences, so this step deep-links to Keyboard
- * settings and offers another key instead. On Windows the key is Ctrl and Win.
+ * "Press Globe key to" is set to Do Nothing. Fix it sets that in one press
+ * (bridge.system.fixGlobeKey); if that does not work, a quiet link opens
+ * Keyboard settings. Another key is always an option. On Windows the key is
+ * Ctrl and Win.
  */
 import { useState } from 'react';
 import { bridge } from '@/bridge';
@@ -73,24 +74,34 @@ function WindowsKey() {
 
 function MacKey() {
   const { permissions, settings, updateSettings, announce, platform } = useOnboarding();
-  const [opening, setOpening] = useState(false);
+  const [fixing, setFixing] = useState(false);
+  const [fixed, setFixed] = useState<PermissionStatus | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const pushKey = effectivePushKey(settings, platform);
-  const globe: GlobeAction = permissions?.globeKeyAction ?? 'unknown';
+  // The fix's own answer counts until the live status catches up.
+  const status = fixed?.globeKeyAction === 'do-nothing' && permissions?.globeKeyAction !== 'do-nothing' ? fixed : permissions;
+  const globe: GlobeAction = status?.globeKeyAction ?? 'unknown';
   const usingFn = pushKey === 'fn';
   const globeFree = globe === 'do-nothing';
-  const ok = keyOk(permissions, settings, platform);
+  const ok = keyOk(status, settings, platform);
 
-  const openKeyboard = async () => {
-    setOpening(true);
+  const fix = async () => {
+    setFixing(true);
     setProblem(null);
     try {
-      await bridge.system.openSettingsPane('keyboard');
+      const next = await bridge.system.fixGlobeKey();
+      setFixed(next);
+      if (next.globeKeyAction === 'do-nothing') announce('The Globe key now does nothing on its own.');
+      else setProblem('The setting did not change.');
     } catch (error) {
-      setProblem(error instanceof Error ? error.message : 'Keyboard settings did not open. Open System Settings, then Keyboard.');
+      setProblem(error instanceof Error && error.message ? error.message : 'The setting did not change.');
     } finally {
-      setOpening(false);
+      setFixing(false);
     }
+  };
+
+  const openKeyboard = () => {
+    bridge.system.openSettingsPane('keyboard').catch(() => setProblem('Keyboard settings did not open. Open System Settings, then Keyboard.'));
   };
 
   const say = !usingFn
@@ -117,36 +128,31 @@ function MacKey() {
               </span>
             )}
           </div>
-          {globeFree ? (
-            <p className="text-[14px] leading-5 text-ink-muted">The key is all yours. Pressing it on its own does nothing until you hold it to talk.</p>
-          ) : (
+          {!globeFree && (
             <>
-              <ol className="flex flex-col gap-3 text-[14px] leading-5 text-ink">
-                <li className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                  <span className="font-pixel text-px-1 text-ink-muted">1.</span>
-                  <Button loading={opening} onClick={() => void openKeyboard()} trailing={<PixelIcon name="external" />}>
-                    Open Keyboard Settings
-                  </Button>
-                </li>
-                <li className="flex gap-3">
-                  <span className="font-pixel text-px-1 text-ink-muted">2.</span>
-                  <span>
-                    Find <q className="font-semibold">Press Globe key to</q> (or <q>Press fn key to</q>).
-                  </span>
-                </li>
-                <li className="flex gap-3">
-                  <span className="font-pixel text-px-1 text-ink-muted">3.</span>
-                  <span>
-                    Choose <q className="font-semibold">Do Nothing</q>. This card turns ready by itself.
-                  </span>
-                </li>
-              </ol>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <Button variant="primary" loading={fixing} onClick={() => void fix()}>
+                  Fix it
+                </Button>
+                <span className="text-[14px] leading-5 text-ink-muted">Sets it to Do Nothing.</span>
+              </div>
               {globe === 'dictation' && (
                 <p className="text-[13px] leading-5 text-ink-muted">
                   Start Dictation listens for a double press, the same gesture {APP} uses for hands-free, so the two would collide.
                 </p>
               )}
-              {problem && <Problem>{problem}</Problem>}
+              {problem && (
+                <div className="flex flex-col gap-2">
+                  <Problem>{problem}</Problem>
+                  <p className="text-[13px] leading-5 text-ink-muted">
+                    Set <q className="text-ink">Press Globe key to</q> to Do Nothing yourself in{' '}
+                    <button type="button" onClick={openKeyboard} className="cursor-pointer text-ink underline decoration-1 underline-offset-4 hover:decoration-2">
+                      Keyboard settings
+                    </button>
+                    .
+                  </p>
+                </div>
+              )}
             </>
           )}
         </Card>
@@ -155,9 +161,7 @@ function MacKey() {
       <Card className="flex flex-col gap-3 px-5 py-3">
         <div className="flex flex-col gap-1">
           <Label id="other-key">{usingFn ? 'Or hold a different key' : 'The key you hold to talk'}</Label>
-          <p className="text-[14px] leading-5 text-ink-muted">
-            {usingFn ? 'No fn key, or want to keep the Globe key? Hold one of these.' : 'fn works too, once the Globe key is set to Do Nothing.'}
-          </p>
+          {!usingFn && <p className="text-[14px] leading-5 text-ink-muted">fn works too, once the Globe key is set to Do Nothing.</p>}
         </div>
         <SegmentedControl<PushKey>
           kind="radio"
@@ -173,9 +177,7 @@ function MacKey() {
         />
       </Card>
 
-      {ok === false && (
-        <SimulatedNote>The button pretends you chose Do Nothing.</SimulatedNote>
-      )}
+      {ok === false && <SimulatedNote>Fix it pretends macOS changed the setting.</SimulatedNote>}
     </div>
   );
 }

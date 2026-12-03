@@ -1,25 +1,32 @@
 /*
- * Agent screen: Flow's workspace. Ask in words or by voice, read the plan,
- * run it, answer the steps that need your OK, and see what Flow did.
- * Pieces live in ./agent/.
+ * Agent screen: Flow's workspace, in three pages listed under Agent in the
+ * sidebar. Ask: say or type a request, read the plan, run it. Activity: what
+ * Flow did, with Undo. What Flow can do: the model, how it acts, and its
+ * limits. A step that needs your OK asks in a dialog on any of them, and Esc
+ * stops a run (and Flow's voice) on all of them. Pieces live in ./agent/.
  */
-import { useContext, useEffect, useId, useRef } from 'react';
-import { isNative } from '@/bridge';
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { bridge, isNative } from '@/bridge';
+import type { ProviderId } from '@/bridge/types';
 import { AgentOverlay } from '@/components/agent-overlay';
+import { PROVIDERS } from '@/lib/providers';
 import { navigate } from '@/lib/router';
 import { Button } from '@ui/components/button';
 import { FrameLayer } from '@ui/components/pixel';
 import { Input } from '@ui/components/input';
 import { PixelIcon } from '@ui/icons/PixelIcon';
+import { useAgentRemoteModel } from './agent-remote';
 import { AgentLog } from './agent/agent-log';
 import { CapabilityNote } from './agent/capability-note';
 import { FLOW } from './agent/flow';
 import { TalkButton, TalkStatus, useHoldToTalk } from './agent/hold-to-talk';
 import { ScreenHeading } from './agent/panel';
-import { PlanCard, PlanningCard } from './agent/plan-card';
-import { planStage, useAgent } from './agent/use-agent';
+import { PlanCard, PlanningCard, StepApproval } from './agent/plan-card';
+import { planStage, useAgent, type AgentController } from './agent/use-agent';
 import { speechStore, stopSpeaking } from './agent/speech';
 import { MainContext } from './context';
+import { Screen } from './kit';
+import { RunsWhere } from './runs-where';
 
 const EXAMPLES = [
   'Use my settings and install an extension that is the best ad blocker',
@@ -28,31 +35,158 @@ const EXAMPLES = [
 ];
 
 export interface AgentScreenProps {
+  /** The page: ask, activity, or about. */
+  page?: string;
   /** Opens Settings. Defaults to the app's settings route. */
   onOpenSettings?: () => void;
 }
 
-export function AgentScreen({ onOpenSettings }: AgentScreenProps = {}) {
+/** The provider Agent plans with when the remote model is on and a Code key is saved; null on this Mac. */
+function useCloudProvider(): string | null {
+  const [remote] = useAgentRemoteModel();
+  const [provider, setProvider] = useState<ProviderId | null>(null);
+  useEffect(() => {
+    if (!remote) {
+      setProvider(null);
+      return;
+    }
+    let live = true;
+    bridge.code
+      .keys()
+      .then((keys) => live && setProvider(keys[0]?.provider ?? null))
+      .catch(() => live && setProvider(null));
+    return () => {
+      live = false;
+    };
+  }, [remote]);
+  return remote && provider ? PROVIDERS[provider].name : null;
+}
+
+/* ---------------------------------------------------------------- ask */
+
+function AskPage({ agent, marker }: { agent: AgentController; marker: ReactNode }) {
   const main = useContext(MainContext);
-  const agent = useAgent();
   const { request, setRequest } = agent;
   const inputRef = useRef<HTMLInputElement | null>(null);
   const headingId = useId();
   const inputId = useId();
   const hintId = useId();
   const examplesId = useId();
+  const name = main?.settings?.displayName.trim().split(/\s+/)[0] ?? '';
 
   const talk = useHoldToTalk((text) => {
     const current = agent.request.trim();
     setRequest(current ? `${current} ${text}` : text);
     inputRef.current?.focus();
-    return `Added what you said. Check it, then press Ask ${FLOW}.`;
+    return `Added what you said. Press Ask ${FLOW} when it reads right.`;
   });
 
   const stage = agent.plan ? planStage(agent.plan, agent.runInFlight) : null;
   const locked = agent.planning || stage === 'running' || stage === 'waiting';
+  const showingPlan = Boolean(agent.plan) || agent.planning;
 
-  // Esc stops a run and stops Flow talking, anywhere on this screen. Dialogs and
+  const ask = (text: string) => {
+    const t = text.trim();
+    if (!t || locked) return;
+    void agent.ask(t);
+  };
+
+  const newRequest = () => {
+    agent.discard();
+    setRequest('');
+    inputRef.current?.focus();
+  };
+
+  const hint =
+    stage === 'waiting' ? 'Answer the step that needs your OK first.' : stage === 'running' ? 'The plan is running. Ask again when it finishes.' : showingPlan ? '' : 'Hold the mic to talk.';
+
+  return (
+    <>
+      <ScreenHeading id={headingId} title={`Ask ${FLOW}.`} rest={showingPlan ? undefined : 'It shows you the plan first.'} marker={marker} />
+
+      <form
+        aria-labelledby={headingId}
+        className="flex flex-col gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          ask(request);
+        }}
+      >
+        <label htmlFor={inputId} className={showingPlan ? 'sr-only' : 'font-pixel text-px-1 text-ink'}>
+          What should {FLOW} do{name ? `, ${name}` : ''}?
+        </label>
+        <div className="flex items-center gap-3">
+          <TalkButton talk={talk} purpose="your request" disabled={locked} describedBy={hintId} />
+          <Input
+            ref={inputRef}
+            id={inputId}
+            value={request}
+            onChange={(event) => setRequest(event.target.value)}
+            placeholder="Open Display settings"
+            autoComplete="off"
+            aria-describedby={hintId}
+            wrapperClassName="h-10"
+            className="text-[15px]"
+          />
+          <Button type="submit" variant="primary" size="lg" icon={<PixelIcon name="agent" />} disabled={!request.trim() || locked} loading={agent.planning}>
+            Ask {FLOW}
+          </Button>
+        </div>
+        {(hint || talk.state !== 'idle' || talk.notice) && <TalkStatus talk={talk} id={hintId} idleHint={hint} />}
+      </form>
+
+      {!showingPlan && (
+        <div className="flex flex-col gap-1" role="group" aria-labelledby={examplesId}>
+          <p id={examplesId} className="font-pixel text-px-1 text-ink-muted">
+            Try one of these
+          </p>
+          <ul className="flex flex-col">
+            {EXAMPLES.map((example) => (
+              <li key={example}>
+                <button
+                  type="button"
+                  disabled={locked}
+                  onClick={() => {
+                    setRequest(example);
+                    ask(example);
+                  }}
+                  className="group/ex relative isolate flex w-full cursor-pointer items-center gap-2 px-2 py-1.5 text-left text-[14px] leading-5 text-ink disabled:cursor-not-allowed disabled:text-ink-faint"
+                >
+                  <FrameLayer className="[--frame-color:transparent] [--frame-fill:transparent] group-enabled/ex:group-hover/ex:[--frame-fill:var(--paper-sunken)]" />
+                  <PixelIcon name="arrow-right" className="shrink-0 text-ink-muted" />
+                  {example}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {agent.planning && <PlanningCard request={agent.asked} />}
+      {!agent.plan && !agent.planning && agent.error && (
+        <p role="alert" className="flex items-start gap-2 text-[13px] leading-5 text-ink">
+          <PixelIcon name="warning" className="mt-[2px] shrink-0" />
+          <span className="bg-mark px-1 text-on-mark [box-decoration-break:clone] [-webkit-box-decoration-break:clone]">{agent.error}</span>
+        </p>
+      )}
+      <PlanCard agent={agent} onNewRequest={newRequest} />
+    </>
+  );
+}
+
+/* ------------------------------------------------------------- screen */
+
+export function AgentScreen({ page, onOpenSettings }: AgentScreenProps = {}) {
+  const main = useContext(MainContext);
+  const agent = useAgent();
+  const current = page === 'activity' || page === 'about' ? page : 'ask';
+  const headingId = useId();
+  const cloud = useCloudProvider();
+  const marker = cloud ? <RunsWhere where="cloud" what={`your requests go to ${cloud}`} /> : <RunsWhere where="local" />;
+  const stage = agent.plan ? planStage(agent.plan, agent.runInFlight) : null;
+  const openSettings = onOpenSettings ?? (() => (main ? main.go('settings', { section: 'agent', page: 'remote', focus: true }) : navigate('/app/settings/agent/remote')));
+
+  // Esc stops a run and stops Flow talking, on every Agent page. Dialogs and
   // the mic button handle their own Esc first (they mark it handled).
   const live = useRef({ stage, stop: agent.stop });
   live.current = { stage, stop: agent.stop };
@@ -72,122 +206,36 @@ export function AgentScreen({ onOpenSettings }: AgentScreenProps = {}) {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const ask = (text: string) => {
-    const t = text.trim();
-    if (!t || locked) return;
-    void agent.ask(t);
-  };
-
-  const newRequest = () => {
-    agent.discard();
-    setRequest('');
-    inputRef.current?.focus();
-  };
-
   return (
-    <div className="@container w-full">
-      <div className="mx-auto grid w-full max-w-[1200px] items-start gap-8 px-8 py-8 @4xl:grid-cols-[minmax(0,1fr)_minmax(300px,380px)]">
-        <div className="flex min-w-0 flex-col gap-6">
-          <ScreenHeading id={headingId} title={`Ask ${FLOW}.`} rest="It shows you the plan first." />
-
-          <form
-            aria-labelledby={headingId}
-            className="flex flex-col gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              ask(request);
-            }}
-          >
-            <label htmlFor={inputId} className="font-pixel text-px-1 text-ink">
-              What should {FLOW} do?
-            </label>
-            <div className="flex items-center gap-3">
-              <TalkButton talk={talk} purpose="your request" disabled={locked} describedBy={hintId} />
-              <Input
-                ref={inputRef}
-                id={inputId}
-                value={request}
-                onChange={(event) => setRequest(event.target.value)}
-                placeholder="Open Display settings"
-                autoComplete="off"
-                aria-describedby={hintId}
-                wrapperClassName="h-10"
-                className="text-[15px]"
-              />
-              <Button type="submit" variant="primary" size="lg" icon={<PixelIcon name="agent" />} disabled={!request.trim() || locked} loading={agent.planning}>
-                Ask {FLOW}
-              </Button>
-            </div>
-            <TalkStatus
-              talk={talk}
-              id={hintId}
-              idleHint={
-                stage === 'waiting'
-                  ? 'Answer the step that needs your OK before asking again.'
-                  : stage === 'running'
-                    ? 'The plan is running. Ask again when it finishes.'
-                    : 'Type, or hold the mic while you talk. Nothing runs until you press Run plan.'
+    <Screen>
+      <div data-page-root className="flex flex-col gap-3">
+        {current === 'ask' && <AskPage agent={agent} marker={marker} />}
+        {current === 'activity' && (
+          <>
+            <ScreenHeading id={headingId} title="Activity" marker={marker} />
+            <AgentLog
+              log={agent.log}
+              toolOf={agent.toolOf}
+              verdictOf={agent.verdictOf}
+              undoing={agent.undoing}
+              onUndo={(id) =>
+                void agent.undo(id).then((entry) => {
+                  if (entry) main?.notify({ kind: 'success', title: 'Undone', message: entry.description });
+                })
               }
             />
-          </form>
-
-          <div className="flex flex-col gap-1" role="group" aria-labelledby={examplesId}>
-            <p id={examplesId} className="font-pixel text-px-1 text-ink-muted">
-              Try one of these
-            </p>
-            <ul className="flex flex-col">
-              {EXAMPLES.map((example) => (
-                <li key={example}>
-                  <button
-                    type="button"
-                    disabled={locked}
-                    onClick={() => {
-                      setRequest(example);
-                      ask(example);
-                    }}
-                    className="group/ex relative isolate flex w-full cursor-pointer items-center gap-2 px-2 py-1.5 text-left text-[14px] leading-5 text-ink disabled:cursor-not-allowed disabled:text-ink-faint"
-                  >
-                    <FrameLayer className="[--frame-color:transparent] [--frame-fill:transparent] group-enabled/ex:group-hover/ex:[--frame-fill:var(--paper-sunken)]" />
-                    <PixelIcon name="arrow-right" className="shrink-0 text-ink-muted" />
-                    {example}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          {agent.planning && <PlanningCard request={agent.asked} />}
-          {!agent.plan && !agent.planning && agent.error && (
-            <p role="alert" className="flex items-start gap-2 text-[13px] leading-5 text-ink">
-              <PixelIcon name="warning" className="mt-[2px] shrink-0" />
-              <span className="bg-mark px-1 text-on-mark [box-decoration-break:clone] [-webkit-box-decoration-break:clone]">{agent.error}</span>
-            </p>
-          )}
-          <PlanCard agent={agent} onNewRequest={newRequest} />
-          {/* Natively a separate click-through window (#/overlay) shows this over the whole screen. */}
-          {!isNative && <AgentOverlay planId={agent.plan?.id ?? null} onStop={() => void agent.stop()} when={stage === 'running' || stage === 'waiting'} />}
-        </div>
-
-        <div className="flex min-w-0 flex-col gap-6">
-          <h2 className="sr-only">{FLOW}&apos;s activity</h2>
-          <AgentLog
-            log={agent.log}
-            toolOf={agent.toolOf}
-            verdictOf={agent.verdictOf}
-            undoing={agent.undoing}
-            onUndo={(id) =>
-              void agent.undo(id).then((entry) => {
-                if (entry) main?.notify({ kind: 'success', title: 'Undone', message: entry.description });
-              })
-            }
-          />
-          <CapabilityNote
-            onOpenSettings={
-              onOpenSettings ?? (() => (main ? main.go('settings', { section: 'agent', focus: true }) : navigate('/app/settings/agent')))
-            }
-          />
-        </div>
+          </>
+        )}
+        {current === 'about' && (
+          <>
+            <ScreenHeading id={headingId} title={`What ${FLOW} can do`} marker={marker} />
+            <CapabilityNote onOpenSettings={openSettings} cloudProvider={cloud} />
+          </>
+        )}
       </div>
-    </div>
+      <StepApproval agent={agent} />
+      {/* Natively a separate click-through window (#/overlay) shows this over the whole screen. */}
+      {!isNative && <AgentOverlay planId={agent.plan?.id ?? null} onStop={() => void agent.stop()} when={stage === 'running' || stage === 'waiting'} />}
+    </Screen>
   );
 }

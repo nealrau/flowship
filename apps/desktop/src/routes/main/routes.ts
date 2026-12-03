@@ -32,6 +32,51 @@ export const VIEWS: Record<View, ViewInfo> = {
 
 export const SCRIBE_VIEWS: readonly ScribeView[] = ['home', 'history', 'dictionary', 'snippets', 'smart'];
 
+/*
+ * Pages. No screen is a long scroll: what does not fit the window at its
+ * default size (980 x 660) is split into pages, each with its own route. Agent
+ * and Code list their pages in the sidebar; Home, Smart mode and the larger
+ * Settings sections switch pages with tabs at the top of the content.
+ */
+export interface PageInfo {
+  id: string;
+  label: string;
+  icon?: IconName;
+  /** Extra words the command menu also matches. */
+  keywords?: string;
+}
+
+export const VIEW_PAGES: Partial<Record<View, readonly PageInfo[]>> = {
+  home: [
+    { id: 'start', label: 'Home', icon: 'mic', keywords: 'get set up try it' },
+    { id: 'how', label: 'How to dictate', icon: 'keyboard', keywords: 'tips hands-free keys' },
+    { id: 'today', label: 'Today', icon: 'clock', keywords: 'words recent' },
+  ],
+  smart: [
+    { id: 'switches', label: 'Smart mode', icon: 'bolt', keywords: 'prompt mode on off' },
+    { id: 'examples', label: 'What it does', icon: 'info', keywords: 'examples' },
+    { id: 'styles', label: 'Styles', icon: 'style', keywords: 'formal casual tone' },
+  ],
+  agent: [
+    { id: 'ask', label: 'Ask', icon: 'agent', keywords: 'plan run request' },
+    { id: 'activity', label: 'Activity', icon: 'history', keywords: 'action log undo' },
+    { id: 'about', label: 'What Flow can do', icon: 'chip', keywords: 'capabilities remote model' },
+  ],
+  code: [
+    { id: 'task', label: 'Task', icon: 'edit', keywords: 'say type task card' },
+    { id: 'session', label: 'Session', icon: 'terminal', keywords: 'terminal output' },
+    { id: 'setup', label: 'Key and folder', icon: 'key', keywords: 'api key provider project folder' },
+  ],
+};
+
+/** The page a view opens on, and the pages of a view. */
+export function pagesOf(view: View): readonly PageInfo[] {
+  return VIEW_PAGES[view] ?? [];
+}
+export function defaultPage(view: View): string | undefined {
+  return VIEW_PAGES[view]?.[0]?.id;
+}
+
 export function isScribeView(view: View): view is ScribeView {
   return (SCRIBE_VIEWS as readonly View[]).includes(view);
 }
@@ -81,6 +126,26 @@ export const SETTINGS_SECTIONS: readonly SectionInfo[] = [
 
 const SECTION_IDS = new Set<string>(SETTINGS_SECTIONS.map((s) => s.id));
 
+/** Settings sections too big for one page, split into pages with tabs at the top. */
+export const SECTION_PAGES: Partial<Record<SettingsSection, readonly PageInfo[]>> = {
+  agent: [
+    { id: 'permissions', label: 'Permissions', icon: 'shield', keywords: 'watch ninja manual auto rogue custom' },
+    { id: 'rules', label: 'Custom rules', icon: 'mode-custom', keywords: 'ask allow trusted folders sites tools' },
+    { id: 'voice', label: 'Voice', icon: 'sound-on', keywords: 'spoken replies voices pace download' },
+    { id: 'folders', label: 'Folders', icon: 'folder', keywords: 'approved folders files' },
+    { id: 'remote', label: 'Remote model', icon: 'runs-cloud', keywords: 'leaves your mac provider key cloud' },
+  ],
+  'other-agents': [
+    { id: 'connection', label: 'Connection', icon: 'link', keywords: 'switch on off permission pauses' },
+    { id: 'apps', label: 'Apps that asked', icon: 'app-window', keywords: 'clients allow deny forget' },
+    { id: 'connect', label: 'Connect an app', icon: 'terminal', keywords: 'setup claude code codex chatgpt desktop plugin vs code grok cursor' },
+  ],
+};
+
+export function sectionPages(section: SettingsSection): readonly PageInfo[] {
+  return SECTION_PAGES[section] ?? [];
+}
+
 /** The DOM id of a settings section, for scrolling and aria-labelledby. */
 export const sectionDomId = (section: SettingsSection) => `settings-${section}`;
 
@@ -89,7 +154,11 @@ export const sectionDomId = (section: SettingsSection) => `settings-${section}`;
 export interface Location {
   view: View;
   section?: SettingsSection;
+  /** A page of the view, or of the Settings section. Undefined means its first page. */
+  page?: string;
 }
+
+const knownPage = (list: readonly PageInfo[], id: string | undefined) => (id && list.some((p) => p.id === id) ? id : undefined);
 
 const BASE = isNative ? '' : '/app';
 
@@ -97,11 +166,12 @@ const BASE = isNative ? '' : '/app';
 export function parseLocation(route: string): Location {
   let rest = route.split('?')[0] ?? '';
   if (rest === '/app' || rest.startsWith('/app/')) rest = rest.slice(4);
-  const [first, second] = rest.split('/').filter(Boolean);
+  const [first, second, third] = rest.split('/').filter(Boolean);
   switch (first) {
     case undefined:
-    case 'home':
       return { view: 'home' };
+    case 'home':
+      return { view: 'home', page: knownPage(pagesOf('home'), second) };
     case 'history':
       return { view: 'history' };
     case 'dictionary':
@@ -110,22 +180,34 @@ export function parseLocation(route: string): Location {
       return { view: 'snippets' };
     case 'smart-mode':
     case 'smart':
-      return { view: 'smart' };
+      return { view: 'smart', page: knownPage(pagesOf('smart'), second) };
     case 'agent':
-      return { view: 'agent' };
+      return { view: 'agent', page: knownPage(pagesOf('agent'), second) };
     case 'code':
-      return { view: 'code' };
-    case 'settings':
-      return { view: 'settings', section: second && SECTION_IDS.has(second) ? (second as SettingsSection) : undefined };
+      return { view: 'code', page: knownPage(pagesOf('code'), second) };
+    case 'settings': {
+      const section = second && SECTION_IDS.has(second) ? (second as SettingsSection) : undefined;
+      return { view: 'settings', section, page: section ? knownPage(sectionPages(section), third) : undefined };
+    }
     default:
       return { view: 'home' };
   }
 }
 
 /** The route for a location, as `navigate` from lib/router expects it. */
-export function routeFor({ view, section }: Location): string {
+export function routeFor({ view, section, page }: Location): string {
   const path = VIEWS[view].path;
-  const tail = [path, view === 'settings' ? section : undefined].filter(Boolean).join('/');
+  let parts: (string | undefined)[];
+  if (view === 'settings') {
+    const first = section ? sectionPages(section)[0]?.id : undefined;
+    parts = [path, section, section && page && page !== first ? page : undefined];
+  } else {
+    // A view's first page has no segment of its own (/agent is Ask); Home's other pages live under /home.
+    const first = defaultPage(view);
+    const sub = page && page !== first ? page : undefined;
+    parts = view === 'home' && sub ? ['home', sub] : [path, sub];
+  }
+  const tail = parts.filter(Boolean).join('/');
   if (!tail) return BASE || '/';
   return `${BASE}/${tail}`;
 }

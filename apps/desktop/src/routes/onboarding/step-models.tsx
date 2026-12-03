@@ -220,7 +220,7 @@ export function ModelsStep() {
       {voices.length > 0 && (
         <section aria-labelledby="models-voice" className="flex flex-col gap-2">
           <p id="models-voice" className="text-[14px] leading-5 text-ink">
-            <span className="font-semibold">Optional:</span> {FLOW}&apos;s voice, for spoken Agent replies. You can skip it and get it later in Settings.
+            <span className="font-semibold">Optional:</span> {FLOW}&apos;s voice, for spoken Agent replies.
           </p>
           <ul className="flex flex-col gap-3" aria-labelledby="models-voice">
             {voices.map((m) => {

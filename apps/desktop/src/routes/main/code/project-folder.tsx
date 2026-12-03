@@ -25,20 +25,20 @@ export function ProjectFolder({ dir, onPick, busy }: { dir: string | null; onPic
     }
   };
   return (
-    <Panel as="section" aria-labelledby={headingId} className="flex flex-col gap-4 p-5">
+    <Panel as="section" aria-labelledby={headingId} className="flex flex-col gap-3 p-4">
       <h2 id={headingId} className="font-display text-disp-1 text-ink">
         Project folder
       </h2>
       <div className="flex flex-wrap items-center gap-3">
         <PixelIcon name={dir ? 'folder-open' : 'folder'} className="shrink-0 text-ink" />
         <span className={dir ? 'min-w-0 flex-1 truncate font-pixel text-px-1 text-ink' : 'min-w-0 flex-1 text-[14px] leading-5 text-ink-muted'} title={dir ?? undefined}>
-          {dir ?? 'No folder chosen yet.'}
+          {dir ?? 'None yet'}
         </span>
         <Button variant={dir ? 'secondary' : 'primary'} icon={<PixelIcon name="folder" />} loading={picking} disabled={busy} onClick={() => void pick()}>
           {dir ? 'Change folder' : 'Choose folder'}
         </Button>
       </div>
-      <p className="text-[13px] leading-5 text-ink-muted">Code reads files in this folder without asking. Every edit and every command waits for your OK.</p>
+      <p className="text-[13px] leading-5 text-ink-muted">Reads in this folder need no OK. Every edit and command waits for yours.</p>
       {error && (
         <p role="alert" className="flex items-start gap-2 text-[13px] leading-5 text-ink">
           <PixelIcon name="warning" className="mt-[2px] shrink-0" />

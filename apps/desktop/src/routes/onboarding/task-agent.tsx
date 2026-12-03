@@ -104,7 +104,7 @@ export function AgentTask() {
       ? platform === 'windows'
         ? "Agent plans with Apple's on-device model, which Windows does not have, so this task is Mac only for now."
         : info?.appleIntelligence === 'disabled'
-          ? 'Agent plans with Apple Intelligence, which is off on this Mac. Turn it on in System Settings, then come back to this step.'
+          ? 'Agent plans with Apple Intelligence, which is off on this Mac. Turn it on in System Settings.'
           : 'Agent plans with Apple Intelligence, which this Mac does not support, so Agent stays off. Scribe and Code still work.'
       : null;
 

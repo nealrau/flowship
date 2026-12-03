@@ -1,8 +1,9 @@
 /*
- * Code screen: a coding session with your own key. Save a provider key (it
- * goes to the Keychain), pick a project folder, say or type the task, and
- * watch the session in the terminal, answering every edit and command.
- * Pieces live in ./code/.
+ * Code screen: a coding session with your own key, in three pages listed
+ * under Code in the sidebar. Task: say or type it, then send. Session: the
+ * terminal, filling the page. Key and folder: the provider key (kept in the
+ * Keychain) and the project folder. A prompt that needs your OK asks in a
+ * dialog on any of them. Pieces live in ./code/.
  */
 import { useCallback, useContext, useEffect, useId, useState } from 'react';
 import { bridge } from '@/bridge';
@@ -13,19 +14,26 @@ import { PixelIcon } from '@ui/icons/PixelIcon';
 import { ScreenHeading, errorText } from './agent/panel';
 import { KeyPanel, providerName, providerOf } from './code/key-setup';
 import { ProjectFolder } from './code/project-folder';
-import { SessionView } from './code/session-view';
+import { CodePrompt, SessionView } from './code/session-view';
 import { TaskComposer } from './code/task-composer';
 import { projectFolder, useCodeSession } from './code/use-code-session';
+import { tildify } from './agent/folders-settings';
 import { useStore } from './agent/store';
 import { MainContext } from './context';
+import { LinkButton, Screen } from './kit';
+import { RunsWhere } from './runs-where';
 
-export function CodeScreen() {
+type CodePage = 'task' | 'session' | 'setup';
+
+export function CodeScreen({ page }: { page?: string } = {}) {
   const main = useContext(MainContext);
+  const current: CodePage = page === 'session' || page === 'setup' ? page : 'task';
   const [keys, setKeys] = useState<ProviderKeyStatus[] | null>(null);
   const [keysError, setKeysError] = useState<string | null>(null);
   const dir = useStore(projectFolder);
   const code = useCodeSession();
   const headingId = useId();
+  const go = (to: CodePage, focus = true) => main?.go('code', { page: to, focus });
 
   const loadKeys = useCallback(() => {
     bridge.code
@@ -44,8 +52,7 @@ export function CodeScreen() {
     // The form or the removed row is gone: keep focus in the key panel.
     setKeyFocus((n) => n + 1);
     loadKeys();
-    if (change.saved)
-      main?.notify({ kind: 'success', title: 'Key saved to your Keychain', message: `${providerName(providerOf(change.saved))}, ${change.saved.hint}. It is never shown again.` });
+    if (change.saved) main?.notify({ kind: 'success', title: 'Key saved to your Keychain', message: `${providerName(providerOf(change.saved))}, ${change.saved.hint}. It is never shown again.` });
     if (change.removed) main?.notify({ kind: 'info', title: 'Key removed', message: `The ${providerName(change.removed)} key is gone from your Keychain.` });
   };
 
@@ -53,68 +60,101 @@ export function CodeScreen() {
   const provider = active ? providerName(providerOf(active)) : 'your provider';
   const { status } = code.session;
   const busy = status === 'starting' || status === 'running';
-  const blocked = !dir ? 'Choose a project folder first.' : null;
+  const marker = <RunsWhere where="cloud" what={`prompts and the files you approve go to ${active ? provider : 'the provider of your key'}`} />;
 
-  return (
-    <div className="@container w-full">
-      <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-6 px-8 py-8">
-        <ScreenHeading id={headingId} title="Code freely with your own key." />
+  const title = current === 'task' ? 'Code freely with your own key.' : current === 'session' ? 'Session' : 'Key and folder';
 
-        <p className="flex max-w-[68ch] items-start gap-2 text-[14px] leading-6 text-ink">
-          <PixelIcon name="globe" className="mt-1 shrink-0" />
-          <span>
-            Code mode sends your prompt and the files you approve to {active ? provider : 'the provider you chose'}, using your key; nothing else leaves your Mac.
-          </span>
-        </p>
-
-        {keys === null ? (
-          <p role="status" className="flex items-center gap-2 text-[14px] leading-5 text-ink-muted">
-            {keysError ? (
-              <>
-                <PixelIcon name="warning" className="shrink-0 text-ink" />
-                <span className="bg-mark px-1 text-on-mark">Could not read your saved keys. {keysError}</span>
-                <Button size="sm" onClick={loadKeys}>
-                  Try again
-                </Button>
-              </>
-            ) : (
-              <>
-                <PixelSpinner className="text-ink" />
-                Checking the Keychain for a saved key
-              </>
-            )}
-          </p>
+  let body;
+  if (keys === null) {
+    body = (
+      <p role="status" className="flex flex-wrap items-center gap-2 text-[14px] leading-5 text-ink-muted">
+        {keysError ? (
+          <>
+            <PixelIcon name="warning" className="shrink-0 text-ink" />
+            <span className="bg-mark px-1 text-on-mark">Could not read your saved keys. {keysError}</span>
+            <Button size="sm" onClick={loadKeys}>
+              Try again
+            </Button>
+          </>
         ) : (
           <>
-            {keys.length === 0 ? (
-              <div className="max-w-[640px]">
-                <KeyPanel keys={keys} onChange={onKeysChange} focusToken={keyFocus} />
-              </div>
-            ) : (
-              <div className="grid items-start gap-6 @3xl:grid-cols-2">
-                <KeyPanel keys={keys} onChange={onKeysChange} focusToken={keyFocus} />
-                <ProjectFolder dir={dir} onPick={projectFolder.set} busy={busy} />
-              </div>
-            )}
-
-            {keys.length > 0 && (
-              <>
-                <div data-code-composer>
-                  <TaskComposer
-                    blocked={blocked}
-                    busy={busy}
-                    providerName={provider}
-                    onSend={(task) => {
-                      if (dir) void code.start(task, dir, provider);
-                    }}
-                  />
-                </div>
-                {status !== 'idle' && <SessionView code={code} />}
-              </>
-            )}
+            <PixelSpinner className="text-ink" />
+            Checking the Keychain for a saved key
           </>
         )}
+      </p>
+    );
+  } else if (current === 'setup') {
+    body = (
+      <>
+        <p className="flex max-w-[68ch] items-start gap-2 text-[13px] leading-5 text-ink-muted">
+          <PixelIcon name="runs-cloud" className="mt-[2px] shrink-0 text-ink [--pixel-icon-2:var(--slate)]" />
+          <span>Your prompt and the files you approve go to {active ? provider : 'the provider of your key'}. Nothing else leaves your Mac.</span>
+        </p>
+        <KeyPanel keys={keys} onChange={onKeysChange} focusToken={keyFocus} />
+        {keys.length > 0 && <ProjectFolder dir={dir} onPick={projectFolder.set} busy={busy} />}
+      </>
+    );
+  } else if (keys.length === 0) {
+    body = (
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="text-[14px] leading-6 text-ink-muted">Code needs an API key first.</p>
+        <Button variant="primary" icon={<PixelIcon name="key" />} onClick={() => go('setup')}>
+          Add a key
+        </Button>
       </div>
-    </div>
+    );
+  } else if (current === 'session') {
+    body =
+      status === 'idle' ? (
+        <p className="text-[14px] leading-6 text-ink-muted">
+          No session yet. <LinkButton onClick={() => go('task')}>Write a task</LinkButton>
+        </p>
+      ) : (
+        <SessionView code={code} onNewTask={() => go('task')} />
+      );
+  } else {
+    body = (
+      <>
+        <p className="flex min-w-0 items-center gap-2 text-[13px] leading-5 text-ink-muted">
+          <PixelIcon name={dir ? 'folder-open' : 'folder'} className="shrink-0 text-ink" />
+          {dir ? (
+            <span className="min-w-0 truncate font-pixel text-px-1 text-ink" title={dir}>
+              {tildify(dir)}
+            </span>
+          ) : (
+            <span>No project folder yet.</span>
+          )}
+          <LinkButton onClick={() => go('setup')}>{dir ? 'Change' : 'Choose one'}</LinkButton>
+        </p>
+        <div data-code-composer>
+          <TaskComposer
+            blocked={!dir ? 'Choose a project folder first.' : null}
+            busy={busy}
+            providerName={provider}
+            onSend={(task) => {
+              if (!dir) return;
+              void code.start(task, dir, provider);
+              go('session');
+            }}
+          />
+        </div>
+        {status !== 'idle' && (
+          <p className="text-[13px] leading-5 text-ink-muted">
+            {busy ? 'A session is running.' : 'Your last session is still open.'} <LinkButton onClick={() => go('session')}>Open the session</LinkButton>
+          </p>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <Screen>
+      <div data-page-root className="flex flex-col gap-4">
+        <ScreenHeading id={headingId} title={title} marker={marker} />
+        {body}
+      </div>
+      <CodePrompt code={code} />
+    </Screen>
   );
 }

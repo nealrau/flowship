@@ -1,9 +1,10 @@
 /*
  * Step 2, Permissions: Microphone and Accessibility are required, Input
  * Monitoring is optional (Apple DTS: Accessibility already covers listening
- * and posting events). Each row shows live status, a Grant button, and a way
- * into System Settings, and says plainly why it is needed. On Windows only the
- * microphone needs a yes.
+ * and posting events). Each row shows live status and one button: Allow
+ * raises the system's own prompt the first time; after that, Open Settings
+ * opens the exact pane, with one line naming the switch to turn on. On
+ * Windows only the microphone needs a yes.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { bridge } from '@/bridge';
@@ -54,7 +55,7 @@ export function PermissionsStep() {
           icon: 'mic',
           title: 'Microphone',
           required: true,
-          why: 'So I can hear you while you hold the keys. I only listen when you ask me to.',
+          why: 'So I can hear you. I only listen while you hold the keys.',
           pane: 'Windows Settings, Privacy and security, Microphone',
         },
       ]
@@ -64,7 +65,7 @@ export function PermissionsStep() {
           icon: 'mic',
           title: 'Microphone',
           required: true,
-          why: 'So I can hear you while you hold the key. I only listen when you ask me to.',
+          why: 'So I can hear you. I only listen while you hold the key.',
           pane: 'Privacy and Security, Microphone',
         },
         {
@@ -146,6 +147,8 @@ export function PermissionsStep() {
           const status = STATUS[state];
           const granted = state === 'granted';
           const titleId = `perm-${row.kind}`;
+          // Asked once already, or said no: only the switch in Settings can turn it on now.
+          const toPane = state === 'denied' || waiting.has(row.kind);
           return (
             <Card as="li" key={row.kind} className="flex items-start gap-3 px-4 py-3">
               <PixelIcon name={row.icon} className="mt-[2px] shrink-0 text-ink" />
@@ -164,40 +167,36 @@ export function PermissionsStep() {
                 </div>
                 <p className="text-[14px] leading-5 text-ink-muted">{row.why}</p>
                 {row.note && <p className="text-[13px] leading-5 text-ink-muted">{row.note}</p>}
-                {!granted && state === 'denied' && (
+                {!granted && toPane && state !== 'restricted' && (
                   <p className="text-[13px] leading-5 text-ink">
-                    {windows ? 'Windows' : 'macOS'} will not ask again. Turn on {APP} in {row.pane}.
-                  </p>
-                )}
-                {!granted && state !== 'denied' && waiting.has(row.kind) && (
-                  <p className="text-[13px] leading-5 text-ink">
-                    Finish in {windows ? 'Windows Settings' : 'System Settings'}: turn on {APP} in {row.pane}. This row updates by itself.
+                    {state === 'denied' ? `${windows ? 'Windows' : 'macOS'} will not ask again. ` : ''}Turn on {APP} in {row.pane}.
                   </p>
                 )}
                 {state === 'restricted' && <p className="text-[13px] leading-5 text-ink">Your organization manages this setting.</p>}
                 {!granted && state !== 'restricted' && (
                   <span className="mt-2 flex flex-wrap items-center gap-2">
-                    {state === 'not-determined' && (
+                    {toPane ? (
+                      <Button
+                        size="sm"
+                        variant={row.required ? 'primary' : 'secondary'}
+                        trailing={<PixelIcon name="external" />}
+                        onClick={() => void openSettings(row.kind)}
+                        aria-describedby={titleId}
+                      >
+                        Open Settings
+                      </Button>
+                    ) : (
                       <Button
                         size="sm"
                         variant={row.required ? 'primary' : 'secondary'}
                         loading={asking === row.kind}
                         disabled={asking !== null && asking !== row.kind}
                         onClick={() => void grant(row.kind)}
-                        aria-label={`Grant ${row.title}`}
+                        aria-describedby={titleId}
                       >
-                        Grant
+                        Allow
                       </Button>
                     )}
-                    <Button
-                      size="sm"
-                      variant={state === 'denied' ? 'secondary' : 'ghost'}
-                      trailing={<PixelIcon name="external" />}
-                      onClick={() => void openSettings(row.kind)}
-                      aria-label={`Open Settings for ${row.title}`}
-                    >
-                      Open Settings
-                    </Button>
                   </span>
                 )}
               </div>
@@ -209,7 +208,7 @@ export function PermissionsStep() {
       <IconLine icon="lock">
         {APP} never reads or types into password fields. When one has focus, I stay out of it.
       </IconLine>
-      <SimulatedNote>Grant pretends {windows ? 'Windows' : 'macOS'} said yes, and Open Settings opens nothing.</SimulatedNote>
+      <SimulatedNote>Allow pretends {windows ? 'Windows' : 'macOS'} said yes, and Open Settings opens nothing.</SimulatedNote>
     </div>
   );
 }

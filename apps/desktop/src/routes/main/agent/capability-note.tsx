@@ -1,74 +1,51 @@
 /*
- * The honest note about what Flow can do, in the permission mode that is on
- * (D69), and the remote model setting shown as it stands, labeled as leaving
- * the Mac and changed only in Settings.
+ * What Flow can do, as its own page: the model it plans with, how it acts,
+ * when it pauses in the mode that is on (D69), and the hard limits. The
+ * remote model is a link to its setting, not a switch here.
  */
-import { useId } from 'react';
-import { Switch } from '@ui/components/switch';
 import { PixelIcon } from '@ui/icons/PixelIcon';
+import { LinkButton } from '../kit';
 import { useAgentRemoteModel } from '../agent-remote';
+import { HONEST_NOTE } from './execution';
 import { FLOW } from './flow';
-import { Panel, Tag } from './panel';
-import { PERMISSION_INFO, useAgentPermission } from './permission';
+import { Panel } from './panel';
+import { HARD_LIMITS, PERMISSION_INFO, useAgentPermission } from './permission';
 
 const WHEN_IT_ASKS = {
   manual: 'asks before every step',
   auto: 'runs what is clearly safe and pauses before anything that installs, deletes, sends, spends, or changes settings',
-  rogue: 'never pauses, because Rogue mode is on',
+  rogue: 'never pauses',
   custom: 'pauses where your custom rules say',
 } as const;
 
-export function CapabilityNote({ onOpenSettings }: { onOpenSettings: () => void }) {
-  const headingId = useId();
-  const remoteId = useId();
+export function CapabilityNote({ onOpenSettings, cloudProvider }: { onOpenSettings: () => void; cloudProvider: string | null }) {
   const { mode } = useAgentPermission();
   const [remote] = useAgentRemoteModel();
   const info = PERMISSION_INFO[mode];
+  const rows = [
+    {
+      icon: 'chip' as const,
+      text: cloudProvider
+        ? `${FLOW} plans with ${cloudProvider}, using your Code key. It still shows the plan first.`
+        : `${FLOW} plans with Apple's on-device model, which is small: it handles simple tasks, and shows the plan first.`,
+    },
+    { icon: 'app-window' as const, text: HONEST_NOTE },
+    { icon: info.icon, text: `In ${info.label} mode it ${WHEN_IT_ASKS[mode]}.` },
+    { icon: 'lock' as const, text: `In every mode: ${HARD_LIMITS}` },
+  ];
   return (
-    <Panel as="section" aria-labelledby={headingId} className="flex flex-col gap-4 p-5">
-      <h2 id={headingId} className="flex items-center gap-2 font-display text-disp-1 text-ink">
-        <PixelIcon name="chip" className="shrink-0" />
-        What {FLOW} can do
-      </h2>
-      <p className="text-[14px] leading-6 text-ink">
-        {FLOW} runs on Apple&apos;s on-device model, which is small: it plans simple tasks and shows the plan first. In {info.label} mode it{' '}
-        {WHEN_IT_ASKS[mode]}. In every mode it never types passwords and never asks for administrator rights.
+    <Panel className="flex flex-col gap-1 px-5 py-3">
+      <ul className="flex flex-col">
+        {rows.map((row, i) => (
+          <li key={i} className={i > 0 ? 'flex items-start gap-3 border-t border-rule py-2.5' : 'flex items-start gap-3 py-2.5'}>
+            <PixelIcon name={row.icon} className="mt-[3px] shrink-0 text-ink" />
+            <span className="text-[14px] leading-6 text-ink">{row.text}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="border-t border-rule pt-3 pb-1 text-[13px] leading-5 text-ink-muted">
+        <LinkButton onClick={onOpenSettings}>{remote ? 'Remote model settings' : 'Use a remote model'}</LinkButton>
       </p>
-      <p className="flex items-start gap-2 text-[13px] leading-5 text-ink-muted">
-        <PixelIcon name={info.icon} className="mt-[2px] shrink-0 text-ink" />
-        <span>Change when {FLOW} pauses with the picker under a plan, or in Settings.</span>
-      </p>
-      <div className="px-rule" aria-hidden />
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <Switch
-            id={remoteId}
-            checked={remote}
-            disabled
-            label="Use a remote model for Agent"
-            description={
-              remote
-                ? 'On. Your requests go to the provider of your saved Code key instead of being planned on this Mac.'
-                : 'Off. When on, your requests go to the provider of your saved Code key instead of being planned on this Mac.'
-            }
-          />
-          <Tag tone="strong">
-            <PixelIcon name="globe" />
-            Leaves your Mac
-          </Tag>
-        </div>
-        <p className="text-[13px] leading-5 text-ink-muted">
-          {remote ? 'To turn it off, go to ' : 'Off by default. To turn it on, go to '}
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="cursor-pointer text-ink underline decoration-1 underline-offset-2 hover:bg-paper-sunken"
-          >
-            Settings
-          </button>
-          .
-        </p>
-      </div>
     </Panel>
   );
 }

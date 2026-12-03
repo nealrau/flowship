@@ -105,13 +105,13 @@ export function TaskComposer({ blocked, busy, providerName, onSend }: TaskCompos
   );
 
   return (
-    <Panel as="section" aria-labelledby={headingId} className="flex flex-col gap-4 p-5">
-      <h2 id={headingId} className="font-display text-disp-1 text-ink">
-        {card ? 'Check the task, then send it' : 'Say or type the task'}
+    <Panel as="section" aria-labelledby={headingId} className="flex flex-col gap-3 p-4">
+      <h2 id={headingId} className="sr-only">
+        {card ? 'Task card' : 'Task'}
       </h2>
 
       <form
-        className="flex flex-col gap-4"
+        className="flex flex-col gap-3"
         onSubmit={(event) => {
           event.preventDefault();
           send();
@@ -137,7 +137,7 @@ export function TaskComposer({ blocked, busy, providerName, onSend }: TaskCompos
                 }}
                 rows={4}
                 autoGrow
-                maxRows={12}
+                maxRows={7}
                 placeholder="Add a retry with backoff to fetchProfile. Keep the signature. Done when the tests pass."
                 aria-describedby={hintId}
               />
@@ -148,13 +148,13 @@ export function TaskComposer({ blocked, busy, providerName, onSend }: TaskCompos
                 Shaping what you said into a task card
               </p>
             ) : (
-              <TalkStatus talk={talk} id={hintId} idleHint="Hold the mic and talk it through, or type. Command Return sends." />
+              <TalkStatus talk={talk} id={hintId} idleHint="Hold the mic to talk it through. Command Return sends." />
             )}
           </div>
         )}
 
         {card && (
-          <div className="relative isolate flex flex-col gap-4 p-4">
+          <div className="relative isolate flex flex-col gap-3 p-3">
             <FrameLayer lg className="[--frame-fill:var(--paper)]" />
             {heard && (
               <p className="text-[13px] leading-5 text-ink-muted">
@@ -165,15 +165,38 @@ export function TaskComposer({ blocked, busy, providerName, onSend }: TaskCompos
             <Field label="Goal" required error={card.goal.trim() ? undefined : 'Say what should change.'}>
               <Input ref={goalRef} value={card.goal} onChange={(event) => setCard({ ...card, goal: event.target.value })} />
             </Field>
-            <Field label="Context" hint="What the model should know: files, names, how things work today.">
-              <Textarea value={card.context} onChange={(event) => setCard({ ...card, context: event.target.value })} rows={2} autoGrow maxRows={8} />
+            <Field label="Context">
+              <Textarea
+                value={card.context}
+                onChange={(event) => setCard({ ...card, context: event.target.value })}
+                rows={1}
+                autoGrow
+                maxRows={3}
+                placeholder="Files, names, how it works today"
+              />
             </Field>
-            <Field label="Constraints" hint="One per line: what to keep, avoid, or not touch.">
-              <Textarea value={card.constraints} onChange={(event) => setCard({ ...card, constraints: event.target.value })} rows={2} autoGrow maxRows={8} />
-            </Field>
-            <Field label="Done when" hint="One per line: how you will know it worked.">
-              <Textarea value={card.doneWhen} onChange={(event) => setCard({ ...card, doneWhen: event.target.value })} rows={2} autoGrow maxRows={8} />
-            </Field>
+            <div className="grid gap-3 @md:grid-cols-2">
+              <Field label="Constraints">
+                <Textarea
+                  value={card.constraints}
+                  onChange={(event) => setCard({ ...card, constraints: event.target.value })}
+                  rows={1}
+                  autoGrow
+                  maxRows={3}
+                  placeholder="One per line: what to keep or avoid"
+                />
+              </Field>
+              <Field label="Done when">
+                <Textarea
+                  value={card.doneWhen}
+                  onChange={(event) => setCard({ ...card, doneWhen: event.target.value })}
+                  rows={1}
+                  autoGrow
+                  maxRows={3}
+                  placeholder="One per line: how you will know it worked"
+                />
+              </Field>
+            </div>
           </div>
         )}
 

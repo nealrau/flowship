@@ -36,15 +36,21 @@ export function useFocusAfterRender(): (target: () => HTMLElement | null | undef
 
 /* ------------------------------------------------------------ layout */
 
-/** The column every screen sits in: comfortable line lengths, wider for lists with a detail pane. */
+/**
+ * The column every page sits in: comfortable line lengths, wider for lists
+ * with a detail pane. Pages are sized to fit the window at its default size
+ * (980 x 660) without scrolling; smaller windows and larger text scroll.
+ */
 export function Screen({ children, wide = false, className }: { children: ReactNode; wide?: boolean; className?: string }) {
-  return <div className={cn('mx-auto w-full px-8 pt-2 pb-16', wide ? 'max-w-[1080px]' : 'max-w-[720px]', className)}>{children}</div>;
+  return <div className={cn('mx-auto w-full px-8 pt-1 pb-6', wide ? 'max-w-[1080px]' : 'max-w-[720px]', className)}>{children}</div>;
 }
 
 /* ------------------------------------------------------------ headings */
 
 export interface ScreenHeaderProps {
   title: ReactNode;
+  /** Right after the title: where the page runs (RunsWhere). */
+  marker?: ReactNode;
   /** Supporting text, shown after the heading. */
   children?: ReactNode;
   /** Buttons on the heading row. */
@@ -53,13 +59,16 @@ export interface ScreenHeaderProps {
 }
 
 /** The screen's h1 in Inkstep Display 40, with its supporting text after it. */
-export function ScreenHeader({ title, children, actions, className }: ScreenHeaderProps) {
+export function ScreenHeader({ title, marker, children, actions, className }: ScreenHeaderProps) {
   return (
-    <header className={cn('flex flex-col gap-3 pb-8', className)}>
+    <header className={cn('flex flex-col gap-2 pb-5', className)}>
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-        <h1 tabIndex={-1} className="min-w-0 font-display text-disp-2 text-ink">
-          {title}
-        </h1>
+        <div className="min-w-0">
+          <h1 tabIndex={-1} className="inline font-display text-disp-2 text-ink">
+            {title}
+          </h1>
+          {marker && <span className="ml-2 inline-block align-middle">{marker}</span>}
+        </div>
         {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
       </div>
       {children && <div className="flex max-w-[62ch] flex-col gap-2 text-[15px] leading-6 text-ink-muted">{children}</div>}
@@ -208,7 +217,7 @@ export function SettingRow({ label, description, children, labelAs = 'label', st
   const ids: RowIds = { controlId: `${base}c`, labelId: `${base}l`, descriptionId: description ? `${base}d` : undefined };
   const labelClass = cn('font-pixel text-px-1', disabled ? 'text-ink-faint' : 'text-ink');
   return (
-    <div className={cn('flex flex-col gap-3 py-4', className)}>
+    <div className={cn('flex flex-col gap-3 py-3', className)}>
       <div className={cn('flex gap-x-6 gap-y-3', stacked ? 'flex-col' : 'flex-wrap items-start justify-between')}>
         <div className="flex min-w-[12rem] flex-1 flex-col gap-1.5">
           {labelAs === 'label' ? (

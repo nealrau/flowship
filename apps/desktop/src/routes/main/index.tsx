@@ -12,6 +12,8 @@ import { modeTabIds } from '@ui/components/segmented-control';
 import type { FlowMode } from '@ui/components/pixel';
 import { bridge, isNative } from '@/bridge';
 import { currentRoute, navigate, useRoute } from '@/lib/router';
+import { cn } from '@ui/components/cn';
+import { capturePage, dissolveFrom } from './page-transition';
 import { useDictationLive, useSystemInfo, useUpdates } from '@/lib/use-bridge';
 import { SpeechBubble } from '@/components/speech-bubble';
 import { AgentScreen } from './agent-screen';
@@ -36,10 +38,13 @@ import {
   SCRIBE_VIEWS,
   SETTINGS_SECTIONS,
   VIEWS,
+  defaultPage,
   isScribeView,
   modeOf,
+  pagesOf,
   parseLocation,
   routeFor,
+  sectionPages,
   type ScribeView,
   type SettingsSection,
   type View,
@@ -57,7 +62,7 @@ const SECTION_COMMAND_LABEL: Record<SettingsSection, string> = {
   appearance: 'Theme and launch at login',
   updates: 'Updates and channel',
   privacy: 'Privacy and network',
-  agent: 'Agent: Watch or Ninja',
+  agent: 'Agent settings: permissions',
   'other-agents': 'Other agents: Claude Code, Codex, MCP',
   about: `About ${brand.name}`,
 };
@@ -80,11 +85,12 @@ export function MainWindow() {
   const [relaunching, setRelaunching] = useState(false);
   const [lastScribe, setLastScribe] = useState<ScribeView>('home');
   const [lastMode, setLastMode] = useState<FlowMode>('scribe');
-  const [spied, setSpied] = useState<SettingsSection>(location.section ?? 'keyboard');
   const [requestToken, setRequestToken] = useState(0);
   const [announcement, setAnnouncement] = useState('');
   const pending = useRef<NavRequest | null>(null);
   const focusOnArrive = useRef(false);
+  const selfNavigation = useRef(false);
+  const transition = useRef<(() => void) | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const userChecked = useRef(false);
 
@@ -109,12 +115,39 @@ export function MainWindow() {
 
   /* ---------------------------------------------------------- navigation */
 
+  const shownRoute = useRef<string | null>(null);
   const go = useCallback((target: View, options: GoOptions = {}) => {
-    const next = routeFor({ view: target, section: options.section });
-    if (next !== currentRoute()) navigate(next);
+    const next = routeFor({ view: target, section: options.section, page: options.page });
+    const from = currentRoute();
+    if (next !== from) {
+      capturePage(from);
+      selfNavigation.current = true;
+      try {
+        navigate(next);
+      } finally {
+        selfNavigation.current = false;
+      }
+    }
     pending.current = { ...options, view: target, token: Date.now() };
-    focusOnArrive.current = Boolean(options.focus) && !options.section;
+    focusOnArrive.current = Boolean(options.focus);
     setRequestToken((t) => t + 1);
+  }, []);
+
+  // Back and Forward land on a page too: it dissolves in and its heading takes focus, as after any
+  // jump. Our own navigate() can fire popstate (hash routes); that is not Back or Forward.
+  useEffect(() => {
+    const onPop = () => {
+      if (selfNavigation.current || shownRoute.current === null || currentRoute() === shownRoute.current) return;
+      capturePage(shownRoute.current);
+      focusOnArrive.current = true;
+      setRequestToken((t) => t + 1);
+    };
+    window.addEventListener('popstate', onPop);
+    window.addEventListener('hashchange', onPop);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      window.removeEventListener('hashchange', onPop);
+    };
   }, []);
 
   const takeRequest = useCallback((target: View) => {
@@ -124,29 +157,44 @@ export function MainWindow() {
     return request;
   }, []);
 
-  // A new screen starts at the top; a jump from the command menu also moves focus to its heading.
-  const shownView = useRef<View | null>(null);
-  useLayoutEffect(() => {
-    // Only on a real change of screen: effects that run twice (React's StrictMode) must not undo a jump.
-    if (shownView.current !== null && shownView.current !== view && mainRef.current) mainRef.current.scrollTop = 0;
-    shownView.current = view;
-  }, [view]);
-
-  useEffect(() => {
+  // A jump from the sidebar, the command menu, or Back and Forward moves focus to the new page's
+  // heading, once the page has dissolved in.
+  const focusHeading = useCallback(() => {
     if (!focusOnArrive.current) return;
     focusOnArrive.current = false;
     const heading = mainRef.current?.querySelector<HTMLElement>('h1');
     if (!heading) return;
     if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');
     heading.focus({ preventScroll: true });
-  }, [requestToken, view]);
+  }, []);
+
+  // A new page starts at the top and dissolves in over the old one.
+  useLayoutEffect(() => {
+    const before = shownRoute.current;
+    shownRoute.current = route;
+    // Only on a real change of page: effects that run twice (React's StrictMode) must not undo a jump.
+    if (before === null || before === route) return;
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+    transition.current?.();
+    transition.current = null;
+    transition.current = dissolveFrom(before, () => {
+      transition.current = null;
+      focusHeading();
+    });
+  }, [route, focusHeading]);
+
+  useEffect(() => {
+    // While the page dissolves in, focus waits for the end of it.
+    if (transition.current) return;
+    focusHeading();
+  }, [requestToken, route, focusHeading]);
 
   // Native code can ask the window to show a screen (for example from the menu bar).
   useEffect(
     () =>
       bridge.on('navigate', ({ route: target }) => {
         const next = parseLocation(target);
-        go(next.view, { section: next.section, focus: true });
+        go(next.view, { section: next.section, page: next.page, focus: true });
       }),
     [go],
   );
@@ -202,7 +250,7 @@ export function MainWindow() {
           id,
           kind: 'success',
           title: `Learned “${entry.term}”`,
-          message: 'You fixed its spelling, so it is in your dictionary now.',
+          message: 'Added to your dictionary.',
           action: {
             label: 'Undo',
             onAction: () => {
@@ -286,9 +334,27 @@ export function MainWindow() {
   const commands = useMemo<MenuCommand[]>(() => {
     const list: MenuCommand[] = [];
     for (const v of SCRIBE_VIEWS) list.push({ item: { label: VIEWS[v].label, group: 'Go to' }, run: () => go(v, { focus: true }) });
+    // Every page of a view has its own command: Home's How to dictate, Agent's Activity, Code's Session.
+    for (const v of ['home', 'history', 'dictionary', 'snippets', 'smart', 'agent', 'code'] as const) {
+      for (const p of pagesOf(v)) {
+        // A Scribe view's first page is the view itself, listed above.
+        if (isScribeView(v) && p.id === defaultPage(v)) continue;
+        list.push({
+          item: { label: `${VIEWS[v].label}: ${p.label}`, group: 'Go to', keywords: p.keywords },
+          run: () => go(v, { page: p.id, focus: true }),
+        });
+      }
+    }
     list.push({ item: { label: 'Settings', group: 'Go to', shortcut: apple ? ['cmd', ','] : undefined, keywords: 'preferences options' }, run: () => go('settings', { focus: true }) });
     for (const s of SETTINGS_SECTIONS) {
       list.push({ item: { label: SECTION_COMMAND_LABEL[s.id], group: 'Settings', keywords: s.keywords }, run: () => go('settings', { section: s.id, focus: true }) });
+      // A section's other pages: Agent settings' Voice, Other agents' Connect an app.
+      for (const p of sectionPages(s.id).slice(1)) {
+        list.push({
+          item: { label: `${s.id === 'agent' ? 'Agent settings' : s.label}: ${p.label}`, group: 'Settings', keywords: `${s.keywords ?? ''} ${p.keywords ?? ''}` },
+          run: () => go('settings', { section: s.id, page: p.id, focus: true }),
+        });
+      }
     }
     list.push(
       { item: { label: 'Switch to Scribe', group: 'Modes', keywords: 'dictation dictate' }, run: () => go(lastScribe, { focus: true }) },
@@ -340,14 +406,15 @@ export function MainWindow() {
 
   /* ---------------------------------------------------------- render */
 
+  const page = location.page;
   let screen;
-  if (view === 'home') screen = <HomeScreen />;
+  if (view === 'home') screen = <HomeScreen page={page} />;
   else if (view === 'history') screen = <HistoryScreen />;
   else if (view === 'dictionary') screen = <DictionaryScreen />;
   else if (view === 'snippets') screen = <SnippetsScreen />;
-  else if (view === 'smart') screen = <SmartModeScreen />;
-  else if (view === 'agent') screen = <AgentScreen />;
-  else if (view === 'code') screen = <CodeScreen />;
+  else if (view === 'smart') screen = <SmartModeScreen page={page} />;
+  else if (view === 'agent') screen = <AgentScreen page={page} />;
+  else if (view === 'code') screen = <CodeScreen page={page} />;
 
   const ids = modeTabIds(MODE_ID_PREFIX, mode);
   const showUpdate = updates?.state === 'ready' || relaunching;
@@ -371,8 +438,9 @@ export function MainWindow() {
           onModeReselect={(m) => {
             if (view === 'settings') go(m === 'scribe' ? lastScribe : m);
           }}
-          onNavigate={(v) => go(v)}
-          settingsSection={spied}
+          onNavigate={(v, p) => go(v, { page: p, focus: true })}
+          settingsSection={location.section ?? 'keyboard'}
+          page={location.page}
           onSettingsSection={(section) => go('settings', { section, focus: true })}
           backView={lastMode === 'scribe' ? lastScribe : lastMode}
           onOpenPalette={(from) => {
@@ -386,7 +454,7 @@ export function MainWindow() {
         />
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex h-12 shrink-0 items-center justify-end gap-2 px-5">
+          <div className={cn('flex shrink-0 items-center justify-end gap-2 px-5', showUpdate ? 'h-12' : 'h-3')}>
             {showUpdate && (
               <UpdateButton
                 state={relaunching ? 'installing' : 'ready'}
@@ -396,14 +464,16 @@ export function MainWindow() {
               />
             )}
           </div>
-          <main ref={mainRef} id="main-content" tabIndex={-1} aria-label={VIEWS[view].label} className="@container min-h-0 flex-1 overflow-y-auto outline-none">
-            {view === 'settings' ? (
-              <SettingsScreen section={location.section} onSpy={setSpied} />
-            ) : (
-              <div role="tabpanel" id={ids.panel} aria-labelledby={ids.tab} className="min-h-full">
-                {screen}
-              </div>
-            )}
+          <main ref={mainRef} id="main-content" tabIndex={-1} aria-label={VIEWS[view].label} className="@container relative min-h-0 flex-1 overflow-y-auto outline-none">
+            <div data-transition-root className="min-h-full">
+              {view === 'settings' ? (
+                <SettingsScreen section={location.section ?? 'keyboard'} page={location.page} />
+              ) : (
+                <div role="tabpanel" id={ids.panel} aria-labelledby={ids.tab} className="min-h-full">
+                  {screen}
+                </div>
+              )}
+            </div>
           </main>
         </div>
       </div>

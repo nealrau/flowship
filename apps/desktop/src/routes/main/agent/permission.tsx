@@ -105,11 +105,13 @@ export interface PermissionPickerProps {
   extra?: ReactNode;
   /** Ids of elements that describe the control (the mode's line). */
   describedBy?: string;
+  /** Only the chosen mode keeps its word, on a narrow window or always (the others keep it for screen readers). */
+  compact?: boolean | 'always';
   className?: string;
 }
 
 /** Four modes in the indented segmented control. Picking Rogue asks first. */
-export function PermissionPicker({ permission, subject = 'flow', label, disabled, extra, describedBy, className }: PermissionPickerProps) {
+export function PermissionPicker({ permission, subject = 'flow', label, disabled, extra, describedBy, compact = false, className }: PermissionPickerProps) {
   const { mode, setMode, ready } = permission;
   const labelId = useId();
   const pickerRef = useRef<HTMLDivElement | null>(null);
@@ -132,7 +134,11 @@ export function PermissionPicker({ permission, subject = 'flow', label, disabled
           if (next === 'rogue' && mode !== 'rogue') setAsking(true);
           else setMode(next);
         }}
-        options={PERMISSIONS.map((p) => ({ value: p.value, label: p.label, mark: <PixelIcon name={p.icon} /> }))}
+        options={PERMISSIONS.map((p) => ({
+          value: p.value,
+          label: compact && p.value !== mode ? <span className={compact === 'always' ? 'sr-only' : 'sr-only @lg:not-sr-only'}>{p.label}</span> : p.label,
+          mark: <PixelIcon name={p.icon} />,
+        }))}
       />
       {extra}
       <RogueDialog

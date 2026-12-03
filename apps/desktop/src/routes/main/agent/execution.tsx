@@ -19,6 +19,12 @@ export const EXECUTION_LINE: Record<AgentExecution, string> = {
 
 export const HONEST_NOTE = `${FLOW} acts through macOS (opening apps and pages, scripts, Shortcuts, files). It never moves your own mouse.`;
 
+/** The modes in a few words, for the line under the plan's run choices. */
+export const EXECUTION_SHORT: Record<AgentExecution, string> = {
+  watch: 'Watch: you see each step, and Esc stops.',
+  ninja: 'Ninja: runs in the background while you work.',
+};
+
 /** The current mode and a setter. Inside the main window the shared settings copy is the source; elsewhere the bridge. */
 export function useAgentExecution(): [AgentExecution, (next: AgentExecution) => void] {
   const main = useContext(MainContext);
@@ -56,23 +62,43 @@ export function useAgentExecution(): [AgentExecution, (next: AgentExecution) => 
   return [(main ? main.settings?.agentExecution : own) ?? 'watch', set];
 }
 
-export function ExecutionPicker({ value, onChange, disabled }: { value: AgentExecution; onChange: (next: AgentExecution) => void; disabled?: boolean }) {
+export function ExecutionPicker({
+  value,
+  onChange,
+  disabled,
+  label = 'Run in',
+  describedBy,
+  compact = false,
+  className,
+}: {
+  value: AgentExecution;
+  onChange: (next: AgentExecution) => void;
+  disabled?: boolean;
+  label?: string;
+  describedBy?: string;
+  /** Only the chosen mode keeps its word, on a narrow window or always (the others keep it for screen readers). */
+  compact?: boolean | 'always';
+  className?: string;
+}) {
+  const word = (v: AgentExecution, text: string) =>
+    compact && v !== value ? <span className={compact === 'always' ? 'sr-only' : 'sr-only @lg:not-sr-only'}>{text}</span> : text;
   const labelId = useId();
   return (
-    <div className="flex items-center gap-2">
+    <div className={className ?? 'flex items-center gap-2'}>
       <span id={labelId} className="font-pixel text-px-1 text-ink-muted">
-        Run in
+        {label}
       </span>
       <SegmentedControl<AgentExecution>
         kind="radio"
         size="sm"
         aria-labelledby={labelId}
+        aria-describedby={describedBy}
         value={value}
         onValueChange={onChange}
         disabled={disabled}
         options={[
-          { value: 'watch', label: 'Watch', mark: <PixelIcon name="mode-watch" /> },
-          { value: 'ninja', label: 'Ninja', mark: <PixelIcon name="mode-ninja" /> },
+          { value: 'watch', label: word('watch', 'Watch'), mark: <PixelIcon name="mode-watch" /> },
+          { value: 'ninja', label: word('ninja', 'Ninja'), mark: <PixelIcon name="mode-ninja" /> },
         ]}
       />
     </div>

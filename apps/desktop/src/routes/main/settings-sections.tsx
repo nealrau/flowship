@@ -1,11 +1,10 @@
 /*
- * The sections of the Settings page, top to bottom. Each one reads and writes
- * the shared settings from MainContext; models and updates come straight from
- * the bridge.
+ * The Settings sections, one page each. Each reads and writes the shared
+ * settings from MainContext; models and updates come straight from the bridge.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@ui/components/button';
-import { Select, type SelectOption } from '@ui/components/input';
+import { Input, Select, type SelectOption } from '@ui/components/input';
 import { SegmentedControl } from '@ui/components/segmented-control';
 import { Slider } from '@ui/components/slider';
 import { Switch } from '@ui/components/switch';
@@ -14,8 +13,7 @@ import { FrameLayer } from '@ui/components/pixel';
 import { PixelIcon, type IconName } from '@ui/icons/PixelIcon';
 import { playSound } from '@ui/sound/sfx';
 import { bridge } from '@/bridge';
-import type { AgentExecution, CleanupLevel, ModelInfo, ProviderKeyStatus, PushKey, Settings, UpdateChannel } from '@/bridge/types';
-import { PROVIDERS } from '@/lib/providers';
+import type { CleanupLevel, ModelInfo, PushKey, Settings, UpdateChannel } from '@/bridge/types';
 import { usePermissions, useUpdates } from '@/lib/use-bridge';
 import { brand, repoUrl } from './brand';
 import { useMain } from './context';
@@ -23,17 +21,17 @@ import { commandModifierCap, deviceWord, languageName, pushKeyCaps, pushKeyWords
 import { Keys, LinkButton, MarkNote, Note, Panel, RadioCards, Rule, Section, SettingRow } from './kit';
 import { sectionDomId, type SettingsSection } from './routes';
 import { useAgentRemoteModel } from './agent-remote';
-import { PermissionSettings } from './agent/permission-settings';
-import { FoldersSettings } from './agent/folders-settings';
-import { VoiceSettings } from './agent/voice-settings';
+import { SettingsPage } from './pages';
+import { RunsWhere } from './runs-where';
 
 /* ------------------------------------------------------------ shared */
 
-function SettingsSectionFrame({ id, title, description, children }: { id: SettingsSection; title: string; description?: ReactNode; children: ReactNode }) {
+/** Each section is its own page: its title is the page heading, with where it runs after it for features. */
+function SettingsSectionFrame({ id, title, description, local, children }: { id: SettingsSection; title: string; description?: ReactNode; local?: boolean; children: ReactNode }) {
   return (
-    <Section id={sectionDomId(id)} headingId={`${sectionDomId(id)}-title`} title={title} description={description} className="scroll-mt-6">
+    <SettingsPage section={id} title={title} description={description} marker={local ? <RunsWhere where="local" /> : undefined}>
       {children}
-    </Section>
+    </SettingsPage>
   );
 }
 
@@ -76,33 +74,45 @@ export function KeyboardSection() {
   const pushKey: PushKey = windows ? 'ctrl-win' : settings?.pushKey ?? 'fn';
   const globe = permissions ? GLOBE_DOES[permissions.globeKeyAction] : undefined;
   const modifier = commandModifierCap(settings?.commandModifier, platform);
-  const [opening, setOpening] = useState(false);
+  const [fixing, setFixing] = useState(false);
+  const [fixFailed, setFixFailed] = useState(false);
+
+  // One press sets "Press Globe key to" to Do Nothing; if that fails, the pane is a click away.
+  const fixGlobe = async () => {
+    setFixing(true);
+    setFixFailed(false);
+    try {
+      const next = await bridge.system.fixGlobeKey();
+      if (next.globeKeyAction !== 'do-nothing') setFixFailed(true);
+    } catch {
+      setFixFailed(true);
+    } finally {
+      setFixing(false);
+    }
+  };
 
   return (
-    <SettingsSectionFrame id="keyboard" title="Keyboard" description="The key you hold to talk, and the ways to start hands-free.">
+    <SettingsSectionFrame id="keyboard" title="Keyboard">
       <Panel tone="quiet" className="px-4 py-1">
         <SettingRow
           label="Push to talk"
           labelAs={windows ? 'span' : 'label'}
-          description={`Hold it to talk, let go to insert. ${PUSH_KEY_NOTE[pushKey]}`}
+          description={PUSH_KEY_NOTE[pushKey]}
           footer={
             !windows && pushKey === 'fn' && globe ? (
-              <div className="flex flex-wrap items-center gap-3 pb-1">
-                <MarkNote>{`Your fn key ${globe}. Set “Press Globe key to” to Do Nothing so it only talks to FlowShip.`}</MarkNote>
-                <Button
-                  size="sm"
-                  loading={opening}
-                  onClick={async () => {
-                    setOpening(true);
-                    try {
-                      await bridge.system.openSettingsPane('keyboard');
-                    } finally {
-                      setOpening(false);
-                    }
-                  }}
-                >
-                  Open Keyboard settings
-                </Button>
+              <div className="flex flex-col gap-2 pb-1">
+                <div className="flex flex-wrap items-center gap-3">
+                  <MarkNote>{`Your fn key ${globe}.`}</MarkNote>
+                  <Button size="sm" variant="primary" loading={fixing} onClick={() => void fixGlobe()}>
+                    Fix it
+                  </Button>
+                </div>
+                {fixFailed && (
+                  <p className="pl-6 text-[13px] leading-5 text-ink-muted">
+                    That did not work. Set “Press Globe key to” to Do Nothing in{' '}
+                    <LinkButton onClick={() => void bridge.system.openSettingsPane('keyboard')}>Keyboard settings</LinkButton>.
+                  </p>
+                )}
               </div>
             ) : undefined
           }
@@ -128,7 +138,7 @@ export function KeyboardSection() {
           }
         </SettingRow>
         <Rule />
-        <SettingRow label="Double-tap for hands-free" description={`Double-tap ${talk} to keep listening without holding it. Tap ${talk} again to finish.`}>
+        <SettingRow label="Double-tap for hands-free" description={`Tap ${talk} again to finish.`}>
           {(ids) => (
             <RowSwitch
               ids={ids}
@@ -139,7 +149,7 @@ export function KeyboardSection() {
           )}
         </SettingRow>
         <Rule />
-        <SettingRow label={`${talk} + Space for hands-free`} description={`Press ${talk} and Space together to start hands-free.`}>
+        <SettingRow label={`${talk} + Space for hands-free`}>
           {(ids) => (
             <RowSwitch
               ids={ids}
@@ -152,11 +162,7 @@ export function KeyboardSection() {
         <Rule />
         <SettingRow
           label="Edit selected text by voice"
-          description={
-            modifier
-              ? `Select some text, hold ${talk} and ${modifier.name}, and say an edit like “make this friendlier” or “translate to Spanish”.`
-              : 'Off. Turn it on to rewrite selected text by voice.'
-          }
+          description={modifier ? `Select text, hold ${talk} and ${modifier.name}, and say an edit like “make this friendlier”.` : undefined}
         >
           {(ids) =>
             windows ? (
@@ -211,13 +217,13 @@ export function SoundSection() {
   };
 
   return (
-    <SettingsSectionFrame id="sound" title="Sound" description="Two short blips: one when the microphone opens, one when it closes.">
+    <SettingsSectionFrame id="sound" title="Sound">
       <Panel tone="quiet" className="px-4 py-1">
-        <SettingRow label="Sounds" description="So you know exactly when to start talking. They follow your system volume too.">
+        <SettingRow label="Sounds" description="A blip when the microphone opens and one when it closes. They follow your system volume.">
           {(ids) => <RowSwitch ids={ids} checked={on} disabled={!settings} onChange={(next) => void updateSettings({ sounds: next })} />}
         </SettingRow>
         <Rule />
-        <SettingRow label="Volume" labelAs="span" disabled={!on} description="Press Preview to hear the start and stop sounds.">
+        <SettingRow label="Volume" labelAs="span" disabled={!on}>
           {(ids) => (
             <span className="flex items-center gap-3">
               <span className="w-36">
@@ -248,16 +254,16 @@ export function SoundSection() {
 /* ------------------------------------------------------------ bubble */
 
 const BUBBLE_NOTE: Record<Settings['bubble'], string> = {
-  always: 'A small bubble rests at the bottom of the screen and wakes up when you talk.',
-  'while-dictating': 'The bubble shows up while you talk, then gets out of the way.',
-  never: 'No bubble at all. The start and stop sounds still tell you when FlowShip is listening, if they are on.',
+  always: 'Rests at the bottom of the screen and wakes when you talk.',
+  'while-dictating': 'Shows while you talk, then hides.',
+  never: 'Only the start and stop sounds tell you FlowShip is listening.',
 };
 
 export function BubbleSection() {
   const { settings, updateSettings } = useMain();
   const value = settings?.bubble ?? 'while-dictating';
   return (
-    <SettingsSectionFrame id="bubble" title="Speech bubble" description="The bubble at the bottom center of your screen shows that FlowShip is listening, and what it heard.">
+    <SettingsSectionFrame id="bubble" title="Speech bubble" description="Shows that FlowShip is listening, and what it heard.">
       <Panel tone="quiet" className="flex flex-col gap-3 px-4 py-4">
         <SegmentedControl<Settings['bubble']>
           kind="radio"
@@ -289,7 +295,7 @@ export function CleanupSection() {
   const device = deviceWord(system?.platform);
   const modelReady = system?.appleIntelligence === 'available' && settings?.polishModel !== 'off';
   const options: { value: CleanupLevel; label: string; description: ReactNode }[] = [
-    { value: 'none', label: 'None', description: 'Exactly what the speech engine heard, with no changes at all.' },
+    { value: 'none', label: 'None', description: 'Exactly what the speech engine heard.' },
     { value: 'light', label: 'Light', description: 'Takes out ums and repeated words, and fixes punctuation and capitals. Instant, and it never changes your wording.' },
     {
       value: 'medium',
@@ -299,14 +305,25 @@ export function CleanupSection() {
         : `Also smooths grammar and awkward phrasing with an on-device language model. None is available on this ${device} right now, so Medium works like Light.`,
     },
   ];
+  const level = settings?.cleanup ?? 'light';
   return (
-    <SettingsSectionFrame id="cleanup" title="Cleanup" description="What FlowShip tidies up between what you say and what gets typed.">
-      <RadioCards<CleanupLevel>
-        aria-labelledby={`${sectionDomId('cleanup')}-title`}
-        options={options}
-        value={settings?.cleanup}
-        onValueChange={(cleanup) => void updateSettings({ cleanup })}
-      />
+    <SettingsSectionFrame id="cleanup" title="Cleanup" local>
+      <Panel tone="quiet" className="flex flex-col gap-3 px-4 py-4">
+        <SegmentedControl<CleanupLevel>
+          kind="radio"
+          size="sm"
+          aria-labelledby={`${sectionDomId('cleanup')}-title`}
+          aria-describedby="settings-cleanup-note"
+          className="self-start"
+          disabled={!settings}
+          options={options.map((o) => ({ value: o.value, label: o.label }))}
+          value={level}
+          onValueChange={(cleanup) => void updateSettings({ cleanup })}
+        />
+        <p id="settings-cleanup-note" className="min-h-10 text-[13px] leading-5 text-ink-muted">
+          {options.find((o) => o.value === level)?.description}
+        </p>
+      </Panel>
       <Panel tone="quiet" className="px-4 py-1">
         <SettingRow label="Backtrack" description="When you change your mind mid-sentence, like “at three, actually four”, keep only the correction.">
           {(ids) => <RowSwitch ids={ids} checked={settings?.backtrack ?? true} disabled={!settings} onChange={(on) => void updateSettings({ backtrack: on })} />}
@@ -342,9 +359,9 @@ export function LanguageSection() {
   const value = settings?.language ?? 'auto';
   if (!options.some((o) => o.value === value)) options.push({ value, label: languageName(value) });
   return (
-    <SettingsSectionFrame id="language" title="Language">
+    <SettingsSectionFrame id="language" title="Language" local>
       <Panel tone="quiet" className="px-4 py-1">
-        <SettingRow label="Language you speak" description="Automatic works for most people. Pick one if FlowShip keeps guessing wrong, for example when you mix languages.">
+        <SettingRow label="Language you speak" description="Pick one if FlowShip keeps guessing wrong, for example when you mix languages.">
           {(ids) => (
             <Select
               id={ids.controlId}
@@ -509,11 +526,12 @@ export function SpeechSection() {
     <SettingsSectionFrame
       id="speech"
       title="Speech engine and models"
-      description={`Your voice turns into text on this ${deviceWord(system?.platform)}, never on a server. Pick the engine that understands you best.`}
+      description={`Your voice turns into text on this ${deviceWord(system?.platform)}, never on a server.`}
+      local
     >
       <Panel tone="quiet" className="px-4">
         {speech.length === 0 ? (
-          <p className="py-4 text-[13px] leading-5 text-ink-muted">Looking for speech engines.</p>
+          <p className="py-4 text-[13px] leading-5 text-ink-muted">Looking for speech engines</p>
         ) : (
           speech.map((model, i) => (
             <div key={model.id}>
@@ -550,7 +568,8 @@ export function PolishSection() {
     <SettingsSectionFrame
       id="polish"
       title="Polish model"
-      description="A language model on this computer for Medium cleanup and voice edits of selected text. Agent uses it too."
+      description="For Medium cleanup and voice edits of selected text. Agent uses it too."
+      local
     >
       <RadioCards
         aria-labelledby={`${sectionDomId('polish')}-title`}
@@ -561,7 +580,7 @@ export function PolishSection() {
       {intelligence && intelligence !== 'available' && (
         <MarkNote>
           {intelligence === 'disabled'
-            ? 'Apple Intelligence is turned off, so the built-in model cannot run. Turn it on in System Settings to use it.'
+            ? 'Apple Intelligence is off, so the built-in model cannot run. Turn it on in System Settings.'
             : `This ${device} does not support Apple Intelligence, so the built-in model is not available.`}
         </MarkNote>
       )}
@@ -585,14 +604,14 @@ export function HistorySection() {
   const value = String(settings?.historyRetentionDays ?? 30);
   const options = RETENTION.some((o) => o.value === value) ? RETENTION : [...RETENTION, { value, label: `${value} days` }];
   return (
-    <SettingsSectionFrame id="history" title="History" description={`Your dictations are saved on this ${deviceWord(system?.platform)} so you can find and copy them later.`}>
+    <SettingsSectionFrame id="history" title="History" description={`Kept on this ${deviceWord(system?.platform)} only.`} local>
       <Panel tone="quiet" className="px-4 py-1">
         <SettingRow
           label="Keep history for"
-          description="Older dictations are deleted on their own."
+          description="Older dictations are deleted."
           footer={
             <p className="pb-1 text-[13px] leading-5 text-ink-muted">
-              <LinkButton onClick={() => go('history', { focus: true })}>Open History</LinkButton> to look back, copy, or clear everything now.
+              <LinkButton onClick={() => go('history', { focus: true })}>Open History</LinkButton>
             </p>
           }
         >
@@ -616,17 +635,49 @@ export function HistorySection() {
 
 /* ------------------------------------------------------------ appearance */
 
+/** The name in greetings. Saved when you leave the field or press Return. */
+function NameField({ ids }: { ids: { controlId: string; labelId: string; descriptionId: string | undefined } }) {
+  const { settings, updateSettings } = useMain();
+  const saved = settings?.displayName ?? '';
+  const [draft, setDraft] = useState(saved);
+  useEffect(() => setDraft(saved), [saved]);
+  const save = () => {
+    const next = draft.trim();
+    if (next !== saved) void updateSettings({ displayName: next });
+  };
+  return (
+    <Input
+      id={ids.controlId}
+      aria-describedby={ids.descriptionId}
+      value={draft}
+      disabled={!settings}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={save}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') save();
+      }}
+      autoComplete="given-name"
+      spellCheck={false}
+      maxLength={40}
+      wrapperClassName="w-52"
+    />
+  );
+}
+
 export function AppearanceSection() {
   const { settings, updateSettings, system } = useMain();
-  const apple = (system?.platform ?? 'macos') === 'macos';
   return (
     <SettingsSectionFrame id="appearance" title="Appearance and startup">
       <Panel tone="quiet" className="px-4 py-1">
-        <SettingRow label="Launch at login" description={`Start FlowShip when you log in, so ${pushKeyWords(settings?.pushKey, system?.platform)} works right away.`}>
+        <SettingRow label="Your name" description="For greetings. Leave it empty for none.">
+          {(ids) => <NameField ids={ids} />}
+        </SettingRow>
+        <Rule />
+        <SettingRow label="Launch at login" description={`When off, ${pushKeyWords(settings?.pushKey, system?.platform)} does nothing until you open FlowShip.`}>
           {(ids) => <RowSwitch ids={ids} checked={settings?.launchAtLogin ?? true} disabled={!settings} onChange={(on) => void updateSettings({ launchAtLogin: on })} />}
         </SettingRow>
         <Rule />
-        <SettingRow label="Theme" labelAs="span" description={`System follows ${apple ? 'macOS' : 'Windows'}, light by day and dark at night if you set it that way.`}>
+        <SettingRow label="Theme" labelAs="span">
           {(ids) => (
             <SegmentedControl<Settings['theme']>
               kind="radio"
@@ -652,8 +703,8 @@ export function AppearanceSection() {
 /* ------------------------------------------------------------ updates */
 
 const CHANNELS: { value: UpdateChannel; label: string; description: string }[] = [
-  { value: 'stable', label: 'Stable', description: 'Tested releases. The right choice for almost everyone.' },
-  { value: 'dev', label: 'Dev', description: 'Fresh builds from work in progress. New things first, and sometimes broken things too.' },
+  { value: 'stable', label: 'Stable', description: 'Tested releases.' },
+  { value: 'dev', label: 'Dev', description: 'Work in progress. New things first, and sometimes broken things.' },
 ];
 
 export function UpdatesSection() {
@@ -665,7 +716,7 @@ export function UpdatesSection() {
   const current = status?.currentVersion ?? '';
 
   let line: ReactNode = null;
-  if (state === 'checking') line = <p className="text-[14px] leading-6 text-ink-muted">Checking for updates.</p>;
+  if (state === 'checking') line = <p className="text-[14px] leading-6 text-ink-muted">Checking for updates</p>;
   else if (state === 'downloading') {
     const pct = Math.round((status?.progress ?? 0) * 100);
     line = (
@@ -713,25 +764,31 @@ export function UpdatesSection() {
         <div aria-live="polite">{line}</div>
       </Panel>
       <Panel tone="quiet" className="px-4 py-1">
-        <SettingRow label="Check automatically" description="FlowShip checks quietly in the background and downloads updates for you. Nothing changes until you relaunch.">
+        <SettingRow label="Check automatically" description="Downloads updates in the background. Nothing changes until you relaunch.">
           {(ids) => <RowSwitch ids={ids} checked={settings?.checkForUpdates ?? true} disabled={!settings} onChange={(on) => void updateSettings({ checkForUpdates: on })} />}
         </SettingRow>
       </Panel>
-      <div className="flex flex-col gap-3">
-        <h3 id="settings-channel-title" className="font-pixel text-px-1 text-ink">
-          Channel
-        </h3>
-        <RadioCards<UpdateChannel>
-          aria-labelledby="settings-channel-title"
-          aria-describedby="settings-channel-note"
-          options={CHANNELS}
-          value={settings?.updateChannel}
-          onValueChange={(updateChannel) => void updateSettings({ updateChannel })}
-        />
-        <Note icon="info">
-          <span id="settings-channel-note">Switching from Dev back to Stable installs the newest stable build, even when its version number is lower than the Dev build you have now.</span>
-        </Note>
-      </div>
+      <Panel tone="quiet" className="flex flex-col gap-3 px-4 py-4">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <span id="settings-channel-title" className="font-pixel text-px-1 text-ink">
+            Channel
+          </span>
+          <SegmentedControl<UpdateChannel>
+            kind="radio"
+            size="sm"
+            aria-labelledby="settings-channel-title"
+            aria-describedby="settings-channel-note"
+            disabled={!settings}
+            options={CHANNELS.map((c) => ({ value: c.value, label: c.label }))}
+            value={settings?.updateChannel ?? 'stable'}
+            onValueChange={(updateChannel) => void updateSettings({ updateChannel })}
+          />
+        </div>
+        <p id="settings-channel-note" className="text-[13px] leading-5 text-ink-muted">
+          {CHANNELS.find((c) => c.value === (settings?.updateChannel ?? 'stable'))?.description}
+          {(settings?.updateChannel ?? 'stable') === 'dev' ? ' Going back to Stable installs the newest stable build, even when its version is lower.' : ''}
+        </p>
+      </Panel>
     </SettingsSectionFrame>
   );
 }
@@ -739,18 +796,20 @@ export function UpdatesSection() {
 /* ------------------------------------------------------------ privacy */
 
 const NETWORK: { icon: IconName; title: string; text: string }[] = [
-  { icon: 'download', title: 'Model downloads', text: 'Only when you choose to download a speech or language model.' },
-  { icon: 'refresh', title: 'Update checks', text: 'When automatic updates are on, or when you press Check now. FlowShip fetches a small file that names the newest version from GitHub.' },
-  { icon: 'code', title: 'Code mode, with your key', text: 'Your requests go straight to the provider you chose, using the API key you added. Nowhere else.' },
+  { icon: 'download', title: 'Model downloads', text: 'Only when you download a speech, language, or voice model.' },
+  { icon: 'refresh', title: 'Update checks', text: 'A small file from GitHub that names the newest version.' },
+  { icon: 'code', title: 'Code mode, with your key', text: 'Your requests go straight to the provider of your key.' },
 ];
 
-const REMOTE_AGENT = { icon: 'agent' as IconName, title: 'Agent, with a remote model', text: 'Only while “Use a remote model for Agent” is on, in Agent settings.' };
+const REMOTE_AGENT = { icon: 'agent' as IconName, title: 'Agent, with a remote model', text: 'Your requests go to the provider of your Code key.' };
+const OTHER_AGENTS = { icon: 'link' as IconName, title: 'Other agents', text: 'What Flow sees goes to the app that asked, and on to its provider.' };
 
 export function PrivacySection() {
   const { system, go } = useMain();
   const device = deviceWord(system?.platform);
+  const { settings } = useMain();
   const [remote] = useAgentRemoteModel();
-  const reaching = remote ? [...NETWORK, REMOTE_AGENT] : NETWORK;
+  const reaching = [...NETWORK, ...(remote ? [REMOTE_AGENT] : []), ...(settings?.mcpEnabled ? [OTHER_AGENTS] : [])];
 
   return (
     <SettingsSectionFrame id="privacy" title="Privacy" description="No telemetry. FlowShip sends no analytics, no crash reports, and no usage data.">
@@ -760,7 +819,7 @@ export function PrivacySection() {
           {reaching.map((item, i) => (
             <li key={item.title}>
               {i > 0 && <Rule />}
-              <div className="flex items-start gap-3 py-3">
+              <div className="flex items-start gap-3 py-2">
                 <PixelIcon name={item.icon} className="mt-[2px] shrink-0 text-ink" />
                 <p className="text-[14px] leading-6 text-ink-muted">
                   <span className="font-medium text-ink">{item.title}.</span> {item.text}
@@ -775,119 +834,12 @@ export function PrivacySection() {
           <span>Everything else stays on this {device}: your voice, what you dictate, your history, your dictionary, and your snippets.</span>
         </p>
       </Panel>
-      <p className="text-[13px] leading-5 text-ink-muted">
-        Agent can use a remote model instead of the one on this {device}. It is {remote ? 'on' : 'off'}.{' '}
-        <LinkButton onClick={() => go('settings', { section: 'agent', focus: true })}>Agent settings</LinkButton>
-      </p>
-    </SettingsSectionFrame>
-  );
-}
-
-/* ------------------------------------------------------------ agent */
-
-const EXECUTION: { value: AgentExecution; label: string; icon: IconName; text: (name: string) => string }[] = [
-  {
-    value: 'watch',
-    label: 'Watch',
-    icon: 'mode-watch',
-    text: (name) => `Apps come forward, ${name}’s pixel cursor shows each step, and a yellow ring marks the screen while ${name} is in control. Press Esc to stop.`,
-  },
-  {
-    value: 'ninja',
-    label: 'Ninja',
-    icon: 'mode-ninja',
-    text: (name) => `${name} works in the background. Its own cursor moves on its own; your mouse and keyboard stay yours.`,
-  },
-];
-
-export function AgentSection() {
-  const { settings, updateSettings, system, go } = useMain();
-  const device = deviceWord(system?.platform);
-  const name = brand.assistantName;
-  const value: AgentExecution = settings?.agentExecution ?? 'watch';
-  const [remote, setRemote] = useAgentRemoteModel();
-  const [keys, setKeys] = useState<ProviderKeyStatus[] | null>(null);
-  const key = keys?.[0];
-  const { models, refresh: refreshModels } = useModelList();
-  const voiceModel = models.find((m) => m.kind === 'voice');
-
-  useEffect(() => {
-    let live = true;
-    void bridge.code.keys().then((list) => live && setKeys(list));
-    return () => {
-      live = false;
-    };
-  }, [remote]);
-
-  return (
-    <SettingsSectionFrame id="agent" title="Agent" description={`How ${name} carries out a plan after you run it, and which model makes the plan.`}>
-      <Panel tone="quiet" className="flex flex-col gap-4 px-4 py-4">
-        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-          <span id="settings-agent-execution-label" className="font-pixel text-px-1 text-ink">
-            While {name} works
-          </span>
-          <SegmentedControl<AgentExecution>
-            kind="radio"
-            size="sm"
-            aria-labelledby="settings-agent-execution-label"
-            aria-describedby="settings-agent-execution-notes"
-            disabled={!settings}
-            options={EXECUTION.map((o) => ({ value: o.value, label: o.label, mark: <PixelIcon name={o.icon} /> }))}
-            value={value}
-            onValueChange={(agentExecution) => void updateSettings({ agentExecution })}
-          />
-        </div>
-        <dl id="settings-agent-execution-notes" className="flex flex-col gap-3">
-          {EXECUTION.map((o) => (
-            <div key={o.value} className="flex flex-col gap-1">
-              <dt className="font-pixel text-px-1 text-ink">{o.label}</dt>
-              <dd className="text-[13px] leading-5 text-ink-muted">{o.text(name)}</dd>
-            </div>
-          ))}
-        </dl>
-      </Panel>
-      <Panel tone="quiet" className="px-4 py-4">
-        <PermissionSettings />
-      </Panel>
-      <Panel tone="quiet" className="px-4 py-4">
-        <FoldersSettings />
-      </Panel>
-      <Panel tone="quiet" className="px-4 py-4">
-        <VoiceSettings modelRow={voiceModel ? <ModelRow model={voiceModel} inUse={false} onChange={refreshModels} /> : null} />
-      </Panel>
-      <Panel tone="quiet" className="px-4 py-1">
-        <SettingRow
-          label="Use a remote model for Agent"
-          description={
-            <>
-              <span className="mb-1.5 flex items-center gap-1.5 font-pixel text-px-1 text-ink">
-                <PixelIcon name="globe" className="shrink-0" />
-                Leaves your {device}
-              </span>
-              When on, Agent requests and the context {name} needs go to the provider of your saved Code key. Everything else stays on this {device}. Off
-              unless you turn it on.
-            </>
-          }
-          footer={
-            remote && keys ? (
-              key ? (
-                <Note icon="key" className="pb-1">
-                  Agent will use your {PROVIDERS[key.provider].name} key ({key.hint}).
-                </Note>
-              ) : (
-                <div className="flex flex-col gap-2 pb-1">
-                  <MarkNote>No Code key is saved yet, so Agent keeps using the model on this {device}.</MarkNote>
-                  <p className="pl-6 text-[13px] leading-5 text-ink-muted">
-                    <LinkButton onClick={() => go('code', { focus: true })}>Add a key in Code</LinkButton> to use a remote model.
-                  </p>
-                </div>
-              )
-            ) : undefined
-          }
-        >
-          {(ids) => <RowSwitch ids={ids} checked={remote} onChange={setRemote} />}
-        </SettingRow>
-      </Panel>
+      {!remote && (
+        <p className="text-[13px] leading-5 text-ink-muted">
+          Agent can use a remote model instead.{' '}
+          <LinkButton onClick={() => go('settings', { section: 'agent', page: 'remote', focus: true })}>Remote model</LinkButton>
+        </p>
+      )}
     </SettingsSectionFrame>
   );
 }

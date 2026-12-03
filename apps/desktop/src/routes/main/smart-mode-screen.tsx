@@ -1,18 +1,21 @@
 /*
- * Smart mode: Flow reads which app you are typing in and adjusts. The two
- * switches, two before-and-after examples, and a style per kind of app with a
- * live preview of what the style does to a sentence.
+ * Smart mode, in three pages that each fit the window: the two switches,
+ * two before-and-after examples, and a style per kind of app with a live
+ * preview of what the style does to a sentence.
  */
-import { useId, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Button } from '@ui/components/button';
 import { Select, type SelectOption } from '@ui/components/input';
 import { Switch } from '@ui/components/switch';
 import { FrameLayer } from '@ui/components/pixel';
 import { PixelIcon, type IconName } from '@ui/icons/PixelIcon';
 import type { AppCategory, StyleTone } from '@/bridge/types';
-import { brand } from './brand';
 import { useMain } from './context';
-import { applyTone, deviceWord } from './format';
-import { Note, Panel, Rule, Screen, ScreenHeader, Section, SettingRow } from './kit';
+import { applyTone } from './format';
+import { Panel, Rule, Screen, ScreenHeader, SettingRow } from './kit';
+import { PagePanel, PageTabs, Pager, useFitCount, usePaging } from './pages';
+import { pagesOf } from './routes';
+import { RunsWhere } from './runs-where';
 
 /* ------------------------------------------------------------ examples */
 
@@ -45,14 +48,14 @@ const EXAMPLES: Example[] = [
     title: 'Prompt Mode',
     icon: 'bubble',
     where: 'In ChatGPT or Claude, a new chat',
-    said: 'ok so um I need like a packing list for a three day hike, it’s gonna rain, and I don’t want to carry more than ten kilos, oh and we’re cooking our own food',
+    said: 'ok so um I need like a packing list for a three day hike, it’s gonna rain, oh and we’re cooking our own food',
     before: {
       label: 'Without Prompt Mode',
-      text: 'OK, so I need a packing list for a three-day hike. It’s going to rain, and I don’t want to carry more than 10 kilos. Oh, and we’re cooking our own food.',
+      text: 'OK, so I need a packing list for a three-day hike. It’s going to rain. Oh, and we’re cooking our own food.',
     },
     after: {
       label: 'With Prompt Mode',
-      text: 'Write a packing list for a three-day hike.\n\nConditions:\n- Rain is expected.\n- The pack must stay under 10 kg.\n- We will cook our own food.',
+      text: 'Write a packing list for a three-day hike.\nConditions:\n- Rain is expected.\n- We will cook our own food.',
     },
   },
 ];
@@ -60,33 +63,65 @@ const EXAMPLES: Example[] = [
 function ExampleCard({ example }: { example: Example }) {
   const headingId = useId();
   return (
-    <article aria-labelledby={headingId} className="relative isolate flex flex-col gap-4 p-4">
+    <article aria-labelledby={headingId} className="relative isolate flex min-w-0 flex-col gap-2.5 p-3.5">
       <FrameLayer lg />
-      <div className="flex flex-col gap-1.5">
-        <h3 id={headingId} className="font-display text-disp-1 text-ink">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 id={headingId} className="font-display text-disp-1 text-ink">
           {example.title}
-        </h3>
+        </h2>
         <p className="flex items-center gap-2 text-[13px] leading-5 text-ink-muted">
           <PixelIcon name={example.icon} className="shrink-0" />
           {example.where}
         </p>
       </div>
-      <dl className="flex flex-col gap-3 text-[14px] leading-6">
+      <dl className="flex flex-col gap-2 text-[14px] leading-5">
         <div className="flex flex-col gap-1">
           <dt className="font-pixel text-px-1 text-ink-muted">You say</dt>
-          <dd className="text-ink-muted">“{example.said}”</dd>
+          <dd className="text-[13px] text-ink-muted">“{example.said}”</dd>
         </div>
         <div className="flex flex-col gap-1">
           <dt className="font-pixel text-px-1 text-ink-muted">{example.before.label}</dt>
-          <dd className="text-ink-muted">{example.before.text}</dd>
+          <dd className="text-[13px] text-ink-muted">{example.before.text}</dd>
         </div>
-        <div className="relative isolate flex flex-col gap-1 px-3 py-2">
+        <div className="relative isolate flex flex-col gap-1 px-3 py-1.5">
           <FrameLayer className="[--frame-fill:var(--paper-sunken)] [--frame-color:var(--rule)]" />
           <dt className="font-pixel text-px-1 text-ink">{example.after.label}</dt>
           <dd className="whitespace-pre-wrap text-ink">{example.after.text}</dd>
         </div>
       </dl>
     </article>
+  );
+}
+
+/** True while the element is at least `min` px wide. */
+function useWiderThan(ref: RefObject<HTMLElement | null>, min: number): boolean {
+  const [wide, setWide] = useState(true);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const measure = () => setWide(node.getBoundingClientRect().width >= min);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [ref, min]);
+  return wide;
+}
+
+/** Both examples side by side when there is room; one at a time, with a pager, when not. */
+function Examples() {
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const wide = useWiderThan(boxRef, 600);
+  const paging = usePaging(EXAMPLES, wide ? 2 : 1, wide);
+  return (
+    <div ref={boxRef} className="flex flex-col gap-2">
+      <div className={wide ? 'grid grid-cols-2 items-start gap-4' : 'flex flex-col'}>
+        {paging.items.map((example) => (
+          <ExampleCard key={example.title} example={example} />
+        ))}
+      </div>
+      <Pager page={paging.page} pageCount={paging.pageCount} onPage={paging.setPage} label="Examples" />
+    </div>
   );
 }
 
@@ -123,128 +158,149 @@ const TONE_NOTE: Record<StyleTone, string> = {
 
 function StyleRow({ category, tone, disabled, onChange }: { category: Category; tone: StyleTone; disabled: boolean; onChange: (tone: StyleTone) => void }) {
   const preview = applyTone(category.sample, tone, category.names);
+  const base = useId();
   return (
-    <SettingRow
-      label={category.label}
-      description={category.apps}
-      disabled={disabled}
-      footer={
-        <div className="relative isolate flex flex-col gap-1 px-3 py-2">
-          <FrameLayer className="[--frame-fill:var(--paper-sunken)] [--frame-color:var(--rule)]" />
-          <p aria-live="polite" className={disabled ? 'text-[14px] leading-6 text-ink-faint' : 'text-[14px] leading-6 text-ink'}>
-            <span className="sr-only">Preview: </span>
-            {preview}
-          </p>
-          <p className="text-[13px] leading-5 text-ink-muted">{TONE_NOTE[tone]}</p>
-        </div>
-      }
-    >
-      {(ids) => (
+    <div className="flex flex-col gap-2 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        <p className="min-w-[10rem] flex-1 text-[13px] leading-5">
+          <label id={`${base}l`} htmlFor={`${base}c`} className={disabled ? 'mr-2 font-pixel text-px-1 text-ink-faint' : 'mr-2 cursor-pointer font-pixel text-px-1 text-ink'}>
+            {category.label}
+          </label>
+          <span id={`${base}d`} className="text-ink-muted">
+            {category.apps}
+          </span>
+        </p>
         <Select<StyleTone>
-          id={ids.controlId}
-          aria-labelledby={ids.labelId}
-          aria-describedby={ids.descriptionId}
+          id={`${base}c`}
+          aria-labelledby={`${base}l`}
+          aria-describedby={`${base}d ${base}p`}
           options={TONES}
           value={tone}
           disabled={disabled}
           onValueChange={onChange}
-          className="w-44"
+          className="w-40"
         />
+      </div>
+      <p id={`${base}p`} aria-live="polite" className="relative isolate px-3 py-1 text-[14px] leading-5">
+        <FrameLayer className="[--frame-fill:var(--paper-sunken)] [--frame-color:var(--rule)]" />
+        <span className="sr-only">Preview: </span>
+        <span className={disabled ? 'text-ink-faint' : 'text-ink'}>{preview}</span>
+        <span className="text-ink-muted"> {TONE_NOTE[tone]}</span>
+      </p>
+    </div>
+  );
+}
+
+/** One category: name and apps, the picker, and a one-line preview. */
+const STYLE_ROW = 84;
+
+function Styles({ smart }: { smart: boolean }) {
+  const { settings, updateSettings } = useMain();
+  const styles = settings?.styles;
+  const listRef = useRef<HTMLUListElement | null>(null);
+  // The pager stays on the page too.
+  const fit = useFitCount(listRef, { row: STYLE_ROW, reserve: 70, min: 1, max: CATEGORIES.length });
+  const paging = usePaging(CATEGORIES, fit);
+  return (
+    <div className="flex flex-col gap-3">
+      {smart ? (
+        <p className="text-[14px] leading-5 text-ink-muted">
+          Styles change only capitals and punctuation, never your words. Code editors, terminals, and AI chats get no style.
+        </p>
+      ) : (
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-[14px] leading-5 text-ink">Styles need Smart mode.</p>
+          <Button size="sm" disabled={!settings} onClick={() => void updateSettings({ smartMode: true })}>
+            Turn on Smart mode
+          </Button>
+        </div>
       )}
-    </SettingRow>
+      <Panel tone="quiet" className="px-4 py-0.5">
+        <ul ref={listRef} className="flex flex-col">
+          {paging.items.map((category, i) => (
+            <li key={category.id}>
+              {i > 0 && <Rule />}
+              <StyleRow
+                category={category}
+                tone={styles?.[category.id] ?? 'casual'}
+                disabled={!settings || !smart}
+                onChange={(tone) => {
+                  if (styles) void updateSettings({ styles: { ...styles, [category.id]: tone } });
+                }}
+              />
+            </li>
+          ))}
+        </ul>
+      </Panel>
+      <Pager page={paging.page} pageCount={paging.pageCount} onPage={paging.setPage} label="Styles" />
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------ switches */
+
+function Switches({ smart, prompt }: { smart: boolean; prompt: boolean }) {
+  const { settings, updateSettings } = useMain();
+  return (
+    <Panel tone="quiet" className="px-4 py-1">
+      <SettingRow label="Smart mode" description="Names spelled the way they appear on screen, a style for each kind of app, and Prompt Mode.">
+        {(ids) => (
+          <Switch
+            id={ids.controlId}
+            aria-labelledby={ids.labelId}
+            aria-describedby={ids.descriptionId}
+            checked={smart}
+            disabled={!settings}
+            onCheckedChange={(on) => void updateSettings({ smartMode: on })}
+          />
+        )}
+      </SettingRow>
+      <Rule />
+      <SettingRow
+        label="Prompt Mode"
+        disabled={!smart}
+        description={
+          smart
+            ? 'In ChatGPT, Claude, Gemini, Perplexity, Copilot and other AI chats, in their apps or the browser, a rambling request becomes a clear prompt.'
+            : 'Needs Smart mode.'
+        }
+      >
+        {(ids) => (
+          <Switch
+            id={ids.controlId}
+            aria-labelledby={ids.labelId}
+            aria-describedby={ids.descriptionId}
+            checked={smart && prompt}
+            disabled={!settings || !smart}
+            onCheckedChange={(on) => void updateSettings({ promptMode: on })}
+          />
+        )}
+      </SettingRow>
+    </Panel>
   );
 }
 
 /* ------------------------------------------------------------ screen */
 
-export function SmartModeScreen() {
-  const { settings, updateSettings, system } = useMain();
+const PAGE_TITLE: Record<string, string> = { switches: 'Smart mode', examples: 'What it does', styles: 'Styles' };
+
+export function SmartModeScreen({ page }: { page?: string } = {}) {
+  const { settings } = useMain();
   const smart = settings?.smartMode ?? true;
   const prompt = settings?.promptMode ?? true;
-  const styles = settings?.styles;
+  const pages = pagesOf('smart');
+  const current = pages.some((p) => p.id === page) ? (page as string) : 'switches';
 
   return (
     <Screen>
-      <ScreenHeader title="Smart mode">
-        <p>
-          {brand.assistantName} notices which app you are typing in and adjusts: names spelled the way they appear on screen, a style that fits the app,
-          and clear prompts in AI chats.
-        </p>
-        <p className="text-[13px] leading-5">The app is read on this {deviceWord(system?.platform)}. Nothing is sent anywhere.</p>
-      </ScreenHeader>
-
-      <div className="flex flex-col gap-12">
-        <Panel tone="quiet" className="px-4 py-1">
-          <SettingRow label="Smart mode" description="Names from context, a style for each kind of app, and Prompt Mode.">
-            {(ids) => (
-              <Switch
-                id={ids.controlId}
-                aria-labelledby={ids.labelId}
-                aria-describedby={ids.descriptionId}
-                checked={smart}
-                disabled={!settings}
-                onCheckedChange={(on) => void updateSettings({ smartMode: on })}
-              />
-            )}
-          </SettingRow>
-          <Rule />
-          <SettingRow
-            label="Prompt Mode"
-            disabled={!smart}
-            description={
-              smart
-                ? 'In ChatGPT, Claude, Gemini, Perplexity, Copilot and similar AI chats, in their apps or the browser, a rambling request becomes a clear prompt.'
-                : 'Needs Smart mode. Turn Smart mode on to use it.'
-            }
-          >
-            {(ids) => (
-              <Switch
-                id={ids.controlId}
-                aria-labelledby={ids.labelId}
-                aria-describedby={ids.descriptionId}
-                checked={smart && prompt}
-                disabled={!settings || !smart}
-                onCheckedChange={(on) => void updateSettings({ promptMode: on })}
-              />
-            )}
-          </SettingRow>
-        </Panel>
-
-        <Section title="What it does" description="The same words, said in two different places.">
-          <div className="grid gap-4 @2xl:grid-cols-2">
-            {EXAMPLES.map((example) => (
-              <ExampleCard key={example.title} example={example} />
-            ))}
-          </div>
-        </Section>
-
-        <Section
-          title="Styles"
-          description={
-            smart
-              ? 'How casual each kind of app should sound. Styles change only capitals and punctuation, never your words.'
-              : 'Styles are part of Smart mode. Turn it on above to use them.'
-          }
-        >
-          <Panel tone="quiet" className="px-4 py-1">
-            {CATEGORIES.map((category, i) => (
-              <div key={category.id}>
-                {i > 0 && <Rule />}
-                <StyleRow
-                  category={category}
-                  tone={styles?.[category.id] ?? 'casual'}
-                  disabled={!settings || !smart}
-                  onChange={(tone) => {
-                    if (styles) void updateSettings({ styles: { ...styles, [category.id]: tone } });
-                  }}
-                />
-              </div>
-            ))}
-          </Panel>
-          <Note icon="code">
-            Code editors, terminals, and AI chat apps get no style, so code and prompts keep exactly the capitals and punctuation you used.
-          </Note>
-        </Section>
+      <ScreenHeader title={PAGE_TITLE[current] ?? 'Smart mode'} marker={<RunsWhere where="local" />} className="pb-3" />
+      <div data-page-root className="flex flex-col gap-4">
+        <PageTabs view="smart" pages={pages} current={current} label="Smart mode pages" idBase="smart" />
+        <PagePanel idBase="smart" page={current}>
+          {current === 'switches' && <Switches smart={smart} prompt={prompt} />}
+          {current === 'examples' && <Examples />}
+          {current === 'styles' && <Styles smart={smart} />}
+        </PagePanel>
       </div>
     </Screen>
   );

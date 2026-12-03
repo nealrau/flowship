@@ -99,11 +99,11 @@ export function ReadyStep() {
   const say =
     missing === 0
       ? [`That's it. Hold `, <PushKeycaps key="k" pushKey={pushKey} size="sm" />, ` anywhere and I'll type for you.`]
-      : [`Almost. ${missing === 1 ? 'One thing still needs' : 'A couple of things still need'} you before I can type for you, but you can open ${APP} now and finish later.`];
+      : [`Almost. ${missing === 1 ? 'One thing still needs' : 'A couple of things still need'} you before I can type for you.`];
 
   return (
     <div className="flex flex-col gap-5">
-      <FlowSays id="ready" title={missing === 0 ? "You're ready." : 'Nearly there.'} muted="Here is the short version." say={say} />
+      <FlowSays id="ready" title={missing === 0 ? "You're ready." : 'Nearly there.'} say={say} />
 
       <Card lg className="px-5 py-4">
         <h2 className="sr-only">Shortcuts</h2>
@@ -139,7 +139,7 @@ export function ReadyStep() {
       <p className="flex items-start gap-3 text-[14px] leading-5 text-ink-muted">
         <PixelIcon name="ship" className="mt-[2px] shrink-0 text-ink [--pixel-icon-2:var(--ink-muted)]" />
         <span>
-          Find {APP} in the {windows ? 'system tray' : 'menu bar'}. Change any of this in Settings.
+          Find {APP} in the {windows ? 'system tray' : 'menu bar'}.
         </span>
       </p>
     </div>

@@ -51,8 +51,8 @@ export function ModesStep() {
   const count = MODES.filter((m) => done[m]).length;
   const say =
     count === 3
-      ? ['All three done. You have seen everything I can do.']
-      : [`Scribe writes what you say, Agent runs small jobs on ${device}, and Code builds with your own key. Try any of them.`];
+      ? ['All three done.']
+      : [`Scribe writes what you say, Agent runs small jobs on ${device}, and Code builds with your own key.`];
 
   return (
     <div className="flex flex-col gap-6">

@@ -131,7 +131,7 @@ export function KeyForm({ onSaved, onCancel, autoFocus = false }: { onSaved: (st
 
   return (
     <form
-      className="flex flex-col gap-4"
+      className="flex flex-col gap-3"
       onSubmit={(event) => {
         event.preventDefault();
         void save();
@@ -144,7 +144,7 @@ export function KeyForm({ onSaved, onCancel, autoFocus = false }: { onSaved: (st
             ? 'This is a Claude subscription token (it starts with sk-ant-oat), not an API key. Subscriptions for Claude.ai and Claude Code cannot be used by other apps. Create an API key in the Anthropic Console and paste that instead.'
             : (error ?? undefined)
         }
-        hint={trimmed ? undefined : `Paste a key from ${(['anthropic', 'openai', 'openrouter', 'groq', 'xai', 'google', 'mistral', 'deepseek'] as ProviderId[]).map(providerName).join(', ')}, or any OpenAI-compatible service.`}
+        hint={trimmed ? undefined : `${(['anthropic', 'openai', 'openrouter', 'groq', 'xai', 'google', 'mistral', 'deepseek'] as ProviderId[]).map(providerName).join(', ')}, or any OpenAI-compatible service.`}
       >
         <Input
           ref={keyRef}
@@ -225,7 +225,7 @@ export function KeyForm({ onSaved, onCancel, autoFocus = false }: { onSaved: (st
             Cancel
           </Button>
         )}
-        <span className="text-[13px] leading-5 text-ink-muted">{APP} keeps the key in your Mac&apos;s Keychain and never shows it again.</span>
+        <span className="text-[13px] leading-5 text-ink-muted">Never shown again once saved.</span>
       </div>
     </form>
   );
@@ -326,15 +326,11 @@ export function KeyPanel({
     addRef.current?.focus();
   }, [adding]);
   return (
-    <Panel as="section" aria-labelledby={headingId} className="flex flex-col gap-4 p-5">
+    <Panel as="section" aria-labelledby={headingId} className="flex flex-col gap-3 p-4">
       <h2 id={headingId} ref={headingRef} tabIndex={-1} className="font-display text-disp-1 text-ink">
         {keys.length === 0 ? 'Paste your API key' : keys.length === 1 ? 'Your key' : 'Your keys'}
       </h2>
-      {keys.length === 0 && (
-        <p className="text-[14px] leading-6 text-ink-muted">
-          Code mode works with a key from the model provider you choose. You pay that provider for what you use; {APP} adds nothing on top.
-        </p>
-      )}
+      {keys.length === 0 && <p className="text-[13px] leading-5 text-ink-muted">You pay the provider for what you use. {APP} adds nothing on top.</p>}
       {keys.map((status) => (
         <SavedKey key={status.provider} status={status} onRemoved={(removed) => onChange({ removed })} />
       ))}

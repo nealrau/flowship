@@ -9,8 +9,10 @@ import type { ToastKind } from '@ui/components/toast';
 import type { SettingsSection, View } from './routes';
 
 export interface GoOptions {
-  /** Settings: scroll to this section. */
+  /** Settings: the section to show. */
   section?: SettingsSection;
+  /** A page of the view, or of the Settings section (routes.ts VIEW_PAGES, SECTION_PAGES). */
+  page?: string;
   /** Move keyboard focus to the destination's heading, as after a jump from the command menu. */
   focus?: boolean;
   /** History: show this entry. */

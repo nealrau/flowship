@@ -50,7 +50,7 @@ export function PracticeStep() {
   }, [entry]);
 
   const say = allDone
-    ? [`You've got it. Hold to talk, double-tap for hands-free, esc to cancel. That's all there is.`]
+    ? [`You've got it. Hold to talk, double-tap for hands-free, esc to cancel.`]
     : entry
       ? ['There it is. Two more moves to try: hands-free, and cancel.']
       : ['Hold ', <PushKeycaps key="k" pushKey={pushKey} size="sm" />, `, say something, and let go. I'll type it right where your cursor is.`];
@@ -85,7 +85,7 @@ export function PracticeStep() {
             rows={2}
             value={text}
             onChange={(event) => remember('practice', { text: event.target.value })}
-            placeholder={`Click here, then hold ${words} and talk.`}
+            placeholder={`Hold ${words} and talk.`}
           />
         </Field>
         <TalkControls />
@@ -115,7 +115,7 @@ export function PracticeStep() {
       )}
 
       <SimulatedNote>
-        The microphone is pretend, so whatever you say, I hear the same sample sentence. In the app you will see your own words.
+        The microphone is pretend, so whatever you say, I hear the same sample sentence.
       </SimulatedNote>
     </div>
   );

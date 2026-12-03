@@ -1,20 +1,22 @@
 /*
- * Settings > Agent > Voice (decisions D68, D70): spoken replies on or off, the
- * five voices and the Mac voice as one choice with a Preview each, the shared
- * voice model download (the caller passes Settings' own model row), and the
- * speaking pace.
+ * Settings > Agent > Voice (decisions D68, D70): spoken replies on or off and
+ * the pace, the five voices and the Mac voice as one compact choice with a
+ * Preview each (the chosen voice's accent and character under it), and the
+ * shared voice download in one line.
  */
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { bridge } from '@/bridge';
-import type { VoiceInfo } from '@/bridge/types';
-import { APPLE_VOICE, PHONON_VOICES } from '@/lib/voices';
+import type { ModelInfo, VoiceInfo } from '@/bridge/types';
+import { APPLE_VOICE, PHONON_VOICES, VOICE_MODEL_ID } from '@/lib/voices';
 import { Button } from '@ui/components/button';
 import { cn } from '@ui/components/cn';
 import { FrameLayer } from '@ui/components/pixel';
+import { ProgressBar, formatBytes } from '@ui/components/progress';
 import { Slider } from '@ui/components/slider';
 import { Switch } from '@ui/components/switch';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from './flow';
+import { errorText } from './panel';
 import { useVoiceSettings } from './speech';
 
 /** The voices with their readiness, refreshed whenever a model download moves. */
@@ -43,18 +45,18 @@ function localeText(voice: VoiceInfo): string {
   return voice.locale;
 }
 
-export function VoiceSettings({ modelRow }: { modelRow: ReactNode }) {
+export function VoiceSettings() {
   const [voice, setVoice, ready] = useVoiceSettings();
   const voices = useVoices();
-  const headingId = useId();
   const listId = useId();
   const paceId = useId();
+  const detailId = useId();
   const radios = useRef(new Map<string, HTMLButtonElement>());
   const [pace, setPace] = useState(voice.voicePace);
   useEffect(() => setPace(voice.voicePace), [voice.voicePace]);
 
   const chosen = voices.find((v) => v.id === voice.agentVoice);
-  const usingMacVoice = !chosen || !chosen.ready;
+  const waiting = chosen && !chosen.ready;
 
   const onListKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -71,30 +73,47 @@ export function VoiceSettings({ modelRow }: { modelRow: ReactNode }) {
   };
 
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-4">
-      <h3 id={headingId} className="font-pixel text-px-1 text-ink">
-        Voice
-      </h3>
-      <Switch
-        checked={voice.speakReplies}
-        disabled={!ready}
-        onCheckedChange={(speakReplies) => {
-          setVoice({ speakReplies });
-          if (!speakReplies) void bridge.voice.stop();
-        }}
-        label="Spoken replies"
-        description={`${FLOW} says its replies out loud on this Mac. They are always on screen as text too, and Esc stops the voice.`}
-      />
+    <div className="flex flex-col gap-4">
+      <div className="relative isolate flex flex-wrap items-center justify-between gap-x-8 gap-y-3 px-4 py-3">
+        <FrameLayer lg className="[--frame-color:var(--rule)] [--frame-fill:var(--paper-raised)]" />
+        <Switch
+          checked={voice.speakReplies}
+          disabled={!ready}
+          onCheckedChange={(speakReplies) => {
+            setVoice({ speakReplies });
+            if (!speakReplies) void bridge.voice.stop();
+          }}
+          label="Spoken replies"
+          description="Esc stops the voice. Replies always show as text."
+        />
+        <div className="flex items-center gap-3">
+          <span id={paceId} className="font-pixel text-px-1 text-ink">
+            Pace
+          </span>
+          <Slider
+            aria-labelledby={paceId}
+            min={0.8}
+            max={1.2}
+            step={0.05}
+            value={pace}
+            disabled={!ready}
+            formatValue={(v) => `${v.toFixed(2)}x`}
+            onValueChange={setPace}
+            onValueCommit={(voicePace) => setVoice({ voicePace: Math.round(voicePace * 100) / 100 })}
+            className="w-40"
+          />
+        </div>
+      </div>
 
       <div className="flex flex-col gap-2">
         <span id={listId} className="font-pixel text-px-1 text-ink">
           {FLOW}&apos;s voice
         </span>
-        <div role="radiogroup" aria-labelledby={listId} onKeyDown={onListKey} className="flex flex-col gap-1.5">
+        <div role="radiogroup" aria-labelledby={listId} aria-describedby={detailId} onKeyDown={onListKey} className="grid grid-cols-2 gap-1.5 @2xl:grid-cols-3">
           {voices.map((v) => {
             const selected = v.id === voice.agentVoice;
             return (
-              <div key={v.id} className="flex items-center gap-2">
+              <div key={v.id} className="flex min-w-0 items-center gap-1">
                 <button
                   ref={(node) => {
                     if (node) radios.current.set(v.id, node);
@@ -106,74 +125,118 @@ export function VoiceSettings({ modelRow }: { modelRow: ReactNode }) {
                   tabIndex={selected || (!chosen && v.id === voices[0]?.id) ? 0 : -1}
                   disabled={!ready}
                   onClick={() => setVoice({ agentVoice: v.id })}
-                  className="group/voice relative isolate flex min-w-0 flex-1 cursor-pointer items-start gap-3 px-3 py-2 text-left"
+                  className="group/voice relative isolate flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 px-2.5 text-left"
                 >
                   <FrameLayer
                     className={cn(
                       selected ? '[--frame-fill:var(--paper-sunken)]' : '[--frame-color:var(--rule)] [--frame-fill:var(--paper)] group-hover/voice:[--frame-fill:var(--paper-sunken)]',
                     )}
                   />
-                  <span aria-hidden className="relative isolate mt-0.5 grid size-4 shrink-0 place-items-center">
+                  <span aria-hidden className="relative isolate grid size-4 shrink-0 place-items-center">
                     <FrameLayer className="[--frame-fill:var(--paper)]" />
                     {selected && <span className="block size-2 bg-ink" />}
                   </span>
-                  <span className="flex min-w-0 flex-col gap-0.5">
-                    <span className="flex flex-wrap items-baseline gap-x-2">
-                      <span className="font-pixel text-px-1 text-ink">{v.name}</span>
-                      <span className="text-[13px] leading-5 text-ink-muted">{localeText(v)}</span>
+                  <span className="min-w-0 truncate font-pixel text-px-1 text-ink">{v.name}</span>
+                  {!v.ready && (
+                    <span className="ml-auto shrink-0 text-ink-muted" title="After the voice download">
+                      <PixelIcon name="download" />
+                      <span className="sr-only">, after the voice download</span>
                     </span>
-                    <span className="text-[13px] leading-5 text-ink-muted">{v.description}</span>
-                    <span className="flex items-center gap-1.5 text-[13px] leading-5 text-ink">
-                      <PixelIcon name={v.ready ? 'check' : 'download'} className="shrink-0" />
-                      {v.engine === 'apple' ? 'Ready now' : v.ready ? 'Ready' : 'After the voice download'}
-                    </span>
-                  </span>
+                  )}
                 </button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  icon={<PixelIcon name="play" />}
-                  aria-label={`Preview ${v.name}`}
-                  onClick={() => void bridge.voice.preview(v.id)}
-                >
-                  Preview
+                <Button size="icon-sm" variant="ghost" aria-label={`Preview ${v.name}`} title={`Preview ${v.name}`} onClick={() => void bridge.voice.preview(v.id)}>
+                  <PixelIcon name="play" />
                 </Button>
               </div>
             );
           })}
         </div>
-        <p className="flex items-start gap-2 text-[13px] leading-5 text-ink-muted">
-          <PixelIcon name="info" className="mt-[2px] shrink-0" />
-          <span>
-            Until the voices are downloaded, {FLOW} uses the Mac voice.
-            {usingMacVoice && chosen && chosen.engine === 'phonon' ? ` ${chosen.name} takes over once the download is done.` : ''}
-          </span>
+        <p id={detailId} className="text-[13px] leading-5 text-ink-muted">
+          {chosen ? (
+            <>
+              <span className="text-ink">{chosen.name}</span>: {localeText(chosen)}. {chosen.description}
+              {waiting ? ` ${FLOW} uses the Mac voice until the download is done.` : ''}
+            </>
+          ) : null}
         </p>
       </div>
 
-      {modelRow}
+      <VoiceDownload />
+    </div>
+  );
+}
 
-      <div className="flex flex-col gap-2">
-        <span id={paceId} className="font-pixel text-px-1 text-ink">
-          Pace
-        </span>
-        <div className="flex items-center gap-3">
-          <span className="text-[13px] leading-5 text-ink-muted">Slower</span>
-          <Slider
-            aria-labelledby={paceId}
-            min={0.8}
-            max={1.2}
-            step={0.05}
-            value={pace}
-            disabled={!ready}
-            formatValue={(v) => `${v.toFixed(2)}x`}
-            onValueChange={setPace}
-            onValueCommit={(voicePace) => setVoice({ voicePace: Math.round(voicePace * 100) / 100 })}
-            className="max-w-64 flex-1"
-          />
-          <span className="text-[13px] leading-5 text-ink-muted">Faster</span>
-        </div>
+/** The voices' shared download in one line: its size and a button, progress, or done. */
+function VoiceDownload() {
+  const [model, setModel] = useState<ModelInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const refresh = useCallback(() => {
+    bridge.models
+      .list()
+      .then((list) => setModel(list.find((m) => m.id === VOICE_MODEL_ID) ?? null))
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    refresh();
+    return bridge.on('model-progress', (p) => {
+      if (p.id !== VOICE_MODEL_ID) return;
+      setModel((m) => (m ? { ...m, progress: p.progress, status: p.status } : m));
+    });
+  }, [refresh]);
+  if (!model) return null;
+  const run = async (task: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await task();
+      refresh();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const size = formatBytes(model.sizeBytes);
+  const pct = Math.round((model.progress ?? 0) * 100);
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        {model.status === 'downloading' ? (
+          <>
+            <span className="text-[13px] leading-5 text-ink">Downloading the voices, {pct}%</span>
+            <ProgressBar value={pct} max={100} valueText={`${pct} percent`} aria-label="Voice download" className="w-40" />
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => bridge.models.cancel(model.id))}>
+              Cancel
+            </Button>
+          </>
+        ) : model.status === 'ready' ? (
+          <>
+            <span className="flex items-center gap-1.5 text-[13px] leading-5 text-ink">
+              <PixelIcon name="check" className="shrink-0" />
+              Voices downloaded, {size}
+            </span>
+            <Button size="sm" variant="ghost" icon={<PixelIcon name="trash" />} loading={busy} onClick={() => void run(() => bridge.models.remove(model.id))}>
+              Remove
+            </Button>
+          </>
+        ) : model.status === 'unsupported' ? (
+          <span className="text-[13px] leading-5 text-ink-muted">The voices do not run on this Mac. {FLOW} uses the Mac voice.</span>
+        ) : (
+          <>
+            <span className="text-[13px] leading-5 text-ink-muted">The five voices are one {size} download. {model.license}.</span>
+            <Button size="sm" icon={<PixelIcon name="download" />} loading={busy} onClick={() => void run(() => bridge.models.download(model.id))}>
+              Download
+            </Button>
+          </>
+        )}
       </div>
-    </section>
+      {error && (
+        <p role="alert" className="flex items-start gap-2 text-[13px] leading-5 text-ink">
+          <PixelIcon name="warning" className="mt-[2px] shrink-0" />
+          <span className="bg-mark px-1 text-on-mark">{error}</span>
+        </p>
+      )}
+    </div>
   );
 }

@@ -34,12 +34,15 @@ export function Panel({
   );
 }
 
-export function ScreenHeading({ id, title, rest }: { id: string; title: string; rest?: string }) {
+export function ScreenHeading({ id, title, rest, marker }: { id: string; title: string; rest?: string; marker?: ReactNode }) {
   return (
-    <h1 id={id} className="font-display text-disp-2 text-ink">
-      {title}
-      {rest && <span className="text-ink-muted"> {rest}</span>}
-    </h1>
+    <div className="min-w-0">
+      <h1 id={id} tabIndex={-1} className="inline font-display text-disp-2 text-ink">
+        {title}
+        {rest && <span className="text-ink-muted"> {rest}</span>}
+      </h1>
+      {marker && <span className="ml-2 inline-block align-middle">{marker}</span>}
+    </div>
   );
 }
 

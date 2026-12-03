@@ -1,9 +1,9 @@
 /*
- * Home: Flow says hello, anything that stops dictation from working comes
- * first, then how to dictate, a box to try it in, today's numbers, and the
- * last few dictations.
+ * Home, in three pages that each fit the window: Home (anything that stops
+ * dictation from working, with a one-press fix each, and a box to try it
+ * in), How to dictate, and Today (today's numbers and the last dictations).
  */
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Button } from '@ui/components/button';
 import { Textarea } from '@ui/components/input';
 import { DotLoader, DOT_FRAMES } from '@ui/components/dot-flow';
@@ -11,18 +11,17 @@ import { FrameLayer } from '@ui/components/pixel';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { bridge, isNative } from '@/bridge';
 import type { BubbleState, HistoryEntry, PermissionKind, PermissionState, PermissionStatus } from '@/bridge/types';
-import { useDictationLive, useHistory, usePermissions } from '@/lib/use-bridge';
+import { greeting, msUntilNextGreeting } from '@/lib/greetings';
+import { useDictationLive, useHistory } from '@/lib/use-bridge';
 import { brand } from './brand';
 import { useMain } from './context';
 import {
   appKindLabel,
   commandModifierCap,
   describeMinutes,
-  deviceWord,
   editLabel,
   formatAgo,
   formatDuration,
-  greeting,
   key,
   plural,
   pushKeyCaps,
@@ -32,16 +31,50 @@ import {
   TYPING_WPM,
   type KeySpec,
 } from './format';
-import { Keys, LinkButton, Panel, Rule, Screen, ScreenHeader, Section, Stat } from './kit';
+import { Keys, LinkButton, Panel, Rule, Screen, ScreenHeader, Stat } from './kit';
+import { PagePanel, PageTabs, useFitCount } from './pages';
+import { pagesOf } from './routes';
+import { RunsWhere } from './runs-where';
 
-/* ------------------------------------------------------------ health */
+/* ------------------------------------------------------------ permissions */
+
+/** Live permission status: the bridge's events, a fresh read when the window comes back, and the answer of a fix. */
+function useLivePermissions(): [PermissionStatus | null, (next?: PermissionStatus) => void] {
+  const [status, setStatus] = useState<PermissionStatus | null>(null);
+  const refresh = useCallback((next?: PermissionStatus) => {
+    if (next) {
+      setStatus(next);
+      return;
+    }
+    bridge.system
+      .permissions()
+      .then(setStatus)
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    refresh();
+    const off = bridge.on('permissions', setStatus);
+    const onFocus = () => refresh();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      off();
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [refresh]);
+  return [status, refresh];
+}
+
+/* ------------------------------------------------------------ get set up */
 
 interface Issue {
   id: string;
   title: string;
-  why: string;
+  /** Why it matters, or the one switch to flip. */
+  line: string;
   action: string;
   fix: () => Promise<unknown>;
+  /** Offered only after the fix did not work. */
+  fallback?: { line: string; label: string; run: () => Promise<unknown> };
 }
 
 const GLOBE_DOES: Record<string, string> = {
@@ -50,80 +83,115 @@ const GLOBE_DOES: Record<string, string> = {
   dictation: 'starts Apple Dictation',
 };
 
-function permissionFix(kind: PermissionKind, state: PermissionState): { action: string; fix: () => Promise<unknown> } {
-  if (state === 'not-determined') return { action: 'Allow', fix: () => bridge.system.requestPermission(kind) };
-  return { action: 'Open System Settings', fix: () => bridge.system.openSettingsPane(kind) };
+const PANE_NAME: Record<PermissionKind, string> = {
+  microphone: 'Microphone',
+  accessibility: 'Accessibility',
+  inputMonitoring: 'Input Monitoring',
+  automation: 'Automation',
+};
+
+function permissionIssue(kind: PermissionKind, state: PermissionState, why: string, windows: boolean): Issue {
+  const title = PANE_NAME[kind];
+  // The first time, the system's own prompt asks; after a no, only the switch in Settings can.
+  if (state === 'not-determined') return { id: kind, title, line: why, action: 'Allow', fix: () => bridge.system.requestPermission(kind) };
+  return {
+    id: kind,
+    title,
+    line: windows ? `Turn on ${title} for ${brand.name} in Windows Settings.` : `Turn on ${brand.name} in the ${title} list.`,
+    action: 'Open Settings',
+    fix: () => bridge.system.openSettingsPane(kind),
+  };
 }
 
-function findIssues(p: PermissionStatus | null, pushKey: string | undefined, platform: string | undefined): Issue[] {
+function findIssues(p: PermissionStatus | null, pushKey: string | undefined, platform: string | undefined, onFixed: (next: PermissionStatus) => void): Issue[] {
   if (!p) return [];
-  const device = deviceWord(platform === 'windows' ? 'windows' : 'macos');
+  const windows = platform === 'windows';
   const issues: Issue[] = [];
-  if (p.microphone !== 'granted') {
-    issues.push({ id: 'microphone', title: 'Microphone', why: 'So FlowShip can hear you.', ...permissionFix('microphone', p.microphone) });
-  }
-  if (p.accessibility !== 'granted') {
-    issues.push({ id: 'accessibility', title: 'Accessibility', why: `So FlowShip can type into other apps on your ${device}.`, ...permissionFix('accessibility', p.accessibility) });
-  }
+  if (p.microphone !== 'granted') issues.push(permissionIssue('microphone', p.microphone, `So ${brand.name} can hear you.`, windows));
+  if (!windows && p.accessibility !== 'granted') issues.push(permissionIssue('accessibility', p.accessibility, `So ${brand.name} can type into other apps.`, windows));
   const globe = GLOBE_DOES[p.globeKeyAction];
-  if (platform !== 'windows' && (pushKey ?? 'fn') === 'fn' && globe) {
+  if (!windows && (pushKey ?? 'fn') === 'fn' && globe) {
     issues.push({
       id: 'globe',
       title: 'Globe key',
-      why: `Right now the fn key ${globe}. Set “Press Globe key to” to Do Nothing so it only talks to FlowShip.`,
-      action: 'Open Keyboard settings',
-      fix: () => bridge.system.openSettingsPane('keyboard'),
+      line: `Your fn key ${globe}.`,
+      action: 'Fix it',
+      fix: async () => {
+        const next = await bridge.system.fixGlobeKey();
+        onFixed(next);
+        if (next.globeKeyAction !== 'do-nothing') throw new Error('The Globe key setting did not change.');
+      },
+      fallback: { line: 'Set “Press Globe key to” to Do Nothing.', label: 'Open Keyboard settings', run: () => bridge.system.openSettingsPane('keyboard') },
     });
   }
   return issues;
 }
 
+function IssueRow({ issue, first }: { issue: Issue; first: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const titleId = useId();
+  return (
+    <li className="flex flex-col">
+      {!first && <Rule />}
+      <div className="flex flex-col gap-1.5 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <p className="min-w-[12rem] flex-1 text-[14px] leading-5 text-ink-muted">
+            <span id={titleId} className="mr-2 font-pixel text-px-1 text-ink">
+              {issue.title}
+            </span>
+            {issue.line}
+          </p>
+          <Button
+            size="sm"
+            variant="primary"
+            aria-describedby={titleId}
+            loading={busy}
+            onClick={async () => {
+              setBusy(true);
+              setFailed(false);
+              try {
+                await issue.fix();
+              } catch {
+                setFailed(true);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {issue.action}
+          </Button>
+        </div>
+        {failed && issue.fallback && (
+          <p role="alert" className="flex flex-wrap items-baseline gap-x-2 text-[13px] leading-5 text-ink">
+            <span className="bg-mark px-1 text-on-mark">That did not work.</span>
+            <span className="text-ink-muted">{issue.fallback.line}</span>
+            <LinkButton onClick={() => void issue.fallback?.run()}>{issue.fallback.label}</LinkButton>
+          </p>
+        )}
+      </div>
+    </li>
+  );
+}
+
 const COUNT_WORDS: Record<number, string> = { 2: 'Two', 3: 'Three', 4: 'Four' };
 
-function HealthBanner({ issues }: { issues: Issue[] }) {
+function GetSetUp({ issues }: { issues: Issue[] }) {
   const headingId = useId();
-  const [busy, setBusy] = useState<string | null>(null);
   const count = issues.length;
   return (
-    <section aria-labelledby={headingId} className="relative isolate mb-12 flex flex-col gap-3 py-4 pr-4 pl-6">
+    <section aria-labelledby={headingId} className="relative isolate flex flex-col py-1.5 pr-4 pl-6">
       <FrameLayer lg />
       <span aria-hidden className="absolute top-[2px] bottom-[2px] left-[2px] w-1 bg-mark" />
-      <div className="flex items-start gap-3">
-        <PixelIcon name="warning" className="mt-px shrink-0 text-ink" />
-        <div className="flex flex-col gap-1.5">
-          <h2 id={headingId} className="font-pixel text-px-1 text-ink">
-            <span className="bg-mark px-1 text-on-mark [box-decoration-break:clone] [-webkit-box-decoration-break:clone]">
-              {count === 1 ? 'One thing' : `${COUNT_WORDS[count] ?? count} things`} to fix before FlowShip can type for you
-            </span>
-          </h2>
-          <p className="text-[14px] leading-6 text-ink-muted">Each takes a few seconds, and FlowShip notices on its own.</p>
-        </div>
-      </div>
-      <ul className="flex flex-col pl-7">
-        {issues.map((issue) => (
-          <li key={issue.id}>
-            <Rule />
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3">
-              <p className="min-w-[14rem] flex-1 text-[14px] leading-5 text-ink-muted">
-                <span className="font-pixel text-px-1 text-ink">{issue.title}</span>
-                <span className="block pt-1">{issue.why}</span>
-              </p>
-              <Button
-                size="sm"
-                loading={busy === issue.id}
-                onClick={async () => {
-                  setBusy(issue.id);
-                  try {
-                    await issue.fix();
-                  } finally {
-                    setBusy(null);
-                  }
-                }}
-              >
-                {issue.action}
-              </Button>
-            </div>
-          </li>
+      <h2 id={headingId} className="flex items-center gap-2 py-1 font-pixel text-px-1 text-ink">
+        <PixelIcon name="warning" className="shrink-0" />
+        <span className="bg-mark px-1 text-on-mark [box-decoration-break:clone] [-webkit-box-decoration-break:clone]">
+          {count === 1 ? 'One thing stops' : `${COUNT_WORDS[count] ?? count} things stop`} {brand.name} from typing
+        </span>
+      </h2>
+      <ul className="flex flex-col pl-6">
+        {issues.map((issue, i) => (
+          <IssueRow key={issue.id} issue={issue} first={i === 0} />
         ))}
       </ul>
     </section>
@@ -173,7 +241,8 @@ const STATUS_TEXT: Partial<Record<BubbleState, string>> = {
   cancelled: 'Cancelled. Nothing was typed.',
 };
 
-function TryIt({ talkWords }: { talkWords: string }) {
+/** compact: while there are things to fix, the box keeps to one line and drops its example. */
+function TryIt({ talkWords, compact = false }: { talkWords: string; compact?: boolean }) {
   const { takeRequest, requestToken } = useMain();
   const live = useDictationLive();
   const state = live.snapshot.state;
@@ -186,7 +255,7 @@ function TryIt({ talkWords }: { talkWords: string }) {
   stateRef.current = state;
   const recording = RECORDING.includes(state);
   const busy = recording || state === 'processing';
-  const labelId = useId();
+  const headingId = useId();
   const hintId = useId();
 
   const startedAt = useRef(0);
@@ -274,21 +343,24 @@ function TryIt({ talkWords }: { talkWords: string }) {
   const edits = last ? uniqueEdits(last.edits) : [];
 
   return (
-    <div className="flex flex-col gap-4">
+    <section aria-labelledby={headingId} className={compact ? 'flex flex-col gap-2' : 'flex flex-col gap-2.5'}>
+      <div className="flex flex-col gap-1">
+        <h2 id={headingId} className="font-display text-disp-1 text-ink">
+          Try it here
+        </h2>
+        {!compact && <p className="text-[14px] leading-5 text-ink-muted">Change your mind halfway, like “at three, actually four”.</p>}
+      </div>
       <Panel className="flex flex-col gap-3 p-3">
-        <span id={labelId} className="sr-only">
-          Practice box
-        </span>
         <Textarea
           ref={textareaRef}
-          aria-labelledby={labelId}
+          aria-labelledby={headingId}
           aria-describedby={hintId}
           value={text}
           onChange={(event) => setText(event.target.value)}
           autoGrow
-          rows={3}
-          maxRows={8}
-          placeholder={isNative ? `Click here, hold ${talkWords}, and say a sentence.` : 'Hold the button below and say a sentence.'}
+          rows={compact ? 1 : 2}
+          maxRows={4}
+          placeholder={isNative ? `Hold ${talkWords} and say a sentence.` : 'Hold the button and say a sentence.'}
         />
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -346,42 +418,25 @@ function TryIt({ talkWords }: { talkWords: string }) {
           )}
         </div>
         <p id={hintId} className="text-[13px] leading-5 text-ink-muted">
-          {isNative
-            ? `Hold ${talkWords} anywhere in this box, or hold the button. Esc cancels.`
-            : 'This preview uses a pretend microphone. Hold the button, or hold the ` key as a stand-in for fn. Esc cancels.'}
+          {isNative ? 'Esc cancels.' : 'Pretend microphone: hold ` in place of fn. Esc cancels.'}
         </p>
       </Panel>
 
       {last && (
-        <Panel tone="quiet" className="px-4 py-4">
-          <dl className="flex flex-col gap-4">
-            <div className="flex flex-col gap-1">
-              <dt className="font-pixel text-px-1 text-ink-muted">You said</dt>
-              <dd className="text-[15px] leading-6 text-ink-muted">“{last.raw}”</dd>
+        <dl className="flex flex-col gap-1 px-1 text-[14px] leading-5">
+          <div className="flex min-w-0 gap-2">
+            <dt className="shrink-0 font-pixel text-px-1 leading-5 text-ink-muted">You said</dt>
+            <dd className={compact ? 'line-clamp-1 min-w-0 text-ink-muted' : 'line-clamp-2 min-w-0 text-ink-muted'}>“{last.raw}”</dd>
+          </div>
+          {!compact && edits.length > 0 && (
+            <div className="flex min-w-0 gap-2">
+              <dt className="shrink-0 font-pixel text-px-1 leading-5 text-ink-muted">Changed</dt>
+              <dd className="min-w-0 text-ink">{edits.map((edit) => editLabel(edit)).join(', ')}</dd>
             </div>
-            <div className="flex flex-col gap-1">
-              <dt className="font-pixel text-px-1 text-ink-muted">{brand.assistantName} typed</dt>
-              <dd className="whitespace-pre-wrap text-[15px] leading-6 text-ink">{last.text}</dd>
-            </div>
-            {edits.length > 0 && (
-              <div className="flex flex-col gap-2">
-                <dt className="font-pixel text-px-1 text-ink-muted">What changed</dt>
-                <dd>
-                  <ul className="flex flex-col gap-1.5">
-                    {edits.map((edit) => (
-                      <li key={edit} className="flex items-start gap-2 text-[14px] leading-5 text-ink">
-                        <PixelIcon name="check" className="mt-[2px] shrink-0" />
-                        {editLabel(edit)}
-                      </li>
-                    ))}
-                  </ul>
-                </dd>
-              </div>
-            )}
-          </dl>
-        </Panel>
+          )}
+        </dl>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -390,7 +445,7 @@ function TryIt({ talkWords }: { talkWords: string }) {
 function Today({ rows }: { rows: readonly HistoryEntry[] }) {
   const stats = useMemo(() => todayStats(rows), [rows]);
   if (stats.count === 0) {
-    return <p className="text-[14px] leading-6 text-ink-muted">Nothing yet today. Your first dictation will show up here.</p>;
+    return <p className="text-[14px] leading-6 text-ink-muted">Nothing yet today.</p>;
   }
   const saved = Math.round(stats.savedMinutes);
   return (
@@ -401,93 +456,128 @@ function Today({ rows }: { rows: readonly HistoryEntry[] }) {
         <Stat value={stats.savedMinutes < 0.5 ? '<1' : saved.toLocaleString()} label={saved === 1 ? 'minute saved' : 'minutes saved'} />
       </div>
       <p className="text-[13px] leading-5 text-ink-muted">
-        {describeMinutes(stats.savedMinutes).replace(/^./, (c) => c.toUpperCase())} saved, compared with typing {plural(stats.words, 'word')} at {TYPING_WPM} words per minute.
+        {describeMinutes(stats.savedMinutes).replace(/^./, (c) => c.toUpperCase())} saved against typing {plural(stats.words, 'word')} at {TYPING_WPM} words per minute.
         You spent {formatDuration(stats.speakingMs)} talking.
       </p>
     </div>
   );
 }
 
-/* ------------------------------------------------------------ recent */
+/** One recent dictation: the app, when, and at most two lines of text. */
+const RECENT_ROW = 84;
 
 function Recent({ rows }: { rows: readonly HistoryEntry[] }) {
   const { go } = useMain();
-  const recent = rows.filter((r) => r.mode === 'dictation' || r.mode === 'command').slice(0, 3);
-  if (recent.length === 0) return <p className="text-[14px] leading-6 text-ink-muted">Your dictations will show up here.</p>;
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const fit = useFitCount(listRef, { row: RECENT_ROW, reserve: 28, min: 1, max: 8 });
+  const recent = rows.filter((r) => r.mode === 'dictation' || r.mode === 'command').slice(0, fit);
+  // The list stays mounted while empty, so its place on the page is measured from the start.
   return (
-    <ul className="flex flex-col">
-      {recent.map((entry, i) => {
-        const kind = appKindLabel(entry.appKind);
-        return (
-          <li key={entry.id}>
-            {i > 0 && <Rule />}
-            <button
-              type="button"
-              onClick={() => go('history', { entryId: entry.id })}
-              className="group/recent relative isolate flex w-full cursor-pointer flex-col gap-1.5 px-3 py-3 text-left"
-            >
-              <FrameLayer className="[--frame-color:transparent] [--frame-fill:transparent] group-hover/recent:[--frame-fill:var(--paper-raised)]" />
-              <span className="flex flex-wrap items-baseline gap-x-2 font-pixel text-px-1 text-ink-muted">
-                <span className="text-ink">{entry.app?.name ?? 'Unknown app'}</span>
-                {kind && <span>{kind}</span>}
-                <span className="text-ink-faint">{formatAgo(entry.createdAt)}</span>
-              </span>
-              <span className="line-clamp-2 text-[14px] leading-5 text-ink">{entry.text}</span>
-            </button>
-          </li>
-        );
-      })}
-    </ul>
+    <>
+      {recent.length === 0 && <p className="text-[14px] leading-6 text-ink-muted">No dictations yet.</p>}
+      <ul ref={listRef} className="flex flex-col">
+        {recent.map((entry, i) => {
+          const kind = appKindLabel(entry.appKind);
+          return (
+            <li key={entry.id}>
+              {i > 0 && <Rule />}
+              <button
+                type="button"
+                onClick={() => go('history', { entryId: entry.id })}
+                className="group/recent relative isolate flex w-full cursor-pointer flex-col gap-1.5 px-3 py-2.5 text-left"
+              >
+                <FrameLayer className="[--frame-color:transparent] [--frame-fill:transparent] group-hover/recent:[--frame-fill:var(--paper-raised)]" />
+                <span className="flex flex-wrap items-baseline gap-x-2 font-pixel text-px-1 text-ink-muted">
+                  <span className="text-ink">{entry.app?.name ?? 'Unknown app'}</span>
+                  {kind && <span>{kind}</span>}
+                  <span className="text-ink-faint">{formatAgo(entry.createdAt)}</span>
+                </span>
+                <span className="line-clamp-2 text-[14px] leading-5 text-ink">{entry.text}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </>
   );
 }
 
 /* ------------------------------------------------------------ screen */
 
-export function HomeScreen() {
-  const { settings, system, go } = useMain();
-  const permissions = usePermissions();
+/** The greeting for now, refreshed when the part of the day changes. */
+function useGreeting(name: string): string {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = window.setTimeout(() => setNow(new Date()), msUntilNextGreeting(now));
+    return () => window.clearTimeout(id);
+  }, [now]);
+  return greeting(name, now);
+}
+
+const PAGE_TITLE: Record<string, string> = { how: 'How to dictate', today: 'Today' };
+
+export function HomeScreen({ page }: { page?: string } = {}) {
+  const { settings, system, go, takeRequest, requestToken } = useMain();
+  const [permissions, setPermissions] = useLivePermissions();
   const { rows } = useHistory('');
   const platform = system?.platform;
   const talk = pushKeyCaps(settings?.pushKey, platform);
   const talkWords = pushKeyWords(settings?.pushKey, platform);
-  const issues = findIssues(permissions, settings?.pushKey, platform);
+  const issues = findIssues(permissions, settings?.pushKey, platform, setPermissions);
+  const hello = useGreeting(settings?.displayName ?? '');
+  const pages = pagesOf('home');
+  const current = pages.some((p) => p.id === page) ? (page as string) : 'start';
+  // Without the microphone nothing can be heard, so the practice box waits until it is on.
+  const canHear = !permissions || permissions.microphone === 'granted';
+
+  // "Start dictation" while the box is not there: drop the request, so it does not fire later on its own.
+  useEffect(() => {
+    if (current === 'start' && !canHear) takeRequest('home');
+  }, [current, canHear, requestToken, takeRequest]);
 
   return (
     <Screen>
-      <ScreenHeader title={greeting()}>
-        <p>
-          I’m {brand.assistantName}. Hold {talkWords} in any app, say what you want to write, and let go. I’ll type it wherever your cursor is.
-        </p>
-      </ScreenHeader>
-
-      {issues.length > 0 && <HealthBanner issues={issues} />}
-
-      <div className="flex flex-col gap-12">
-        <Section title="How to dictate" description="These work in any app where you can type.">
-          <Tips
-            talk={talk}
-            talkWords={talkWords}
-            space={key('space')}
-            modifier={commandModifierCap(settings?.commandModifier, platform)}
-            doubleTap={settings?.handsFree.doubleTap ?? true}
-            withSpace={settings?.handsFree.withSpace ?? true}
-          />
-        </Section>
-
-        <Section
-          title="Try it here"
-          description="Say a sentence and change your mind halfway, like “at three, actually four”. FlowShip keeps only what you meant."
-        >
-          <TryIt talkWords={talkWords} />
-        </Section>
-
-        <Section title="Today">
-          <Today rows={rows} />
-        </Section>
-
-        <Section title="Recent" actions={<LinkButton onClick={() => go('history')} className="text-[14px] leading-5">See all history</LinkButton>}>
-          <Recent rows={rows} />
-        </Section>
+      <ScreenHeader title={PAGE_TITLE[current] ?? hello} marker={<RunsWhere where="local" />} className="pb-3" />
+      <div data-page-root className="flex flex-col gap-4">
+        <PageTabs view="home" pages={pages} current={current} label="Home pages" idBase="home" />
+        <PagePanel idBase="home" page={current} className="gap-5">
+          {current === 'start' && (
+            <>
+              {issues.length > 0 && <GetSetUp issues={issues} />}
+              {canHear ? (
+                <TryIt talkWords={talkWords} compact={issues.length > 0} />
+              ) : (
+                <p className="text-[14px] leading-5 text-ink-muted">Try dictating here once Microphone is on.</p>
+              )}
+            </>
+          )}
+          {current === 'how' && (
+            <Tips
+              talk={talk}
+              talkWords={talkWords}
+              space={key('space')}
+              modifier={commandModifierCap(settings?.commandModifier, platform)}
+              doubleTap={settings?.handsFree.doubleTap ?? true}
+              withSpace={settings?.handsFree.withSpace ?? true}
+            />
+          )}
+          {current === 'today' && (
+            <>
+              <Today rows={rows} />
+              <section aria-labelledby="home-recent" className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                  <h2 id="home-recent" className="font-display text-disp-1 text-ink">
+                    Recent
+                  </h2>
+                  <LinkButton onClick={() => go('history', { focus: true })} className="text-[14px] leading-5">
+                    See all history
+                  </LinkButton>
+                </div>
+                <Recent rows={rows} />
+              </section>
+            </>
+          )}
+        </PagePanel>
       </div>
     </Screen>
   );
