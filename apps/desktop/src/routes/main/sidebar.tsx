@@ -66,7 +66,7 @@ function NavItem({ href, label, icon, active, current = 'page', compact = false,
       onClick={onClick}
       className={cn(
         'group/nav relative isolate flex select-none items-center gap-2.5 px-2 font-pixel text-px-1 active:translate-y-px',
-        compact ? 'h-[22px]' : 'h-8',
+        compact ? 'h-8' : 'h-9',
         active ? 'text-ink' : 'text-ink-muted hover:text-ink',
       )}
     >
@@ -149,7 +149,7 @@ export function Sidebar({
 
       {inSettings ? (
         <div className="flex flex-col">
-          <ul aria-label="Settings sections" className="flex flex-col">
+          <ul aria-label="Settings sections" className="flex min-h-0 flex-col gap-1 overflow-y-auto">
             {SETTINGS_SECTIONS.map((s) => (
               <li key={s.id}>
                 <NavItem

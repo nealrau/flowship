@@ -209,6 +209,10 @@ impl McpState {
 
     /// Listens when the setting is on (at startup and when it is turned on).
     pub fn sync(&self, on: bool) {
+        // Startup calls this on the main thread, outside the async runtime the
+        // socket and its accept loop need; entering it here keeps a launch with
+        // the setting on from aborting (it did in the first test build).
+        let _runtime = tauri::async_runtime::handle().inner().enter();
         if on {
             match socket_path() {
                 Some(path) => {

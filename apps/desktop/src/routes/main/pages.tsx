@@ -43,11 +43,11 @@ export function PageTabs({ view, section, pages, current, label, idBase, classNa
   return (
     <SegmentedControl<string>
       kind="tabs"
-      size="sm"
+      size="md"
       aria-label={label}
       value={current}
       onValueChange={(page) => go(view, { section, page })}
-      className={cn('max-w-full flex-wrap self-start', className)}
+      className={cn('max-w-full flex-wrap gap-y-1 self-start', className)}
       options={pages.map((p) => ({
         value: p.id,
         // On a narrow window only the current page keeps its word; the others show their icon (the word stays for screen readers).
