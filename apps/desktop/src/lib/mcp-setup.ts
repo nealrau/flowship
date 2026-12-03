@@ -5,7 +5,7 @@
  */
 import brand from '../../../../brand.json';
 
-/** The MCP server name agents see; tools appear as flow_screen, flow_press, and so on. */
+/** The MCP server name agents see; its tools appear namespaced, for example mcp__flow__press in Claude Code. */
 export const MCP_SERVER_NAME = brand.assistantName.toLowerCase();
 
 /** The Claude Code plugin and marketplace names, from the repository's .claude-plugin files. */

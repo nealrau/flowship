@@ -32,7 +32,7 @@ pub fn apply_dictionary(toks: Vec<Tok>, entries: &[DictEntry]) -> (Vec<Tok>, boo
         })
         .filter(|(from, _)| !from.is_empty())
         .collect();
-    rules.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    rules.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
     let mut out: Vec<Tok> = Vec::with_capacity(toks.len());
     let mut changed = false;
     let mut i = 0;
@@ -97,7 +97,7 @@ pub fn apply_snippets(text: &str, snippets: &[Snippet]) -> (String, bool) {
         .iter()
         .filter(|s| !s.trigger.trim().is_empty())
         .collect();
-    sorted.sort_by(|a, b| b.trigger.len().cmp(&a.trigger.len()));
+    sorted.sort_by_key(|a| std::cmp::Reverse(a.trigger.len()));
     let mut result = text.to_string();
     let mut changed = false;
     for s in sorted {
@@ -150,16 +150,15 @@ pub fn name_key(word: &str) -> String {
         .replace("ce", "se")
         .replace("ci", "si")
         .replace("cy", "sy")
-        .replace('c', "k")
-        .replace('q', "k")
+        .replace(['c', 'q'], "k")
         .replace('z', "s")
         .replace("dg", "j");
     for ending in ["eigh", "ey", "ee", "ie", "ea", "ei", "y", "i"] {
-        if let Some(stem) = s.strip_suffix(ending) {
-            if stem.len() >= 2 {
-                s = format!("{stem}i");
-                break;
-            }
+        if let Some(stem) = s.strip_suffix(ending)
+            && stem.len() >= 2
+        {
+            s = format!("{stem}i");
+            break;
         }
     }
     if s.len() > 3 {
@@ -178,7 +177,7 @@ pub fn name_key(word: &str) -> String {
         } else {
             ch
         };
-        if out.chars().last() != Some(c) {
+        if !out.ends_with(c) {
             out.push(c);
         }
     }
@@ -228,11 +227,11 @@ pub fn apply_context_names(toks: Vec<Tok>, names: &[String]) -> (Vec<Tok>, bool)
                 let lw = lower(&core);
                 if known.iter().any(|(_, _, l)| *l == lw) {
                     // Already a known spelling; fix casing only.
-                    if let Some((n, _, _)) = known.iter().find(|(_, _, l)| *l == lw) {
-                        if *n != core {
-                            changed = true;
-                            return Tok::Word(format!("{n}{suffix}"));
-                        }
+                    if let Some((n, _, _)) = known.iter().find(|(_, _, l)| *l == lw)
+                        && *n != core
+                    {
+                        changed = true;
+                        return Tok::Word(format!("{n}{suffix}"));
                     }
                     return t;
                 }

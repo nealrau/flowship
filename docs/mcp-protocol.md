@@ -97,9 +97,9 @@ Names follow the 2025-11-25 rules (letters, digits, `_`, `-`, `.`; at most 64 ch
 | `menu` | Choose a menu command | no | yes | no | yes | yes |
 | `open` | Open an app, page, or setting | no | no | no | yes | yes |
 | `look` | Look at the screen | yes | no | yes | no | only the first-use client approval |
-| `point` | Point with Flow's cursor | no | no | yes | no | never |
-| `say` | Say something | no | no | no | no | never |
-| `log` | Recent actions | yes | no | yes | no | never |
+| `point` | Point with Flow's cursor | no | no | yes | no | only the first-use client approval |
+| `say` | Say something | no | no | no | no | only the first-use client approval |
+| `log` | Recent actions | yes | no | yes | no | only the first-use client approval |
 
 ### Arguments
 
@@ -294,7 +294,7 @@ FlowShip applies these rules to every call. The UI-action rules live in `flowshi
 |---|---|
 | `status` | Never waits, not even for the client approval, so an agent can learn what to ask the user. |
 | `screen`, `find`, `look`, `log` | Reading changes nothing on the Mac, so the permission mode does not pause them; the first-use client approval covers them. `look` needs Screen Recording. |
-| `point`, `say` | Flow's own cursor and voice; they never pause. |
+| `point`, `say` | Flow's own cursor and voice: the permission mode never pauses them; the first-use client approval covers them. |
 | `press`, `set_value`, `type`, `key`, `menu` | `ui_risk::decide_ui(&UiAction, mode, &rules)`, with the target's role, subrole, label, the surrounding dialog or window text as `context` (the parent menus for a menu command), app name and bundle id, keys, text, accessibility action, and the secure flag. |
 | `open` | `permissions::decide` with the Agent tools `open.app`, `open.url`, and `open.settings`. |
 | `scroll` | Ordinary navigation: runs in Auto, Rogue, and Custom when look-ups are allowed; pauses in Manual. |

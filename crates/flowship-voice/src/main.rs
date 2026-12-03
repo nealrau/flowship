@@ -55,7 +55,10 @@ struct Output(Mutex<std::io::Stdout>);
 
 impl Output {
     fn send(&self, value: &Value) {
-        let mut out = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut out = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if writeln!(out, "{value}").and_then(|()| out.flush()).is_err() {
             std::process::exit(0);
         }
@@ -76,8 +79,16 @@ impl Output {
 
 /// Loads the model from its folder: config.json, model.q8.gguf, tokenizer.json, voices/.
 pub fn load(dir: &Path) -> Result<Synth, String> {
-    let checkpoint = Checkpoint::resolve(dir, ResolveOptions { quant: Quant::Q80, weights: None }).map_err(|e| format!("the voice model could not be read: {e}"))?;
-    let json = std::fs::read_to_string(dir.join("tokenizer.json")).map_err(|e| format!("the voice tokenizer could not be read: {e}"))?;
+    let checkpoint = Checkpoint::resolve(
+        dir,
+        ResolveOptions {
+            quant: Quant::Q80,
+            weights: None,
+        },
+    )
+    .map_err(|e| format!("the voice model could not be read: {e}"))?;
+    let json = std::fs::read_to_string(dir.join("tokenizer.json"))
+        .map_err(|e| format!("the voice tokenizer could not be read: {e}"))?;
     let tokenizer = unigram::Unigram::from_json(&json)?;
     let mut synth = checkpoint
         .builder(Lang::En)
@@ -92,9 +103,16 @@ pub fn load(dir: &Path) -> Result<Synth, String> {
 /// Makes speech for `text` in `voice` (a file name under voices/), handing each
 /// piece to `send` until it returns false. Returns false when it stopped early.
 /// Dropping the stream stops ptts's workers.
-pub fn generate(synth: &Synth, text: &str, voice: &str, mut send: impl FnMut(Vec<f32>) -> bool) -> Result<bool, String> {
+pub fn generate(
+    synth: &Synth,
+    text: &str,
+    voice: &str,
+    mut send: impl FnMut(Vec<f32>) -> bool,
+) -> Result<bool, String> {
     let options = SpeechOptions::default().voice(voice);
-    let stream = synth.stream_with(text, &options).map_err(|e| format!("the voice could not start: {e}"))?;
+    let stream = synth
+        .stream_with(text, &options)
+        .map_err(|e| format!("the voice could not start: {e}"))?;
     for piece in stream {
         let pcm = piece.map_err(|e| format!("the voice stopped partway: {e}"))?;
         if !send(pcm) {
@@ -119,11 +137,21 @@ fn base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for group in bytes.chunks(3) {
-        let n = (u32::from(group[0]) << 16) | (u32::from(*group.get(1).unwrap_or(&0)) << 8) | u32::from(*group.get(2).unwrap_or(&0));
+        let n = (u32::from(group[0]) << 16)
+            | (u32::from(*group.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*group.get(2).unwrap_or(&0));
         out.push(TABLE[(n >> 18) as usize & 63] as char);
         out.push(TABLE[(n >> 12) as usize & 63] as char);
-        out.push(if group.len() > 1 { TABLE[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if group.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
+        out.push(if group.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if group.len() > 2 {
+            TABLE[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -143,7 +171,11 @@ impl Worker {
         let request: Value = match serde_json::from_str(line) {
             Ok(value) => value,
             Err(_) => {
-                self.out.fail(&Value::Null, "parse_error", "Could not parse the line as JSON.");
+                self.out.fail(
+                    &Value::Null,
+                    "parse_error",
+                    "Could not parse the line as JSON.",
+                );
                 return true;
             }
         };
@@ -164,15 +196,23 @@ impl Worker {
                 self.out.respond(&id, json!({}));
                 return false;
             }
-            Some(other) => self.out.fail(&id, "unknown_method", &format!("Unknown method \"{other}\".")),
-            None => self.out.fail(&id, "invalid_request", "The request has no method."),
+            Some(other) => self.out.fail(
+                &id,
+                "unknown_method",
+                &format!("Unknown method \"{other}\"."),
+            ),
+            None => self
+                .out
+                .fail(&id, "invalid_request", "The request has no method."),
         }
         true
     }
 
     fn load(&self, id: &Value, params: &Value) {
         let Some(dir) = params.get("dir").and_then(Value::as_str) else {
-            return self.out.fail(id, "invalid_params", "Missing string parameter \"dir\".");
+            return self
+                .out
+                .fail(id, "invalid_params", "Missing string parameter \"dir\".");
         };
         let started = Instant::now();
         match load(Path::new(dir)) {
@@ -189,17 +229,32 @@ impl Worker {
 
     fn speak(self: &Arc<Self>, id: Value, params: &Value) {
         let mine = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        self.current.store(id.as_u64().unwrap_or(0), Ordering::SeqCst);
-        let text = params.get("text").and_then(Value::as_str).unwrap_or("").to_string();
-        let voice = params.get("voice").and_then(Value::as_str).unwrap_or("").to_string();
+        self.current
+            .store(id.as_u64().unwrap_or(0), Ordering::SeqCst);
+        let text = params
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let voice = params
+            .get("voice")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let Some(synth) = self.model.lock().unwrap_or_else(|p| p.into_inner()).clone() else {
             return self.out.fail(&id, "not_loaded", "Load the model first.");
         };
         if text.trim().is_empty() {
-            return self.out.respond(&id, json!({ "samples": 0, "stopped": false }));
+            return self
+                .out
+                .respond(&id, json!({ "samples": 0, "stopped": false }));
         }
         if !synth.voices().contains(&voice) {
-            return self.out.fail(&id, "unknown_voice", &format!("There is no voice named \"{voice}\"."));
+            return self.out.fail(
+                &id,
+                "unknown_voice",
+                &format!("There is no voice named \"{voice}\"."),
+            );
         }
         let worker = self.clone();
         std::thread::spawn(move || {
@@ -209,11 +264,16 @@ impl Worker {
                     return false;
                 }
                 samples += pcm.len();
-                worker.out.event("audio", json!({ "id": id, "pcm": pcm16_base64(&pcm), "samples": pcm.len() }));
+                worker.out.event(
+                    "audio",
+                    json!({ "id": id, "pcm": pcm16_base64(&pcm), "samples": pcm.len() }),
+                );
                 true
             });
             match made {
-                Ok(finished) => worker.out.respond(&id, json!({ "samples": samples, "stopped": !finished })),
+                Ok(finished) => worker
+                    .out
+                    .respond(&id, json!({ "samples": samples, "stopped": !finished })),
                 Err(message) => worker.out.fail(&id, "voice_error", &message),
             }
         });
@@ -225,7 +285,12 @@ fn main() {
         // SAFETY: the first thing main does, before any other thread exists.
         unsafe { std::env::set_var("GEMM_PACKED_LHS_CACHE_MB", PACKED_CACHE_MB) };
     }
-    let worker = Arc::new(Worker { out: Output(Mutex::new(std::io::stdout())), model: Mutex::new(None), generation: AtomicU64::new(0), current: AtomicU64::new(0) });
+    let worker = Arc::new(Worker {
+        out: Output(Mutex::new(std::io::stdout())),
+        model: Mutex::new(None),
+        generation: AtomicU64::new(0),
+        current: AtomicU64::new(0),
+    });
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let line = line.trim();
@@ -251,11 +316,19 @@ mod tests {
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
         // 0, full scale up, full scale down (clamped), NaN as silence.
-        assert_eq!(pcm16_base64(&[0.0, 1.0, -2.0, f32::NAN]), base64(&[0, 0, 0xFF, 0x7F, 0x01, 0x80, 0, 0]));
+        assert_eq!(
+            pcm16_base64(&[0.0, 1.0, -2.0, f32::NAN]),
+            base64(&[0, 0, 0xFF, 0x7F, 0x01, 0x80, 0, 0])
+        );
     }
 
     fn worker() -> Arc<Worker> {
-        Arc::new(Worker { out: Output(Mutex::new(std::io::stdout())), model: Mutex::new(None), generation: AtomicU64::new(0), current: AtomicU64::new(0) })
+        Arc::new(Worker {
+            out: Output(Mutex::new(std::io::stdout())),
+            model: Mutex::new(None),
+            generation: AtomicU64::new(0),
+            current: AtomicU64::new(0),
+        })
     }
 
     #[test]
@@ -266,7 +339,11 @@ mod tests {
         assert!(w.handle(r#"{"id":1,"method":"dance"}"#));
         assert!(w.handle(r#"{"id":2,"method":"speak","params":{"text":"hi","voice":"hadley"}}"#));
         assert!(w.handle(r#"{"id":3,"method":"stop"}"#));
-        assert_eq!(w.generation.load(Ordering::SeqCst), 2, "speak and stop each end the reply before");
+        assert_eq!(
+            w.generation.load(Ordering::SeqCst),
+            2,
+            "speak and stop each end the reply before"
+        );
         // A stop aimed at an older reply leaves the current one (2) alone.
         assert!(w.handle(r#"{"id":4,"method":"stop","params":{"id":1}}"#));
         assert_eq!(w.generation.load(Ordering::SeqCst), 2);
@@ -288,12 +365,17 @@ mod tests {
         let synth = load(&dir).unwrap();
         let load_ms = started.elapsed().as_secs_f64() * 1000.0;
         let rate = f64::from(synth.sample_rate());
-        println!("load {load_ms:.0} ms, {} Hz, voices {:?}", synth.sample_rate(), synth.voices());
+        println!(
+            "load {load_ms:.0} ms, {} Hz, voices {:?}",
+            synth.sample_rate(),
+            synth.voices()
+        );
         let lines = [
             "Here's my plan: find your default browser, pick a trusted ad blocker for it, and open its store page.",
             "Hi, I'm Flow. I'll tell you what I'm doing as I go, and you can stop me any time with Escape.",
         ];
-        let voices = std::env::var("FLOWSHIP_PHONON_VOICES").unwrap_or_else(|_| "hadley,preston,hugh,bryony,zoey".into());
+        let voices = std::env::var("FLOWSHIP_PHONON_VOICES")
+            .unwrap_or_else(|_| "hadley,preston,hugh,bryony,zoey".into());
         for voice in voices.split(',').filter(|v| !v.is_empty()) {
             for (n, text) in lines.iter().enumerate() {
                 let started = Instant::now();
@@ -308,7 +390,12 @@ mod tests {
                 let total = started.elapsed().as_secs_f64();
                 let seconds = samples.len() as f64 / rate;
                 let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-                let rms = (samples.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>() / samples.len().max(1) as f64).sqrt();
+                let rms = (samples
+                    .iter()
+                    .map(|s| f64::from(*s) * f64::from(*s))
+                    .sum::<f64>()
+                    / samples.len().max(1) as f64)
+                    .sqrt();
                 println!(
                     "{voice} line {n}: first audio {:.0} ms, {seconds:.2} s of audio in {total:.2} s (RTF {:.3}), {:.1} chars/s, peak {peak:.2}, rms {rms:.3}",
                     first.unwrap_or(f64::NAN),
@@ -317,7 +404,12 @@ mod tests {
                 );
                 assert!(seconds > 1.0 && rms > 0.01, "{voice} made no real audio");
                 if let Some(out) = std::env::var_os("FLOWSHIP_PHONON_WAV_DIR") {
-                    ptts::wav::write_wav_file(PathBuf::from(out).join(format!("{voice}-{n}.wav")), &samples, synth.sample_rate()).unwrap();
+                    ptts::wav::write_wav_file(
+                        PathBuf::from(out).join(format!("{voice}-{n}.wav")),
+                        &samples,
+                        synth.sample_rate(),
+                    )
+                    .unwrap();
                 }
             }
         }

@@ -64,14 +64,13 @@ pub fn remove_fillers(toks: Vec<Tok>) -> (Vec<Tok>, bool) {
             const STUTTER: &[&str] = &[
                 "i", "the", "a", "an", "to", "and", "we", "it", "is", "of", "in", "so", "but",
             ];
-            if STUTTER.contains(&w) {
-                if let Some(Tok::Word(prev)) = out.last() {
-                    if lower(prev) == w {
-                        changed = true;
-                        i += 1;
-                        continue;
-                    }
-                }
+            if STUTTER.contains(&w)
+                && let Some(Tok::Word(prev)) = out.last()
+                && lower(prev) == w
+            {
+                changed = true;
+                i += 1;
+                continue;
             }
         }
         out.push(toks[i].clone());
@@ -611,10 +610,10 @@ fn strip_end(item: &mut Vec<Tok>) {
 }
 
 fn strip_and(item: &mut Vec<Tok>) {
-    if let Some(Tok::Word(w)) = item.last() {
-        if matches!(lower(w).as_str(), "and" | "then" | "also") {
-            item.pop();
-        }
+    if let Some(Tok::Word(w)) = item.last()
+        && matches!(lower(w).as_str(), "and" | "then" | "also")
+    {
+        item.pop();
     }
     strip_end(item);
 }

@@ -9,7 +9,10 @@ pub fn for_speech(text: &str) -> String {
     let text = drop_fenced_code(text);
     let text = unwrap_inline_code(&text);
     let text = shorten_urls(&text);
-    let text: String = text.chars().filter(|c| !matches!(c, '*' | '_' | '#' | '>')).collect();
+    let text: String = text
+        .chars()
+        .filter(|c| !matches!(c, '*' | '_' | '#' | '>'))
+        .collect();
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -60,7 +63,10 @@ fn shorten_urls(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     loop {
-        let found = ["https://", "http://"].iter().filter_map(|p| rest.find(p).map(|i| (i, p.len()))).min();
+        let found = ["https://", "http://"]
+            .iter()
+            .filter_map(|p| rest.find(p).map(|i| (i, p.len())))
+            .min();
         let Some((at, scheme)) = found else { break };
         out.push_str(&rest[..at]);
         let after = &rest[at + scheme..];
@@ -93,7 +99,11 @@ pub fn one_breath(text: &str, max_chars: usize) -> String {
     }
     let cut: String = text.chars().take(max_chars).collect();
     // The last sentence end that fits.
-    let sentence_end = cut.char_indices().filter(|(i, c)| matches!(c, '.' | '!' | '?') && cut[i + c.len_utf8()..].starts_with(' ')).map(|(i, c)| i + c.len_utf8()).next_back();
+    let sentence_end = cut
+        .char_indices()
+        .filter(|(i, c)| matches!(c, '.' | '!' | '?') && cut[i + c.len_utf8()..].starts_with(' '))
+        .map(|(i, c)| i + c.len_utf8())
+        .next_back();
     if let Some(end) = sentence_end {
         return cut[..end].to_string();
     }
@@ -111,7 +121,11 @@ pub fn one_breath(text: &str, max_chars: usize) -> String {
 /// Words in capitals (an acronym, "I") keep their capital.
 pub fn lower_first(text: &str) -> String {
     let first_word = text.split_whitespace().next().unwrap_or("");
-    let acronym = first_word.chars().filter(|c| c.is_alphabetic()).count() > 1 && first_word.chars().filter(|c| c.is_alphabetic()).all(char::is_uppercase);
+    let acronym = first_word.chars().filter(|c| c.is_alphabetic()).count() > 1
+        && first_word
+            .chars()
+            .filter(|c| c.is_alphabetic())
+            .all(char::is_uppercase);
     if acronym || first_word == "I" || first_word.starts_with("I'") {
         return text.to_string();
     }
@@ -128,8 +142,14 @@ mod tests {
 
     #[test]
     fn markdown_and_code_are_not_read_aloud() {
-        assert_eq!(for_speech("**Done.** I renamed `fetchProfile` in _two_ files."), "Done. I renamed fetchProfile in two files.");
-        assert_eq!(for_speech("Here it is:\n```rust\nfn main() {}\n```\nAll set."), "Here it is: All set.");
+        assert_eq!(
+            for_speech("**Done.** I renamed `fetchProfile` in _two_ files."),
+            "Done. I renamed fetchProfile in two files."
+        );
+        assert_eq!(
+            for_speech("Here it is:\n```rust\nfn main() {}\n```\nAll set."),
+            "Here it is: All set."
+        );
         assert_eq!(for_speech("# Plan\n> one\n> two"), "Plan one two");
         assert_eq!(for_speech("a `` b"), "a `` b");
         assert_eq!(for_speech("unclosed ```code"), "unclosed ```code");
@@ -138,18 +158,39 @@ mod tests {
 
     #[test]
     fn addresses_become_site_names() {
-        assert_eq!(for_speech("Opened https://apps.apple.com/app/id6745342698."), "Opened apps.apple.com.");
-        assert_eq!(for_speech("See https://www.example.com/a?b=c and http://localhost:3000/x"), "See example.com and localhost:3000");
-        assert_eq!(for_speech("(https://github.com/nealrau/flowship)"), "(github.com)");
+        assert_eq!(
+            for_speech("Opened https://apps.apple.com/app/id6745342698."),
+            "Opened apps.apple.com."
+        );
+        assert_eq!(
+            for_speech("See https://www.example.com/a?b=c and http://localhost:3000/x"),
+            "See example.com and localhost:3000"
+        );
+        assert_eq!(
+            for_speech("(https://github.com/nealrau/flowship)"),
+            "(github.com)"
+        );
         assert_eq!(for_speech("just https://"), "just https://");
     }
 
     #[test]
     fn one_breath_keeps_whole_sentences_and_words() {
         assert_eq!(one_breath("Short and sweet.", 80), "Short and sweet.");
-        assert_eq!(one_breath("First sentence here. Second sentence is longer than the limit allows.", 40), "First sentence here.");
-        assert_eq!(one_breath("one two three four five six seven", 18), "one two three four.");
-        assert_eq!(one_breath("A list, with commas, and more words after it", 21), "A list, with commas.");
+        assert_eq!(
+            one_breath(
+                "First sentence here. Second sentence is longer than the limit allows.",
+                40
+            ),
+            "First sentence here."
+        );
+        assert_eq!(
+            one_breath("one two three four five six seven", 18),
+            "one two three four."
+        );
+        assert_eq!(
+            one_breath("A list, with commas, and more words after it", 21),
+            "A list, with commas."
+        );
         assert!(one_breath(&"word ".repeat(100), 120).chars().count() <= 121);
     }
 

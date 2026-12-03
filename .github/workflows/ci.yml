@@ -39,15 +39,21 @@ jobs:
       - run: node scripts/check-plugin.mjs
       - run: pnpm --filter @flowship/site build
 
+  # The platform-independent crates. flowship-mcp's tests use Unix sockets, so they run
+  # on Linux too. flowship-voice builds ptts and xn with default features off, which is
+  # pure Rust with no system libraries; its model tests are ignored or skip without models.
   core:
     name: Rust core (fmt, clippy, tests)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain
-      - run: cargo fmt -p flowship-core -- --check
-      - run: cargo clippy -p flowship-core --all-targets -- -D warnings
-      - run: cargo test -p flowship-core
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - run: cargo fmt -p flowship-core -p flowship-mcp -p flowship-voice -- --check
+      - run: cargo clippy -p flowship-core -p flowship-mcp -p flowship-voice --all-targets -- -D warnings
+      - run: cargo test -p flowship-core -p flowship-mcp -p flowship-voice
 
   app:
     name: App compiles (${{ matrix.name }})
