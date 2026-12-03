@@ -7,7 +7,8 @@ This describes the Rust app core in `apps/desktop/src-tauri`: the threads and ta
 | Process | What it does |
 |---|---|
 | `FlowShip` (Rust, Tauri v2) | Menu bar app. Owns the dictation state machine, the text pipeline, storage, settings, model downloads, updates, and every command the UI calls. Hosts three webviews: `main`, `bubble`, `onboarding`. |
-| `flowship-engine` (Swift, macOS only) | Sidecar started by the app with no arguments. Microphone capture, Apple on-device speech, interface sounds, Apple Foundation Models. JSON lines over stdin and stdout. |
+| `flowship-engine` (Swift, macOS only) | Sidecar started by the app with no arguments. Microphone capture, Apple on-device speech, interface sounds, Apple Foundation Models, Flow's spoken replies (the Mac voice, and playback of Phonon audio). JSON lines over stdin and stdout. |
+| `flowship-voice` (Rust, macOS only for now) | Sidecar from `crates/flowship-voice` (D73). Started on the first Phonon reply, makes each reply's audio with the Phonon 31M model and streams it back as JSON lines, and is closed 90 s after the last reply so the model's memory goes back to the system. |
 
 On Windows there is no engine: audio is captured with cpal and transcribed with transcribe-cpp (open models only), and there are no interface sounds yet.
 

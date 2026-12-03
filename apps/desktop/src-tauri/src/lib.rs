@@ -247,6 +247,7 @@ fn on_run_event(app: &AppHandle, event: RunEvent) {
             if let Some(state) = app.try_state::<AppState>() {
                 state.engine.shutdown();
             }
+            voice::shutdown();
             log::info!("FlowShip quit");
         }
         _ => {}

@@ -188,7 +188,7 @@ Result: `{ voice }`, the identifier that will speak, as soon as speaking is sche
 
 ### voice.begin
 
-Starts a reply whose audio comes from the caller (the Phonon voices, made in Rust). Cuts off whatever is playing.
+Starts a reply whose audio comes from the caller (the Phonon voices, made by the `flowship-voice` worker and forwarded by the app). Cuts off whatever is playing.
 
 | Param | Type | Default |
 |---|---|---|

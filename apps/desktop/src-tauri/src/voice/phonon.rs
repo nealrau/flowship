@@ -1,29 +1,35 @@
-//! Phonon 31M English through the `ptts` crate (decision D70): five stock
-//! voices on one local model.
+//! Phonon 31M English voices (decision D70), made by the `flowship-voice`
+//! worker process (crates/flowship-voice, D73) so their memory goes back to
+//! the system when Flow goes quiet. In FlowShip's own process, dropping the
+//! model gave none of it back (docs/benchmarks.md).
 //!
-//! - The model loads the first time a Phonon voice speaks and stays loaded.
-//! - Text is tokenized by FlowShip's reader of the checkpoint's own
-//!   tokenizer.json (`unigram.rs`), so ptts's `hf` feature stays off.
-//! - Audio is streamed to the Swift helper as it is made (`voice.begin`, then
-//!   `voice.chunk`), which plays it through AVAudioEngine; a time-pitch unit
-//!   applies the pace setting without changing the pitch.
-//! - The helper cannot report word timing for raw audio, so the caption
-//!   highlight follows an estimate: how far playback is through the audio made
-//!   so far, spread over the words by length, with a little extra for pauses.
+//! - FlowShip starts the worker the first time a Phonon voice speaks and
+//!   closes it `IDLE` after the last reply. Starting it again, model included,
+//!   takes a fraction of a second.
+//! - Each reply's audio streams from the worker to the Swift helper as it is
+//!   made (`voice.begin`, then `voice.chunk`), which plays it through
+//!   AVAudioEngine; a time-pitch unit applies the pace without changing the
+//!   pitch.
+//! - The helper cannot time words in raw audio, so the caption highlight
+//!   follows an estimate: how far playback is through the audio made so far,
+//!   spread over the words by length, with a little extra for pauses.
+//! - A stop (Esc, Stop, barge-in, a newer reply) ends forwarding at once and
+//!   tells the worker to stop making audio.
 
-use super::unigram::Unigram;
 use super::{SpeakRequest, VOICE_MODEL_ID};
 use crate::engine::Engine;
 use crate::state::AppState;
-use ptts::checkpoint::{Checkpoint, ResolveOptions};
-use ptts::preprocess::Lang;
-use ptts::synth::{DeviceKind, Quant, SpeechOptions, Synth};
-use serde_json::json;
+use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{mpsc, oneshot};
 
 /// How fast these voices talk at pace 1, in characters of text per second of
 /// audio (measured on the five voices; docs/benchmarks.md). Only used for the
@@ -34,49 +40,107 @@ const TICK: Duration = Duration::from_millis(50);
 /// Audio already waiting is sent together, up to half a second at 24 kHz.
 const MAX_BATCH_SAMPLES: usize = 12_000;
 const HELPER_WAIT: Duration = Duration::from_secs(5);
+/// Starting the worker and loading the model takes well under a second.
+const LOAD_WAIT: Duration = Duration::from_secs(20);
+/// How long the worker stays after the last reply, in milliseconds.
+const IDLE_MS: u64 = 90_000;
 
-static MODEL: Mutex<Option<Arc<Synth>>> = Mutex::new(None);
 static LOAD_FAILED: AtomicBool = AtomicBool::new(false);
-/// Moves on with every new reply and every stop; generation for an older
-/// number winds down at its next piece of audio.
+/// Moves on with every new reply and every stop; forwarding for an older
+/// number ends at its next piece of audio.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The running worker. A tokio mutex, because starting one waits for the model.
+static WORKER: tokio::sync::Mutex<Option<Arc<Worker>>> = tokio::sync::Mutex::const_new(None);
+/// Replies being made now, and when the last one ended, for the idle close.
+static BUSY: AtomicUsize = AtomicUsize::new(0);
+static LAST_USE: Mutex<Option<Instant>> = Mutex::new(None);
+/// `IDLE_MS`, shortened by tests.
+static IDLE: AtomicU64 = AtomicU64::new(IDLE_MS);
+/// The worker's request id for the reply being made (0 for none), so a stop
+/// reaches that reply and never the one after it.
+static MAKING: AtomicU64 = AtomicU64::new(0);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-struct Tokenizer(Unigram);
-
-impl ptts::Tokenizer for Tokenizer {
-    fn encode(&self, text: &str) -> xn::Result<Vec<u32>> {
-        Ok(self.0.encode(text))
-    }
-
-    fn decode(&self, tokens: &[u32]) -> xn::Result<String> {
-        Ok(self.0.decode(tokens))
-    }
-}
-
-/// True after the model failed to load; the Mac voice speaks instead until the
-/// model is downloaded again or FlowShip restarts.
+/// True after the worker failed to start or load the model; the Mac voice
+/// speaks instead until the model is downloaded again or FlowShip restarts.
 pub fn load_failed() -> bool {
     LOAD_FAILED.load(Ordering::SeqCst)
 }
 
-/// Stops any generation in progress.
-pub fn cancel() {
-    GENERATION.fetch_add(1, Ordering::SeqCst);
-}
-
-/// Forgets the loaded model, after the files were downloaded again or removed.
-pub fn forget() {
-    cancel();
-    lock(&MODEL).take();
-    LOAD_FAILED.store(false, Ordering::SeqCst);
-}
-
 fn is_current(generation: u64) -> bool {
     GENERATION.load(Ordering::SeqCst) == generation
+}
+
+/// Stops the reply being made, if any.
+pub fn cancel() {
+    GENERATION.fetch_add(1, Ordering::SeqCst);
+    let making = MAKING.swap(0, Ordering::SeqCst);
+    if making != 0
+        && let Ok(slot) = WORKER.try_lock()
+        && let Some(worker) = slot.clone()
+    {
+        tauri::async_runtime::spawn(async move { worker.stop(making).await });
+    }
+}
+
+/// The model's files were downloaded again or removed: the worker goes (it
+/// loaded the old files) and a failed start is forgotten.
+pub fn forget() {
+    GENERATION.fetch_add(1, Ordering::SeqCst);
+    LOAD_FAILED.store(false, Ordering::SeqCst);
+    tauri::async_runtime::spawn(close("the voice files changed", false));
+}
+
+/// FlowShip is quitting: the worker goes at once.
+pub fn shutdown() {
+    if let Ok(mut slot) = WORKER.try_lock()
+        && let Some(worker) = slot.take()
+    {
+        worker.kill();
+    }
+}
+
+/// The worker executable: `FLOWSHIP_VOICE_PATH`, then next to the app (where
+/// Tauri places `externalBin` sidecars), then the dev build output. The
+/// placeholder a build without the worker leaves (a shell script) does not count.
+fn worker_binary() -> Option<&'static Path> {
+    static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            if !cfg!(target_os = "macos") {
+                // Its audio plays through the Swift helper, which is macOS only.
+                return None;
+            }
+            let mut candidates: Vec<PathBuf> = std::env::var_os("FLOWSHIP_VOICE_PATH").map(PathBuf::from).into_iter().collect();
+            if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
+                candidates.push(dir.join("flowship-voice"));
+            }
+            if cfg!(debug_assertions) {
+                candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries").join(concat!("flowship-voice-", env!("FLOWSHIP_TARGET_TRIPLE"))));
+            }
+            candidates.into_iter().find(|p| is_worker(p))
+        })
+        .as_deref()
+}
+
+/// A real executable, not the build's placeholder script.
+fn is_worker(path: &Path) -> bool {
+    let mut head = [0u8; 2];
+    match std::fs::File::open(path) {
+        Ok(mut file) => {
+            use std::io::Read;
+            path.is_file() && file.read_exact(&mut head).is_ok() && &head != b"#!"
+        }
+        Err(_) => false,
+    }
+}
+
+/// True when this build ships the worker.
+pub fn available() -> bool {
+    worker_binary().is_some()
 }
 
 /// The model's folder when every file is downloaded.
@@ -84,83 +148,215 @@ pub fn model_dir(models_dir: &Path) -> Option<PathBuf> {
     crate::models::ready_path(models_dir, VOICE_MODEL_ID)?.parent().map(Path::to_path_buf)
 }
 
-/// Loads the model from its folder: config.json, model.q8.gguf, tokenizer.json, voices/.
-pub fn load(dir: &Path) -> Result<Synth, String> {
-    let checkpoint = Checkpoint::resolve(dir, ResolveOptions { quant: Quant::Q80, weights: None }).map_err(|e| format!("the voice model could not be read: {e}"))?;
-    let json = std::fs::read_to_string(dir.join("tokenizer.json")).map_err(|e| format!("the voice tokenizer could not be read: {e}"))?;
-    let tokenizer = Unigram::from_json(&json)?;
-    let mut synth = checkpoint
-        .builder(Lang::En)
-        .device(DeviceKind::Cpu)
-        .tokenizer(Box::new(Tokenizer(tokenizer)))
-        .build()
-        .map_err(|e| format!("the voice model could not load: {e}"))?;
-    checkpoint.register_voices(&mut synth);
-    Ok(synth)
+/// A piece of a reply's audio from the worker: base64 16-bit PCM and its length.
+struct Piece {
+    pcm: String,
+    samples: usize,
 }
 
-/// The loaded model, loading it the first time. Blocking.
-fn model(dir: &Path) -> Result<Arc<Synth>, String> {
-    let mut slot = lock(&MODEL);
-    if let Some(synth) = slot.as_ref() {
-        return Ok(synth.clone());
-    }
-    let started = Instant::now();
-    match load(dir) {
-        Ok(synth) => {
-            log::info!("voice: Phonon loaded in {} ms", started.elapsed().as_millis());
-            let synth = Arc::new(synth);
-            *slot = Some(synth.clone());
-            Ok(synth)
-        }
-        Err(e) => {
-            log::warn!("voice: {e}");
-            LOAD_FAILED.store(true, Ordering::SeqCst);
-            Err(e)
-        }
+impl Piece {
+    /// More audio can join this message while it is short and its bytes fill
+    /// whole base64 groups, so the joined text still decodes as one stream.
+    fn can_take_more(&self) -> bool {
+        self.samples < MAX_BATCH_SAMPLES && (self.samples * 2).is_multiple_of(3)
     }
 }
 
-/// Makes speech for `text` in `voice` (a file name under voices/), handing each
-/// piece to `send` until it returns false or `generation` is no longer current.
-/// Blocking; dropping the stream stops ptts's workers.
-pub fn generate(synth: &Synth, text: &str, voice: &str, generation: u64, mut send: impl FnMut(Vec<f32>) -> bool) -> Result<(), String> {
-    let options = SpeechOptions::default().voice(voice);
-    let stream = synth.stream_with(text, &options).map_err(|e| format!("the voice could not start: {e}"))?;
-    for piece in stream {
-        if !is_current(generation) {
-            break;
-        }
-        let pcm = piece.map_err(|e| format!("the voice stopped partway: {e}"))?;
-        if !send(pcm) {
-            break;
-        }
-    }
-    Ok(())
+struct Pending {
+    audio: Option<mpsc::UnboundedSender<Piece>>,
+    done: oneshot::Sender<Result<Value, String>>,
 }
 
-/// Mono samples as base64 16-bit little-endian PCM, the form `voice.chunk` takes.
-pub fn pcm16_base64(samples: &[f32]) -> String {
-    let mut bytes = Vec::with_capacity(samples.len() * 2);
-    for sample in samples {
-        // `as` saturates, and NaN becomes 0.
-        let value = (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        bytes.extend_from_slice(&value.to_le_bytes());
-    }
-    base64(&bytes)
+/// The `flowship-voice` process, talked to in JSON lines.
+struct Worker {
+    stdin: tokio::sync::Mutex<ChildStdin>,
+    pending: Mutex<HashMap<u64, Pending>>,
+    next_id: AtomicU64,
+    child: Mutex<Option<Child>>,
+    pid: Option<u32>,
+    sample_rate: OnceLock<f64>,
 }
 
-fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for group in bytes.chunks(3) {
-        let n = (u32::from(group[0]) << 16) | (u32::from(*group.get(1).unwrap_or(&0)) << 8) | u32::from(*group.get(2).unwrap_or(&0));
-        out.push(TABLE[(n >> 18) as usize & 63] as char);
-        out.push(TABLE[(n >> 12) as usize & 63] as char);
-        out.push(if group.len() > 1 { TABLE[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if group.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
+impl Worker {
+    /// Starts the worker and loads the model from `dir`.
+    async fn start(dir: &Path) -> Result<Arc<Worker>, String> {
+        let binary = worker_binary().ok_or("This build of FlowShip has no voice worker.")?;
+        let started = Instant::now();
+        let mut child = Command::new(binary)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| format!("the voice worker could not start: {e}"))?;
+        let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
+            return Err("the voice worker could not start".into());
+        };
+        let worker = Arc::new(Worker {
+            stdin: tokio::sync::Mutex::new(stdin),
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            pid: child.id(),
+            child: Mutex::new(Some(child)),
+            sample_rate: OnceLock::new(),
+        });
+        tauri::async_runtime::spawn(read_replies(worker.clone(), stdout));
+        tauri::async_runtime::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                log::debug!("voice worker: {}", line.chars().take(300).collect::<String>());
+            }
+        });
+        let loaded = worker.call("load", json!({ "dir": dir }), LOAD_WAIT).await;
+        let sample_rate = loaded.as_ref().ok().and_then(|v| v.get("sampleRate")).and_then(Value::as_f64);
+        let Some(sample_rate) = sample_rate.filter(|r| *r > 0.0) else {
+            worker.kill();
+            return Err(loaded.err().unwrap_or_else(|| "the voice worker did not report its sample rate".into()));
+        };
+        let _ = worker.sample_rate.set(sample_rate);
+        log::info!("voice: the voice worker (pid {}) is ready after {} ms", worker.pid.unwrap_or(0), started.elapsed().as_millis());
+        Ok(worker)
     }
-    out
+
+    fn sample_rate(&self) -> f64 {
+        self.sample_rate.get().copied().unwrap_or(24_000.0)
+    }
+
+    /// Sends a request; the receiver gets its result. `audio` receives the
+    /// pieces a `speak` request makes.
+    async fn send(&self, method: &str, params: Value, audio: Option<mpsc::UnboundedSender<Piece>>) -> Result<oneshot::Receiver<Result<Value, String>>, String> {
+        self.send_as(self.next_id.fetch_add(1, Ordering::Relaxed), method, params, audio).await
+    }
+
+    async fn send_as(&self, id: u64, method: &str, params: Value, audio: Option<mpsc::UnboundedSender<Piece>>) -> Result<oneshot::Receiver<Result<Value, String>>, String> {
+        let (done, rx) = oneshot::channel();
+        lock(&self.pending).insert(id, Pending { audio, done });
+        let line = json!({ "id": id, "method": method, "params": params }).to_string() + "\n";
+        let mut stdin = self.stdin.lock().await;
+        if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+            lock(&self.pending).remove(&id);
+            return Err("the voice worker stopped".into());
+        }
+        Ok(rx)
+    }
+
+    async fn call(&self, method: &str, params: Value, wait: Duration) -> Result<Value, String> {
+        let rx = self.send(method, params, None).await?;
+        match tokio::time::timeout(wait, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("the voice worker stopped".into()),
+            Err(_) => Err(format!("the voice worker did not answer {method} in time")),
+        }
+    }
+
+    /// Tells the worker to stop making reply `id`, if it still is.
+    async fn stop(&self, id: u64) {
+        let _ = self.send("stop", json!({ "id": id }), None).await;
+    }
+
+    fn kill(&self) {
+        if let Some(mut child) = lock(&self.child).take() {
+            let _ = child.start_kill();
+        }
+    }
+}
+
+/// Routes the worker's lines: audio to the reply it belongs to, results to
+/// their requests. When the worker exits, everything waiting fails and the
+/// next reply starts a new one.
+async fn read_replies(worker: Arc<Worker>, stdout: tokio::process::ChildStdout) {
+    let mut lines = BufReader::new(stdout).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            log::debug!("voice worker wrote a line that is not JSON ({} bytes)", line.len());
+            continue;
+        };
+        if message.get("event").and_then(Value::as_str) == Some("audio") {
+            let data = &message["data"];
+            let (Some(id), Some(pcm), Some(samples)) = (data["id"].as_u64(), data["pcm"].as_str(), data["samples"].as_u64()) else { continue };
+            if let Some(audio) = lock(&worker.pending).get(&id).and_then(|p| p.audio.as_ref()) {
+                let _ = audio.send(Piece { pcm: pcm.to_string(), samples: samples as usize });
+            }
+            continue;
+        }
+        let Some(id) = message.get("id").and_then(Value::as_u64) else { continue };
+        let Some(pending) = lock(&worker.pending).remove(&id) else { continue };
+        let result = match (message.get("result"), message.get("error")) {
+            (Some(result), _) => Ok(result.clone()),
+            (None, Some(error)) => Err(error.get("message").and_then(Value::as_str).unwrap_or("the voice worker failed").to_string()),
+            (None, None) => Err("the voice worker sent an empty answer".into()),
+        };
+        let _ = pending.done.send(result);
+    }
+    // The worker is gone: fail what waits for it and forget it.
+    for (_, pending) in lock(&worker.pending).drain() {
+        let _ = pending.done.send(Err("the voice worker stopped".into()));
+    }
+    let mut slot = WORKER.lock().await;
+    if slot.as_ref().is_some_and(|w| Arc::ptr_eq(w, &worker)) {
+        slot.take();
+    }
+}
+
+/// The running worker, started (with the model loaded) if there is none.
+async fn running(dir: &Path) -> Result<Arc<Worker>, String> {
+    let mut slot = WORKER.lock().await;
+    if let Some(worker) = slot.as_ref() {
+        return Ok(worker.clone());
+    }
+    let worker = Worker::start(dir).await?;
+    *slot = Some(worker.clone());
+    Ok(worker)
+}
+
+/// Lets the worker go: it is asked to quit, and killed if it does not. With
+/// `only_if_idle`, a reply that started meanwhile keeps it. (A reply counts as
+/// busy before it asks for the worker, and asking takes the same lock.)
+async fn close(reason: &'static str, only_if_idle: bool) {
+    let worker = {
+        let mut slot = WORKER.lock().await;
+        if only_if_idle && BUSY.load(Ordering::SeqCst) > 0 {
+            return;
+        }
+        let Some(worker) = slot.take() else { return };
+        worker
+    };
+    let quit = worker.call("shutdown", json!({}), Duration::from_secs(2)).await;
+    let child = lock(&worker.child).take();
+    if let Some(mut child) = child {
+        let exited = quit.is_ok() && tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_ok();
+        if !exited {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+        }
+    }
+    log::info!("voice: closed the voice worker ({reason})");
+}
+
+/// Held while a reply is being made. When the last one ends, the worker is
+/// closed `IDLE` later unless another reply comes first.
+struct InUse;
+
+impl InUse {
+    fn new() -> InUse {
+        BUSY.fetch_add(1, Ordering::SeqCst);
+        InUse
+    }
+}
+
+impl Drop for InUse {
+    fn drop(&mut self) {
+        *lock(&LAST_USE) = Some(Instant::now());
+        BUSY.fetch_sub(1, Ordering::SeqCst);
+        let idle = Duration::from_millis(IDLE.load(Ordering::SeqCst));
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(idle).await;
+            let quiet = BUSY.load(Ordering::SeqCst) == 0 && lock(&LAST_USE).is_some_and(|t| t.elapsed() >= idle);
+            if quiet {
+                close("idle", true).await;
+            }
+        });
+    }
 }
 
 /// The words of a reply as UTF-16 ranges, each with a share of the speaking
@@ -259,31 +455,44 @@ pub async fn speak(app: &AppHandle, request: &SpeakRequest) -> Result<(), String
     stream_reply(&state.engine, dir, request, hooks).await
 }
 
-/// Loads the model if needed, then makes the reply and streams it to the
-/// helper as it is made.
+/// Starts the worker if needed, then has it make the reply and streams the
+/// audio to the helper as it comes.
 pub async fn stream_reply(engine: &Engine, dir: PathBuf, request: &SpeakRequest, hooks: Hooks) -> Result<(), String> {
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    let synth = tauri::async_runtime::spawn_blocking(move || model(&dir)).await.map_err(|_| "the voice model could not load".to_string())??;
+    let _in_use = InUse::new();
+    let worker = running(&dir).await.inspect_err(|e| {
+        log::warn!("voice: {e}");
+        LOAD_FAILED.store(true, Ordering::SeqCst);
+    })?;
     if !is_current(generation) {
         return Ok(());
     }
-    let sample_rate = f64::from(synth.sample_rate());
+    let sample_rate = worker.sample_rate();
     let begin = json!({ "id": request.token, "sampleRate": sample_rate, "rate": request.pace });
     engine.request("voice.begin", begin, HELPER_WAIT).await.map_err(|e| format!("audio output could not start: {e}"))?;
 
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<f32>>(32);
-    let voice = request.voice_id.strip_prefix("phonon-").unwrap_or(&request.voice_id).to_string();
-    let text = request.text.clone();
-    let worker = tauri::async_runtime::spawn_blocking(move || generate(&synth, &text, &voice, generation, |pcm| tx.blocking_send(pcm).is_ok()));
+    let (tx, mut rx) = mpsc::unbounded_channel::<Piece>();
+    let voice = request.voice_id.strip_prefix("phonon-").unwrap_or(&request.voice_id);
+    let speak_id = worker.next_id.fetch_add(1, Ordering::Relaxed);
+    MAKING.store(speak_id, Ordering::SeqCst);
+    let made = worker.send_as(speak_id, "speak", json!({ "text": request.text, "voice": voice }), Some(tx)).await?;
+    if !is_current(generation) {
+        // A stop came between asking and sending.
+        worker.stop(speak_id).await;
+        return Ok(());
+    }
 
     let progress = Arc::new(Mutex::new(Progress::default()));
     follow_words(request, progress.clone(), hooks);
     let mut sent = false;
     let mut stopped = false;
-    while let Some(mut pcm) = rx.recv().await {
-        while pcm.len() < MAX_BATCH_SAMPLES {
+    while let Some(mut batch) = rx.recv().await {
+        while batch.can_take_more() {
             match rx.try_recv() {
-                Ok(more) => pcm.extend(more),
+                Ok(more) => {
+                    batch.pcm.push_str(&more.pcm);
+                    batch.samples += more.samples;
+                }
                 Err(_) => break,
             }
         }
@@ -291,7 +500,7 @@ pub async fn stream_reply(engine: &Engine, dir: PathBuf, request: &SpeakRequest,
             stopped = true;
             break;
         }
-        let chunk = json!({ "id": request.token, "pcm": pcm16_base64(&pcm), "final": false });
+        let chunk = json!({ "id": request.token, "pcm": batch.pcm, "final": false });
         if let Err(e) = engine.request("voice.chunk", chunk, HELPER_WAIT).await {
             // "voice_stopped": Esc, Stop, or a newer reply got there first.
             if e.code() != "voice_stopped" {
@@ -302,15 +511,21 @@ pub async fn stream_reply(engine: &Engine, dir: PathBuf, request: &SpeakRequest,
         }
         sent = true;
         let mut p = lock(&progress);
-        p.made += pcm.len() as f64 / sample_rate;
+        p.made += batch.samples as f64 / sample_rate;
         p.started.get_or_insert_with(Instant::now);
     }
-    // Lets the worker see the receiver is gone if it is still making audio.
-    drop(rx);
-    let made = worker.await.map_err(|_| "the voice stopped partway".to_string()).and_then(|r| r);
     if stopped || !is_current(generation) {
+        // A stop already told the worker; a refusal from the helper has not.
+        if is_current(generation) {
+            worker.stop(speak_id).await;
+        }
         return Ok(());
     }
+    let made = match made.await {
+        Ok(result) => result,
+        Err(_) => Err("the voice worker stopped".to_string()),
+    };
+    let _ = MAKING.compare_exchange(speak_id, 0, Ordering::SeqCst, Ordering::SeqCst);
     if let Err(e) = &made {
         if !sent {
             return Err(e.clone());
@@ -356,14 +571,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn audio_goes_out_as_base64_pcm16() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
-        // 0, full scale up, full scale down (clamped), NaN as silence.
-        assert_eq!(pcm16_base64(&[0.0, 1.0, -2.0, f32::NAN]), base64(&[0, 0, 0xFF, 0x7F, 0x01, 0x80, 0, 0]));
+    fn audio_joins_only_on_whole_base64_groups() {
+        // 1920 samples are 3840 bytes, 1280 base64 groups: the next piece can follow.
+        assert!(Piece { pcm: String::new(), samples: 1920 }.can_take_more());
+        // 1921 samples end in a padded group, so nothing may be appended.
+        assert!(!Piece { pcm: String::new(), samples: 1921 }.can_take_more());
+        // Long enough already.
+        assert!(!Piece { pcm: String::new(), samples: 12_000 }.can_take_more());
+        // Joining text of whole groups decodes the same as one text: "foo" + "bar".
+        assert_eq!(["Zm9v", "YmFy"].concat(), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn only_a_real_worker_counts() {
+        let dir = std::env::temp_dir().join(format!("flowship-voice-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("placeholder");
+        std::fs::write(&script, "#!/bin/sh\nexit 1\n").unwrap();
+        let binary = dir.join("binary");
+        std::fs::write(&binary, [0xCF, 0xFA, 0xED, 0xFE]).unwrap();
+        assert!(!is_worker(&script));
+        assert!(is_worker(&binary));
+        assert!(!is_worker(&dir.join("missing")));
+        assert!(!is_worker(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -389,85 +620,71 @@ mod tests {
         assert_eq!(spoken_fraction(9.0, 3.0, true, 4.0), 1.0);
     }
 
-    /// Loads the real model and makes speech, to measure it on this machine.
-    /// Needs the downloaded files: set FLOWSHIP_PHONON_DIR to the model folder.
-    /// `cargo test -p flowship phonon_benchmark -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn phonon_benchmark() {
-        let dir = PathBuf::from(std::env::var("FLOWSHIP_PHONON_DIR").expect("FLOWSHIP_PHONON_DIR"));
-        let started = Instant::now();
-        let synth = load(&dir).unwrap();
-        let load_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let rate = f64::from(synth.sample_rate());
-        println!("load {load_ms:.0} ms, {} Hz, voices {:?}", synth.sample_rate(), synth.voices());
-        let lines = [
-            "Here's my plan: find your default browser, pick a trusted ad blocker for it, and open its store page.",
-            crate::voice::SAMPLE_LINE,
-        ];
-        // FLOWSHIP_PHONON_VOICES picks voices (comma separated; empty for none).
-        let voices = std::env::var("FLOWSHIP_PHONON_VOICES").unwrap_or_else(|_| "hadley,preston,hugh,bryony,zoey".into());
-        for voice in voices.split(',').filter(|v| !v.is_empty()) {
-            for (n, text) in lines.iter().enumerate() {
-                let generation = GENERATION.load(Ordering::SeqCst);
-                let started = Instant::now();
-                let mut first = None;
-                let mut samples: Vec<f32> = Vec::new();
-                generate(&synth, text, voice, generation, |pcm| {
-                    first.get_or_insert_with(|| started.elapsed().as_secs_f64() * 1000.0);
-                    samples.extend(pcm);
-                    true
-                })
-                .unwrap();
-                let total = started.elapsed().as_secs_f64();
-                let seconds = samples.len() as f64 / rate;
-                let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-                let rms = (samples.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>() / samples.len().max(1) as f64).sqrt();
-                println!(
-                    "{voice} line {n}: first audio {:.0} ms, {seconds:.2} s of audio in {total:.2} s (RTF {:.3}), {:.1} chars/s, peak {peak:.2}, rms {rms:.3}",
-                    first.unwrap_or(f64::NAN),
-                    total / seconds,
-                    text.chars().count() as f64 / seconds,
-                );
-                assert!(seconds > 1.0 && rms > 0.01, "{voice} made no real audio");
-                // To listen, or to check the words with a recognizer.
-                if let Some(out) = std::env::var_os("FLOWSHIP_PHONON_WAV_DIR") {
-                    ptts::wav::write_wav_file(PathBuf::from(out).join(format!("{voice}-{n}.wav")), &samples, synth.sample_rate()).unwrap();
-                }
-            }
-        }
+    fn resident_mb(pid: u32) -> Option<u64> {
+        let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &pid.to_string()]).output().ok()?;
+        String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().ok().map(|kb| kb / 1024)
     }
 
-    /// Memory with the model loaded, after speaking, and after it is dropped
-    /// again (what unloading when idle gives back).
+    /// Has the worker make one reply, without playing it: (time to the first
+    /// piece, seconds of audio).
+    async fn reply(dir: &Path, text: &str, voice: &str) -> (Duration, f64) {
+        let started = Instant::now();
+        let _in_use = InUse::new();
+        let worker = running(dir).await.unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Piece>();
+        let done = worker.send("speak", json!({ "text": text, "voice": voice }), Some(tx)).await.unwrap();
+        let mut first = None;
+        let mut samples = 0;
+        while let Some(piece) = rx.recv().await {
+            first.get_or_insert_with(|| started.elapsed());
+            samples += piece.samples;
+        }
+        done.await.unwrap().unwrap();
+        (first.unwrap(), samples as f64 / worker.sample_rate())
+    }
+
+    /// FlowShip's memory with Phonon in the worker: the app process before
+    /// any speech, while the worker has spoken, and after the worker closes
+    /// when idle (shortened to 3 s here), then how long the next reply takes
+    /// from a closed worker. Needs FLOWSHIP_PHONON_DIR (the model folder) and
+    /// a built worker (build.rs puts it in binaries/, or FLOWSHIP_VOICE_PATH).
+    /// `cargo test -p flowship phonon_memory -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn phonon_memory() {
-        let rss = || {
-            let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().unwrap();
-            String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().unwrap() / 1024
-        };
         let dir = PathBuf::from(std::env::var("FLOWSHIP_PHONON_DIR").expect("FLOWSHIP_PHONON_DIR"));
-        println!("before: {} MB", rss());
-        let synth = load(&dir).unwrap();
-        println!("loaded: {} MB", rss());
-        let generation = GENERATION.load(Ordering::SeqCst);
-        generate(&synth, crate::voice::SAMPLE_LINE, "hadley", generation, |_| true).unwrap();
-        println!("after one reply: {} MB", rss());
-        generate(&synth, crate::voice::SAMPLE_LINE, "hadley", generation, |_| true).unwrap();
-        println!("after two replies: {} MB", rss());
-        drop(synth);
-        std::thread::sleep(Duration::from_millis(500));
-        println!("dropped: {} MB", rss());
-        let synth = load(&dir).unwrap();
-        generate(&synth, crate::voice::SAMPLE_LINE, "hadley", generation, |_| true).unwrap();
-        println!("loaded and spoke again: {} MB", rss());
+        assert!(available(), "no voice worker was built");
+        IDLE.store(3_000, Ordering::SeqCst);
+        let me = std::process::id();
+        let plan = "Here's my plan: find your default browser, pick a trusted ad blocker for it, and open its store page.";
+        tauri::async_runtime::block_on(async move {
+            let baseline = resident_mb(me).unwrap();
+            println!("app before any speech: {baseline} MB");
+            let started = Instant::now();
+            let (first, seconds) = reply(&dir, plan, "hadley").await;
+            println!("first reply from no worker: first audio after {} ms ({seconds:.1} s of audio, {} ms in all)", first.as_millis(), started.elapsed().as_millis());
+            for voice in ["hadley", "zoey", "hugh"] {
+                reply(&dir, crate::voice::SAMPLE_LINE, voice).await;
+            }
+            let pid = WORKER.lock().await.as_ref().and_then(|w| w.pid).unwrap();
+            println!("after 4 replies in 3 voices: app {} MB, worker {} MB", resident_mb(me).unwrap(), resident_mb(pid).unwrap());
+            tokio::time::sleep(Duration::from_millis(3_000 + 1_500)).await;
+            assert!(WORKER.lock().await.is_none(), "the idle worker should be closed");
+            assert!(resident_mb(pid).is_none(), "the worker process should be gone");
+            let after = resident_mb(me).unwrap();
+            println!("idle close: worker gone, app {after} MB ({} MB above the baseline)", after.saturating_sub(baseline));
+            let (first, _) = reply(&dir, plan, "hadley").await;
+            println!("next reply from a closed worker: first audio after {} ms", first.as_millis());
+            close("test", false).await;
+            assert!(after <= baseline + 30, "FlowShip should be back within 30 MB of its baseline");
+        });
     }
 
-    /// The whole path a reply takes in FlowShip: model, generation, the real
-    /// Swift helper, playback (it is audible), the caption clock, and a stop
-    /// partway through. Needs FLOWSHIP_PHONON_DIR and FLOWSHIP_ENGINE_PATH (a
-    /// built flowship-engine).
+    /// The whole path a reply takes in FlowShip: the worker, the real Swift
+    /// helper, playback (it is audible), the caption clock, a stop partway
+    /// through, the idle close, and a reply from a closed worker. Needs
+    /// FLOWSHIP_PHONON_DIR, FLOWSHIP_ENGINE_PATH (a built flowship-engine),
+    /// and a built worker.
     /// `cargo test -p flowship phonon_plays_through_the_helper -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -475,10 +692,12 @@ mod tests {
         use tokio::sync::broadcast::Receiver;
         let dir = PathBuf::from(std::env::var("FLOWSHIP_PHONON_DIR").expect("FLOWSHIP_PHONON_DIR"));
         assert!(std::env::var_os("FLOWSHIP_ENGINE_PATH").is_some(), "set FLOWSHIP_ENGINE_PATH");
+        assert!(available(), "no voice worker was built");
+        IDLE.store(2_000, Ordering::SeqCst);
         async fn wait_for(events: &mut Receiver<crate::engine::EngineEvent>, token: &str, names: &[&str]) -> String {
             loop {
                 let event = tokio::time::timeout(Duration::from_secs(20), events.recv()).await.expect("no event").expect("events closed");
-                if event.data.get("id").and_then(serde_json::Value::as_str) == Some(token) && names.contains(&event.name.as_str()) {
+                if event.data.get("id").and_then(Value::as_str) == Some(token) && names.contains(&event.name.as_str()) {
                     return event.name;
                 }
             }
@@ -490,42 +709,35 @@ mod tests {
         tauri::async_runtime::block_on(async move {
             let engine = Engine::start(std::env::temp_dir());
             let mut events = engine.subscribe();
+            // Let the helper start, so the first timing is about the voice.
+            engine.request("voice.list", json!({}), HELPER_WAIT).await.unwrap();
 
-            // A whole reply, from a cold start (the model is not loaded yet).
+            let speak = |token: &'static str, text: &'static str, pace: f64, voice: &'static str, speaking: &Arc<AtomicBool>, ranges: &Arc<Mutex<Vec<[usize; 2]>>>| {
+                let request = SpeakRequest { token: token.into(), text: text.into(), pace, voice_id: voice.into() };
+                let (engine, dir, hooks) = (engine.clone(), dir.clone(), hooks(speaking, ranges));
+                tokio::spawn(async move { stream_reply(&engine, dir, &request, hooks).await })
+            };
+
+            // A whole reply, with no worker running yet.
             let text = "Here's my plan: find your default browser, pick a trusted ad blocker for it, and open its store page.";
-            let request = SpeakRequest { token: "e2e-1".into(), text: text.into(), pace: 1.0, voice_id: "phonon-hadley".into() };
             let (speaking, ranges) = (Arc::new(AtomicBool::new(true)), Arc::new(Mutex::new(Vec::new())));
             let started = Instant::now();
-            let reply = tokio::spawn({
-                let (engine, dir, hooks) = (engine.clone(), dir.clone(), hooks(&speaking, &ranges));
-                async move { stream_reply(&engine, dir, &request, hooks).await }
-            });
-            assert_eq!(wait_for(&mut events, "e2e-1", &["voiceStart"]).await, "voiceStart");
+            let reply = speak("e2e-1", text, 1.0, "phonon-hadley", &speaking, &ranges);
+            wait_for(&mut events, "e2e-1", &["voiceStart"]).await;
             let first_audio = started.elapsed();
             reply.await.unwrap().unwrap();
-            let all_sent = started.elapsed();
             assert_eq!(wait_for(&mut events, "e2e-1", &["voiceDone", "voiceStopped"]).await, "voiceDone");
             let done = started.elapsed();
             speaking.store(false, Ordering::SeqCst);
             let shown = lock(&ranges).clone();
-            println!(
-                "cold reply: first audio playing after {} ms, all audio made and sent after {} ms, done after {} ms, {} caption moves",
-                first_audio.as_millis(),
-                all_sent.as_millis(),
-                done.as_millis(),
-                shown.len()
-            );
+            println!("reply with no worker running: sound after {} ms, done after {} ms, {} caption moves", first_audio.as_millis(), done.as_millis(), shown.len());
             assert!(shown.len() > 5, "the caption should follow the words");
             assert!(shown.windows(2).all(|w| w[0][0] < w[1][0]), "the caption only moves forward");
 
-            // A second reply at pace 1.2, warm, stopped 1.5 s in the way Esc stops it.
-            let request = SpeakRequest { token: "e2e-2".into(), text: crate::voice::SAMPLE_LINE.into(), pace: 1.2, voice_id: "phonon-zoey".into() };
+            // A second reply at pace 1.2 with the worker warm, stopped 1.5 s in the way Esc stops it.
             let (speaking, ranges) = (Arc::new(AtomicBool::new(true)), Arc::new(Mutex::new(Vec::new())));
             let started = Instant::now();
-            let reply = tokio::spawn({
-                let (engine, dir, hooks) = (engine.clone(), dir.clone(), hooks(&speaking, &ranges));
-                async move { stream_reply(&engine, dir, &request, hooks).await }
-            });
+            let reply = speak("e2e-2", crate::voice::SAMPLE_LINE, 1.2, "phonon-zoey", &speaking, &ranges);
             wait_for(&mut events, "e2e-2", &["voiceStart"]).await;
             let first_audio = started.elapsed();
             tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -535,7 +747,22 @@ mod tests {
             let stopped = started.elapsed();
             speaking.store(false, Ordering::SeqCst);
             reply.await.unwrap().unwrap();
-            println!("warm reply: first audio playing after {} ms, stopped after {} ms", first_audio.as_millis(), stopped.as_millis());
+            println!("warm reply: sound after {} ms, stopped after {} ms", first_audio.as_millis(), stopped.as_millis());
+
+            // The worker closes when idle, and the next reply starts a new one.
+            let pid = WORKER.lock().await.as_ref().and_then(|w| w.pid).unwrap();
+            tokio::time::sleep(Duration::from_millis(2_000 + 1_500)).await;
+            assert!(WORKER.lock().await.is_none() && resident_mb(pid).is_none(), "the idle worker should be gone");
+            let (speaking, ranges) = (Arc::new(AtomicBool::new(true)), Arc::new(Mutex::new(Vec::new())));
+            let started = Instant::now();
+            let reply = speak("e2e-3", "All done.", 1.0, "phonon-hadley", &speaking, &ranges);
+            wait_for(&mut events, "e2e-3", &["voiceStart"]).await;
+            let first_audio = started.elapsed();
+            reply.await.unwrap().unwrap();
+            assert_eq!(wait_for(&mut events, "e2e-3", &["voiceDone", "voiceStopped"]).await, "voiceDone");
+            speaking.store(false, Ordering::SeqCst);
+            println!("reply after the idle close: sound after {} ms", first_audio.as_millis());
+            close("test", false).await;
             engine.shutdown();
         });
     }

@@ -1,9 +1,11 @@
 //! Flow's voice (D68, D70): Agent replies spoken aloud, always shown on screen
 //! too. Two backends sit behind one trait:
 //!
-//! - Phonon 31M English (`phonon`, behind the `phonon-tts` feature): five
-//!   stock voices on one local model, ready once its files are downloaded
-//!   (pinned in `models.rs`). Audio plays through the Swift helper.
+//! - Phonon 31M English (`phonon`): five stock voices on one local model, made
+//!   by the `flowship-voice` worker process (D73), which closes when Flow has
+//!   been quiet for a while so its memory goes back to the system. Ready once
+//!   the files are downloaded (pinned in `models.rs`) and this build ships the
+//!   worker (the `phonon-tts` feature). Audio plays through the Swift helper.
 //! - The Mac's own voice (AVSpeechSynthesizer in the Swift helper), used
 //!   whenever the chosen voice is not ready, and for a reply Phonon could not
 //!   start.
@@ -15,10 +17,7 @@
 //! reply that was cut off never ends the one that replaced it, even when both
 //! carry the same id (a plan's replies, the preview).
 
-#[cfg(feature = "phonon-tts")]
 mod phonon;
-#[cfg(feature = "phonon-tts")]
-mod unigram;
 
 use crate::state::AppState;
 use futures_util::future::BoxFuture;
@@ -31,7 +30,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub const VOICE_MODEL_ID: &str = "phonon-31m-en";
 pub const APPLE_VOICE: &str = "apple-system";
-/// True when this build includes the Phonon runtime.
+/// True when this build ships the Phonon voice worker.
 pub const PHONON_RUNTIME: bool = cfg!(feature = "phonon-tts");
 /// Why the five voices are not ready in a build without the runtime, for the models list.
 pub const PHONON_NOTE: &str = "This build of FlowShip does not include the Phonon voices, so Flow speaks with the Mac voice.";
@@ -89,7 +88,6 @@ pub struct SpeakRequest {
     /// 0.8 to 1.2.
     pub pace: f64,
     /// Which Phonon voice; the Mac voice is picked by the helper.
-    #[cfg_attr(not(feature = "phonon-tts"), allow(dead_code))]
     pub voice_id: String,
 }
 
@@ -124,47 +122,38 @@ impl Backend for AppleBackend {
     }
 }
 
-/// Phonon 31M: ready when this build has the runtime, the files are
-/// downloaded, the model has not failed to load, and the helper can play audio.
+/// Phonon 31M: ready when this build ships the worker, the files are
+/// downloaded, the worker has not failed to start, and the helper can play audio.
 pub struct PhononBackend;
 
 impl Backend for PhononBackend {
     fn ready(&self, app: &AppHandle, voice_id: &str) -> bool {
         PHONON_RUNTIME
-            && !phonon_load_failed()
+            && phonon::available()
+            && !phonon::load_failed()
             && PHONON_VOICES.iter().any(|(id, ..)| *id == voice_id)
             && app.try_state::<AppState>().is_some_and(|s| s.engine.is_available() && crate::models::ready_path(&s.paths.models(), VOICE_MODEL_ID).is_some())
     }
 
-    #[cfg(feature = "phonon-tts")]
     fn speak<'a>(&'a self, app: &'a AppHandle, request: &'a SpeakRequest) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(phonon::speak(app, request))
     }
 
-    #[cfg(not(feature = "phonon-tts"))]
-    fn speak<'a>(&'a self, _app: &'a AppHandle, _request: &'a SpeakRequest) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async { Err(PHONON_NOTE.to_string()) })
-    }
-
-    /// Stops generation; the helper stops playing on `voice.stop` or the next reply.
+    /// Stops the reply being made; the helper stops playing on `voice.stop` or the next reply.
     fn stop(&self, _app: &AppHandle) {
-        #[cfg(feature = "phonon-tts")]
         phonon::cancel();
     }
 }
 
-fn phonon_load_failed() -> bool {
-    #[cfg(feature = "phonon-tts")]
-    return phonon::load_failed();
-    #[cfg(not(feature = "phonon-tts"))]
-    return false;
+/// Called when the voice model's files were downloaded again or removed: the
+/// worker (which loaded the old files) closes and a failed start is forgotten.
+pub fn model_changed() {
+    phonon::forget();
 }
 
-/// Called when the voice model's files were downloaded again or removed: the
-/// loaded model is dropped and a failed load is forgotten.
-pub fn model_changed() {
-    #[cfg(feature = "phonon-tts")]
-    phonon::forget();
+/// FlowShip is quitting: the voice worker goes with it.
+pub fn shutdown() {
+    phonon::shutdown();
 }
 
 /// What is being said now, with the helper's token for it.

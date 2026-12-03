@@ -17,9 +17,9 @@ default = ["open-asr", "phonon-tts"]
 # Open speech models (Parakeet, Whisper) through transcribe.cpp. Required on Windows;
 # optional on macOS, where Apple's on-device speech is the default engine.
 open-asr = ["dep:transcribe-cpp"]
-# Flow's spoken replies with the Phonon 31M voices (D70), on the CPU. FlowShip downloads
-# the model files itself, so the runtime's download and tokenizer features stay off.
-phonon-tts = ["dep:ptts", "dep:xn"]
+# Flow's spoken replies with the Phonon 31M voices (D70): build.rs builds the
+# flowship-voice worker (crates/flowship-voice) and ships it next to the app (D73).
+phonon-tts = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -48,9 +48,6 @@ uuid = { version = "1", features = ["v4"] }
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 semver = "1"
 transcribe-cpp = { version = "0.5", optional = true }
-ptts = { version = "0.8", default-features = false, optional = true }
-# The tensor crate ptts is built on; its Tokenizer trait returns xn::Result.
-xn = { version = "0.2.15", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri-nspanel = "2.1"

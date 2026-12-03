@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/flowship-core", "apps/desktop/src-tauri"]
+members = ["crates/flowship-core", "crates/flowship-voice", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -29,8 +29,8 @@ opt-level = 2
 [profile.dev.package.transcribe-cpp-sys]
 opt-level = 3
 
-# The same for the Phonon voice runtime (ptts and its tensor crates): unoptimized,
-# a spoken reply takes many times longer to make than to play.
+# The same for the Phonon voice runtime in flowship-voice (ptts and its tensor crates):
+# unoptimized, a spoken reply takes many times longer to make than to play.
 [profile.dev.package.ptts]
 opt-level = 3
 [profile.dev.package.xn]

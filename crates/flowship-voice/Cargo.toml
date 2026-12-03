@@ -1,0 +1,17 @@
+[package]
+name = "flowship-voice"
+description = "FlowShip's Phonon voice worker: makes spoken Agent replies on device, in its own process so its memory goes back to the system when it exits."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# Phonon 31M runtime (D70). FlowShip downloads and verifies the model files itself,
+# and this crate reads the tokenizer itself, so the download and tokenizer features stay off.
+ptts = { version = "0.8", default-features = false }
+# The tensor crate ptts is built on; its Tokenizer trait returns xn::Result.
+xn = "0.2.15"
+serde_json = "1"

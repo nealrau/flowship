@@ -1332,7 +1332,6 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
- "ptts",
  "reqwest 0.12.28",
  "rusqlite",
  "semver",
@@ -1353,12 +1352,20 @@ dependencies = [
  "transcribe-cpp",
  "uuid",
  "windows 0.61.3",
- "xn",
 ]
 
 [[package]]
 name = "flowship-core"
 version = "0.1.0"
+
+[[package]]
+name = "flowship-voice"
+version = "0.1.0"
+dependencies = [
+ "ptts",
+ "serde_json",
+ "xn",
+]
 
 [[package]]
 name = "fnv"
