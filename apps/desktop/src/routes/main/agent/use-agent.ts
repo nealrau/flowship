@@ -101,6 +101,11 @@ function seenTools(): string[] {
   return Array.from(new Set(tools.values()));
 }
 
+/** Reads the action log again (after another agent's action settles, for example). */
+export function refreshAgentLog(): void {
+  refreshLog();
+}
+
 function refreshLog() {
   bridge.agent
     .log()
@@ -109,6 +114,12 @@ function refreshLog() {
 }
 
 const unlisten = bridge.on('agent-plan', (next) => {
+  // Other agents' actions waiting for your OK ("mcp-" plans) are asked elsewhere (mcp-asks.tsx);
+  // they never replace the plan on this screen, but their outcome lands in the log.
+  if (next.id.startsWith('mcp-')) {
+    refreshLog();
+    return;
+  }
   const shown = store.get().plan;
   const adopt = !shown && askingFor !== null && askingFor === next.request;
   if (!adopt && shown?.id !== next.id) return;

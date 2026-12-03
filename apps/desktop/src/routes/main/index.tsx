@@ -16,6 +16,7 @@ import { useDictationLive, useSystemInfo, useUpdates } from '@/lib/use-bridge';
 import { SpeechBubble } from '@/components/speech-bubble';
 import { AgentScreen } from './agent-screen';
 import { McpRequests } from './agent/other-agents';
+import { McpAsks } from './agent/mcp-asks';
 import { AgentOverlay } from '@/components/agent-overlay';
 import { CodeScreen } from './code-screen';
 import { brand } from './brand';
@@ -411,6 +412,8 @@ export function MainWindow() {
       <UpdateDialog open={updateOpen} onOpenChange={setUpdateOpen} origin={updateOrigin} status={updates} relaunching={relaunching} onRelaunch={() => void relaunch()} />
       {/* An app asking to use Flow through MCP (D72): asked wherever you are in the window. */}
       <McpRequests />
+      {/* An action another agent asked for, waiting for your OK: asked one at a time, from any screen. */}
+      <McpAsks />
       {/* Browser preview: Flow's ring and cursor over any screen (Agent draws its own with its plan). Natively a separate window does this. */}
       {!isNative && view !== 'agent' && <AgentOverlay />}
 

@@ -84,7 +84,13 @@ function receive(visual: AgentVisual) {
     }, wait);
 }
 
-const unlisten = [bridge.on('agent-visual', receive), bridge.on('agent-plan', (plan) => publish({ planId: plan.id }))];
+const unlisten = [
+  bridge.on('agent-visual', receive),
+  // Flow's own plans only: another agent's "mcp-" questions are stopped through bridge.mcp.
+  bridge.on('agent-plan', (plan) => {
+    if (!plan.id.startsWith('mcp-')) publish({ planId: plan.id });
+  }),
+];
 import.meta.hot?.dispose(() => {
   unlisten.forEach((off) => off());
   window.clearTimeout(holdTimer);
@@ -386,6 +392,8 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
     if (!shown || !watch) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat) return;
+      // A dialog on top (a question waiting for your answer) gets its own Esc first.
+      if (document.querySelector('[aria-modal="true"]')) return;
       event.preventDefault();
       event.stopPropagation();
       stopRef.current();

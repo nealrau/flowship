@@ -397,6 +397,56 @@ function startMcpDemo() {
   }, 2500);
 }
 
+// An action another agent asks for that pauses for your OK arrives as a one-step plan whose id
+// starts with "mcp-", the same shape as approval_plan in src-tauri/src/mcp/mod.rs (the client's
+// name is in `model`). approve and deny answer it; after two minutes it stops waiting.
+const MCP_APPROVAL_WAIT_MS = 120_000;
+const mcpAsks = new Map<string, { plan: AgentPlan; settle: (allow: boolean | null) => void }>();
+let mcpAskSeq = 0;
+let mcpAskedOnce = false;
+
+function mcpApprovalPlan(planId: string, client: string, title: string, tool: string, reason: string, status: PlanStep['status'], result?: string): AgentPlan {
+  const what = lowerFirst(title);
+  return {
+    id: planId,
+    request: `${client} asked Flow to ${what}.`,
+    summary: `${client} wants Flow to ${what}.`,
+    reply: `${client} wants me to ${what}. ${reason}`,
+    steps: [{ id: 's1', title, tool, risk: 'change', needsApproval: true, status, verdict: 'pause', reason, ...(result ? { result } : {}) }],
+    model: client,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+/** Asks you about one action. Resolves true (yes), false (no), or null (no answer in time, or stopped). */
+function askAboutAction(client: McpClient, title: string, tool: string, reason: string): Promise<boolean | null> {
+  const planId = `mcp-${++mcpAskSeq}`;
+  const waiting = mcpApprovalPlan(planId, client.name, title, tool, reason, 'waiting-approval');
+  emit('agent-plan', waiting);
+  if (settings.speakReplies) speakText(planId, `${client.name} wants me to ${lowerFirst(title)}. ${reason} Is that OK?`, settings.agentVoice);
+  return new Promise((resolve) => {
+    const settle = (allow: boolean | null) => {
+      clearTimeout(timer);
+      if (!mcpAsks.delete(planId)) return;
+      const [status, result]: [PlanStep['status'], string] =
+        allow === true ? ['done', 'You said yes.'] : allow === false ? ['skipped', 'You said no.'] : ['skipped', 'This is no longer waiting.'];
+      emit('agent-plan', mcpApprovalPlan(planId, client.name, title, tool, reason, status, result));
+      resolve(allow);
+    };
+    const timer = setTimeout(() => settle(null), MCP_APPROVAL_WAIT_MS);
+    mcpAsks.set(planId, { plan: waiting, settle });
+  });
+}
+
+function answerMcpAction(planId: string, stepId: string, allow: boolean): PlanStep {
+  const ask = mcpAsks.get(planId);
+  if (!ask) throw new Error('This request is no longer waiting.');
+  const step = ask.plan.steps.find((s) => s.id === stepId) ?? ask.plan.steps[0];
+  if (!step) throw new Error('unknown step');
+  ask.settle(allow);
+  return { ...step, status: allow ? 'done' : 'skipped', result: allow ? 'You said yes.' : 'You said no.' };
+}
+
 async function runMcpDemo(client: McpClient) {
   const mode = settings.agentExecution;
   const label = `${client.name} is using Flow`;
@@ -408,7 +458,21 @@ async function runMcpDemo(client: McpClient) {
   mcpStopped.delete(client.id);
   for (const [what, fx, fy, action] of steps) {
     if (mcpStopped.has(client.id) || !settings.mcpEnabled || mcpClients.find((c) => c.id === client.id)?.status !== 'allowed') break;
-    emit('agent-visual', { active: true, mode, client: client.name, label: `${label}: ${what}`, cursor: { x: Math.round(window.innerWidth * fx), y: Math.round(window.innerHeight * fy), action } });
+    const spot = { x: Math.round(window.innerWidth * fx), y: Math.round(window.innerHeight * fy) };
+    // The first time, pressing Export pauses for your OK (Auto mode treats a press as risky enough to ask).
+    if (action === 'click' && !mcpAskedOnce) {
+      mcpAskedOnce = true;
+      emit('agent-visual', { active: true, mode, client: client.name, label: `${label}: Waiting for your OK`, cursor: { ...spot, action: 'think' } });
+      const answer = await askAboutAction(client, 'Press "Export" in Preview', 'ui.press', 'Pressing a button can save, send, or change things, so Flow checks with you first.');
+      if (answer !== true) {
+        emit('agent-visual', { active: false, mode });
+        const description = answer === false ? 'Did not press "Export" in Preview: you said no.' : 'Did not press "Export" in Preview: no answer in 2 minutes.';
+        actionLog = [{ id: id(), at: new Date().toISOString(), planId: 'mcp', stepId: 'press', description, outcome: 'denied', undoable: false, client: client.name }, ...actionLog];
+        setMcpClient({ ...client, lastSeen: new Date().toISOString() });
+        return;
+      }
+    }
+    emit('agent-visual', { active: true, mode, client: client.name, label: `${label}: ${what}`, cursor: { ...spot, action } });
     await wait(900);
   }
   emit('agent-visual', { active: false, mode });
@@ -657,6 +721,7 @@ export const mockBridge: Bridge = {
       return plan;
     },
     async approve(planId, stepId) {
+      if (planId.startsWith('mcp-')) return answerMcpAction(planId, stepId, true);
       const step = plans.get(planId)?.steps.find((s) => s.id === stepId);
       if (!step) throw new Error('unknown step');
       step.status = 'done';
@@ -672,6 +737,7 @@ export const mockBridge: Bridge = {
       return step;
     },
     async deny(planId, stepId) {
+      if (planId.startsWith('mcp-')) return answerMcpAction(planId, stepId, false);
       const step = plans.get(planId)?.steps.find((s) => s.id === stepId);
       if (!step) throw new Error('unknown step');
       step.status = 'skipped';
@@ -718,6 +784,8 @@ export const mockBridge: Bridge = {
     },
     async stop(clientId) {
       for (const c of mcpClients) if (!clientId || c.id === clientId) mcpStopped.add(c.id);
+      // A stopped client's question is no longer waiting.
+      for (const ask of [...mcpAsks.values()]) if (!clientId || ask.plan.model === mcpClients.find((c) => c.id === clientId)?.name) ask.settle(null);
       emit('agent-visual', { active: false, mode: settings.agentExecution });
     },
   },
