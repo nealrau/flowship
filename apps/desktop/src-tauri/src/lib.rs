@@ -23,6 +23,7 @@ mod scribe;
 mod settings;
 mod speech;
 mod state;
+mod stats;
 mod tray;
 mod ui;
 mod uia;
@@ -102,6 +103,8 @@ pub fn run() {
             agent::agent_stop,
             agent::agent_log,
             agent::agent_undo,
+            stats::stats_get,
+            stats::stats_reset,
             voice::voice_list,
             voice::voice_preview,
             voice::voice_speak,

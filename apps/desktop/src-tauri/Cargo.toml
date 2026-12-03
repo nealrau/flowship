@@ -51,6 +51,10 @@ time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 semver = "1"
 transcribe-cpp = { version = "0.5", optional = true }
 
+[target.'cfg(unix)'.dependencies]
+# Local time for the streak's calendar days (localtime_r).
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri-nspanel = "2.1"
 objc2 = "0.6"

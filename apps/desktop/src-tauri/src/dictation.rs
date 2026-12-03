@@ -706,6 +706,7 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
     match state.db.history_insert(&entry, audio.as_deref()) {
         Ok(()) => {
             let _ = app.emit("history", &entry);
+            crate::stats::record(app, &entry.text, entry.duration_ms);
             if let Err(e) = state.db.history_purge(settings.history_retention_days) {
                 log::warn!("history cleanup failed: {e}");
             }

@@ -13,6 +13,7 @@ pub mod pipeline;
 pub mod providers;
 pub mod smart;
 pub mod spoken;
+pub mod streak;
 pub mod task;
 pub mod text;
 pub mod token;

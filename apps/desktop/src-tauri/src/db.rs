@@ -67,6 +67,18 @@ CREATE TABLE IF NOT EXISTS kv (
 );
 "#;
 
+/// Per-day dictation totals for the streak (decision D76). Kept apart from history, so
+/// clearing history or its retention never resets the streak. Created on every open, so
+/// databases from earlier builds gain it without a version bump.
+const USAGE_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS usage_days (
+    date    TEXT PRIMARY KEY,
+    words   INTEGER NOT NULL DEFAULT 0,
+    tokens  INTEGER NOT NULL DEFAULT 0,
+    seconds INTEGER NOT NULL DEFAULT 0
+);
+"#;
+
 /* ------------------------------------------------------------------ types */
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,6 +264,7 @@ impl Db {
             conn.execute_batch(SCHEMA_V1)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
+        conn.execute_batch(USAGE_SCHEMA)?;
         Ok(conn)
     }
 
@@ -556,6 +569,39 @@ impl Db {
     pub fn kv_set(&self, key: &str, value: &str) -> DbResult<()> {
         self.lock().execute("INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)", params![key, value]).map(|_| ()).map_err(err)
     }
+
+    /* -------------------------------------------------------------- usage */
+
+    /// Adds one finished dictation to its local day.
+    pub fn usage_add(&self, date: &str, words: u64, tokens: u64, seconds: u64) -> DbResult<()> {
+        let (w, t, s) = (i64::try_from(words).unwrap_or(i64::MAX), i64::try_from(tokens).unwrap_or(i64::MAX), i64::try_from(seconds).unwrap_or(i64::MAX));
+        self.lock()
+            .execute(
+                "INSERT INTO usage_days (date, words, tokens, seconds) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(date) DO UPDATE SET words = words + excluded.words, tokens = tokens + excluded.tokens, seconds = seconds + excluded.seconds",
+                params![date, w, t, s],
+            )
+            .map(|_| ())
+            .map_err(err)
+    }
+
+    /// Every day with a dictation, oldest first, as (date, words, tokens, seconds).
+    pub fn usage_days(&self) -> DbResult<Vec<(String, u64, u64, u64)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT date, words, tokens, seconds FROM usage_days ORDER BY date").map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                let n = |i: usize| r.get::<_, i64>(i).map(|v| u64::try_from(v).unwrap_or(0));
+                Ok((r.get::<_, String>(0)?, n(1)?, n(2)?, n(3)?))
+            })
+            .map_err(err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(err)
+    }
+
+    /// Clears the streak and totals; history is untouched.
+    pub fn usage_reset(&self) -> DbResult<()> {
+        self.lock().execute("DELETE FROM usage_days", []).map(|_| ()).map_err(err)
+    }
 }
 
 /* ------------------------------------------------------------------ tests */
@@ -563,6 +609,18 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_adds_up_per_day_and_survives_clearing_history() {
+        let db = Db::open_in_memory().unwrap();
+        db.usage_add("2026-12-01", 10, 13, 4).unwrap();
+        db.usage_add("2026-12-02", 5, 7, 2).unwrap();
+        db.usage_add("2026-12-02", 3, 4, 1).unwrap();
+        db.history_clear().unwrap();
+        assert_eq!(db.usage_days().unwrap(), vec![("2026-12-01".to_string(), 10, 13, 4), ("2026-12-02".to_string(), 8, 11, 3)]);
+        db.usage_reset().unwrap();
+        assert!(db.usage_days().unwrap().is_empty());
+    }
 
     fn entry(id: &str, at: &str, text: &str, app: &str) -> HistoryEntry {
         HistoryEntry {
