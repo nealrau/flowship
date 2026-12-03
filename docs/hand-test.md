@@ -47,6 +47,8 @@ Some behavior needs a person, a microphone, and real apps. Automated tests cover
 - [ ] Dictate "open delta math and check the git hub repo" in Notes: it types "DeltaMath" and "GitHub". Dictate "Hey Ashley" with an Ashlee in Contacts: it types "Ashlee". Dictate "I will mark it" and "take notes": nothing changes to a name.
 - [ ] Agent: "open DeltaMath" opens deltamath.com in the browser you use it in, with "FlowShip built-in plan" under the plan. "Check my grades on DeltaMath" goes to a screen task with your key. "Text Ashlee that I'm late" goes to a screen task. "Quit Spotify" stays on the Mac.
 - [ ] Remove a name: it disappears, Undo brings it back, and Look again does not add a removed name. Sources, turn Sites off: the sites go. Stop and forget: the list empties and the page asks again.
+- [ ] Wake word (D85): in a new Mail message, dictate "Hey Ashlee, the deck is ready. Hey Flow, in ninja mode send this email to Ashlee." The greeting and sentence are typed, the bubble says "Inserted. Flow is on it", a screen task starts in Ninja mode, and before sending it asks for your OK (Auto) with the Agent screen in front.
+- [ ] "Hey Flow, open DeltaMath" on its own types nothing and opens the site. "Hey Flow, fix the failing test in the Flowship repo" opens Code with the task (and starts it when a folder is chosen). "I said hey Flow and nothing happened" is typed as words. Settings, Agent, Wake word: set "Computer" and say "Computer, open Calendar".
 
 ## Updates
 
