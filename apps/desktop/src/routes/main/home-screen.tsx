@@ -35,6 +35,7 @@ import { Keys, LinkButton, Panel, Rule, Screen, ScreenHeader, Stat } from './kit
 import { PagePanel, PageTabs, useFitCount } from './pages';
 import { pagesOf } from './routes';
 import { RunsWhere } from './runs-where';
+import { StreakPage } from './streak';
 
 /* ------------------------------------------------------------ permissions */
 
@@ -514,7 +515,7 @@ function useGreeting(name: string): string {
   return greeting(name, now);
 }
 
-const PAGE_TITLE: Record<string, string> = { how: 'How to dictate', today: 'Today' };
+const PAGE_TITLE: Record<string, string> = { how: 'How to dictate', today: 'Today', streak: 'Streak' };
 
 export function HomeScreen({ page }: { page?: string } = {}) {
   const { settings, system, go, takeRequest, requestToken } = useMain();
@@ -561,6 +562,7 @@ export function HomeScreen({ page }: { page?: string } = {}) {
               withSpace={settings?.handsFree.withSpace ?? true}
             />
           )}
+          {current === 'streak' && <StreakPage />}
           {current === 'today' && (
             <>
               <Today rows={rows} />

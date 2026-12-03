@@ -51,6 +51,7 @@ export const VIEW_PAGES: Partial<Record<View, readonly PageInfo[]>> = {
     { id: 'start', label: 'Home', icon: 'mic', keywords: 'get set up try it' },
     { id: 'how', label: 'How to dictate', icon: 'keyboard', keywords: 'tips hands-free keys' },
     { id: 'today', label: 'Today', icon: 'clock', keywords: 'words recent' },
+    { id: 'streak', label: 'Streak', icon: 'fire-1', keywords: 'streak fire tokens money saved calendar' },
   ],
   smart: [
     { id: 'switches', label: 'Smart mode', icon: 'bolt', keywords: 'prompt mode on off' },

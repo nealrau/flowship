@@ -12,6 +12,7 @@ import { PixelIcon, type IconName } from '@ui/icons/PixelIcon';
 import { LogoBadge } from '@art/LogoBadge.tsx';
 import { isNative } from '@/bridge';
 import { Keys } from './kit';
+import { StreakChip } from './streak';
 import { key, type KeySpec } from './format';
 import { SCRIBE_VIEWS, SETTINGS_SECTIONS, VIEWS, defaultPage, hrefFor, pagesOf, type SettingsSection, type View } from './routes';
 
@@ -193,6 +194,7 @@ export function Sidebar({
       )}
 
       <div className={cn('mt-auto flex shrink-0 flex-col gap-3', inSettings ? 'pt-0' : 'pt-2')}>
+        <StreakChip onOpen={() => onNavigate('home', 'streak')} />
         {!inSettings && (
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 text-[13px] leading-5 text-ink-muted">
             <span>Hold</span>
