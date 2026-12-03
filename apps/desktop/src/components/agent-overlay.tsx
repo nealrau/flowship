@@ -12,9 +12,12 @@
  *
  * Watch mode: a framed banner under the top edge (under the notch, when there
  * is one) says what Flow is doing and offers Tell Flow and Stop (Esc stops
- * too); Flow's pixel cursor glides to each position in whole-pixel 50 ms
- * frames with a tag beside it, plays click and think, and the target gets a
- * stepped dotted outline. Ninja mode: the ring, a smaller banner while Flow
+ * too); Flow's pixel cursor moves like a hand on a mouse (user request:
+ * "Make the mouse movements smooth"): it speeds up and settles on a gentle
+ * curve at the display's frame rate, waits where it last acted while Flow
+ * thinks, and its first move comes out from the banner, so it never jumps
+ * across the screen. A tag sits beside it; it plays click and think, and the
+ * target gets a stepped dotted outline. Ninja mode: the ring, a smaller banner while Flow
  * works on a task, and the cursor with a smaller tag; no outline.
  *
  * Nothing takes clicks except the banner (pointer-events none everywhere else;
@@ -27,7 +30,7 @@
  * this on a transparent page. Browser preview: the Agent screen renders it over
  * the page while a plan runs, passing the plan and its Stop.
  */
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactElement } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import { bridge, isNative } from '@/bridge';
 import type { AgentVisual, AgentWorking, ScreenNotch, SpeechState } from '@/bridge/types';
@@ -37,6 +40,7 @@ import { cn } from '@ui/components/cn';
 import { useReducedMotion, useStepClock } from '@ui/components/hooks';
 import { FrameLayer, PixelSpinner } from '@ui/components/pixel';
 import { FlowCursor, flowCursorHotspot, type FlowCursorState } from '@ui/icons/FlowCursor';
+import { glideMs, glidePoint } from './cursor-motion';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from '@/routes/main/agent/flow';
 import { splitAtRange, stopSpeaking, useSpeech } from '@/routes/main/agent/speech';
@@ -69,10 +73,22 @@ const CLICK_HOLD_MS = 350;
 let holdUntil = 0;
 let held: AgentVisual | null = null;
 let holdTimer = 0;
+/** Where the cursor last went while Flow works, so a click waits for the move to it. */
+let lastSpot: { x: number; y: number } | null = null;
 
 function show(visual: AgentVisual) {
   publish({ visual, seq: feed.seq + 1 });
-  holdUntil = visual.active && visual.cursor?.action === 'click' ? Date.now() + CLICK_HOLD_MS : 0;
+  const spot = visual.active ? visual.cursor : undefined;
+  // A click plays once the cursor is there: its hold covers the move first
+  // (a task's first move comes from under the banner).
+  const from = lastSpot ?? (typeof window === 'undefined' ? null : { x: window.innerWidth / 2, y: 64 });
+  const travel = spot && from && !prefersReducedMotion() ? glideMs(Math.hypot(spot.x - from.x, spot.y - from.y)) : 0;
+  holdUntil = spot?.action === 'click' ? Date.now() + travel + CLICK_HOLD_MS : 0;
+  if (spot) lastSpot = { x: spot.x, y: spot.y };
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
 function receive(visual: AgentVisual) {
@@ -102,6 +118,7 @@ const unlisten = [
   bridge.on('agent-visual', receive),
   bridge.on('agent-working', (next) => {
     working = next;
+    if (!next.active) lastSpot = null;
     workingListeners.forEach((listener) => listener());
   }),
   // Flow's own plans only: another agent's "mcp-" questions are stopped through bridge.mcp.
@@ -193,42 +210,59 @@ function CursorSprite({ action, seq, scale, calm, reduced }: { action: CursorAct
   return <FlowCursor state={state} frame={frame} scale={scale} />;
 }
 
-/** Walks to each new goal in whole pixels, one 50 ms frame at a time, easing out in steps. Jumps under reduced motion. */
-function useStepGlide(goal: { x: number; y: number } | null, animate: boolean) {
+interface GlideOptions {
+  animate: boolean;
+  /** While Flow works, keep the last position between actions, so the next move starts there. */
+  remember: boolean;
+  /** Show the cursor where it waits between actions. */
+  showParked: boolean;
+  /** Where the first move of a task starts: under the banner. */
+  origin: { x: number; y: number };
+}
+
+/**
+ * Moves the cursor to each new goal at the display's frame rate, in whole
+ * pixels, on `glidePoint`'s curve; a new goal mid-move bends from where the
+ * cursor is. Jumps under reduced motion.
+ */
+function useGlide(goal: { x: number; y: number } | null, { animate, remember, showParked, origin }: GlideOptions) {
   const [pos, setPos] = useState(goal);
   const at = useRef(goal);
+  const start = useRef(origin);
+  start.current = origin;
   const gx = goal?.x;
   const gy = goal?.y;
   useEffect(() => {
     if (gx === undefined || gy === undefined) {
-      // Hidden: the next run starts where its first step is, not where the last one ended.
-      at.current = null;
-      setPos(null);
+      if (!remember) {
+        // Done: the next task starts from the banner, not where this one ended.
+        at.current = null;
+        setPos(null);
+        return;
+      }
+      setPos(showParked ? at.current : null);
       return;
     }
     const target = { x: Math.round(gx), y: Math.round(gy) };
-    const from = at.current;
-    const dx = from ? target.x - from.x : 0;
-    const dy = from ? target.y - from.y : 0;
-    if (!from || !animate || Math.hypot(dx, dy) < 2) {
+    const from = at.current ?? (animate ? start.current : null);
+    if (!from || !animate || Math.hypot(target.x - from.x, target.y - from.y) < 2) {
       at.current = target;
       setPos(target);
       return;
     }
-    // Longer trips take more frames: 3 to 8 frames (150 to 400 ms).
-    const frames = Math.max(3, Math.min(8, Math.ceil(Math.hypot(dx, dy) / 90)));
-    let k = 0;
-    const id = window.setInterval(() => {
-      k += 1;
-      const t = k / frames;
-      const eased = 1 - (1 - t) ** 3;
-      const next = k >= frames ? target : { x: Math.round(from.x + dx * eased), y: Math.round(from.y + dy * eased) };
+    const duration = glideMs(Math.hypot(target.x - from.x, target.y - from.y));
+    const began = performance.now();
+    let frame = 0;
+    const step = (now: number) => {
+      const t = Math.min(1, (now - began) / duration);
+      const next = glidePoint(from, target, t);
       at.current = next;
       setPos(next);
-      if (k >= frames) window.clearInterval(id);
-    }, 50);
-    return () => window.clearInterval(id);
-  }, [gx, gy, animate]);
+      if (t < 1) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [gx, gy, animate, remember, showParked]);
   return pos;
 }
 
@@ -362,7 +396,8 @@ function RainbowWedges({ w, h, turn }: { w: number; h: number; turn: number }) {
   );
 }
 
-function Ring({ w, h, reduced, notch: rawNotch, rainbow, calm }: { w: number; h: number; reduced: boolean; notch: ScreenNotch | null; rainbow: boolean; calm: boolean }) {
+// Memoized, like TargetOutline: the cursor re-renders the overlay every frame while it moves.
+const Ring = memo(function Ring({ w, h, reduced, notch: rawNotch, rainbow, calm }: { w: number; h: number; reduced: boolean; notch: ScreenNotch | null; rainbow: boolean; calm: boolean }) {
   const frame = useStepClock(1000 / 600, !reduced && !calm);
   const turn = useStepClock(RAINBOW_FPS, rainbow && !reduced);
   const s = reduced || calm ? 3 : (BREATH[frame % BREATH.length] ?? 4);
@@ -412,11 +447,11 @@ function Ring({ w, h, reduced, notch: rawNotch, rainbow, calm }: { w: number; h:
       <g className="fill-ink">{band(s, 1, w, h, notch)}</g>
     </svg>
   );
-}
+});
 
 /* ------------------------------------------------------ target outline */
 
-function TargetOutline({ target, reduced }: { target: NonNullable<AgentVisual['target']>; reduced: boolean }) {
+const TargetOutline = memo(function TargetOutline({ target, reduced }: { target: NonNullable<AgentVisual['target']>; reduced: boolean }) {
   const pad = 4;
   const x = Math.round(target.x - pad);
   const y = Math.round(target.y - pad);
@@ -443,7 +478,7 @@ function TargetOutline({ target, reduced }: { target: NonNullable<AgentVisual['t
       <path d={d} fill="none" strokeWidth={2} strokeDasharray="2 2" strokeDashoffset={(step % 2) * 2 + 2} style={{ stroke: 'var(--paper)' }} />
     </svg>
   );
-}
+});
 
 /* --------------------------------------------------------- the caption */
 
@@ -620,7 +655,15 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   }, [shown, watch]);
 
   const cursor = shown ? visual.cursor : undefined;
-  const pos = useStepGlide(cursor ? { x: cursor.x, y: cursor.y } : null, !reduced);
+  // Between actions the cursor waits where it last acted (in Watch mode it shows,
+  // thinking), so the next move starts there instead of jumping across the screen.
+  const parked = shown && ownWork && !cursor;
+  const pos = useGlide(cursor ? { x: cursor.x, y: cursor.y } : null, {
+    animate: !reduced,
+    remember: shown && ownWork,
+    showParked: watch,
+    origin: { x: Math.round(w / 2), y: (notch ? Math.round(notch.height) : 0) + 64 },
+  });
   const arrived = Boolean(cursor && pos && pos.x === Math.round(cursor.x) && pos.y === Math.round(cursor.y));
 
   // The tag sits beside the cursor and flips to the left near the right edge.
@@ -668,7 +711,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
 
   if (!shown && !captioned) return null;
 
-  const action: CursorAction = cursor?.action ?? 'move';
+  const action: CursorAction = cursor?.action ?? (parked ? 'think' : 'move');
   const thinking = action === 'think';
   const hotspot = flowCursorHotspot(scale);
   let tagStyle: CSSProperties | undefined;
