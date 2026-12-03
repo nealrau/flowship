@@ -422,7 +422,7 @@ fn sentence_end(toks: &[Tok], from: usize) -> usize {
 
 /// Words that join two parts of one time or date ("Tuesday at 4", "the 5th of May").
 const WHEN_JOINS: &[&str] = &["at", "on", "the", "of"];
-/// Words a restatement may carry on with after its new time ("Tuesday 4pm and call Ashley").
+/// Words a restatement may carry on with after its new time ("Tuesday 4pm and call Priya").
 const CARRY_ON: &[&str] = &["and", "or", "but", "so", "because", "with", "for", "to", "then", "instead", "please"];
 
 /// Times, days, and dates: values a speaker corrects one for another.
@@ -506,7 +506,7 @@ fn vocative_at(toks: &[Tok], i: usize) -> bool {
 ///
 /// After an erase ("never mind"), a new day or time replaces the old one even
 /// when the kind differs ("at 4 a.m. Never mind. This Tuesday."). The speaker
-/// may carry on after a new time ("Tuesday 4pm and call Ashley") or after a
+/// may carry on after a new time ("Tuesday 4pm and call Priya") or after a
 /// new name for the person greeted ("Hey Colin. Never mind. Leo, the deck is
 /// ready."), when the old value ended its sentence.
 fn restate(toks: &[Tok], prev: std::ops::Range<usize>, rest: std::ops::Range<usize>, erased: bool) -> Option<Vec<Tok>> {
@@ -1498,16 +1498,16 @@ mod tests {
         assert_eq!(run("Hey Colin. Never mind. Leo, meeting is at four. I mean, 4 a.m."), "Hey Leo, meeting is at 4 a.m.");
         assert_eq!(run("Hey Colin, never mind, Leo, the meeting is at 4, I mean 4 a.m."), "Hey Leo, the meeting is at 4 a.m.");
         assert_eq!(
-            run("We need to make the call before Monday 3 p.m. Never mind, I mean Tuesday 4 p.m. and call Ashley."),
-            "We need to make the call before Tuesday 4 p.m. and call Ashley."
+            run("We need to make the call before Monday 3 p.m. Never mind, I mean Tuesday 4 p.m. and call Priya."),
+            "We need to make the call before Tuesday 4 p.m. and call Priya."
         );
         assert_eq!(
             run("Hi Colin. I mean no, Leo. Let's have our meeting at 3 p.m. I mean 4 a.m. Never mind. Uh this Tuesday."),
             "Hi Leo. Let's have our meeting this Tuesday."
         );
         assert_eq!(
-            run("Hi Colin, couple things to sort out. We need to make the call before Monday 3 p.m. Never mind, I mean Tuesday 4pm and call Ashley."),
-            "Hi Colin, couple things to sort out. We need to make the call before Tuesday 4pm and call Ashley."
+            run("Hi Colin, couple things to sort out. We need to make the call before Monday 3 p.m. Never mind, I mean Tuesday 4pm and call Priya."),
+            "Hi Colin, couple things to sort out. We need to make the call before Tuesday 4pm and call Priya."
         );
         assert_eq!(
             run("We have the meeting on Monday I mean no, the meeting on Tuesday at 3 p.m. and the video to film."),
