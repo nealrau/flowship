@@ -36,11 +36,11 @@ mic: [
 
 - `.` is empty, `1` is tone 1, `2` is tone 2.
 - **Padding.** The outer ring of pixels stays empty, so the live area is the inner 14 x 14. The test suite fails if any pixel touches the edge.
-- **Stroke.** 1 px. 2 px only for emphasis: the glyphs inside `warning`, `info`, `error`, and `help`, the `search` handle, and the 2 x 2 tips of the `agent` star.
-- **Solid glyphs.** Media transport is solid so it reads at a glance inside a button: `play`, `pause`, and `stop` share an 8 x 8 box, and the `record` dot is a 10 px circle because a circle looks smaller than a square of the same width. The `code` cursor and the `mic-live` capsule are solid on purpose. `github` is solid because GitHub's mark is: a disc with the cat cut out, so the page color shows through in both themes. The `mode-ninja` hood is solid so it reads as a mask, not a no-entry sign. The `ship` mark is dense too, because it follows the logo's 16 px drawing pixel for pixel.
+- **Stroke.** 1 px. 2 px only for emphasis: the glyphs inside `warning`, `info`, `error`, and `help`, and the `search` handle.
+- **Solid glyphs.** Media transport is solid so it reads at a glance inside a button: `play`, `pause`, and `stop` share an 8 x 8 box, and the `record` dot is a 10 px circle because a circle looks smaller than a square of the same width. The `mic-live` capsule is solid on purpose. `github` is solid because GitHub's mark is: a disc with the cat cut out, so the page color shows through in both themes. The `mode-ninja` hood is solid so it reads as a mask, not a no-entry sign. The `ship` mark is dense too, because it follows the logo's 16 px drawing pixel for pixel.
 - **Stepped corners.** Boxes drop their corner pixel (a 1 px stepped radius), matching the stepped focus ring in `color.md`. Square corners are kept only where the object is square in life: `stop`, the `chip` body, the `shortcut` keys.
 - **Circles** use symmetric step patterns, read as runs from the top edge toward the side: 14 px is 6, 2, 2, 6; 12 px is 4, 2, 2, 4; 10 px is 4, 1, 1, 4; 11 px (odd, for a center pixel) is 5, 2, 1, 5.
-- **Diagonals** are either clean 45 degree single-pixel steps or a constant run length along the whole edge (2:1 on `play`, the `warning` triangle, `send`, and the `scribe` nib). Never mixed runs on a straight edge. Parallel 45 degree lines sit at least three diagonals apart, or their corners touch and the pair reads as a smear.
+- **Diagonals** are either clean 45 degree single-pixel steps or a constant run length along the whole edge (2:1 on `play`, the `warning` triangle, `send`, and the bottom edge of the `agent` cursor). Never mixed runs on a straight edge. Parallel 45 degree lines sit at least three diagonals apart, or their corners touch and the pair reads as a smear.
 - **Centering.** Even-width shapes center on the true middle, between columns 7 and 8. Shapes that need a single center pixel (a 1 px stem, a plus, a caret) center on column 7 and row 7, half a pixel up and left of true center, and every icon in the set makes the same choice.
 - **Optical size.** Circles fill 14 x 14. Boxes, windows, and keycaps are 12 to 14 wide with stepped corners. Landscape objects (envelope, keyboard, laptop) are about 14 x 10, portrait ones (file, mic, nib) about 10 x 14. Thin glyphs such as chevrons are smaller (5 x 9) so their weight matches the rest.
 - **No anti-aliasing.** A pixel is on or off. Render only at whole multiples of 16.
@@ -52,11 +52,12 @@ mic: [
 | 1 | `1` | `currentColor` |
 | 2 | `2` | `var(--pixel-icon-2, currentColor)` |
 
-Two tones at most. Without the variable, tone 2 falls back to `currentColor`, so every icon is correct in one color. Five icons use tone 2:
+Two tones at most. Without the variable, tone 2 falls back to `currentColor`, so every icon is correct in one color. Eight icons use tone 2:
 
 - `mic-live` (the capsule) and `record` (the dot) take `live`, and only while the microphone is open. That follows rule 1 of `color.md`: if something is vermilion, the mic is open.
 - `mode-watch` (the screen ring) can take `mark`, matching the yellow ring drawn around the screen in Watch mode.
 - `mode-rogue` (the crossed bones) can take any accent except `live`.
+- `scribe` (the shaded vane), `agent` (the cursor's bevel) and `code` (the computer's top and side faces) take their mode's accent where a page sets it: sepia, moss and slate, with tone 1 in ink. The site's mode tabs do this. The desktop `ModeMark` colors the whole mark in the pigment instead.
 - `ship` (the shaded half of each sail) follows `currentColor` by default, which makes the shaded halves solid. Set `--pixel-icon-2: var(--ink-muted)` to get the logo's light and shade.
 
 ```css
@@ -91,9 +92,9 @@ The three modes are told apart by silhouette first and pigment second, like thei
 
 | Mode | Icon | Silhouette |
 |---|---|---|
-| Scribe | `scribe` | A fountain pen nib: narrow neck, flared shoulders, breather hole, slit to the point. |
-| Agent | `agent` | A four-point star with concave sides and solid 2 x 2 tips. |
-| Code | `code` | A prompt chevron with a solid block cursor. |
+| Scribe | `scribe` | A feather quill with its nib to the lower left: a rachis between the lit vane and the shaded vane (tone 2), and an ink stroke under the nib. |
+| Agent | `agent` | Flow's arrow cursor, the kite of the cursor sprite with its bevel in tone 2, with two line eyes: a little character. |
+| Code | `code` | A computer at a three-quarter angle: a front face with a prompt, top and side faces in tone 2, on a keyboard slab. |
 
 The test suite checks that no two marks share more than 35 percent of their pixels.
 
@@ -232,7 +233,7 @@ const tip = flowCursorHotspot(2); // { x: 12, y: 12 } at scale 2
 
 ```sh
 node packages/ui/scripts/build-icons.mjs      # app icon (PNGs, icns, ico) and menu bar icons
-node packages/ui/scripts/preview-icons.mjs    # contact sheets (icons, brand, cursor) in packages/ui/preview/
+node packages/ui/scripts/preview-icons.mjs    # contact sheets (icons, mode marks, brand, cursor) in packages/ui/preview/
 node --test packages/ui/scripts/icons.test.mjs
 ```
 
@@ -281,6 +282,7 @@ The set was reviewed on contact sheets in three passes, plus later additions:
 4. **Added on request.** `github`, a pixel version of GitHub's mark, drawn to a grid supplied and reviewed by the user. It is used only to link to the repository, so `branch` stays the icon for source code in general. It is heavier than the outline icons by design, like the mark it stands for.
 5. **Monochrome app icon.** Following the logo feedback (white, blacks, greys), the coloured speech-bubble boat was retired. The app icon is now the logo's ship on the badge's grey plate, built from `renderLogo` so it cannot drift from the logo. The menu bar icons are the same ship in one bit, over calm water when idle and a sound wave while listening. I compared corner steps (4, 2, 1, 1 against 5, 3, 2, 1, 1) and face sizes (22 against 24 plate pixels) at every size. The rounder corner and the 24 pixel face match the macOS body size best, at the cost of a slightly smaller ship.
 6. **The `ship` icon follows the logo.** Redrawn from the logo's 16 px drawing (`renderLogo` at 16) without the sea. Spars, edges, hull and pennant are tone 1, the shaded half of each sail is tone 2, and the lit half is clear. The logo fills the whole 16 px square, so the icon drops the 2 px bowsprit and one hull row to keep the 1 px padding. Of the rows I could drop (keel, lower hull, wale, pennant), the lower hull row keeps both the speech-bubble pennant and a tapered keel. I checked both places it appears at their real sizes and backgrounds, light and dark: onboarding's last step (16 px, ink, beside muted text) and Settings, About (32 px, ink on the quiet panel).
+7. **New mode marks.** At the user's request the nib, star and prompt became a quill, a cursor character and a computer. The quill is cut from a leaf profile along a 45 degree rachis, so its outline stays continuous. The cursor borrows the kite and bevel of Flow's cursor sprite, so the Agent mark and the on-screen cursor are one character. The computer's first drafts spilled past the padding, so its depth is one top row and one side column. I checked all three at 16 and 32 px, light and dark, in every coloring they get: ink with the accent as tone 2 (the site tabs), plain `currentColor`, the desktop `ModeMark` in pigment (switcher, history, approvals, onboarding), the moss `agent` icons in Agent mode, and paper on ink in the primary button.
 
 Known weak spots, worth another look in context:
 
@@ -290,3 +292,4 @@ Known weak spots, worth another look in context:
 - `control-key` and `chevron-up` are the same caret at two sizes, which is true to the keyboard symbol but easy to mix up.
 - `globe`: two latitudes plus a meridian is dense at 1x.
 - `history`: its counterclockwise arrowhead is small next to the clock hands.
+- `style` and `scribe` are both feather pens. `style` is a slim outline feather, `scribe` a full two-tone quill with an ink stroke. They read apart side by side, but `style` could take a different subject.

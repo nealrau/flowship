@@ -7,6 +7,7 @@
 //   icons-light.png   every icon at 4x, 2x and 1x, ink on paper
 //   icons-dark.png    the same, ivory on night
 //   brand.png         app icon at every size, and the menu bar icons
+//   modes.png         scribe, agent, code as the site tabs, ModeMark, and buttons color them
 //   cursor.png        every frame of Flow's pixel mouse on six backgrounds
 //   contact-sheet.png all of the above stacked in one image
 //
@@ -224,6 +225,54 @@ function cursorPanel() {
   return c;
 }
 
+// --- mode marks panel: scribe, agent, code the way pages color them ------------
+// Each row is one real use, at 16 and at 32 px (enlarged 2x next to it for
+// review), in light and dark: the site's mode tabs (ink with the mode accent
+// as tone 2), plain currentColor, the desktop ModeMark (all in the pigment),
+// and a primary button (paper on ink).
+const MODE_ACCENT = {
+  light: { scribe: '#87663F', agent: '#55703D', code: '#4C5B63' },
+  dark: { scribe: '#C9A06C', agent: '#97B27D', code: '#9DAEB7' },
+};
+const PAGE = {
+  light: { paper: '#F5F0E6', raised: '#FBF8F1', ink: '#1D1A16' },
+  dark: { paper: '#171512', raised: '#211E19', ink: '#F2EADB' },
+};
+
+function modesPanel() {
+  const uses = [
+    ['site tab, ink + accent', 'raised', (p) => p.ink, (p, a) => a],
+    ['currentColor', 'paper', (p) => p.ink, (p) => p.ink],
+    ['desktop ModeMark, pigment', 'raised', (p, a) => a, (p, a) => a],
+    ['primary button, paper on ink', 'ink', (p) => p.paper, (p) => p.paper],
+  ];
+  const width = MARGIN * 2 + COLS * CELL_W;
+  const half = Math.floor(width / 2);
+  const rowH = 92;
+  const height = MARGIN + HEADER + uses.length * rowH + MARGIN;
+  const c = new Canvas(width, height, rgb(PAGE.light.paper));
+  c.rect(half, 0, width - half, height, rgb(PAGE.dark.paper));
+  ['light', 'dark'].forEach((theme, i) => {
+    const p = PAGE[theme];
+    const x0 = i * half + MARGIN;
+    text(c, `Mode marks, ${theme}: 16 px, 32 px, and 32 px at 2x`, x0, MARGIN, rgb(p.ink), 2);
+    uses.forEach(([label, bg, t1, t2], u) => {
+      const y = MARGIN + HEADER + u * rowH;
+      text(c, label, x0, y, rgb(p.ink), 1);
+      c.rect(x0, y + 10, half - 2 * MARGIN, 72, rgb(p[bg]));
+      ['scribe', 'agent', 'code'].forEach((mode, m) => {
+        const a = MODE_ACCENT[theme][mode];
+        const colors = { 1: rgb(t1(p, a)), 2: rgb(t2(p, a)) };
+        const mx = x0 + 8 + m * 224;
+        drawGrid(c, icons[mode], mx, y + 38, 1, colors);
+        drawGrid(c, icons[mode], mx + 28, y + 30, 2, colors);
+        drawGrid(c, icons[mode], mx + 72, y + 14, 4, colors);
+      });
+    });
+  });
+  return c;
+}
+
 function stack(canvases, bg) {
   const width = Math.max(...canvases.map((c) => c.width));
   const height = canvases.reduce((s, c) => s + c.height, 0);
@@ -241,12 +290,14 @@ const light = iconPanel('light');
 const dark = iconPanel('dark');
 const brand = brandPanel();
 const cursor = cursorPanel();
+const modes = modesPanel();
 const outputs = {
   'icons-light.png': light,
   'icons-dark.png': dark,
+  'modes.png': modes,
   'brand.png': brand,
   'cursor.png': cursor,
-  'contact-sheet.png': stack([light, dark, brand, cursor], THEMES.light.bg),
+  'contact-sheet.png': stack([light, dark, modes, brand, cursor], THEMES.light.bg),
 };
 for (const [file, canvas] of Object.entries(outputs)) {
   writeFileSync(join(outDir, file), canvas.png());

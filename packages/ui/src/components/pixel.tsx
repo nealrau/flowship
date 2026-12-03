@@ -101,7 +101,7 @@ export interface ModeMarkProps {
 }
 
 /**
- * A mode's mark from the shared icon set (scribe nib, agent star, code cursor)
+ * A mode's mark from the shared icon set (Scribe quill, Agent cursor with eyes, Code computer)
  * in its pigment. Shape first, color second.
  */
 export function ModeMark({ mode, size = 16, label, className }: ModeMarkProps) {
