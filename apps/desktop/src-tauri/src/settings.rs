@@ -273,8 +273,79 @@ impl UpdateChannel {
 
 /// Model ids, shared with `models.rs`.
 pub const APPLE_SPEECH: &str = "apple-speech";
-pub const PARAKEET: &str = "parakeet-tdt-0.6b-v3";
+/// NVIDIA Parakeet TDT 0.6B v2: English, the default for English (D74).
+pub const PARAKEET_V2: &str = "parakeet-tdt-0.6b-v2";
+/// NVIDIA Parakeet TDT 0.6B v3: 25 European languages.
+pub const PARAKEET_V3: &str = "parakeet-tdt-0.6b-v3";
+/// OpenAI Whisper large-v3-turbo: about 100 languages, for the rest.
+pub const WHISPER_TURBO: &str = "whisper-large-v3-turbo";
 pub const APPLE_FOUNDATION: &str = "apple-foundation";
+
+/// The languages Parakeet TDT 0.6B v3 understands (ISO 639-1, its model card).
+pub const PARAKEET_V3_LANGUAGES: &[&str] =
+    &["bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "ru", "sk", "sl", "es", "sv", "uk"];
+
+/// The open speech model FlowShip picks for a person whose system languages
+/// are these, most preferred first (D74). English: Parakeet v2, or v3 when
+/// another of v3's languages is also listed, since v3 covers English too. One
+/// of v3's 25 languages first: v3. Anything else: Whisper large-v3-turbo.
+pub fn speech_engine_for(languages: &[String]) -> &'static str {
+    let codes: Vec<String> = languages.iter().filter_map(|l| primary_language(l)).collect();
+    match codes.first().map(String::as_str) {
+        None | Some("en") => {
+            let european = codes.iter().any(|c| c != "en" && PARAKEET_V3_LANGUAGES.contains(&c.as_str()));
+            if european { PARAKEET_V3 } else { PARAKEET_V2 }
+        }
+        Some(code) if PARAKEET_V3_LANGUAGES.contains(&code) => PARAKEET_V3,
+        Some(_) => WHISPER_TURBO,
+    }
+}
+
+/// "en-US" and "en_GB" give "en"; "zh-Hant-TW" gives "zh".
+fn primary_language(locale: &str) -> Option<String> {
+    let code = locale.trim().split(['-', '_']).next()?.to_ascii_lowercase();
+    (code.len() >= 2 && code.chars().all(|c| c.is_ascii_alphabetic())).then_some(code)
+}
+
+/// The system's preferred languages, most preferred first ("en-US", "fr-FR").
+pub fn system_languages() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        use core_foundation::array::{CFArray, CFArrayRef};
+        use core_foundation::base::TCFType;
+        use core_foundation::string::CFString;
+        #[link(name = "CoreFoundation", kind = "framework")]
+        unsafe extern "C" {
+            fn CFLocaleCopyPreferredLanguages() -> CFArrayRef;
+        }
+        let array = unsafe { CFLocaleCopyPreferredLanguages() };
+        if array.is_null() {
+            return Vec::new();
+        }
+        // The Copy rule: this function owns the array it was given.
+        let array: CFArray<CFString> = unsafe { CFArray::wrap_under_create_rule(array) };
+        array.iter().map(|s| s.to_string()).collect()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // LOCALE_NAME_MAX_LENGTH is 85 characters, the terminating zero included.
+        let mut name = [0u16; 85];
+        let len = unsafe { windows::Win32::Globalization::GetUserDefaultLocaleName(&mut name) };
+        if len <= 1 {
+            return Vec::new();
+        }
+        vec![String::from_utf16_lossy(&name[..len as usize - 1])]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        std::env::var("LANG").map(|l| vec![l]).unwrap_or_default()
+    }
+}
+
+/// Whether `id` names a speech model this system can run.
+pub fn is_speech_engine(id: &str) -> bool {
+    matches!(id, PARAKEET_V2 | PARAKEET_V3 | WHISPER_TURBO) || (id == APPLE_SPEECH && cfg!(target_os = "macos"))
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -305,6 +376,9 @@ pub struct Settings {
     pub history_retention_days: u32,
     pub launch_at_login: bool,
     pub theme: Theme,
+    /// What FlowShip calls the person in greetings. Starts as the first name
+    /// of the Mac account; whatever they set later is kept, empty included.
+    pub display_name: String,
     pub check_for_updates: bool,
     pub update_channel: UpdateChannel,
     pub agent_execution: AgentExecution,
@@ -330,6 +404,39 @@ pub struct Settings {
 /// The default voice (D70).
 pub const DEFAULT_VOICE: &str = "phonon-hadley";
 
+/// Longest display name kept.
+const MAX_NAME: usize = 60;
+
+/// The first word of the Mac account's full name (NSFullUserName), for the
+/// greeting; empty when there is none or off macOS.
+pub fn account_first_name() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::rc::Retained;
+        use objc2_foundation::NSString;
+        #[link(name = "Foundation", kind = "framework")]
+        unsafe extern "C" {
+            fn NSFullUserName() -> *mut NSString;
+        }
+        let full = objc2::rc::autoreleasepool(|_| {
+            // SAFETY: NSFullUserName returns an autoreleased NSString (or nil),
+            // retained here before the pool drains.
+            let name: Option<Retained<NSString>> = unsafe { Retained::retain_autoreleased(NSFullUserName()) };
+            name.map(|n| n.to_string()).unwrap_or_default()
+        });
+        first_name(&full)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        String::new()
+    }
+}
+
+/// "Ada Lovelace" gives "Ada".
+fn first_name(full: &str) -> String {
+    full.split_whitespace().next().unwrap_or_default().chars().take(MAX_NAME).collect()
+}
+
 fn default_agent_folders() -> Vec<String> {
     ["~/Desktop", "~/Documents", "~/Downloads"].iter().map(|f| f.to_string()).collect()
 }
@@ -352,12 +459,14 @@ impl Default for Settings {
             learn_corrections: true,
             styles: Styles::default(),
             language: "auto".into(),
-            // Windows has no Apple speech; the open model is its only engine.
-            speech_engine: if windows { PARAKEET.into() } else { APPLE_SPEECH.into() },
+            // An open model everywhere, picked by the system language (D74). Apple
+            // speech stays a choice in Settings on macOS; nothing switches to it.
+            speech_engine: speech_engine_for(&system_languages()).into(),
             polish_model: if windows { "off".into() } else { APPLE_FOUNDATION.into() },
             history_retention_days: 30,
             launch_at_login: true,
             theme: Theme::System,
+            display_name: account_first_name(),
             check_for_updates: true,
             update_channel: UpdateChannel::Stable,
             agent_execution: AgentExecution::Watch,
@@ -385,8 +494,8 @@ impl Settings {
         if self.language.trim().is_empty() {
             self.language = "auto".into();
         }
-        if self.speech_engine.trim().is_empty() {
-            self.speech_engine = Settings::default().speech_engine;
+        if !is_speech_engine(self.speech_engine.trim()) {
+            self.speech_engine = speech_engine_for(&system_languages()).into();
         }
         if self.polish_model.trim().is_empty() {
             self.polish_model = "off".into();
@@ -398,6 +507,7 @@ impl Settings {
         if self.agent_voice.trim().is_empty() {
             self.agent_voice = DEFAULT_VOICE.into();
         }
+        self.display_name = self.display_name.trim().chars().take(MAX_NAME).collect();
         self.agent_folders = self.agent_folders.iter().map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect();
         self
     }
@@ -500,6 +610,29 @@ impl SettingsStore {
     }
 }
 
+/// The key-value flag that records the one-time move below.
+pub const OPEN_SPEECH_MOVED: &str = "speech.open-default";
+
+/// Apple speech was the default speech engine on macOS until D74. Settings
+/// saved then name it whether or not the person ever chose it, so once, at the
+/// first start of a build with the open default, `apple-speech` becomes the
+/// open model for the system language. Choosing Apple speech in Settings
+/// afterwards sticks: the flag keeps this from running again. Returns the new
+/// engine when it moved.
+pub fn move_to_open_speech(store: &SettingsStore, done: bool, languages: &[String]) -> Option<&'static str> {
+    if done || store.get().speech_engine != APPLE_SPEECH {
+        return None;
+    }
+    let engine = speech_engine_for(languages);
+    match store.apply_patch(&serde_json::json!({ "speechEngine": engine })) {
+        Ok(_) => Some(engine),
+        Err(e) => {
+            log::warn!("could not move the speech engine to the open model: {e}");
+            None
+        }
+    }
+}
+
 /// Writes a file so readers never see a half-written version.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -558,8 +691,13 @@ mod tests {
             assert_eq!(v["pushKey"], json!("ctrl-win"));
         } else {
             assert_eq!(v["pushKey"], json!("fn"));
-            assert_eq!(v["speechEngine"], json!("apple-speech"));
             assert_eq!(v["polishModel"], json!("apple-foundation"));
+        }
+        // An open model on every system, never Apple speech (D74).
+        assert_eq!(v["speechEngine"], json!(speech_engine_for(&system_languages())));
+        assert_ne!(v["speechEngine"], json!(APPLE_SPEECH));
+        if cfg!(target_os = "macos") {
+            assert!(!system_languages().is_empty(), "macOS always lists at least one language");
         }
     }
 
@@ -568,7 +706,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         let fields = [
             "pushKey", "handsFree", "commandModifier", "sounds", "soundVolume", "bubble", "cleanup", "backtrack", "spokenFormatting", "smartMode",
-            "promptMode", "learnCorrections", "styles", "language", "speechEngine", "polishModel", "historyRetentionDays", "launchAtLogin", "theme",
+            "promptMode", "learnCorrections", "styles", "language", "speechEngine", "polishModel", "historyRetentionDays", "launchAtLogin", "theme", "displayName",
             "checkForUpdates", "updateChannel", "agentExecution", "agentPermission", "agentCustomRules", "agentFolders", "agentRemoteModel",
             "mcpEnabled", "mcpPermission", "speakReplies", "agentVoice", "voicePace",
         ];
@@ -684,6 +822,87 @@ mod tests {
         let mut old = serde_json::to_value(Settings::default()).unwrap();
         old.as_object_mut().unwrap().remove("agentRemoteModel");
         assert!(!serde_json::from_value::<Settings>(old).unwrap().agent_remote_model);
+    }
+
+    #[test]
+    fn the_display_name_starts_as_the_account_first_name_and_then_is_the_persons() {
+        assert_eq!(first_name("Ada Lovelace"), "Ada");
+        assert_eq!(first_name("  Grace  Brewster Hopper "), "Grace");
+        assert_eq!(first_name(""), "");
+        let base = Settings::default();
+        assert_eq!(base.display_name, account_first_name());
+        if cfg!(target_os = "macos") {
+            assert!(!base.display_name.contains(' '), "one word: {:?}", base.display_name);
+        }
+        // Whatever the person sets is kept, an empty name included (no name in greetings).
+        assert_eq!(merge_patch(&base, &json!({ "displayName": "Sam" })).unwrap().display_name, "Sam");
+        assert_eq!(merge_patch(&base, &json!({ "displayName": "  Sam  " })).unwrap().display_name, "Sam");
+        let cleared = merge_patch(&base, &json!({ "displayName": "" })).unwrap();
+        assert_eq!(cleared.display_name, "");
+        let saved: Settings = serde_json::from_value(serde_json::to_value(&cleared).unwrap()).unwrap();
+        assert_eq!(saved.normalized().display_name, "", "an empty name stays empty after a restart");
+        assert_eq!(merge_patch(&base, &json!({ "displayName": "x".repeat(200) })).unwrap().display_name.len(), 60);
+        // Settings from before the field existed get the account's first name.
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("displayName");
+        assert_eq!(serde_json::from_value::<Settings>(old).unwrap().display_name, account_first_name());
+    }
+
+    #[test]
+    fn the_open_speech_model_follows_the_system_language() {
+        let langs = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(speech_engine_for(&langs(&["en-US"])), PARAKEET_V2);
+        assert_eq!(speech_engine_for(&langs(&["en-GB", "en"])), PARAKEET_V2);
+        assert_eq!(speech_engine_for(&[]), PARAKEET_V2, "unknown means English");
+        // Another of v3's languages next to English: v3, which covers both.
+        assert_eq!(speech_engine_for(&langs(&["en-US", "de-DE"])), PARAKEET_V3);
+        assert_eq!(speech_engine_for(&langs(&["en-US", "ja-JP"])), PARAKEET_V2);
+        for first in ["fr-FR", "es-419", "pt_BR", "uk-UA", "mt"] {
+            assert_eq!(speech_engine_for(&langs(&[first, "en-US"])), PARAKEET_V3, "{first}");
+        }
+        for first in ["ja-JP", "zh-Hant-TW", "hi-IN", "ko", "tr-TR"] {
+            assert_eq!(speech_engine_for(&langs(&[first, "en-US"])), WHISPER_TURBO, "{first}");
+        }
+        assert_eq!(PARAKEET_V3_LANGUAGES.len(), 25);
+    }
+
+    #[test]
+    fn unknown_or_unavailable_speech_engines_are_replaced() {
+        let base = Settings::default();
+        let picked = speech_engine_for(&system_languages());
+        assert_eq!(merge_patch(&base, &json!({ "speechEngine": "" })).unwrap().speech_engine, picked);
+        assert_eq!(merge_patch(&base, &json!({ "speechEngine": "parakeet-tdt-9b" })).unwrap().speech_engine, picked);
+        for id in [PARAKEET_V2, PARAKEET_V3, WHISPER_TURBO] {
+            assert_eq!(merge_patch(&base, &json!({ "speechEngine": id })).unwrap().speech_engine, id);
+        }
+        // Apple speech is a choice on macOS only.
+        let apple = merge_patch(&base, &json!({ "speechEngine": APPLE_SPEECH })).unwrap().speech_engine;
+        assert_eq!(apple, if cfg!(target_os = "macos") { APPLE_SPEECH } else { picked });
+    }
+
+    #[test]
+    fn the_old_apple_default_moves_to_the_open_model_once() {
+        let dir = std::env::temp_dir().join(format!("flowship-settings-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("settings.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Settings saved by an earlier build, with Apple speech as the default.
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old["speechEngine"] = json!(APPLE_SPEECH);
+        std::fs::write(&path, old.to_string()).unwrap();
+        let store = SettingsStore::load(path.clone());
+        if cfg!(target_os = "macos") {
+            let fr = vec!["fr-FR".to_string()];
+            assert_eq!(move_to_open_speech(&store, false, &fr), Some(PARAKEET_V3));
+            assert_eq!(SettingsStore::load(path.clone()).get().speech_engine, PARAKEET_V3, "saved");
+            // Choosing Apple speech by hand later sticks.
+            store.apply_patch(&json!({ "speechEngine": APPLE_SPEECH })).unwrap();
+            assert_eq!(move_to_open_speech(&store, true, &fr), None);
+            assert_eq!(store.get().speech_engine, APPLE_SPEECH);
+        }
+        // Nothing to do for a person already on an open model.
+        store.apply_patch(&json!({ "speechEngine": PARAKEET_V2 })).unwrap();
+        assert_eq!(move_to_open_speech(&store, false, &[]), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -20,6 +20,8 @@ export interface SpeechBubbleProps {
   onCancel?: () => void;
   onUndo?: () => void;
   onCopy?: () => void;
+  /** The error's fix (snapshot.action): Download or Retry. */
+  onAction?: () => void;
   className?: string;
 }
 
@@ -76,7 +78,7 @@ function KeyButton({ children, onClick, label }: { children: ReactNode; onClick?
   );
 }
 
-export function SpeechBubble({ snapshot, getLevel, showPartial, onStop, onCancel, onUndo, onCopy, className }: SpeechBubbleProps) {
+export function SpeechBubble({ snapshot, getLevel, showPartial, onStop, onCancel, onUndo, onCopy, onAction, className }: SpeechBubbleProps) {
   const { state } = snapshot;
   const [undoLeft, setUndoLeft] = useState(3);
 
@@ -148,9 +150,16 @@ export function SpeechBubble({ snapshot, getLevel, showPartial, onStop, onCancel
     );
   } else {
     body = (
-      <div className="flex max-w-80 items-center gap-2 bg-mark px-3 py-2 text-on-mark">
+      <div className={cn('flex items-center gap-2 bg-mark px-3 py-2 text-on-mark', snapshot.action ? 'w-[340px]' : 'max-w-80')}>
         <VoiceOrb state="error" shape="drop" grid={16} scale={1} />
-        <span className="font-pixel text-px-1">{snapshot.message ?? 'Something went wrong.'}</span>
+        <span className="min-w-0 flex-1 font-pixel text-px-1">{snapshot.message ?? 'Something went wrong.'}</span>
+        {snapshot.action && (
+          <span className="shrink-0">
+            <KeyButton label={snapshot.action.label} onClick={onAction}>
+              {snapshot.action.label.toLowerCase()}
+            </KeyButton>
+          </span>
+        )}
       </div>
     );
   }

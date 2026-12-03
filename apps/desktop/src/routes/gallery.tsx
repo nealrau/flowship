@@ -165,6 +165,15 @@ export function Gallery() {
             />
           </Specimen>
         ))}
+        <Specimen label="error with its fix">
+          <SpeechBubble
+            snapshot={{
+              state: 'error',
+              message: 'Parakeet TDT 0.6B v2 is not downloaded yet.',
+              action: { kind: 'download', label: 'Download', modelId: 'parakeet-tdt-0.6b-v2' },
+            }}
+          />
+        </Specimen>
       </Section>
 
       {EXTRA_SECTIONS.map((S, i) => (

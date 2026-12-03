@@ -112,6 +112,10 @@ struct CaptureOptions: Sendable {
     var deviceID: String?
     var agc: Bool
     var transcriber: TranscriberChoice
+    /// Tests only: a 16 kHz mono WAV read at 1x speed in place of the microphone,
+    /// so the app's whole stop-to-text path can be timed without one. Accepted
+    /// only when the engine runs with FLOWSHIP_ENGINE_TEST_INPUT=1.
+    var testInput: URL?
 
     init(_ p: Params) throws {
         locale = try p.optionalString("locale") ?? "auto"
@@ -127,6 +131,12 @@ struct CaptureOptions: Sendable {
         deviceID = try p.optionalString("deviceId")
         agc = try p.bool("agc", default: true)
         transcriber = try TranscriberChoice(param: try p.optionalString("transcriber"))
+        if let path = try p.optionalString("testInputPath") {
+            guard ProcessInfo.processInfo.environment["FLOWSHIP_ENGINE_TEST_INPUT"] == "1" else {
+                throw EngineError.invalidParams("testInputPath is for tests and needs FLOWSHIP_ENGINE_TEST_INPUT=1.")
+            }
+            testInput = URL(fileURLWithPath: path)
+        }
     }
 }
 
@@ -135,16 +145,22 @@ final class CaptureSession: @unchecked Sendable {
     let id: String
     let options: CaptureOptions
     let audioURL: URL
-    let engine: AVAudioEngine
+    /// The microphone, or nil when a test feed stands in for it.
+    let engine: AVAudioEngine?
+    let feed: TestFeed?
     let processor: CaptureProcessor
     let recognizer: RecognitionSession?
     var configObserver: NSObjectProtocol?
 
-    init(id: String, options: CaptureOptions, audioURL: URL, engine: AVAudioEngine, processor: CaptureProcessor, recognizer: RecognitionSession?) {
+    init(
+        id: String, options: CaptureOptions, audioURL: URL, engine: AVAudioEngine?, feed: TestFeed? = nil,
+        processor: CaptureProcessor, recognizer: RecognitionSession?
+    ) {
         self.id = id
         self.options = options
         self.audioURL = audioURL
         self.engine = engine
+        self.feed = feed
         self.processor = processor
         self.recognizer = recognizer
     }
@@ -158,8 +174,55 @@ final class CaptureSession: @unchecked Sendable {
     func stopAudio() {
         if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
         configObserver = nil
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        feed?.stop()
+        if let engine {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
+    }
+}
+
+/// Tests only: plays a WAV file into a capture processor in 100 ms buffers at
+/// 1x speed, the way the microphone would deliver it, then nothing more.
+final class TestFeed: @unchecked Sendable {
+    private let lock = NSLock()
+    private let timer: DispatchSourceTimer
+    private let audio: AVAudioPCMBuffer
+    private var offset: AVAudioFrameCount = 0
+
+    init(url: URL, processor: CaptureProcessor) throws {
+        let file = try AVAudioFile(forReading: url)
+        guard let audio = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else {
+            throw EngineError("audio_file_error", "The test input could not be read.")
+        }
+        try file.read(into: audio)
+        self.audio = audio
+        timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "flowship.test-feed", qos: .userInteractive))
+        let chunk = AVAudioFrameCount(file.processingFormat.sampleRate / 10)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(100), leeway: .milliseconds(2))
+        timer.setEventHandler { [weak self] in
+            guard let self, let buffer = self.next(chunk) else { return }
+            processor.process(buffer)
+        }
+        timer.resume()
+    }
+
+    private func next(_ count: AVAudioFrameCount) -> AVAudioPCMBuffer? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard offset < audio.frameLength, let source = audio.floatChannelData else { return nil }
+        let n = min(count, audio.frameLength - offset)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: audio.format, frameCapacity: n), let target = buffer.floatChannelData else { return nil }
+        buffer.frameLength = n
+        for channel in 0..<Int(audio.format.channelCount) {
+            target[channel].update(from: source[channel].advanced(by: Int(offset)), count: Int(n))
+        }
+        offset += n
+        return buffer
+    }
+
+    func stop() {
+        timer.cancel()
     }
 }
 
@@ -179,6 +242,9 @@ actor AudioController {
 
     func start(_ params: Params) async throws -> JSON {
         let options = try CaptureOptions(params)
+        if let input = options.testInput {
+            return try startTestFeed(input, options: options)
+        }
 
         switch Permissions.microphoneStatus() {
         case "granted": break
@@ -257,6 +323,40 @@ actor AudioController {
         if options.sounds { Task { await SoundPlayer.shared.prepare() } }
         active = session
         Log.debug("capture \(id) started, transcriber \(plan?.label ?? "none")")
+        return ["sessionId": .string(id)]
+    }
+
+    /// `audio.start` with a test feed: the same processor, file, and events as
+    /// a real recording, with the WAV standing in for the microphone.
+    private func startTestFeed(_ input: URL, options: CaptureOptions) throws -> JSON {
+        if active != nil {
+            throw EngineError("busy", "A recording is already in progress. Stop or cancel it first.")
+        }
+        let id = UUID().uuidString.lowercased()
+        let url = AudioController.audioDirectory().appendingPathComponent("\(id).wav")
+        let wav = try WAVWriter(url: url)
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: EngineAudio.sampleRate, channels: 1, interleaved: false),
+              let resampler = Resampler(from: format)
+        else {
+            wav.finish()
+            throw EngineError("audio_engine_error", "The test feed has no usable format.")
+        }
+        let processor = CaptureProcessor(
+            resampler: resampler, agc: options.agc, wav: wav, recognizerInput: nil,
+            onLive: { Output.shared.event("recording", ["sessionId": .string(id)]) },
+            onLevel: { rms, peak in
+                Output.shared.event("level", ["sessionId": .string(id), "rms": .rounded(rms), "peak": .rounded(peak)])
+            })
+        let feed: TestFeed
+        do {
+            feed = try TestFeed(url: input, processor: processor)
+        } catch {
+            wav.finish()
+            try? FileManager.default.removeItem(at: url)
+            throw (error as? EngineError) ?? EngineError("audio_file_error", "The test input could not be read: \(error.localizedDescription)")
+        }
+        active = CaptureSession(id: id, options: options, audioURL: url, engine: nil, feed: feed, processor: processor, recognizer: nil)
+        Log.debug("capture \(id) started from a test feed")
         return ["sessionId": .string(id)]
     }
 
@@ -343,8 +443,7 @@ actor AudioController {
     /// default device changed). AVAudioEngine stops itself; rebuild the tap
     /// with the new format and keep recording into the same file.
     private func handleConfigurationChange(_ sessionID: String) {
-        guard let session = active, session.id == sessionID else { return }
-        let engine = session.engine
+        guard let session = active, session.id == sessionID, let engine = session.engine else { return }
         engine.inputNode.removeTap(onBus: 0)
         let format = engine.inputNode.outputFormat(forBus: 0)
         guard let resampler = Resampler(from: format) else {

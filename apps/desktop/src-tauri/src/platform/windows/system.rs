@@ -45,6 +45,10 @@ pub(crate) fn globe_key_action() -> GlobeKeyAction {
     GlobeKeyAction::NotApplicable
 }
 
+pub(crate) fn fix_globe_key() -> Result<GlobeKeyAction, PlatformError> {
+    Ok(GlobeKeyAction::NotApplicable)
+}
+
 pub(crate) fn open_settings_pane(pane: SettingsPane) -> Result<(), PlatformError> {
     let uri = wide(settings_uri(pane));
     // SAFETY: NUL-terminated strings that outlive the call; no owner window.

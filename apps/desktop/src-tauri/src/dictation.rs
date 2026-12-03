@@ -12,12 +12,12 @@
 //!   never overtake the start it cancels. The worker reports back with
 //!   `finished` or `reset`.
 
-use crate::bubble::BubbleState;
+use crate::bubble::{ActionKind, BubbleAction, BubbleState};
 use crate::db::{AppRef, HistoryEntry};
 use crate::platform::{self, FieldContext, InsertMethod, KeyEvent, PlatformError};
 use crate::scribe;
 use crate::settings::CommandModifier;
-use crate::speech::{Backend, Recording, StartOptions, Transcript};
+use crate::speech::{Backend, Recording, SpeechError, StartOptions, Transcript};
 use crate::state::AppState;
 use flowship_core::dictation::{Action, DEFAULT_MAX_MS, Dictation, Event, Mode, UNDO_WINDOW_MS};
 use flowship_core::{DictEntry, Snippet};
@@ -44,6 +44,9 @@ pub enum UiCommand {
     Stop,
     Cancel,
     Undo,
+    /// The error bubble's Retry: load the speech model again, then finish the
+    /// recording that was waiting for it, if there is one.
+    Retry,
 }
 
 enum Input {
@@ -281,6 +284,15 @@ impl Runtime {
                 self.feed(Event::CancelClicked, now);
             }
             UiCommand::Undo => self.feed(Event::UndoClicked, now),
+            UiCommand::Retry => {
+                if !self.machine.is_idle() {
+                    return;
+                }
+                if let Some(state) = self.app.try_state::<AppState>() {
+                    state.bubble.set_state(BubbleState::Processing);
+                }
+                let _ = self.ops.send(Op::Retry);
+            }
         }
     }
 
@@ -398,6 +410,7 @@ enum Op {
     Stop(Mode),
     Cancel { undoable: bool },
     Undo,
+    Retry,
 }
 
 struct Active {
@@ -406,7 +419,8 @@ struct Active {
     names: Vec<String>,
 }
 
-/// A cancelled recording kept for the undo window.
+/// A recording kept for later: a cancel's undo window, or a recording whose
+/// speech model did not load (Retry finishes it).
 struct Kept {
     path: PathBuf,
     backend: Backend,
@@ -414,11 +428,34 @@ struct Kept {
     strings: Vec<String>,
     ctx: FieldContext,
     names: Vec<String>,
+    mode: Mode,
+}
+
+/// Shows a speech error, with the button that fixes it when there is one:
+/// Download for a speech model that is not here, Retry for one that did not
+/// load. Dictation never switches to another engine instead (D74).
+fn report(state: &AppState, e: &SpeechError) {
+    match e {
+        SpeechError::ModelMissing { id, name } => match state.models.progress(id) {
+            Some(p) => state.bubble.error(format!("{name} is still downloading ({:.0}%). Dictation works when it is done.", p * 100.0)),
+            None => state.bubble.error_with_action(
+                e.to_string(),
+                BubbleAction { kind: ActionKind::Download, label: "Download".into(), model_id: Some(id.to_string()) },
+            ),
+        },
+        SpeechError::ModelFailed { id, .. } => {
+            state.bubble.error_with_action(e.to_string(), BubbleAction { kind: ActionKind::Retry, label: "Retry".into(), model_id: Some(id.to_string()) })
+        }
+        _ => state.bubble.error(e.to_string()),
+    }
+    play(state, "error");
 }
 
 async fn worker(app: AppHandle, mut ops: UnboundedReceiver<Op>) {
     let mut active: Option<Active> = None;
     let mut kept: Option<Kept> = None;
+    // A recording that ended while its speech model would not load, for Retry.
+    let mut waiting: Option<Kept> = None;
     while let Some(op) = ops.recv().await {
         let Some(state) = app.try_state::<AppState>() else { continue };
         match op {
@@ -426,15 +463,14 @@ async fn worker(app: AppHandle, mut ops: UnboundedReceiver<Op>) {
                 if let Some(stale) = active.take() {
                     let _ = state.speech.cancel(&stale.rec).await;
                 }
-                // A new recording ends the undo window of the last cancel.
-                if let Some(old) = kept.take() {
+                // A new recording ends the undo window of the last cancel, and any wait for Retry.
+                for old in [kept.take(), waiting.take()].into_iter().flatten() {
                     let _ = std::fs::remove_file(&old.path);
                 }
                 match begin(&state).await {
                     Ok(a) => active = Some(a),
-                    Err(message) => {
-                        state.bubble.error(message);
-                        play(&state, "error");
+                    Err(e) => {
+                        report(&state, &e);
                         state.dictation.reset();
                     }
                 }
@@ -445,8 +481,18 @@ async fn worker(app: AppHandle, mut ops: UnboundedReceiver<Op>) {
                         Ok(t) => deliver(&app, &state, mode, t, &a.ctx, a.names).await,
                         Err(e) => {
                             log::warn!("dictation failed during recognition");
-                            state.bubble.error(e.to_string());
-                            play(&state, "error");
+                            if let SpeechError::ModelFailed { audio_path: Some(path), .. } = &e {
+                                waiting = Some(Kept {
+                                    path: path.clone(),
+                                    backend: a.rec.backend,
+                                    locale: a.rec.locale.clone(),
+                                    strings: a.rec.contextual_strings.clone(),
+                                    ctx: a.ctx,
+                                    names: a.names,
+                                    mode,
+                                });
+                            }
+                            report(&state, &e);
                         }
                     }
                 }
@@ -467,6 +513,7 @@ async fn worker(app: AppHandle, mut ops: UnboundedReceiver<Op>) {
                                 strings: a.rec.contextual_strings.clone(),
                                 ctx: a.ctx,
                                 names: a.names,
+                                mode: Mode::Hold,
                             });
                         } else {
                             // Taps and accidental chords are never kept.
@@ -478,15 +525,36 @@ async fn worker(app: AppHandle, mut ops: UnboundedReceiver<Op>) {
             Op::Undo => {
                 match kept.take() {
                     Some(k) => match state.speech.transcribe_file(k.backend, &k.path, &k.locale, &k.strings).await {
-                        Ok(t) => deliver(&app, &state, Mode::Hold, t, &k.ctx, k.names).await,
-                        Err(e) => {
-                            state.bubble.error(e.to_string());
-                            play(&state, "error");
-                        }
+                        Ok(t) => deliver(&app, &state, k.mode, t, &k.ctx, k.names).await,
+                        Err(e) => report(&state, &e),
                     },
                     None => state.bubble.hide(),
                 }
                 state.dictation.finished();
+            }
+            Op::Retry => {
+                // The model of the waiting recording, else the one chosen in Settings.
+                let model = waiting
+                    .as_ref()
+                    .and_then(|w| match w.backend {
+                        Backend::Open(id) => Some(id),
+                        Backend::Apple => None,
+                    })
+                    .or_else(|| crate::models::speech_model(&state.settings.get().speech_engine).map(|m| m.id));
+                match model {
+                    None => state.bubble.hide(),
+                    Some(id) => match state.speech.reload(id).await {
+                        Err(e) => report(&state, &e),
+                        Ok(()) => match waiting.take() {
+                            Some(w) => match state.speech.transcribe_file(w.backend, &w.path, &w.locale, &w.strings).await {
+                                Ok(t) => deliver(&app, &state, w.mode, t, &w.ctx, w.names).await,
+                                Err(e) => report(&state, &e),
+                            },
+                            // Nothing was waiting: the model is ready for the next dictation.
+                            None => state.bubble.hide(),
+                        },
+                    },
+                }
             }
         }
     }
@@ -513,16 +581,16 @@ pub fn snippet_entries(state: &AppState) -> Vec<Snippet> {
 }
 
 /// Reads the field, picks the recognizer, and starts recording.
-async fn begin(state: &AppState) -> Result<Active, String> {
+async fn begin(state: &AppState) -> Result<Active, SpeechError> {
     let settings = state.settings.get();
     let ctx = capture(CONTEXT_CHARS).await;
     let names = if settings.smart_mode { crate::context::extract_names(&ctx.nearby_text, &ctx.window_title) } else { Vec::new() };
     let strings = crate::context::contextual_strings(&dictionary_entries(state), &names, crate::context::MAX_CONTEXTUAL_STRINGS);
     let kind = scribe::app_kind(&settings, &ctx.app.id, &ctx.window_title, ctx.url.as_deref());
     state.bubble.set_target(app_ref(&ctx), scribe::smart_label(&settings, kind));
-    let backend = state.speech.backend_for(&settings.speech_engine).map_err(|e| e.to_string())?;
+    let backend = state.speech.backend_for(&settings.speech_engine)?;
     let options = StartOptions { locale: settings.language.clone(), contextual_strings: strings, partials: true, sounds: settings.sounds };
-    let rec = state.speech.start(backend, options).await.map_err(|e| e.to_string())?;
+    let rec = state.speech.start(backend, options).await?;
     Ok(Active { rec, ctx, names })
 }
 

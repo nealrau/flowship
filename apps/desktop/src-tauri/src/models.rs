@@ -1,5 +1,7 @@
-//! Speech and language models: the built-in Apple models (macOS) and the open
-//! Parakeet model for transcribe-cpp, downloaded on request into `models/`.
+//! Speech, language, and voice models: the open speech models FlowShip
+//! dictates with (Parakeet v2 and v3, Whisper large-v3-turbo, each with the
+//! Silero voice-activity gate), the built-in Apple models (macOS), and Flow's
+//! voices, downloaded on request into `models/`.
 //!
 //! Downloads stream into `<file>.part`, hash as they go, resume after an
 //! interruption, and are renamed into place only when the SHA-256 matches the
@@ -82,15 +84,102 @@ impl Download {
     }
 }
 
-/// Parakeet TDT 0.6B v3 in GGUF for transcribe.cpp, Q4_K_M (CC-BY-4.0, NVIDIA).
-/// Pinned to a repository revision so the size and hash cannot drift.
-/// Source: https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf
-const PARAKEET_FILES: &[ModelFile] = &[ModelFile {
-    path: "parakeet-tdt-0.6b-v3-Q4_K_M.gguf",
-    url: "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/d8d8c32cb2017c57e5307767343e97870f8a7f53/parakeet-tdt-0.6b-v3-Q4_K_M.gguf",
-    size_bytes: 485_425_504,
-    sha256: "b68557be1e3c40207fd7c4bd9d63f1d3316b963f15325bfb0cc16a8bb0ffd181",
-}];
+/// Silero VAD v6.2 (MIT, Silero Team) in GGUF for transcribe.cpp: the
+/// voice-activity gate that keeps silence from becoming text and trims it from
+/// the ends of each recording. Every open speech model downloads it alongside
+/// its own file (one copy on disk, shared). 1.2 MB.
+/// Source: https://huggingface.co/handy-computer/silero-vad-v6.2-gguf
+const SILERO_VAD: ModelFile = ModelFile {
+    path: "silero-vad-v6.2-F32.gguf",
+    url: "https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/a9b2d61c20ae4ddf3644edb34969e8185a485448/silero-vad-v6.2-F32.gguf",
+    size_bytes: 1_241_056,
+    sha256: "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6",
+};
+
+/// Where the voice-activity gate lives inside the models folder.
+#[cfg_attr(not(feature = "open-asr"), allow(dead_code))]
+pub const VAD_PATH: &str = SILERO_VAD.path;
+
+/// The open speech models, in GGUF for transcribe.cpp, Q4_K_M (within 0.03
+/// WER points of Q8_0 on LibriSpeech per the converter's tables, at two
+/// thirds of the size). Each is pinned to a repository revision so the size
+/// and hash cannot drift. Sources:
+/// https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v2-gguf (CC-BY-4.0, NVIDIA)
+/// https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf (CC-BY-4.0, NVIDIA)
+/// https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf (MIT, OpenAI)
+const PARAKEET_V2_FILES: &[ModelFile] = &[
+    ModelFile {
+        path: "parakeet-tdt-0.6b-v2-Q4_K_M.gguf",
+        url: "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v2-gguf/resolve/58239cf6d0ecb0af921e7936c1e5e0a8dba91dbb/parakeet-tdt-0.6b-v2-Q4_K_M.gguf",
+        size_bytes: 475_491_840,
+        sha256: "4853f9653f641d376e6f7de65d73c7a34a73677704a606727bf51acc83f999f3",
+    },
+    SILERO_VAD,
+];
+
+const PARAKEET_V3_FILES: &[ModelFile] = &[
+    ModelFile {
+        path: "parakeet-tdt-0.6b-v3-Q4_K_M.gguf",
+        url: "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/d8d8c32cb2017c57e5307767343e97870f8a7f53/parakeet-tdt-0.6b-v3-Q4_K_M.gguf",
+        size_bytes: 485_425_504,
+        sha256: "b68557be1e3c40207fd7c4bd9d63f1d3316b963f15325bfb0cc16a8bb0ffd181",
+    },
+    SILERO_VAD,
+];
+
+const WHISPER_TURBO_FILES: &[ModelFile] = &[
+    ModelFile {
+        path: "whisper-large-v3-turbo-Q4_K_M.gguf",
+        url: "https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf/resolve/18ada752005f5fddef499256f9a458d0b37a203a/whisper-large-v3-turbo-Q4_K_M.gguf",
+        size_bytes: 536_069_696,
+        sha256: "c6e172d0074f0fa9440b88247854b50643cd4bb58b8515c797bbed16d858c7df",
+    },
+    SILERO_VAD,
+];
+
+/// An open speech model as the model list shows it.
+pub struct SpeechModel {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub languages: &'static str,
+    pub license: &'static str,
+    /// What it is for.
+    pub role: &'static str,
+    /// Who made it and what was changed: CC-BY-4.0 asks for both, and the MIT
+    /// models get the same courtesy. NOTICE has the full credits.
+    pub credit: &'static str,
+}
+
+pub const SPEECH_MODELS: &[SpeechModel] = &[
+    SpeechModel {
+        id: settings::PARAKEET_V2,
+        name: "Parakeet TDT 0.6B v2",
+        languages: "English",
+        license: "CC-BY-4.0",
+        role: "The default for English: fast, light, and good with names.",
+        credit: "By NVIDIA under CC-BY-4.0, converted to GGUF and quantized by handy-computer.",
+    },
+    SpeechModel {
+        id: settings::PARAKEET_V3,
+        name: "Parakeet TDT 0.6B v3",
+        languages: "25 European languages",
+        license: "CC-BY-4.0",
+        role: "The default for European languages, English included.",
+        credit: "By NVIDIA under CC-BY-4.0, converted to GGUF and quantized by handy-computer.",
+    },
+    SpeechModel {
+        id: settings::WHISPER_TURBO,
+        name: "Whisper large-v3-turbo",
+        languages: "About 100 languages",
+        license: "MIT",
+        role: "For languages Parakeet does not cover. Slower than Parakeet.",
+        credit: "By OpenAI under MIT, converted to GGUF and quantized by handy-computer.",
+    },
+];
+
+pub fn speech_model(id: &str) -> Option<&'static SpeechModel> {
+    SPEECH_MODELS.iter().find(|m| m.id == id)
+}
 
 /// Phonon 31M English (Apache-2.0) and the five stock voices from
 /// gradium/phonon-voices (Apache-2.0), both pinned to a revision (D70). The
@@ -147,8 +236,12 @@ const PHONON_FILES: &[ModelFile] = &[
     },
 ];
 
-pub const DOWNLOADS: &[Download] =
-    &[Download { id: settings::PARAKEET, files: PARAKEET_FILES }, Download { id: crate::voice::VOICE_MODEL_ID, files: PHONON_FILES }];
+pub const DOWNLOADS: &[Download] = &[
+    Download { id: settings::PARAKEET_V2, files: PARAKEET_V2_FILES },
+    Download { id: settings::PARAKEET_V3, files: PARAKEET_V3_FILES },
+    Download { id: settings::WHISPER_TURBO, files: WHISPER_TURBO_FILES },
+    Download { id: crate::voice::VOICE_MODEL_ID, files: PHONON_FILES },
+];
 
 pub fn download_spec(id: &str) -> Option<&'static Download> {
     DOWNLOADS.iter().find(|d| d.id == id)
@@ -157,9 +250,8 @@ pub fn download_spec(id: &str) -> Option<&'static Download> {
 /// Whether this build can use a downloadable model at all.
 fn supported(id: &str) -> bool {
     match id {
-        settings::PARAKEET => cfg!(feature = "open-asr"),
         crate::voice::VOICE_MODEL_ID => crate::voice::PHONON_RUNTIME,
-        _ => false,
+        _ => speech_model(id).is_some() && cfg!(feature = "open-asr"),
     }
 }
 
@@ -204,9 +296,29 @@ impl Models {
     /// Every model for this system with its current status.
     /// `speech_locales`: Apple speech locales installed (None when unknown).
     /// `apple_intelligence`: the engine's availability string (None when unknown).
-    pub fn list(&self, speech_locales: Option<usize>, apple_intelligence: Option<&str>) -> Vec<ModelInfo> {
+    /// `system_languages`: the system's preferred languages, which pick the
+    /// recommended speech model (D74).
+    pub fn list(&self, speech_locales: Option<usize>, apple_intelligence: Option<&str>, system_languages: &[String]) -> Vec<ModelInfo> {
         let mut out = Vec::new();
         let macos = cfg!(target_os = "macos");
+        let recommended = settings::speech_engine_for(system_languages);
+        for model in SPEECH_MODELS {
+            let Some(spec) = download_spec(model.id) else { continue };
+            let (status, running) = self.status_of(spec);
+            out.push(ModelInfo {
+                id: model.id.into(),
+                kind: "speech",
+                name: model.name.into(),
+                source: Source::Download,
+                size_bytes: spec.size_bytes(),
+                languages: model.languages.into(),
+                license: model.license.into(),
+                status,
+                progress: running,
+                recommended: (model.id == recommended).then_some(true),
+                note: Some(if status == Status::Unsupported { unsupported_note(spec.id) } else { format!("{} {}", model.role, model.credit) }),
+            });
+        }
         if macos {
             let status = match speech_locales {
                 Some(0) => Status::Available,
@@ -222,30 +334,10 @@ impl Models {
                 license: "Part of macOS".into(),
                 status,
                 progress: None,
-                recommended: Some(true),
+                recommended: None,
                 note: Some(match status {
-                    Status::Available => "Built into macOS. Choose a language to install its speech files.".into(),
-                    _ => "Already on your Mac. Nothing to download.".into(),
-                }),
-            });
-        }
-        if let Some(spec) = download_spec(settings::PARAKEET) {
-            let (status, running) = self.status_of(spec);
-            out.push(ModelInfo {
-                id: spec.id.into(),
-                kind: "speech",
-                name: "Parakeet TDT 0.6B v3".into(),
-                source: Source::Download,
-                size_bytes: spec.size_bytes(),
-                languages: "25 European languages".into(),
-                license: "CC-BY-4.0".into(),
-                status,
-                progress: running,
-                recommended: (!macos).then_some(true),
-                note: Some(if status == Status::Unsupported {
-                    unsupported_note(spec.id)
-                } else {
-                    "Open model. Use it if Apple speech is unavailable or you prefer open weights.".into()
+                    Status::Available => "Built into macOS. FlowShip uses it only if you choose it here. Choose a language to install its speech files.".into(),
+                    _ => "Built into macOS, nothing to download. FlowShip uses it only if you choose it here.".into(),
                 }),
             });
         }
@@ -296,6 +388,11 @@ impl Models {
         out
     }
 
+    /// How far a running download is (0..1), if it is running.
+    pub fn progress(&self, id: &str) -> Option<f64> {
+        lock(&self.running).get(id).map(|r| r.progress)
+    }
+
     fn status_of(&self, spec: &Download) -> (Status, Option<f64>) {
         let running = lock(&self.running).get(spec.id).map(|r| r.progress);
         let status = if !supported(spec.id) {
@@ -344,6 +441,13 @@ impl Models {
                     }
                     set_offline(&app, false);
                     emit(&app, spec.id, 1.0, Status::Ready);
+                    // The chosen speech model just arrived: load it now, so the next dictation is quick.
+                    if let Some(state) = app.try_state::<crate::state::AppState>() {
+                        let s = state.settings.get();
+                        if s.speech_engine == spec.id {
+                            state.speech.prewarm(&s.speech_engine, &s.language, false);
+                        }
+                    }
                 }
                 Err(DownloadError::Cancelled) => emit(&app, spec.id, 0.0, Status::Available),
                 Err(e) => {
@@ -370,6 +474,13 @@ impl Models {
         };
         self.cancel(id);
         for file in spec.files {
+            // The voice-activity gate is shared: it stays while another speech model that uses it is here.
+            let shared = DOWNLOADS
+                .iter()
+                .any(|d| d.id != id && d.files.iter().any(|f| f.path == file.path) && ready_path(&self.dir, d.id).is_some());
+            if shared {
+                continue;
+            }
             let path = self.dir.join(file.path);
             for path in [path.clone(), part_path(&path)] {
                 match std::fs::remove_file(&path) {
@@ -575,7 +686,15 @@ mod tests {
                 assert!(!f.path.starts_with('/') && !f.path.contains(".."));
             }
         }
-        assert_eq!(download_spec(settings::PARAKEET).unwrap().size_bytes(), 485_425_504);
+        // Each open speech model: its Q4_K_M file plus the shared 1.2 MB voice-activity gate.
+        assert_eq!(download_spec(settings::PARAKEET_V2).unwrap().size_bytes(), 475_491_840 + 1_241_056);
+        assert_eq!(download_spec(settings::PARAKEET_V3).unwrap().size_bytes(), 485_425_504 + 1_241_056);
+        assert_eq!(download_spec(settings::WHISPER_TURBO).unwrap().size_bytes(), 536_069_696 + 1_241_056);
+        for m in SPEECH_MODELS {
+            let files = download_spec(m.id).unwrap().files;
+            assert_eq!(files.last().unwrap().path, VAD_PATH, "{} brings the gate", m.id);
+            assert!(m.credit.contains("under") && !m.credit.contains('\u{2014}'), "{}", m.id);
+        }
         // The voice model: Q8 weights, tokenizer, config, and five voices (about 66 MB).
         let phonon = download_spec(crate::voice::VOICE_MODEL_ID).unwrap();
         assert_eq!(phonon.files.len(), 8);
@@ -586,10 +705,15 @@ mod tests {
     fn readiness_checks_every_file() {
         let dir = std::env::temp_dir().join(format!("flowship-models-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(ready_path(&dir, settings::PARAKEET).is_none());
-        std::fs::write(dir.join(PARAKEET_FILES[0].path), b"short").unwrap();
-        assert!(ready_path(&dir, settings::PARAKEET).is_none());
+        assert!(ready_path(&dir, settings::PARAKEET_V2).is_none());
+        std::fs::write(dir.join(PARAKEET_V2_FILES[0].path), b"short").unwrap();
+        assert!(ready_path(&dir, settings::PARAKEET_V2).is_none());
         assert!(ready_path(&dir, settings::APPLE_SPEECH).is_none());
+        // The model at full size is not enough: the gate has to be there too.
+        std::fs::File::create(dir.join(PARAKEET_V2_FILES[0].path)).unwrap().set_len(PARAKEET_V2_FILES[0].size_bytes).unwrap();
+        assert!(ready_path(&dir, settings::PARAKEET_V2).is_none());
+        std::fs::File::create(dir.join(VAD_PATH)).unwrap().set_len(SILERO_VAD.size_bytes).unwrap();
+        assert_eq!(ready_path(&dir, settings::PARAKEET_V2), Some(dir.join("parakeet-tdt-0.6b-v2-Q4_K_M.gguf")));
         // Every Phonon file but one, at full size: still not ready.
         for f in &PHONON_FILES[..7] {
             let path = dir.join(f.path);
@@ -608,20 +732,58 @@ mod tests {
     }
 
     #[test]
+    fn the_shared_gate_stays_while_another_speech_model_needs_it() {
+        let dir = std::env::temp_dir().join(format!("flowship-models-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fill = |f: &ModelFile| std::fs::File::create(dir.join(f.path)).unwrap().set_len(f.size_bytes).unwrap();
+        fill(&PARAKEET_V2_FILES[0]);
+        fill(&PARAKEET_V3_FILES[0]);
+        fill(&SILERO_VAD);
+        assert!(ready_path(&dir, settings::PARAKEET_V2).is_some() && ready_path(&dir, settings::PARAKEET_V3).is_some());
+        let models = Models::new(dir.clone());
+        models.remove(settings::PARAKEET_V3).unwrap();
+        assert!(!dir.join(PARAKEET_V3_FILES[0].path).exists());
+        assert!(dir.join(VAD_PATH).exists(), "v2 still uses the gate");
+        assert!(ready_path(&dir, settings::PARAKEET_V2).is_some());
+        models.remove(settings::PARAKEET_V2).unwrap();
+        assert!(!dir.join(VAD_PATH).exists(), "the last speech model takes the gate with it");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn list_matches_the_bridge_shape() {
         let models = Models::new(std::env::temp_dir().join("flowship-no-models"));
-        let list = models.list(Some(3), Some("available"));
-        let parakeet = list.iter().find(|m| m.id == settings::PARAKEET).unwrap();
+        let english = vec!["en-US".to_string()];
+        let list = models.list(Some(3), Some("available"), &english);
+        let parakeet = list.iter().find(|m| m.id == settings::PARAKEET_V2).unwrap();
         let v = serde_json::to_value(parakeet).unwrap();
         assert_eq!(v["source"], "download");
-        assert_eq!(v["sizeBytes"], 485_425_504u64);
+        assert_eq!(v["sizeBytes"], 475_491_840u64 + 1_241_056);
+        assert_eq!(v["license"], "CC-BY-4.0");
+        assert_eq!(v["recommended"], true);
+        assert!(v["note"].as_str().unwrap().contains("NVIDIA"), "the CC-BY-4.0 credit is shown");
         if cfg!(feature = "open-asr") {
             assert_eq!(v["status"], "available");
         }
+        // Exactly one speech model is recommended, and it follows the system language.
+        let recommended = |langs: &[&str]| {
+            let langs: Vec<String> = langs.iter().map(|l| l.to_string()).collect();
+            let list = models.list(Some(3), Some("available"), &langs);
+            let picks: Vec<String> = list.iter().filter(|m| m.kind == "speech" && m.recommended == Some(true)).map(|m| m.id.clone()).collect();
+            assert_eq!(picks.len(), 1, "{langs:?}");
+            picks[0].clone()
+        };
+        assert_eq!(recommended(&["en-US"]), settings::PARAKEET_V2);
+        assert_eq!(recommended(&["de-DE"]), settings::PARAKEET_V3);
+        assert_eq!(recommended(&["ja-JP"]), settings::WHISPER_TURBO);
+        let whisper = list.iter().find(|m| m.id == settings::WHISPER_TURBO).unwrap();
+        assert_eq!((whisper.license.as_str(), whisper.size_bytes), ("MIT", 536_069_696 + 1_241_056));
         if cfg!(target_os = "macos") {
             let apple = list.iter().find(|m| m.id == settings::APPLE_SPEECH).unwrap();
-            assert_eq!(serde_json::to_value(apple).unwrap()["source"], "built-into-macos");
-            assert_eq!(list.len(), 4);
+            let v = serde_json::to_value(apple).unwrap();
+            assert_eq!(v["source"], "built-into-macos");
+            assert!(v.get("recommended").is_none(), "Apple speech is a choice, not the default");
+            assert_eq!(list.len(), 6);
         }
         let voice = list.iter().find(|m| m.id == crate::voice::VOICE_MODEL_ID).unwrap();
         let v = serde_json::to_value(voice).unwrap();

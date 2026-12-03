@@ -67,6 +67,7 @@ pub fn run() {
             commands::dictation_snapshot,
             commands::dictation_process,
             commands::dictation_undo,
+            commands::dictation_action,
             commands::dictation_copy_last,
             commands::history_list,
             commands::history_remove,
@@ -84,6 +85,7 @@ pub fn run() {
             commands::system_permissions,
             commands::system_request_permission,
             commands::system_open_settings_pane,
+            commands::system_fix_globe_key,
             commands::system_complete_onboarding,
             commands::system_onboarding_done,
             commands::models_list,
@@ -148,6 +150,15 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     };
     let db = Arc::new(db);
     maintenance(&db, &paths, current.history_retention_days);
+    // Settings from before D74 name Apple speech as the old default: once, move them to the open model.
+    let moved = db.kv_get(settings::OPEN_SPEECH_MOVED).ok().flatten().is_some();
+    if let Some(engine) = settings::move_to_open_speech(&settings, moved, &settings::system_languages()) {
+        log::info!("speech engine moved from Apple speech to {engine} (D74)");
+    }
+    if !moved && let Err(e) = db.kv_set(settings::OPEN_SPEECH_MOVED, "true") {
+        log::warn!("could not record the speech engine move: {e}");
+    }
+    let current = settings.get();
 
     let engine = engine::Engine::start(paths.audio());
     let bubble = Arc::new(Bubble::new(handle.clone(), current.bubble));
@@ -257,6 +268,8 @@ fn on_run_event(app: &AppHandle, event: RunEvent) {
         RunEvent::Exit => {
             if let Some(state) = app.try_state::<AppState>() {
                 state.engine.shutdown();
+                // Before the process exits: ggml's Metal device asserts at exit if a model still holds GPU buffers.
+                state.speech.shutdown();
             }
             voice::shutdown();
             if let Some(mcp) = app.try_state::<mcp::McpState>() {

@@ -32,6 +32,21 @@ export interface BubbleSnapshot {
   targetApp?: AppRef;
   /** Smart mode label when Flow changed behavior for this app ("prompt", "code"). */
   smartLabel?: string;
+  /** A button on an error that fixes it; the bubble calls dictation.action() for it. */
+  action?: BubbleAction;
+}
+
+/**
+ * Fixes for a speech model problem. FlowShip never switches speech engines on
+ * its own, so dictation says what is wrong and offers the fix instead:
+ * download: the chosen model is not on this Mac (starts the download and opens Settings, Speech);
+ * retry: the model did not load (loads it again and finishes the recording that was waiting).
+ */
+export interface BubbleAction {
+  kind: 'download' | 'retry';
+  /** The button's text, such as "Download" or "Retry". */
+  label: string;
+  modelId?: string;
 }
 
 export interface AppRef {
@@ -283,6 +298,34 @@ export interface McpClient {
   actions: number;
 }
 
+/* ---------- Usage: streak, tokens, savings ---------- */
+
+/** One local day of dictation. */
+export interface UsageDay {
+  /** Local date, YYYY-MM-DD. */
+  date: string;
+  words: number;
+  /** Estimated tokens: about four characters per token. */
+  tokens: number;
+  /** Seconds of speech. */
+  seconds: number;
+}
+
+export interface UsageStats {
+  /** Consecutive local days with a dictation, ending today (or yesterday until today has one). */
+  streak: number;
+  bestStreak: number;
+  /** True once today has a dictation: the flame is lit. */
+  activeToday: boolean;
+  totalWords: number;
+  totalTokens: number;
+  totalSeconds: number;
+  /** Local date of the first dictation, or null before any. */
+  since: string | null;
+  /** The last 84 days, oldest first, for the activity calendar. */
+  days: UsageDay[];
+}
+
 /* ---------- Voice (Agent speaks) ---------- */
 
 export interface VoiceInfo {
@@ -362,6 +405,8 @@ export interface BridgeEvents {
   'code-event': { sessionId: string; event: CodeEvent };
   'agent-visual': AgentVisual;
   speech: SpeechState;
+  /** Usage changed after a dictation. */
+  stats: UsageStats;
   /** A client asked to use Flow, or its status changed. */
   'mcp-client': McpClient;
   navigate: { route: string };
@@ -383,6 +428,8 @@ export interface Bridge {
     undo(): Promise<void>;
     /** Copy the last transcript to the clipboard (normal copy, not transient). */
     copyLast(): Promise<void>;
+    /** Runs the error bubble's action (snapshot.action): Download or Retry. */
+    action(): Promise<void>;
     snapshot(): Promise<BubbleSnapshot>;
     /** Run text through the full Scribe pipeline without audio (used by tests and the playground). */
     process(raw: string, appBundleId?: string): Promise<{ text: string; edits: string[] }>;
@@ -432,6 +479,12 @@ export interface Bridge {
     stop(planId: string): Promise<void>;
     log(): Promise<ActionLogEntry[]>;
     undo(entryId: string): Promise<ActionLogEntry>;
+  };
+  stats: {
+    /** Streak and totals, kept in the app's database so they outlive history retention. */
+    get(): Promise<UsageStats>;
+    /** Clears the streak and totals; history is untouched. */
+    reset(): Promise<UsageStats>;
   };
   mcp: {
     clients(): Promise<McpClient[]>;

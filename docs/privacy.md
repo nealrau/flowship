@@ -6,7 +6,7 @@ FlowShip is a free, open-source app that runs on your Mac. It has no accounts, n
 
 ## What stays on your Mac
 
-- **Your voice and transcripts.** Speech is turned into text on your Mac, by Apple's on-device speech engine or an open model you download. Recordings that FlowShip keeps so you can undo a cancel or retry a failed transcription stay in `~/Library/Caches/FlowShip/audio` and are deleted automatically after 14 days at most. Taps and accidental key presses are never kept.
+- **Your voice and transcripts.** Speech is turned into text on your Mac, by an open speech model FlowShip downloads once (Parakeet or Whisper, run on your Mac with Metal), or by Apple's on-device speech engine if you choose it in Settings. Recordings that FlowShip keeps so you can undo a cancel or retry a failed transcription stay in `~/Library/Caches/FlowShip/audio` and are deleted automatically after 14 days at most. Taps and accidental key presses are never kept.
 - **History, dictionary, snippets, and settings.** Stored in a local database in `~/Library/Application Support/FlowShip`. History is kept for the number of days you choose, or forever if you choose that.
 - **Flow's replies and voices.** Flow plans and speaks on your Mac. Voice models are downloaded once and run locally.
 - **API keys for Code mode.** Stored in the macOS Keychain, never in files or logs.

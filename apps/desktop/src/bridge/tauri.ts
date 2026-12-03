@@ -28,6 +28,7 @@ export const tauriBridge: Bridge = {
     cancel: () => call('dictation_cancel'),
     undo: () => call('dictation_undo'),
     copyLast: () => call('dictation_copy_last'),
+    action: () => call('dictation_action'),
     snapshot: () => call('dictation_snapshot'),
     process: (raw, appBundleId) => call('dictation_process', { raw, appBundleId: appBundleId ?? null }),
   },
@@ -74,6 +75,10 @@ export const tauriBridge: Bridge = {
     stop: (planId) => call('agent_stop', { planId }),
     log: () => call('agent_log'),
     undo: (entryId) => call('agent_undo', { entryId }),
+  },
+  stats: {
+    get: () => call('stats_get'),
+    reset: () => call('stats_reset'),
   },
   mcp: {
     clients: () => call('mcp_clients'),

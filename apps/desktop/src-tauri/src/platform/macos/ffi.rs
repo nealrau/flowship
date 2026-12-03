@@ -181,6 +181,17 @@ unsafe extern "C" {
         application_id: CFStringRef,
     ) -> CFTypeRef;
     pub(crate) fn CFPreferencesAppSynchronize(application_id: CFStringRef) -> u8;
+    /// `CFPreferencesSetValue` for one user and host (NULL value removes the key).
+    pub(crate) fn CFPreferencesSetValue(
+        key: CFStringRef,
+        value: CFTypeRef,
+        application_id: CFStringRef,
+        user_name: CFStringRef,
+        host_name: CFStringRef,
+    );
+    pub(crate) fn CFPreferencesSynchronize(application_id: CFStringRef, user_name: CFStringRef, host_name: CFStringRef) -> u8;
+    pub(crate) static kCFPreferencesCurrentUser: CFStringRef;
+    pub(crate) static kCFPreferencesAnyHost: CFStringRef;
 }
 
 // IOHIDRequestType and IOHIDAccessType (IOKit/hidsystem/IOHIDLib.h)

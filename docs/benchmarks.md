@@ -1,22 +1,86 @@
-# Speech benchmark (Stage 1 requirement: at most two models, delete the loser)
+# Open speech models (D74)
 
-Machine: this build Mac (Apple Silicon, reported as "Apple M6", 16 GB, macOS 27.2.1), 2026-12-02.
-Fixtures: `apps/desktop/engine/Tests/fixtures`, 8 English clips (3 to 8 s, 124 words) synthesized with macOS `say` at 16 kHz, plus one Spanish clip that was skipped (es-ES speech assets are not installed and were not downloaded). Synthetic speech is cleaner than a real microphone, so absolute error rates here are optimistic; the comparison between models is the useful part. Word error rate counts lowercase words with punctuation ignored.
+Machine: this build Mac (Apple M6, 16 GB, macOS 27.2.1), 2026-12-02. Other agents were running builds and headless browsers the whole time; the load average is given with each run (the machine has 12 cores). Treat the latency figures as conservative and the accuracy figures as exact.
+
+Models, all pinned in `apps/desktop/src-tauri/src/models.rs` (repository revision, size, SHA-256, checked after download) and run by transcribe-cpp 0.5.2 with Metal (`backend MTL0`):
+
+| Model | File | Size | Languages | License |
+|---|---|---|---|---|
+| NVIDIA Parakeet TDT 0.6B v2 | `parakeet-tdt-0.6b-v2-Q4_K_M.gguf` from handy-computer/parakeet-tdt-0.6b-v2-gguf at 58239cf6 | 475,491,840 bytes | English | CC-BY-4.0 |
+| NVIDIA Parakeet TDT 0.6B v3 | `parakeet-tdt-0.6b-v3-Q4_K_M.gguf` from handy-computer/parakeet-tdt-0.6b-v3-gguf at d8d8c32c | 485,425,504 bytes | 25 European languages | CC-BY-4.0 |
+| OpenAI Whisper large-v3-turbo | `whisper-large-v3-turbo-Q4_K_M.gguf` from handy-computer/whisper-large-v3-turbo-gguf at 18ada752 | 536,069,696 bytes | about 100 | MIT |
+| Silero VAD v6.2 (the gate) | `silero-vad-v6.2-F32.gguf` from handy-computer/silero-vad-v6.2-gguf at a9b2d61c | 1,241,056 bytes | any | MIT |
+
+Q4_K_M was chosen for all three: the converter's own LibriSpeech test-clean figures put it within 0.03 WER points of Q8_0 (v2 1.72% against 1.69%; Whisper turbo 2.04% against 2.01%) at about two thirds of the size.
+
+How: `cargo run -p flowship --example asr_bench -- <model.gguf> <fixtures dir> --vad <silero.gguf> [--warmup] [--unload]` (`apps/desktop/src-tauri/examples/asr_bench.rs`), one process per model, and the ignored test `open_model_key_release_to_text` in `speech.rs` for the app's own path. Scoring is the engine's: lowercase words, punctuation ignored, number style counted ("3" against "three" is an error); the second figure in brackets ignores number style (zero to twenty written as digits on both sides). With context, each clip's `.context` terms (the names it says plus five distractors) go to the model as vocabulary, the way FlowShip passes names from context and dictionary terms.
+
+## Accuracy
+
+Two sets: the eight English fixtures in `apps/desktop/engine/Tests/fixtures` (124 words, synthetic `say` speech) and, because 124 words cannot separate two models this close, 30 more dictation sentences in seven English voices from five regions (338 words, 114.6 s), made by `apps/desktop/engine/Tests/make-extra-fixtures.sh` (the audio is not kept in the repository).
+
+| Errors (WER) | Parakeet v2 | Parakeet v3 | Whisper turbo |
+|---|---|---|---|
+| Fixtures, no context | 17 of 124 (13.7%) [14] | 14 (11.3%) [14] | 13 (10.5%) [10] |
+| Fixtures, with context | 14 (11.3%) [11] | 12 (9.7%) [12] | 10 (8.1%) [7] |
+| 30 more sentences, no context | 6 of 338 (1.8%) [4] | 9 (2.7%) [7] | not run |
+| 30 more sentences, with context | 6 (1.8%) [4] | 5 (1.5%) [3] | not run |
+| Both sets, no context | 23 of 462 (5.0%) [18] | 23 (5.0%) [21] | |
+| Both sets, with context | 20 (4.3%) [15] | 17 (3.7%) [15] | |
+| Spanish fixture (es) | not supported (English only) | 0 of 11 | 0 of 11 |
+
+Where they differ: v2 writes small numbers as digits ("3, actually 4", "10", "15", "1st"), which the references spell out; that is 6 of its errors. Names not in context: v2 missed 3 in the 30 sentences (Aoife, Thandiwe, Wojciech), v3 missed 6 (PostgreSQL, Priyanka, Okafor and the same three). Vocabulary fixed fetchProfile for both, Zettelkasten for v2, and PostgreSQL, Priyanka, and Okafor for v3; it cannot fix a name whose first sound the model heard differently (Priya as "pre" or "Kriya", Ashlee as "Ashley", Nguyen as "Wynne").
+
+## Speed and memory
+
+`asr_bench` on the eight fixtures, the gate on, one session kept open. Load average 20 to 21 for these three runs. "Cold pass" is the first run of each fixture after loading (no warm-up), "warm" is three more passes (24 runs).
+
+| | Parakeet v2 | Parakeet v3 | Whisper turbo |
+|---|---|---|---|
+| Load | 346 ms | 379 ms | 359 ms |
+| First run after loading | 134 ms | 101 ms | 481 ms (after warm-up) |
+| Stop to text, cold pass (mean, max) | 128 ms, 288 ms | 89 ms, 159 ms | 501 ms, 543 ms |
+| Stop to text, warm (mean, median, max) | 87 ms, 77 ms, 295 ms | 86 ms, 76 ms, 173 ms | 507 ms, 499 ms, 572 ms |
+| Peak resident memory | 164 MB | 231 MB | 162 MB |
+| Footprint after loading, peak | 124 MB, 174 MB | 184 MB, 233 MB | 72 MB, 187 MB |
+| Footprint given back when the model is dropped | 41 MB | 50 MB | not measured |
+| Loading again after that, plus a first run | 30 + 85 ms | 39 + 94 ms | |
+
+Earlier runs of the same two Parakeet models under a load average of 50 to 97 gave the same accuracy and warm means of 134 to 161 ms (max 191 to 5,298 ms in stalls). The footprint is the figure that matters for memory: the weights are memory-mapped, so the system can drop them, while the footprint stays. Dropping the model gives back only 30 to 50 MB of it (the rest is the GPU and runtime set-up the process keeps), so FlowShip keeps the model loaded and has no idle unload.
+
+The first run of a new build is the expensive one: macOS compiles the GPU kernels once and caches them. Under a load average of 90, v2's first fixture took 7,405 ms and the second 3,582 ms before runs settled near 150 ms; later processes found the kernels cached (first runs of 94 to 236 ms). FlowShip's warm-up after loading (a 1 s and an 8 s clip of quiet noise, 151 to 918 ms in these runs, 1,446 ms for Whisper) absorbs this before the first dictation.
+
+## Key release to text (the app's path)
+
+`cargo test -p flowship open_model_key_release_to_text -- --ignored --nocapture`, Parakeet v2, load average 11 to 14. The real Swift engine records a clip made with `say` at 1x speed through its test feed (`testInputPath`, see docs/engine-protocol.md) in place of the microphone; the stop goes out the way Fn key-up sends it, about 0.1 s after the last word; FlowShip reads the WAV, gates it, and runs the kept session. Six dictations per clip, after the model was loaded and warmed up (283 ms) as at app start.
+
+| Utterance | First | Warm mean | Warm max | All six |
+|---|---|---|---|---|
+| 1.9 s ("Send the draft to Marcus tonight.") | 59 ms | 54 ms | 61 ms | 46 to 61 ms |
+| 10.8 s (a three-sentence message) | 119 ms | 127 ms | 164 ms | 113 to 164 ms |
+
+Where the time goes: the recorder stopping 0 to 1 ms, reading the WAV 0 to 3 ms, the gate 0 to 17 ms, the model 43 to 141 ms. With the model not loaded when the key went down, it loaded during the 1.9 s utterance and the text came 71 ms after the release. The target was under 250 ms for 2 s. Not included: the test feed stands in for the microphone, so AVAudioEngine's own stop is not timed, and the text pipeline and insertion that follow (rules only by default) are not part of these figures. An earlier run under load 12 to 17 gave 50 to 71 ms and 90 to 267 ms.
+
+## The voice-activity gate
+
+Silero VAD v6.2 through transcribe-cpp, threshold 0.5, speech of 90 ms or more, a quarter second kept around the speech. On 2 s of digital silence and of noise at -60, -40, and -30 dBFS it found no speech every time, in 1 to 21 ms, so the model never ran. Without the gate, Whisper turbo heard "Thank you." in the silence and "." in each noise (the classic silence artifact); the Parakeet models returned nothing. On the fixtures it found speech in every clip, the whisper-quiet one (-47.8 dBFS) included, in 4.5 to 8.2 ms on average, and kept all of the audio (these clips have no long silences to trim).
+
+## Decision (D74)
+
+English: Parakeet v2. Over 462 words the two Parakeet models tie on accuracy (23 errors each without context; with context v3 is 3 words ahead and the tie returns when number style is ignored), v2 heard names better when they were not in context, both are equally fast, and v2 needs about 65 MB less memory. Parakeet v3 stays the default for its 25 European languages (Spanish 0 of 11 wrong), and Whisper large-v3-turbo is the download for the rest: about five times slower than Parakeet, so not an English default. Per the brief, the losing download (v3) and the Whisper check file were deleted from `~/Library/Application Support/FlowShip/models` after these runs; their pinned download code stays, so either downloads again when chosen. Parakeet v2 and the gate stay (454 MB).
+
+## Earlier: Apple speech as the default (D20, superseded by D74)
+
+The first comparison, same machine and fixtures (scoring then kept apostrophes, which these references do not use):
 
 | Model and runtime | WER | Stop to text (mean, max) | Memory | Disk | Context biasing |
 |---|---|---|---|---|---|
-| Apple on-device speech, hybrid Speech plus Dictation transcribers, contextual strings on (FlowShip default) | 8.9% to 9.7% | 89 ms, 223 ms | outside the app (system service) | 0 MB, already installed | yes (DictationTranscriber honors contextual strings) |
+| Apple on-device speech, hybrid Speech plus Dictation transcribers, contextual strings on (the default then) | 8.9% to 9.7% | 89 ms, 223 ms | outside the app (system service) | 0 MB, already installed | yes (DictationTranscriber honors contextual strings) |
 | Apple SpeechTranscriber alone, no context | 17.7% | about 70 ms | outside the app | 0 MB | no (ignores contextual strings) |
 | Apple DictationTranscriber alone, no context | 16.1% | about 95 ms | outside the app | 0 MB | yes |
 | Parakeet TDT 0.6B v3 Q4_K_M via transcribe.cpp (Metal), no context | 11.3% | 90 ms, 502 ms (first run warms Metal) | 278 MB peak RSS in process | 485 MB download | no |
 
-Sources: Apple rows from `apps/desktop/engine/BENCHMARK.md` (`flowship-engine bench`); Parakeet row from `cargo run -p flowship --example asr_bench -- <model> apps/desktop/engine/Tests/fixtures` (example in `apps/desktop/src-tauri/examples/asr_bench.rs`).
-
-## Decision
-
-Apple's on-device speech stays the default on macOS: with contextual strings it is the most accurate on names (Ashlee, Priya, Siobhan), it costs no download, and it does not hold model weights in FlowShip's memory. Parakeet without context is better than Apple without context, so it remains the open engine for Windows, for Macs without Apple's speech assets, and for anyone who prefers open weights; FlowShip's Smart mode names-from-context step also corrects some of its name spellings after recognition.
-
-Per the brief, the losing download was deleted from `~/Library/Application Support/FlowShip/models` after this run. The download code, its pinned URL, size, and SHA-256 stay, so the model downloads again on first use if chosen.
+Apple rows from `apps/desktop/engine/BENCHMARK.md` (`flowship-engine bench`). That comparison made Apple speech the default for its names and zero download; D74 reversed it at the user's request after the measurements above.
 
 # Phonon 31M voices (spoken Agent replies, D70)
 

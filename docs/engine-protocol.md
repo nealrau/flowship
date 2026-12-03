@@ -93,10 +93,11 @@ Starts recording right away. Only one recording at a time.
 | `partials` | bool | `true` | Emit `partial` events |
 | `sounds` | bool | `true` | Play `start` when live, `stop` on stop, `cancel` on cancel |
 | `volume` | number 0..1 | `1` | Volume for those sounds |
-| `engine` | string | `"apple"` | `apple` (record and recognize) or `record-only` (record only, for the open-model path) |
+| `engine` | string | `"apple"` | `apple` (record and recognize, used only when the person chose Apple speech) or `record-only` (record only: the open-model path, FlowShip's default since D74) |
 | `deviceId` | string | default input | A UID from `audio.devices` |
 | `agc` | bool | `true` | Apply automatic gain (see Automatic gain) |
 | `transcriber` | string | `"hybrid"` | `hybrid`, `speech`, or `dictation` (see Transcribers) |
+| `testInputPath` | string | none | Tests only: a 16 kHz mono WAV played into the capture pipeline at 1x speed in 100 ms buffers instead of the microphone (no permission check, no device). Accepted only when the engine runs with `FLOWSHIP_ENGINE_TEST_INPUT=1`, otherwise `invalid_params`. Used by `open_model_key_release_to_text` to time stop-to-text through the real recorder. |
 
 Result: `{ "sessionId": "<uuid>" }`.
 

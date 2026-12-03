@@ -50,6 +50,25 @@ pub async fn dictation_undo(state: State<'_, AppState>) -> Res<()> {
 }
 
 /// The bubble's copy button and the menu's "Copy last transcript".
+/// The button on the error bubble. Download starts the speech model's
+/// download and opens Settings where its progress shows; Retry loads the
+/// model again and finishes the recording that was waiting for it.
+#[tauri::command]
+pub async fn dictation_action(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+    let Some(action) = state.bubble.action() else { return Ok(()) };
+    match action.kind {
+        crate::bubble::ActionKind::Download => {
+            let id = action.model_id.ok_or("There is no model to download.")?;
+            state.models.download(&app, &id)?;
+            state.bubble.hide();
+            crate::ui::show_main(&app);
+            let _ = app.emit("navigate", json!({ "route": "/settings/speech" }));
+        }
+        crate::bubble::ActionKind::Retry => state.dictation.ui(UiCommand::Retry),
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn dictation_copy_last(state: State<'_, AppState>) -> Res<()> {
     crate::dictation::copy_last(&state)
@@ -415,6 +434,18 @@ pub async fn system_open_settings_pane(app: AppHandle, pane: String) -> Res<()> 
     Ok(())
 }
 
+/// Sets macOS "Press Globe key to" to Do Nothing in one step (the person
+/// pressed the button for it), checks it by reading it back, and sends the
+/// new status to every window.
+#[tauri::command]
+pub async fn system_fix_globe_key(app: AppHandle, state: State<'_, AppState>) -> Res<PermissionStatus> {
+    let action = tauri::async_runtime::spawn_blocking(platform::fix_globe_key).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    log::info!("Globe key set to {}", globe_label(action));
+    let status = permission_status(&state).await;
+    let _ = app.emit("permissions", &status);
+    Ok(status)
+}
+
 #[tauri::command]
 pub async fn system_complete_onboarding(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
     state.db.kv_set(ONBOARDING_KEY, "true")?;
@@ -438,7 +469,7 @@ pub async fn models_list(state: State<'_, AppState>) -> Res<Vec<ModelInfo>> {
     let info = state.engine.info();
     let locales = info.as_ref().and_then(|i| i.get("speech")).and_then(|s| s.get("installedLocales")).and_then(Value::as_array).map(Vec::len);
     let intelligence = state.engine.apple_intelligence();
-    Ok(state.models.list(locales, intelligence.as_deref()))
+    Ok(state.models.list(locales, intelligence.as_deref(), &crate::settings::system_languages()))
 }
 
 #[tauri::command]
@@ -455,14 +486,9 @@ pub async fn models_cancel(state: State<'_, AppState>, id: String) -> Res<()> {
 #[tauri::command]
 pub async fn models_remove(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
     state.models.remove(&id)?;
-    let settings = state.settings.get();
-    if settings.speech_engine == id {
-        let fallback = Settings::default().speech_engine;
-        if fallback != id {
-            let (previous, next) = state.settings.apply_patch(&json!({ "speechEngine": fallback }))?;
-            apply_side_effects(&app, &state, &previous, &next);
-        }
-    }
+    // The chosen speech engine stays chosen: dictation offers to download it
+    // again instead of switching to another engine on its own (D74).
+    state.speech.unload(&id);
     let _ = app.emit("model-progress", json!({ "id": id, "progress": 0.0, "status": "available" }));
     Ok(())
 }

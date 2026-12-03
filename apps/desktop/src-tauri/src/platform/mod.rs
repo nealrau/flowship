@@ -202,6 +202,13 @@ pub fn globe_key_action() -> GlobeKeyAction {
     imp::globe_key_action()
 }
 
+/// Sets "Press Globe key to" to Do Nothing for this user and returns what the
+/// setting reads afterwards. Changes a system setting: only on the person's
+/// request. Windows has no Globe key (`NotApplicable`).
+pub fn fix_globe_key() -> Result<GlobeKeyAction, PlatformError> {
+    imp::fix_globe_key()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SettingsPane {

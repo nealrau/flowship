@@ -25,13 +25,40 @@ Inkstep fonts
 The Inkstep pixel typefaces in packages/font are licensed under the SIL Open
 Font License, Version 1.1. The full text is in packages/font/OFL.txt.
 
-NVIDIA Parakeet TDT models
---------------------------
-FlowShip can download NVIDIA Parakeet TDT speech models at runtime. They are
-licensed under Creative Commons Attribution 4.0 International (CC-BY-4.0),
-copyright NVIDIA Corporation. The models are not bundled with FlowShip or
-stored in this repository. They are fetched to your machine on first use.
+Speech models
+-------------
+FlowShip dictates with open speech models that it downloads to your machine
+when you choose them or when onboarding recommends one. None of them is
+bundled with FlowShip or stored in this repository.
+
+NVIDIA Parakeet TDT 0.6B v2 (English) and Parakeet TDT 0.6B v3 (25 European
+languages), copyright NVIDIA Corporation, licensed under Creative Commons
+Attribution 4.0 International (CC-BY-4.0):
 https://creativecommons.org/licenses/by/4.0/
+Originals: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2 and
+https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+Changes: the files FlowShip downloads were converted to GGUF for transcribe.cpp
+and quantized to Q4_K_M by handy-computer
+(https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v2-gguf and
+https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf). The weights
+were not retrained or fine-tuned.
+
+OpenAI Whisper large-v3-turbo, for languages Parakeet does not cover.
+Copyright (c) 2022 OpenAI, MIT License.
+https://huggingface.co/openai/whisper-large-v3-turbo
+Converted to GGUF and quantized to Q4_K_M by handy-computer
+(https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf).
+
+Silero VAD v6.2, downloaded with each speech model so silence never becomes
+text. Copyright (c) 2020-present Silero Team, MIT License.
+https://github.com/snakers4/silero-vad
+Converted to GGUF by handy-computer
+(https://huggingface.co/handy-computer/silero-vad-v6.2-gguf).
+
+The models run on transcribe.cpp (Copyright (c) 2026 The transcribe.cpp
+authors, MIT License, https://github.com/handy-computer/transcribe.cpp) and
+ggml (Copyright (c) 2023-2026 The ggml authors, MIT License), compiled into
+FlowShip through the transcribe-cpp crate.
 
 Tauri
 -----

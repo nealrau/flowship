@@ -14,8 +14,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
 default = ["open-asr", "phonon-tts"]
-# Open speech models (Parakeet, Whisper) through transcribe.cpp. Required on Windows;
-# optional on macOS, where Apple's on-device speech is the default engine.
+# Open speech models (Parakeet, Whisper, the Silero voice-activity gate) through
+# transcribe.cpp with Metal on macOS. Dictation's default engine everywhere (D74).
 open-asr = ["dep:transcribe-cpp"]
 # Flow's spoken replies with the Phonon 31M voices (D70): build.rs builds the
 # flowship-voice worker (crates/flowship-voice) and ships it next to the app (D73).
@@ -76,4 +76,5 @@ windows = { version = "0.61", features = [
   "Win32_System_Registry",
   "Win32_System_LibraryLoader",
   "Win32_UI_HiDpi",
+  "Win32_Globalization",
 ] }

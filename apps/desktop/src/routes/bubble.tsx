@@ -34,6 +34,7 @@ export function BubbleRoute() {
         onCancel={() => void bridge.dictation.cancel()}
         onUndo={() => void bridge.dictation.undo()}
         onCopy={() => void bridge.dictation.copyLast()}
+        onAction={() => void bridge.dictation.action()}
       />
     </div>
   );

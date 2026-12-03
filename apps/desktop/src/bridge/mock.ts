@@ -7,11 +7,12 @@ import type {
   UpdateStatus,
   ActionLogEntry, AgentPlan, Bridge, BridgeEvents, BubbleSnapshot, CodeEvent, DictionaryEntry, HistoryEntry,
   ModelInfo, PermissionKind, PermissionState, PermissionStatus, PlanStep, ProviderId, ProviderKeyStatus, Settings,
-  McpClient, Snippet, SpeechState, StructuredTask, SystemInfo, VoiceInfo,
+  McpClient, Snippet, SpeechState, StructuredTask, SystemInfo, UsageDay, VoiceInfo,
 } from './types';
 import { detectProvider, maskKey } from '@/lib/providers';
 import { shapeSpokenTask } from '@/lib/task-shaper';
 import { applyPermissions, DEFAULT_CUSTOM_RULES } from '@/lib/permissions';
+import { CALENDAR_DAYS, estimateTokens, localDate, usageStats } from '@/lib/streak';
 import { APPLE_VOICE, DEFAULT_VOICE, PHONON_VOICES, SAMPLE_LINE, VOICE_MODEL_BYTES, VOICE_MODEL_ID, effectiveVoice, forSpeech } from '@/lib/voices';
 
 type Handler<K extends keyof BridgeEvents> = (payload: BridgeEvents[K]) => void;
@@ -223,6 +224,7 @@ async function finishDictation() {
   };
   history = [entry, ...history];
   emit('history', entry);
+  recordUsage(entry.text, entry.durationMs);
   // Simulate learning from a correction a few seconds after the first dictation.
   if (!learnedDemoShown && settings.learnCorrections) {
     learnedDemoShown = true;
@@ -311,11 +313,16 @@ function voiceList(): VoiceInfo[] {
   return [...PHONON_VOICES.map((v) => ({ ...v, ready: modelReady })), { ...APPLE_VOICE, ready: true }];
 }
 
+/**
+ * Flow never speaks in a robotic voice. The browser's on-device voices are only used when one
+ * of Apple's natural (Premium or Enhanced) voices is installed; otherwise the preview stays
+ * silent and the captions advance on their own. The app itself speaks with the Phonon voices.
+ */
 function browserVoice(locale: string): SpeechSynthesisVoice | undefined {
   if (typeof speechSynthesis === 'undefined') return undefined;
-  const local = speechSynthesis.getVoices().filter((v) => v.localService);
+  const natural = speechSynthesis.getVoices().filter((v) => v.localService && /\((Premium|Enhanced)\)/i.test(v.name));
   const want = locale === 'system' ? navigator.language : locale;
-  return local.find((v) => v.lang.replace('_', '-') === want) ?? local.find((v) => v.lang.startsWith('en'));
+  return natural.find((v) => v.lang.replace('_', '-') === want) ?? natural.find((v) => v.lang.startsWith('en'));
 }
 
 function stopSpeech() {
@@ -375,6 +382,30 @@ function sayAboutPlan(plan: AgentPlan, reply: string) {
 }
 
 const lowerFirst = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
+
+/* ---------- Usage simulation ---------- */
+
+// A believable past so the streak, the fire, and the calendar can be designed in the browser:
+// a six-day run up to yesterday, and scattered days before it. Today lights up on the first dictation.
+const usageDays = new Map<string, UsageDay>();
+(() => {
+  const now = new Date();
+  for (let i = CALENDAR_DAYS; i >= 1; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    const active = i <= 6 || (i * 7) % 5 < 2;
+    if (!active) continue;
+    const words = 120 + ((i * 97) % 640);
+    usageDays.set(localDate(d), { date: localDate(d), words, tokens: Math.ceil(words * 1.35), seconds: Math.round(words / 2.4) });
+  }
+})();
+
+function recordUsage(text: string, durationMs: number) {
+  const date = localDate(new Date());
+  const prev = usageDays.get(date) ?? { date, words: 0, tokens: 0, seconds: 0 };
+  const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+  usageDays.set(date, { date, words: prev.words + words, tokens: prev.tokens + estimateTokens(text), seconds: prev.seconds + Math.round(durationMs / 1000) });
+  emit('stats', usageStats([...usageDays.values()]));
+}
 
 /* ---------- Flow MCP simulation ---------- */
 
@@ -519,6 +550,9 @@ export const mockBridge: Bridge = {
       await finishDictation();
     },
     async copyLast() {},
+    async action() {
+      if (bubble.state === 'error' && bubble.action) setBubble({ state: 'hidden' });
+    },
     async snapshot() {
       return bubble;
     },
@@ -769,6 +803,17 @@ export const mockBridge: Bridge = {
       if (!entry) throw new Error('unknown entry');
       entry.outcome = 'undone';
       return entry;
+    },
+  },
+  stats: {
+    async get() {
+      return usageStats([...usageDays.values()]);
+    },
+    async reset() {
+      usageDays.clear();
+      const next = usageStats([]);
+      emit('stats', next);
+      return next;
     },
   },
   mcp: {

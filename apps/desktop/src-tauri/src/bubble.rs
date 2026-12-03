@@ -35,6 +35,27 @@ impl BubbleState {
     }
 }
 
+/// What a button on an error does (`BubbleAction` in bridge/types.ts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ActionKind {
+    /// Download the speech model (`modelId`); its progress shows in Settings.
+    Download,
+    /// Load the speech model again and, when a recording was waiting, finish it.
+    Retry,
+}
+
+/// A button on the error bubble; the bubble calls `dictation_action` for it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BubbleAction {
+    pub kind: ActionKind,
+    /// The button's text.
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BubbleSnapshot {
@@ -49,6 +70,9 @@ pub struct BubbleSnapshot {
     pub target_app: Option<AppRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub smart_label: Option<String>,
+    /// A button on an error that fixes it (Download or Retry).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<BubbleAction>,
 }
 
 pub struct Bubble {
@@ -117,7 +141,15 @@ impl Bubble {
         *lock(&self.started) = Some(Instant::now());
         self.last_second.store(0, Ordering::SeqCst);
         self.update(|s| {
-            *s = BubbleSnapshot { state: BubbleState::Listening, partial: Some(String::new()), elapsed_ms: Some(0), target_app, smart_label, message: None };
+            *s = BubbleSnapshot {
+                state: BubbleState::Listening,
+                partial: Some(String::new()),
+                elapsed_ms: Some(0),
+                target_app,
+                smart_label,
+                message: None,
+                action: None,
+            };
         });
         self.show_window();
     }
@@ -134,6 +166,7 @@ impl Bubble {
         self.update(|s| {
             s.state = state;
             s.message = None;
+            s.action = None;
             if !state.is_recording() {
                 s.partial = None;
                 s.elapsed_ms = None;
@@ -187,6 +220,7 @@ impl Bubble {
             s.message = message;
             s.partial = None;
             s.elapsed_ms = None;
+            s.action = None;
         });
         self.show_window();
         self.hide_after(generation, hold);
@@ -194,6 +228,27 @@ impl Bubble {
 
     pub fn error(&self, message: impl Into<String>) {
         self.finish(BubbleState::Error, Some(message.into()), Duration::from_millis(3500));
+    }
+
+    /// An error with a button that fixes it, shown long enough to reach it.
+    pub fn error_with_action(&self, message: impl Into<String>, action: BubbleAction) {
+        *lock(&self.started) = None;
+        let message = message.into();
+        let generation = self.update(|s| {
+            s.state = BubbleState::Error;
+            s.message = Some(message);
+            s.partial = None;
+            s.elapsed_ms = None;
+            s.action = Some(action);
+        });
+        self.show_window();
+        self.hide_after(generation, Duration::from_secs(8));
+    }
+
+    /// The button on the error showing now, if any.
+    pub fn action(&self) -> Option<BubbleAction> {
+        let snap = lock(&self.snap);
+        (snap.state == BubbleState::Error).then(|| snap.action.clone()).flatten()
     }
 
     pub fn hide(&self) {
@@ -268,11 +323,32 @@ mod tests {
             target_app: Some(AppRef { name: "Slack".into(), bundle_id: "com.tinyspeck.slackmacgap".into() }),
             smart_label: Some("prompt".into()),
             message: None,
+            action: None,
         };
         assert_eq!(
             serde_json::to_value(&s).unwrap(),
             json!({ "state": "handsfree", "partial": "hey", "elapsedMs": 1200, "targetApp": { "name": "Slack", "bundleId": "com.tinyspeck.slackmacgap" }, "smartLabel": "prompt" })
         );
         assert_eq!(serde_json::to_value(BubbleSnapshot::default()).unwrap(), json!({ "state": "hidden" }));
+    }
+
+    #[test]
+    fn error_actions_serialize_like_the_bridge() {
+        let s = BubbleSnapshot {
+            state: BubbleState::Error,
+            message: Some("Parakeet TDT 0.6B v2 is not downloaded yet.".into()),
+            action: Some(BubbleAction { kind: ActionKind::Download, label: "Download".into(), model_id: Some("parakeet-tdt-0.6b-v2".into()) }),
+            ..BubbleSnapshot::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&s).unwrap(),
+            json!({
+                "state": "error",
+                "message": "Parakeet TDT 0.6B v2 is not downloaded yet.",
+                "action": { "kind": "download", "label": "Download", "modelId": "parakeet-tdt-0.6b-v2" }
+            })
+        );
+        let retry = BubbleAction { kind: ActionKind::Retry, label: "Retry".into(), model_id: None };
+        assert_eq!(serde_json::to_value(retry).unwrap(), json!({ "kind": "retry", "label": "Retry" }));
     }
 }

@@ -13,6 +13,13 @@
 //!   Swift engine owns the actual prompt, so requesting only reports the state.
 //! - Automation: per target app and checked when used, so `NotDetermined`.
 //! - Globe key: `AppleFnUsageType` in the `com.apple.HIToolbox` preferences.
+//!   Fixing it calls HIToolbox's own setter, `TISUpdateFnUsageType`, the one
+//!   System Settings' Keyboard pane imports: it validates the value, writes
+//!   the preference, drops HIToolbox's cached copy, and broadcasts the change
+//!   (toolbox message 'fnsc'), so running apps follow it without a logout.
+//!   Found by reading HIToolbox and KeyboardSettings.appex on macOS 27.2.1; it
+//!   is private, so it is looked up at run time, and a plain preference write
+//!   (which may need a new login) is the fallback.
 
 use std::ffi::CStr;
 use std::process::Command;
@@ -148,9 +155,18 @@ fn microphone() -> PermissionState {
 
 /* --------------------------------------------------------------- Globe key */
 
+const GLOBE_DOMAIN: &str = "com.apple.HIToolbox";
+const GLOBE_KEY: &str = "AppleFnUsageType";
+
 pub(crate) fn globe_key_action() -> GlobeKeyAction {
-    let key = CFString::from_static_string("AppleFnUsageType");
-    let domain = CFString::from_static_string("com.apple.HIToolbox");
+    read_globe_action(GLOBE_DOMAIN)
+}
+
+/// The Globe key setting as stored in `domain` (the real one is
+/// com.apple.HIToolbox; tests use a scratch domain).
+fn read_globe_action(domain: &str) -> GlobeKeyAction {
+    let key = CFString::new(GLOBE_KEY);
+    let domain = CFString::new(domain);
     // SAFETY: live CFStrings; CFPreferencesCopyAppValue returns a +1 value or NULL.
     let raw = unsafe {
         ffi::CFPreferencesAppSynchronize(domain.as_concrete_TypeRef());
@@ -167,11 +183,82 @@ pub(crate) fn globe_key_action() -> GlobeKeyAction {
     }
 }
 
+/// Writes `AppleFnUsageType` in `domain` for this user on any host, then
+/// syncs; `None` removes it.
+fn write_globe_pref(domain: &str, value: Option<i32>) -> Result<(), PlatformError> {
+    let key = CFString::new(GLOBE_KEY);
+    let domain = CFString::new(domain);
+    let number = value.map(CFNumber::from);
+    let raw = number.as_ref().map(|n| n.as_CFTypeRef()).unwrap_or(std::ptr::null());
+    // SAFETY: live CF objects for the duration of the calls; the user and host
+    // constants are CoreFoundation's own.
+    let synced = unsafe {
+        ffi::CFPreferencesSetValue(
+            key.as_concrete_TypeRef(),
+            raw,
+            domain.as_concrete_TypeRef(),
+            ffi::kCFPreferencesCurrentUser,
+            ffi::kCFPreferencesAnyHost,
+        );
+        ffi::CFPreferencesSynchronize(domain.as_concrete_TypeRef(), ffi::kCFPreferencesCurrentUser, ffi::kCFPreferencesAnyHost)
+    };
+    if synced == 0 {
+        return Err(PlatformError::Other("macOS did not save the Globe key setting.".into()));
+    }
+    Ok(())
+}
+
+/// HIToolbox's setter for "Press Globe key to" (0 Do Nothing ... 3 Start
+/// Dictation): it validates the value, writes the preference, and broadcasts
+/// the change. Private, so it is looked up at run time.
+type FnUsageSetter = unsafe extern "C" fn(i32);
+
+fn hitoolbox_setter() -> Option<FnUsageSetter> {
+    const HITOOLBOX: &CStr = c"/System/Library/Frameworks/Carbon.framework/Frameworks/HIToolbox.framework/HIToolbox";
+    // SAFETY: dlopen of a system framework (already loaded through Carbon, so
+    // this only takes a reference) and a symbol lookup; the pointer is used
+    // only through the signature read from the code: one int argument.
+    unsafe {
+        let handle = ffi::dlopen(HITOOLBOX.as_ptr(), ffi::RTLD_LAZY);
+        if handle.is_null() {
+            return None;
+        }
+        let symbol = ffi::dlsym(handle, c"TISUpdateFnUsageType".as_ptr());
+        (!symbol.is_null()).then(|| std::mem::transmute::<*mut std::ffi::c_void, FnUsageSetter>(symbol))
+    }
+}
+
+/// Sets "Press Globe key to" to Do Nothing for this user, so fn reaches only
+/// FlowShip, then reads it back. Changes the person's system setting: only
+/// call it when they asked (the onboarding and Settings button).
+pub(crate) fn fix_globe_key() -> Result<GlobeKeyAction, PlatformError> {
+    set_globe_do_nothing(GLOBE_DOMAIN, hitoolbox_setter())
+}
+
+/// The fix against any preferences domain: HIToolbox's setter when there is
+/// one (it always writes the real domain), else a preference write. Then the
+/// reader has to agree, or it is an error.
+fn set_globe_do_nothing(domain: &str, setter: Option<FnUsageSetter>) -> Result<GlobeKeyAction, PlatformError> {
+    match setter {
+        // SAFETY: the setter takes one int and validates it (0 to 3).
+        Some(set) => unsafe { set(0) },
+        None => {
+            log::info!("HIToolbox's Globe key setter was not found; writing the preference (may need a new login to take effect)");
+            write_globe_pref(domain, Some(0))?;
+        }
+    }
+    match read_globe_action(domain) {
+        GlobeKeyAction::DoNothing => Ok(GlobeKeyAction::DoNothing),
+        other => Err(PlatformError::Other(format!("The Globe key setting did not change (it reads {other:?}). Set it in System Settings, Keyboard."))),
+    }
+}
+
 /// Maps `AppleFnUsageType`: 0 Do Nothing, 1 Change Input Source, 2 Show Emoji
 /// & Symbols, 3 Start Dictation (macos-defaults.netlify.app, nix-darwin). An
 /// unset key means the system default, which is Show Emoji & Symbols on
 /// current macOS (nix-darwin; the key was unset on a macOS 27.2.1 machine).
 pub(crate) fn globe_action_from_pref(value: Option<i64>) -> GlobeKeyAction {
+    // Kept in step with HIToolbox's own TISGetFnUsageType (checked in the tests).
     match value {
         None => GlobeKeyAction::Emoji,
         Some(0) => GlobeKeyAction::DoNothing,
@@ -240,6 +327,90 @@ mod tests {
         assert_eq!(globe_action_from_pref(Some(3)), GlobeKeyAction::Dictation);
         assert_eq!(globe_action_from_pref(Some(9)), GlobeKeyAction::Unknown);
         assert_eq!(globe_action_from_pref(None), GlobeKeyAction::Emoji);
+    }
+
+    /// HIToolbox's own getter, for checking the reader against it.
+    fn hitoolbox_value() -> Option<i32> {
+        const HITOOLBOX: &CStr = c"/System/Library/Frameworks/Carbon.framework/Frameworks/HIToolbox.framework/HIToolbox";
+        // SAFETY: a lookup and a call of a function that takes nothing and returns an int.
+        unsafe {
+            let handle = ffi::dlopen(HITOOLBOX.as_ptr(), ffi::RTLD_LAZY);
+            let symbol = ffi::dlsym(handle, c"TISGetFnUsageType".as_ptr());
+            if symbol.is_null() {
+                return None;
+            }
+            let get = std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn() -> i32>(symbol);
+            Some(get())
+        }
+    }
+
+    /// Reads only: the reader agrees with HIToolbox about this Mac's setting.
+    #[test]
+    fn the_globe_reader_agrees_with_hitoolbox() {
+        let ours = globe_key_action();
+        assert_ne!(ours, GlobeKeyAction::Unknown);
+        if let Some(theirs) = hitoolbox_value() {
+            assert_eq!(globe_action_from_pref(Some(i64::from(theirs))), ours, "HIToolbox says {theirs}");
+        }
+        assert!(hitoolbox_setter().is_some(), "the setter Keyboard settings uses is there on this macOS");
+    }
+
+    /// The scratch domain the fake setter below writes to.
+    static SCRATCH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+    unsafe extern "C" fn fake_setter(value: i32) {
+        write_globe_pref(SCRATCH.get().unwrap(), Some(value)).unwrap();
+    }
+
+    unsafe extern "C" fn broken_setter(_value: i32) {}
+
+    /// The fix against a scratch preferences domain, never the real one.
+    #[test]
+    fn the_globe_fix_writes_and_checks_in_a_scratch_domain() {
+        // An absolute path as the domain keeps the scratch plist out of ~/Library/Preferences.
+        let dir = std::env::temp_dir().join(format!("flowship-globe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let domain = SCRATCH.get_or_init(|| dir.join("scratch").to_string_lossy().into_owned()).clone();
+        assert_ne!(domain, GLOBE_DOMAIN);
+        let before = globe_key_action();
+        // Unset reads as the system default, Show Emoji and Symbols.
+        assert_eq!(read_globe_action(&domain), GlobeKeyAction::Emoji);
+        // The fallback: a preference write, read back.
+        write_globe_pref(&domain, Some(3)).unwrap();
+        assert_eq!(read_globe_action(&domain), GlobeKeyAction::Dictation);
+        assert_eq!(set_globe_do_nothing(&domain, None).unwrap(), GlobeKeyAction::DoNothing);
+        // A setter in HIToolbox's shape that writes this domain.
+        write_globe_pref(&domain, Some(2)).unwrap();
+        assert_eq!(set_globe_do_nothing(&domain, Some(fake_setter)).unwrap(), GlobeKeyAction::DoNothing);
+        // A setter that changes nothing is caught by the read-back.
+        write_globe_pref(&domain, Some(1)).unwrap();
+        let err = set_globe_do_nothing(&domain, Some(broken_setter)).unwrap_err();
+        assert!(err.to_string().contains("did not change"), "{err}");
+        write_globe_pref(&domain, None).unwrap();
+        assert_eq!(read_globe_action(&domain), GlobeKeyAction::Emoji);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(globe_key_action(), before, "the real setting was not touched");
+    }
+
+    /// Live: sets this Mac's "Press Globe key to" to Do Nothing through
+    /// HIToolbox, checks it with the reader and with HIToolbox, then puts the
+    /// old value back (set FLOWSHIP_TEST_KEEP_GLOBE=1 to keep Do Nothing). It
+    /// changes a system setting, so run it only with the person's OK.
+    /// `cargo test -p flowship live_fix_globe_key -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_fix_globe_key() {
+        let setter = hitoolbox_setter().expect("TISUpdateFnUsageType");
+        let old = hitoolbox_value().expect("TISGetFnUsageType");
+        println!("before: {:?} (HIToolbox {old})", globe_key_action());
+        assert_eq!(fix_globe_key().unwrap(), GlobeKeyAction::DoNothing);
+        assert_eq!(hitoolbox_value(), Some(0));
+        println!("after: {:?}; press the Globe key now to check it does nothing", globe_key_action());
+        if std::env::var_os("FLOWSHIP_TEST_KEEP_GLOBE").is_none() {
+            // SAFETY: as in set_globe_do_nothing; `old` came from HIToolbox (0 to 3).
+            unsafe { setter(old) };
+            println!("restored: {:?}", globe_key_action());
+        }
     }
 
     #[test]
