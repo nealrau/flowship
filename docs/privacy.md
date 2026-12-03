@@ -18,7 +18,7 @@ FlowShip connects to the internet only for these, and never sends your content t
 - **Model downloads** (speech, voice, and optional models), from Hugging Face, when you choose to download them.
 - **Update checks**, to the project's release page on GitHub, which you can turn off in Settings.
 - **Code mode**, which sends your coding task and the files you let it read to the model provider whose API key you added (for example Anthropic or OpenAI), under that provider's terms.
-- **Remote model for Agent**, which is off by default and labeled in Settings as leaving your device; when you turn it on, Agent requests go to the provider you choose.
+- **Remote model for Agent** (not wired yet in this preview): when it ships, it will be off by default and labeled in Settings as leaving your device, and turning it on will send Agent requests to the provider you choose.
 
 ## When other agents use Flow (Flow MCP)
 
