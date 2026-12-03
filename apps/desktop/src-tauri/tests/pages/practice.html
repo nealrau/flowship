@@ -1,0 +1,403 @@
+<!doctype html>
+<!--
+  A local practice set for testing how Flow reads and works through a web
+  assignment (docs/agent-screen-tasks.md). It behaves like the math homework
+  sites people use, without copying any of them: problems written in MathML
+  (one plain, one wrapped the way KaTeX renders it, with the TeX kept for
+  assistive technology), an answer box that works like a math editor (a hidden
+  text area takes the keys; "/" starts a fraction, "^" an exponent, Right
+  arrow leaves one, Return submits), Submit and Next buttons, a live status
+  line, and a last problem that only shows its data in a drawn graph.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FlowShip practice set</title>
+    <style>
+      :root { color-scheme: light; font: 17px/1.5 -apple-system, system-ui, sans-serif; color: #1d1d1f; background: #f4f4f2; }
+      body { margin: 0; }
+      header { padding: 20px 32px; background: #fff; border-bottom: 1px solid #ddd; }
+      header h1 { margin: 0 0 4px; font-size: 22px; }
+      main { max-width: 720px; margin: 28px auto; padding: 0 24px; }
+      .card { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 24px 28px; }
+      .prompt { font-size: 20px; margin: 8px 0 20px; }
+      .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+      .field { position: relative; display: inline-flex; align-items: center; min-width: 180px; min-height: 40px; padding: 4px 10px; border: 1px solid #999; border-radius: 6px; background: #fff; font-size: 20px; cursor: text; }
+      .field.focus { outline: 2px solid #2f6f4f; outline-offset: 1px; }
+      .field textarea { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; resize: none; border: 0; padding: 0; }
+      .frac { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; margin: 0 2px; font-size: 16px; }
+      .frac > span:first-child { border-bottom: 1px solid currentColor; padding: 0 3px; }
+      .block:empty::before { content: "\00a0"; display: inline-block; min-width: 10px; background: #e8e8e8; }
+      .caret { display: inline-block; width: 1px; height: 1.1em; background: #1d1d1f; vertical-align: middle; }
+      button { font: inherit; font-size: 16px; padding: 8px 16px; border-radius: 6px; border: 1px solid #2f6f4f; background: #2f6f4f; color: #fff; cursor: pointer; }
+      button.secondary { background: #fff; color: #2f6f4f; }
+      #status { min-height: 1.5em; margin: 16px 0 0; font-weight: 600; }
+      .katex-mathml { position: absolute; clip: rect(1px, 1px, 1px, 1px); padding: 0; border: 0; height: 1px; width: 1px; overflow: hidden; }
+      .vis-frac { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; font-size: 17px; }
+      .vis-frac > span:first-child { border-bottom: 1px solid currentColor; padding: 0 3px; }
+      canvas { display: block; margin: 0 0 16px; border: 1px solid #ccc; background: #fff; }
+      ol.list { margin: 24px 0 0; padding-left: 22px; color: #555; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Practice set: Equations and graphs</h1>
+      <p id="progress">Problem 1 of 4. Score: 0 of 4.</p>
+    </header>
+    <main>
+      <section class="card" aria-labelledby="problem-title">
+        <h2 id="problem-title">Problem 1</h2>
+        <div id="prompt" class="prompt"></div>
+        <div class="row">
+          <span id="answer-label">Answer</span>
+          <span class="field" id="field">
+            <textarea id="field-input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Answer"></textarea>
+            <span id="field-view" aria-hidden="true"></span>
+          </span>
+          <button id="submit" type="button">Submit answer</button>
+          <button id="next" type="button" class="secondary" hidden>Next problem</button>
+        </div>
+        <p id="status" role="status" aria-live="polite"></p>
+      </section>
+      <ol class="list" id="list" aria-label="Problems"></ol>
+    </main>
+    <script>
+      'use strict';
+      // Problems: the prompt's HTML, the accepted answers (normalized), and an optional graph.
+      const PROBLEMS = [
+        {
+          html: 'Solve for <math><mi>x</mi></math>: <math display="inline"><mn>3</mn><mi>x</mi><mo>+</mo><mn>5</mn><mo>=</mo><mn>20</mn></math>',
+          accept: ['5', 'x=5'],
+        },
+        {
+          html:
+            'Simplify the fraction <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mfrac><mn>6</mn><mn>8</mn></mfrac></mrow><annotation encoding="application/x-tex">\\frac{6}{8}</annotation></semantics></math></span>' +
+            '<span class="katex-html" aria-hidden="true"><span class="vis-frac"><span>6</span><span>8</span></span></span></span>. Enter it as a fraction.',
+          accept: ['(3)/(4)'],
+        },
+        {
+          html: 'Evaluate <math><msup><mn>2</mn><mn>3</mn></msup><mo>+</mo><msqrt><mn>16</mn></msqrt></math>',
+          accept: ['12'],
+        },
+        {
+          html: 'What is the slope of the line in the graph?',
+          accept: ['2', '(2)/(1)'],
+          graph: true,
+        },
+        {
+          html: 'Play the melody, then name its three notes in order, separated by spaces (for example: C D E).',
+          accept: ['ac#e', 'ac♯e'],
+          melody: [440, 554.37, 659.25],
+        },
+        {
+          html: 'Name the three notes on the treble staff, left to right, separated by spaces.',
+          accept: ['egb'],
+          staff: [0, 2, 4],
+        },
+      ];
+
+      let index = 0;
+      let score = 0;
+      const solved = new Set();
+
+      // The answer box: a tree of blocks. An item is a character, a fraction, or an exponent.
+      let root = [];
+      let path = []; // [{block, index}] from the root down to where the caret is
+      const $ = (id) => document.getElementById(id);
+      const input = $('field-input');
+      const view = $('field-view');
+
+      function reset() {
+        root = [];
+        path = [{ block: root, index: 0 }];
+        render();
+      }
+      function here() { return path[path.length - 1]; }
+
+      function insert(item) {
+        const at = here();
+        at.block.splice(at.index, 0, item);
+        at.index += 1;
+      }
+
+      function startFraction() {
+        const at = here();
+        // The numerator takes the digits and letters right before the caret.
+        let start = at.index;
+        while (start > 0 && at.block[start - 1].t === 'ch' && /[0-9a-z.]/i.test(at.block[start - 1].c)) start -= 1;
+        const num = at.block.splice(start, at.index - start);
+        const frac = { t: 'frac', num, den: [] };
+        at.block.splice(start, 0, frac);
+        at.index = start + 1;
+        path.push({ block: frac.den, index: 0, owner: frac });
+      }
+
+      function startExponent() {
+        const sup = { t: 'sup', exp: [] };
+        insert(sup);
+        path.push({ block: sup.exp, index: 0, owner: sup });
+      }
+
+      function leave() {
+        if (path.length > 1) path.pop();
+      }
+
+      function backspace() {
+        const at = here();
+        if (at.index > 0) {
+          at.block.splice(at.index - 1, 1);
+          at.index -= 1;
+        } else {
+          leave();
+        }
+      }
+
+      function text(block) {
+        return block.map((it) => (it.t === 'ch' ? it.c : it.t === 'frac' ? `(${text(it.num)})/(${text(it.den)})` : `^(${text(it.exp)})`)).join('');
+      }
+      function spoken(block) {
+        return block
+          .map((it) => (it.t === 'ch' ? it.c : it.t === 'frac' ? ` start fraction ${spoken(it.num)} over ${spoken(it.den)} end fraction ` : ` superscript ${spoken(it.exp)} baseline `))
+          .join('')
+          .replace(/\s+/g, ' ')
+          .trim();
+      }
+
+      function draw(block, caretBlock, caretIndex) {
+        const out = document.createElement('span');
+        out.className = 'block';
+        block.forEach((it, i) => {
+          if (block === caretBlock && i === caretIndex) out.appendChild(caret());
+          if (it.t === 'ch') out.appendChild(document.createTextNode(it.c));
+          else if (it.t === 'frac') {
+            const f = document.createElement('span');
+            f.className = 'frac';
+            f.append(draw(it.num, caretBlock, caretIndex), draw(it.den, caretBlock, caretIndex));
+            out.appendChild(f);
+          } else {
+            const s = document.createElement('sup');
+            s.appendChild(draw(it.exp, caretBlock, caretIndex));
+            out.appendChild(s);
+          }
+        });
+        if (block === caretBlock && caretIndex === block.length) out.appendChild(caret());
+        return out;
+      }
+      function caret() {
+        const c = document.createElement('span');
+        c.className = 'caret';
+        return c;
+      }
+
+      function render() {
+        const at = here();
+        const focused = document.activeElement === input;
+        view.replaceChildren(draw(root, focused ? at.block : null, at.index));
+        const said = spoken(root);
+        input.setAttribute('aria-label', said ? `Answer: ${said}` : 'Answer');
+      }
+
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          submit();
+        } else if (e.key === 'Backspace') {
+          e.preventDefault();
+          backspace();
+          render();
+        } else if (e.key === 'ArrowRight' || e.key === 'Tab' && path.length > 1) {
+          e.preventDefault();
+          leave();
+          render();
+        }
+      });
+      // Characters arrive as input (typed keys, pasted text, or text an assistive app inserts).
+      input.addEventListener('input', () => {
+        const typed = input.value;
+        input.value = '';
+        for (const ch of typed) {
+          if (ch === '/') startFraction();
+          else if (ch === '^') startExponent();
+          else if (ch === '\n') submit();
+          else if (/\S/.test(ch)) insert({ t: 'ch', c: ch });
+        }
+        render();
+      });
+      input.addEventListener('focus', () => { $('field').classList.add('focus'); render(); });
+      input.addEventListener('blur', () => { $('field').classList.remove('focus'); render(); });
+      $('field').addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        input.focus();
+      });
+
+      function normalized(answer) {
+        return answer.replace(/[\s,]+/g, '').replace(/^\((\d+)\)$/, '$1').toLowerCase();
+      }
+
+      // Problem 5: three sine tones, no words anywhere on the page.
+      function playMelody(freqs) {
+        const audio = new (window.AudioContext || window.webkitAudioContext)();
+        freqs.forEach((f, i) => {
+          const osc = audio.createOscillator();
+          const gain = audio.createGain();
+          osc.frequency.value = f;
+          osc.type = 'sine';
+          const t = audio.currentTime + 0.15 + i * 0.75;
+          gain.gain.setValueAtTime(0, t);
+          gain.gain.linearRampToValueAtTime(0.3, t + 0.03);
+          gain.gain.setValueAtTime(0.3, t + 0.55);
+          gain.gain.linearRampToValueAtTime(0, t + 0.6);
+          osc.connect(gain).connect(audio.destination);
+          osc.start(t);
+          osc.stop(t + 0.65);
+        });
+      }
+
+      // Problem 6: whole notes drawn on a treble staff; steps count up from the bottom line (0 = E4).
+      function staff(steps) {
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('width', '360');
+        svg.setAttribute('height', '140');
+        svg.setAttribute('role', 'img');
+        svg.setAttribute('aria-label', 'Music staff');
+        const line = (y) => {
+          const l = document.createElementNS(ns, 'line');
+          l.setAttribute('x1', '10'); l.setAttribute('x2', '350');
+          l.setAttribute('y1', String(y)); l.setAttribute('y2', String(y));
+          l.setAttribute('stroke', '#333'); l.setAttribute('stroke-width', '1.5');
+          svg.appendChild(l);
+        };
+        const bottom = 100;
+        const gap = 14;
+        for (let i = 0; i < 5; i += 1) line(bottom - i * gap);
+        const clef = document.createElementNS(ns, 'text');
+        clef.setAttribute('x', '14'); clef.setAttribute('y', String(bottom + 6));
+        clef.setAttribute('font-size', '64'); clef.textContent = '\u{1D11E}';
+        clef.setAttribute('aria-hidden', 'true');
+        svg.appendChild(clef);
+        steps.forEach((s, i) => {
+          const e = document.createElementNS(ns, 'ellipse');
+          e.setAttribute('cx', String(130 + i * 80));
+          e.setAttribute('cy', String(bottom - s * (gap / 2)));
+          e.setAttribute('rx', '9'); e.setAttribute('ry', '6.5');
+          e.setAttribute('fill', 'none'); e.setAttribute('stroke', '#111'); e.setAttribute('stroke-width', '2.5');
+          e.setAttribute('transform', `rotate(-20 ${130 + i * 80} ${bottom - s * (gap / 2)})`);
+          svg.appendChild(e);
+        });
+        return svg;
+      }
+
+      function submit() {
+        const answer = normalized(text(root));
+        const status = $('status');
+        if (!answer) {
+          status.textContent = 'Type an answer first.';
+          return;
+        }
+        if (PROBLEMS[index].accept.includes(answer)) {
+          if (!solved.has(index)) {
+            solved.add(index);
+            score += 1;
+          }
+          status.textContent = 'Correct!';
+          $('submit').hidden = true;
+          $('next').hidden = false;
+          if (solved.size === PROBLEMS.length) {
+            status.textContent = `Correct! Assignment complete. Score: ${score} of ${PROBLEMS.length}.`;
+            $('next').hidden = true;
+          }
+        } else {
+          status.textContent = 'Not quite. Try again.';
+        }
+        progress();
+      }
+
+      function progress() {
+        $('progress').textContent = `Problem ${index + 1} of ${PROBLEMS.length}. Score: ${score} of ${PROBLEMS.length}.`;
+        const list = $('list');
+        list.replaceChildren(
+          ...PROBLEMS.map((_, i) => {
+            const li = document.createElement('li');
+            li.textContent = solved.has(i) ? 'Done' : i === index ? 'In progress' : 'Not started';
+            return li;
+          }),
+        );
+      }
+
+      function graph() {
+        const canvas = document.createElement('canvas');
+        canvas.width = 300;
+        canvas.height = 300;
+        canvas.setAttribute('role', 'img');
+        canvas.setAttribute('aria-label', 'Coordinate graph');
+        const g = canvas.getContext('2d');
+        const unit = 30;
+        const o = 150;
+        g.strokeStyle = '#e2e2e2';
+        for (let i = 0; i <= 300; i += unit) {
+          g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 300); g.stroke();
+          g.beginPath(); g.moveTo(0, i); g.lineTo(300, i); g.stroke();
+        }
+        g.strokeStyle = '#777';
+        g.beginPath(); g.moveTo(o, 0); g.lineTo(o, 300); g.moveTo(0, o); g.lineTo(300, o); g.stroke();
+        g.fillStyle = '#555';
+        g.font = '11px sans-serif';
+        for (let n = -4; n <= 4; n += 1) {
+          if (n === 0) continue;
+          g.fillText(String(n), o + n * unit - 3, o + 13);
+          g.fillText(String(n), o + 4, o - n * unit + 4);
+        }
+        // y = 2x + 1, through (0, 1) and (2, 5).
+        g.strokeStyle = '#2f6f4f';
+        g.lineWidth = 3;
+        g.beginPath();
+        g.moveTo(o + -3 * unit, o - (-5) * unit);
+        g.lineTo(o + 2.4 * unit, o - 5.8 * unit);
+        g.stroke();
+        g.fillStyle = '#2f6f4f';
+        for (const [x, y] of [[0, 1], [2, 5]]) {
+          g.beginPath(); g.arc(o + x * unit, o - y * unit, 5, 0, Math.PI * 2); g.fill();
+        }
+        return canvas;
+      }
+
+      function show() {
+        const p = PROBLEMS[index];
+        $('problem-title').textContent = `Problem ${index + 1}`;
+        const prompt = $('prompt');
+        prompt.innerHTML = '';
+        if (p.graph) prompt.appendChild(graph());
+        if (p.staff) prompt.appendChild(staff(p.staff));
+        const line = document.createElement('div');
+        line.innerHTML = p.html;
+        prompt.appendChild(line);
+        if (p.melody) {
+          const play = document.createElement('button');
+          play.type = 'button';
+          play.className = 'secondary';
+          play.textContent = 'Play melody';
+          play.addEventListener('click', () => playMelody(p.melody));
+          prompt.appendChild(play);
+        }
+        $('status').textContent = '';
+        $('submit').hidden = false;
+        $('next').hidden = true;
+        reset();
+        progress();
+      }
+
+      $('submit').addEventListener('click', submit);
+      $('next').addEventListener('click', () => {
+        index = Math.min(index + 1, PROBLEMS.length - 1);
+        show();
+        input.focus();
+      });
+      // "#p=5" starts at problem 5, for tests.
+      const start = Number.parseInt((location.hash.match(/p=(\d+)/) || [])[1] || '1', 10);
+      index = Math.max(0, Math.min(PROBLEMS.length - 1, start - 1));
+      show();
+    </script>
+  </body>
+</html>
