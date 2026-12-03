@@ -16,6 +16,8 @@ for (const [name,t] of Object.entries(themes)) {
     ['live vs paper (graphic)', t.live, t.paper, 3], ['live vs raised (graphic)', t.live, t.raised, 3],
     ['ink(light) on mark', themes.light.ink, t.mark, 4.5], ['mark vs paper (graphic)', t.mark, t.paper, 1],
     ['sepia vs paper (graphic)', t.sepia, t.paper, 3], ['moss vs paper (graphic)', t.moss, t.paper, 3], ['slate vs paper (graphic)', t.slate, t.paper, 3],
+    // Where-it-runs markers on cards: moss (runs-local) and slate (runs-cloud) as tone 2.
+    ['moss vs raised (graphic)', t.moss, t.raised, 3], ['slate vs raised (graphic)', t.slate, t.raised, 3],
     ['rule vs paper', t.rule, t.paper, 1],
     // Connection marks: an ember tone 2 fill with knocked-out shapes, outlined in ink.
     ['ember vs paper (graphic)', t.ember, t.paper, 3], ['ember vs raised (graphic)', t.ember, t.raised, 3],

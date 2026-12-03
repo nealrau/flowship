@@ -6,7 +6,7 @@ FlowShip draws every icon itself, by hand, on a pixel grid. There is no icon fon
 
 | Path | What it is |
 |---|---|
-| `packages/ui/src/icons/icons.ts` | The 112 icon grids: a typed record of name to 16 strings of 16 characters. |
+| `packages/ui/src/icons/icons.ts` | The 114 icon grids: a typed record of name to 16 strings of 16 characters. |
 | `packages/ui/src/icons/PixelIcon.tsx` | `PixelIcon`, the React component. |
 | `packages/ui/src/icons/paths.ts` | Grid to SVG path data (pixel runs merged into rectangles). Shared by the component and the scripts. |
 | `packages/ui/src/icons/app-icon.ts` | The app icon's grey plate and which logo drawing each size shows. The ship itself comes from `@flowship/art`. |
@@ -52,12 +52,13 @@ mic: [
 | 1 | `1` | `currentColor` |
 | 2 | `2` | `var(--pixel-icon-2, currentColor)` |
 
-Two tones at most. Without the variable, tone 2 falls back to `currentColor`, so every icon is correct in one color. Eleven icons use tone 2:
+Two tones at most. Without the variable, tone 2 falls back to `currentColor`, so every icon is correct in one color. Thirteen icons use tone 2:
 
 - `mic-live` (the capsule) and `record` (the dot) take `live`, and only while the microphone is open. That follows rule 1 of `color.md`: if something is vermilion, the mic is open.
 - `mode-watch` (the screen ring) can take `mark`, matching the yellow ring drawn around the screen in Watch mode.
 - `mode-rogue` (the crossed bones) can take any accent except `live`.
 - `scribe` (the shaded vane), `agent` (the cursor's bevel) and `code` (the computer's top and side faces) take their mode's accent where a page sets it: sepia, moss and slate, with tone 1 in ink. The site's mode tabs do this. The desktop `ModeMark` colors the whole mark in the pigment instead.
+- `runs-local` (the check on the screen) and `runs-cloud` (the arrow) can take a quiet pigment. See Where it runs below.
 - `client-claude` and `client-openai` (the tile and the bubble) take `ember`, and `client-other` (the back window) takes `ink-muted`. See Connection marks below.
 - `ship` (the shaded half of each sail) follows `currentColor` by default, which makes the shaded halves solid. Set `--pixel-icon-2: var(--ink-muted)` to get the logo's light and shade.
 
@@ -127,6 +128,24 @@ The tile and the bubble are tone 2 inside a tone 1 outline. Their letter and pro
 
 `ember` (`#C06A1A` light, `#C86D1E` dark) is used for nothing else. `scripts/contrast.mjs` checks the fill against paper and raised paper, and the ink outline against the fill, at 3:1 or better in both themes (`docs/design/color.md`).
 
+## Where it runs
+
+An icon-only marker beside a feature or mode title says at a glance whether the work stays on the Mac or goes to the cloud. Code and plugins are cloud; basic Agent is local. There is no text next to it, only a hover tooltip, so each marker reads by shape alone:
+
+- `runs-local`: a laptop with a solid check on its screen, "stays on your Mac".
+- `runs-cloud`: a cloud with a solid arrow rising into it, "goes to the internet".
+
+They are drawn to read apart from each other and from `laptop`, `offline`, `wifi`, `globe`, `upload` and `download` at 16 px; the contact sheet lines them up. A first cloud with a dotted trail under it read as an umbrella at 16 px, so the arrow now rises from the cloud's own base.
+
+Suggested tone 2: `moss` for `runs-local` and `slate` for `runs-cloud`. Both pass 3:1 as graphics on paper and on raised cards, in both themes, and `scripts/contrast.mjs` checks them. Green reads as safe at home and blue grey as sky. The pairing also matches the modes, since basic Agent (moss) is local and Code (slate) is cloud. `docs/design/color.md` currently keeps moss and slate to the mode orbs and switcher ticks, so adopting this means widening those two rows. Otherwise leave tone 2 as `currentColor`: the shapes do the work.
+
+```tsx
+<PixelIcon name="runs-local" title="Runs on your Mac" className="text-ink [--pixel-icon-2:var(--moss)]" />
+<PixelIcon name="runs-cloud" title="Uses the cloud" className="text-ink [--pixel-icon-2:var(--slate)]" />
+```
+
+Give each marker a `title` (or an `aria-label` on its trigger), because no visible text says what it means.
+
 ## The icons
 
 | Group | Icons |
@@ -137,6 +156,7 @@ The tile and the bubble are tone 2 inside a tone 1 outline. Their letter and pro
 | Mode marks | `scribe` `agent` `code` |
 | Agent modes | `mode-manual` `mode-auto` `mode-rogue` `mode-custom` `mode-watch` `mode-ninja` |
 | Connections | `client-claude` `client-openai` `client-other` |
+| Where it runs | `runs-local` `runs-cloud` |
 | Brand | `ship` (the FlowShip mark: the logo's two-masted ship, from its 16 px drawing) |
 | Keys | `keyboard` `fn-key` `escape-key` `command-key` `shift-key` `option-key` `control-key` `return-key` `shortcut` |
 | Writing | `style` (feather pen) `polish` (broom, instead of a magic wand) `edit` `text-cursor` `dictionary` `snippet` `language` `bubble` |
@@ -252,7 +272,7 @@ const tip = flowCursorHotspot(2); // { x: 12, y: 12 } at scale 2
 
 ```sh
 node packages/ui/scripts/build-icons.mjs      # app icon (PNGs, icns, ico) and menu bar icons
-node packages/ui/scripts/preview-icons.mjs    # contact sheets (icons, mode marks, connection marks, brand, cursor) in packages/ui/preview/
+node packages/ui/scripts/preview-icons.mjs    # contact sheets (icons, mode marks, connection marks, where it runs, brand, cursor) in packages/ui/preview/
 node --test packages/ui/scripts/icons.test.mjs
 ```
 
@@ -303,6 +323,7 @@ The set was reviewed on contact sheets in three passes, plus later additions:
 6. **The `ship` icon follows the logo.** Redrawn from the logo's 16 px drawing (`renderLogo` at 16) without the sea. Spars, edges, hull and pennant are tone 1, the shaded half of each sail is tone 2, and the lit half is clear. The logo fills the whole 16 px square, so the icon drops the 2 px bowsprit and one hull row to keep the 1 px padding. Of the rows I could drop (keel, lower hull, wale, pennant), the lower hull row keeps both the speech-bubble pennant and a tapered keel. I checked both places it appears at their real sizes and backgrounds, light and dark: onboarding's last step (16 px, ink, beside muted text) and Settings, About (32 px, ink on the quiet panel).
 7. **New mode marks.** At the user's request the nib, star and prompt became a quill, a cursor character and a computer. The quill is cut from a leaf profile along a 45 degree rachis, so its outline stays continuous. The cursor borrows the kite and bevel of Flow's cursor sprite, so the Agent mark and the on-screen cursor are one character. The computer's first drafts spilled past the padding, so its depth is one top row and one side column. I checked all three at 16 and 32 px, light and dark, in every coloring they get: ink with the accent as tone 2 (the site tabs), plain `currentColor`, the desktop `ModeMark` in pigment (switcher, history, approvals, onboarding), the moss `agent` icons in Agent mode, and paper on ink in the primary button.
 8. **Connection marks.** Three original marks for the app families in Connect an app, with `ember` added to the tokens for them. The tile and bubble are filled and their C and prompt are knocked out, so they survive one-color rendering. A stray knocked-out column in the first bubble draft made `>_` read as a box, and was filled in. I checked them at 16 and 32 px, light and dark, on paper and on a raised card, with ember and with `currentColor`.
+9. **Where it runs.** `runs-local` and `runs-cloud`, icon-only markers for feature and mode titles. A check beat a house on the laptop screen: at 16 px the house turned into a blob. The cloud lost its dotted trail, which made it read as an umbrella. I checked both beside a title at 16 and 32 px, light and dark, tinted and in `currentColor`, and in a row with the look-alikes.
 
 Known weak spots, worth another look in context:
 

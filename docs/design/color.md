@@ -18,8 +18,8 @@ All values live in `packages/ui/src/tokens.css`. Contrast was measured with the 
 | `live` | `#C4331B` | `#FF5F45` | The microphone is open. Used for: the speech bubble while listening, the record dot, the menu bar glyph while recording, the Fn practice meter in onboarding. Nothing else, ever. Vermilion because recording lights are red in every culture that has tape recorders. |
 | `mark` | `#F2D257` | `#E4C24E` | Highlighter yellow behind ink text for warnings and errors. A paper-and-ink metaphor (someone marked this line) that keeps red free to mean only "live". |
 | `sepia` | `#87663F` | `#C9A06C` | Scribe's pigment: dried ink. Only in the Scribe orb and its switcher tick. |
-| `moss` | `#55703D` | `#97B27D` | Agent's pigment: a living helper. Only in the Agent orb and its switcher tick. |
-| `slate` | `#4C5B63` | `#9DAEB7` | Code's pigment: a grey-green terminal stone. Only in the Code orb and its switcher tick. |
+| `moss` | `#55703D` | `#97B27D` | Agent's pigment: a living helper. In the Agent orb and its switcher tick, and as the tone 2 of the `runs-local` marker (local Agent is the default, so the color lines up). |
+| `slate` | `#4C5B63` | `#9DAEB7` | Code's pigment: a grey-green terminal stone. In the Code orb and its switcher tick, and as the tone 2 of the `runs-cloud` marker (Code runs on the user's provider). |
 | `ember` | `#C06A1A` | `#C86D1E` | Connection marks only: the tone 2 fill of `client-claude` and `client-openai` on the Connect an app cards. A warm orange kept a hue step from `live` (about 28 degrees against 8) so it never reads as recording. Never text, never UI chrome, never a state. |
 
 Text on `mark` is always the light-theme `ink` (`#1D1A16`) in both themes, because yellow is light in both.

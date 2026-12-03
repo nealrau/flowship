@@ -9,6 +9,7 @@
 //   brand.png         app icon at every size, and the menu bar icons
 //   modes.png         scribe, agent, code as the site tabs, ModeMark, and buttons color them
 //   connections.png   client-claude, client-openai, client-other with ember and muted ink
+//   runs.png          runs-local and runs-cloud beside a title and their look-alikes
 //   cursor.png        every frame of Flow's pixel mouse on six backgrounds
 //   contact-sheet.png all of the above stacked in one image
 //
@@ -315,6 +316,55 @@ function connectionsPanel() {
   return c;
 }
 
+// --- where-it-runs panel: runs-local and runs-cloud beside a title ----------------
+// The markers appear without text, so the panel shows them beside a mock title
+// (16 px), at 32 px and enlarged, with the suggested pigments (moss, slate) and
+// with tone 2 as currentColor, then lines them up against the icons they must
+// not be mistaken for.
+const PIGMENT = {
+  light: { 'runs-local': '#55703D', 'runs-cloud': '#4C5B63' },
+  dark: { 'runs-local': '#97B27D', 'runs-cloud': '#9DAEB7' },
+};
+
+function runsPanel() {
+  const marks = ['runs-local', 'runs-cloud'];
+  const lookalikes = ['runs-local', 'runs-cloud', 'laptop', 'offline', 'wifi', 'globe', 'upload', 'download'];
+  const width = MARGIN * 2 + COLS * CELL_W;
+  const half = Math.floor(width / 2);
+  const rowH = 92;
+  const height = MARGIN + HEADER + 3 * rowH + MARGIN;
+  const c = new Canvas(width, height, rgb(PAGE.light.paper));
+  c.rect(half, 0, width - half, height, rgb(PAGE.dark.paper));
+  ['light', 'dark'].forEach((theme, i) => {
+    const p = PAGE[theme];
+    const x0 = i * half + MARGIN;
+    text(c, `Where it runs, ${theme}: beside a title, 32 px, 32 px at 2x`, x0, MARGIN, rgb(p.ink), 2);
+    [['tone 2 as moss and slate, on a raised card', 'raised', true], ['tone 2 as currentColor, on paper', 'paper', false]].forEach(([label, bg, tinted], u) => {
+      const y = MARGIN + HEADER + u * rowH;
+      text(c, label, x0, y, rgb(p.ink), 1);
+      c.rect(x0, y + 10, half - 2 * MARGIN, 72, rgb(p[bg]));
+      marks.forEach((mark, m) => {
+        const colors = { 1: rgb(p.ink), 2: rgb(tinted ? PIGMENT[theme][mark] : p.ink) };
+        const mx = x0 + 8 + m * 330;
+        c.rect(mx, y + 42, 120, 6, rgb(p.ink));
+        drawGrid(c, icons[mark], mx + 126, y + 37, 1, colors);
+        drawGrid(c, icons[mark], mx + 156, y + 30, 2, colors);
+        drawGrid(c, icons[mark], mx + 200, y + 14, 4, colors);
+      });
+    });
+    const y = MARGIN + HEADER + 2 * rowH;
+    text(c, 'At 16 px and 2x beside the look-alikes', x0, y, rgb(p.ink), 1);
+    lookalikes.forEach((name, k) => {
+      const tinted = PIGMENT[theme][name];
+      const colors = { 1: rgb(p.ink), 2: rgb(tinted ?? p.ink) };
+      drawGrid(c, icons[name], x0 + 8 + k * 80, y + 18, 1, colors);
+      drawGrid(c, icons[name], x0 + 30 + k * 80, y + 18, 2, colors);
+      text(c, name.replace('runs-', ''), x0 + 8 + k * 80, y + 56, rgb(p.ink), 1);
+    });
+  });
+  return c;
+}
+
 function stack(canvases, bg) {
   const width = Math.max(...canvases.map((c) => c.width));
   const height = canvases.reduce((s, c) => s + c.height, 0);
@@ -334,14 +384,16 @@ const brand = brandPanel();
 const cursor = cursorPanel();
 const modes = modesPanel();
 const connections = connectionsPanel();
+const runs = runsPanel();
 const outputs = {
   'icons-light.png': light,
   'icons-dark.png': dark,
   'modes.png': modes,
   'connections.png': connections,
+  'runs.png': runs,
   'brand.png': brand,
   'cursor.png': cursor,
-  'contact-sheet.png': stack([light, dark, modes, connections, brand, cursor], THEMES.light.bg),
+  'contact-sheet.png': stack([light, dark, modes, connections, runs, brand, cursor], THEMES.light.bg),
 };
 for (const [file, canvas] of Object.entries(outputs)) {
   writeFileSync(join(outDir, file), canvas.png());
