@@ -26,7 +26,9 @@
     "./WordmarkBanner": "./src/WordmarkBanner.tsx",
     "./SeaStrip": "./src/SeaStrip.tsx",
     "./strip": "./src/strip.ts",
-    "./banner": "./src/banner.ts"
+    "./banner": "./src/banner.ts",
+    "./Laptop": "./src/Laptop.tsx",
+    "./laptop": "./src/laptop.ts"
   },
   "files": [
     "src"
