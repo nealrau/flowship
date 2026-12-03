@@ -394,12 +394,15 @@ const lowerFirst = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
 
 // A believable past so the streak, the fire, and the calendar can be designed in the browser:
 // a six-day run up to yesterday, and scattered days before it. Today lights up on the first dictation.
+// "?streak=120" in the address sets the run, to see each flame (7 blaze, 30 violet, 60 blue, 100 rainbow).
 const usageDays = new Map<string, UsageDay>();
 (() => {
   const now = new Date();
-  for (let i = CALENDAR_DAYS; i >= 1; i--) {
+  const asked = typeof location === 'undefined' ? NaN : Number.parseInt(new URLSearchParams(location.search).get('streak') ?? '', 10);
+  const run = Number.isFinite(asked) && asked >= 0 ? Math.min(asked, 400) : 6;
+  for (let i = Math.max(CALENDAR_DAYS, run); i >= 1; i--) {
     const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
-    const active = i <= 6 || (i * 7) % 5 < 2;
+    const active = i <= run || (i > run + 1 && (i * 7) % 5 < 2);
     if (!active) continue;
     const words = 120 + ((i * 97) % 640);
     usageDays.set(localDate(d), { date: localDate(d), words, tokens: Math.ceil(words * 1.35), seconds: Math.round(words / 2.4) });

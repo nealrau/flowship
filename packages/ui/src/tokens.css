@@ -20,6 +20,13 @@
   --moss: #55703d;
   --slate: #4c5b63;
   --ember: #c06a1a;
+  /* Streak flames past a week (FireIcon tiers): blaze red, violet, blue, each with its hot core. */
+  --flame-blaze: #c42d2d;
+  --flame-blaze-core: #f2a33a;
+  --flame-violet: #7a3ccb;
+  --flame-violet-core: #e6b3ff;
+  --flame-blue: #2563d9;
+  --flame-blue-core: #9fe3ff;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -40,6 +47,12 @@
     --moss: #97b27d;
     --slate: #9daeb7;
     --ember: #c86d1e;
+    --flame-blaze: #f0524a;
+    --flame-blaze-core: #ffb64d;
+    --flame-violet: #a97bf5;
+    --flame-violet-core: #e9c8ff;
+    --flame-blue: #5b9bff;
+    --flame-blue-core: #bdebff;
   }
 }
 
@@ -60,4 +73,10 @@
   --moss: #97b27d;
   --slate: #9daeb7;
   --ember: #c86d1e;
+  --flame-blaze: #f0524a;
+  --flame-blaze-core: #ffb64d;
+  --flame-violet: #a97bf5;
+  --flame-violet-core: #e9c8ff;
+  --flame-blue: #5b9bff;
+  --flame-blue-core: #bdebff;
 }
