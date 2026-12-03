@@ -111,6 +111,8 @@ function NoteComposer({ planId }: { planId: string }) {
       if (!noteWanted) return;
       noteWanted = false;
       inputRef.current?.focus();
+      // Tell Flow holds Flow's next step until the note is sent (D89).
+      setNotice(`${FLOW} is waiting for your note. Send it, or go back to your work and ${FLOW} carries on.`);
     };
     take();
     noteListeners.add(take);

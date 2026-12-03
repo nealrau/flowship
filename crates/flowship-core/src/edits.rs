@@ -318,6 +318,9 @@ fn run_len(toks: &[Tok], start: usize, kind: Kind) -> usize {
 }
 
 const STRONG: &[&[&str]] = &[
+    // "No, I mean" and "I mean, no" are one correction, not "I mean" and a word.
+    &["no", "i", "mean"],
+    &["i", "mean", "no"],
     &["no", "wait"],
     &["wait", "no"],
     &["i", "mean"],
@@ -336,6 +339,8 @@ const ERASE: &[&[&str]] = &[
     &["scratch", "this"],
     &["strike", "that"],
     &["never", "mind"],
+    // Speech models often write it as one word.
+    &["nevermind"],
     &["forget", "that"],
     &["delete", "that"],
     &["disregard", "that"],
@@ -365,6 +370,8 @@ const RESTATE_OPENERS: &[&[&str]] = &[
     &["that", "is"],
     &["i", "meant"],
     &["i", "mean"],
+    &["i", "mean", "no"],
+    &["no", "i", "mean"],
     &["rather"],
     &["instead"],
     &["make", "that"],
@@ -413,13 +420,101 @@ fn sentence_end(toks: &[Tok], from: usize) -> usize {
     toks.len()
 }
 
+/// Words that join two parts of one time or date ("Tuesday at 4", "the 5th of May").
+const WHEN_JOINS: &[&str] = &["at", "on", "the", "of"];
+/// Words a restatement may carry on with after its new time ("Tuesday 4pm and call Ashley").
+const CARRY_ON: &[&str] = &["and", "or", "but", "so", "because", "with", "for", "to", "then", "instead", "please"];
+
+/// Times, days, and dates: values a speaker corrects one for another.
+fn is_when(kind: Kind) -> bool {
+    matches!(kind, Kind::Number | Kind::Weekday | Kind::Month)
+}
+
+/// A word that is part of a time or date: a number, a day, a month, or a unit ("p.m.").
+fn when_word(toks: &[Tok], i: usize) -> bool {
+    toks.get(i)
+        .and_then(Tok::word)
+        .is_some_and(|w| is_when(kind_of(w, false)) || TIME_SUFFIX.contains(&lower(w.trim_end_matches('.')).as_str()))
+}
+
+fn join_word(toks: &[Tok], i: usize) -> bool {
+    toks.get(i).and_then(Tok::word).is_some_and(|w| WHEN_JOINS.contains(&lower(w).as_str()))
+}
+
+/// How many tokens from `start` make one time or date ("Monday 3 p.m.", "Tuesday at 4").
+fn when_len(toks: &[Tok], start: usize) -> usize {
+    let mut n = 0;
+    loop {
+        if when_word(toks, start + n) {
+            n += 1;
+        } else if n > 0 && join_word(toks, start + n) && when_word(toks, start + n + 1) {
+            n += 2;
+        } else {
+            break;
+        }
+    }
+    n.max(1)
+}
+
+/// Where the time or date that holds `at` starts, no earlier than `floor`.
+fn when_start(toks: &[Tok], floor: usize, at: usize) -> usize {
+    let mut s = at;
+    loop {
+        if s > floor && when_word(toks, s - 1) {
+            s -= 1;
+        } else if s >= floor + 2 && join_word(toks, s - 1) && when_word(toks, s - 2) {
+            s -= 2;
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+/// The tokens name a clock time or a day, not just a count ("4 a.m.", "Tuesday", not "three").
+fn timeish(toks: &[Tok], range: std::ops::Range<usize>) -> bool {
+    toks[range].iter().filter_map(Tok::word).any(|w| {
+        let w = lower(w.trim_end_matches(['.', ',']));
+        let digit = w.starts_with(|c: char| c.is_ascii_digit());
+        WEEKDAYS.contains(&w.as_str())
+            || (MONTHS.contains(&w.as_str()) && w != "may")
+            || ["am", "pm", "a.m", "p.m", "o'clock", "oclock", "noon", "midnight"].contains(&w.as_str())
+            || (digit && (w.ends_with("am") || w.ends_with("pm") || w.contains(':')))
+    })
+}
+
+/// A name said to someone, set off by a comma ("Leo," or "Leo Smith,").
+fn vocative_at(toks: &[Tok], i: usize) -> bool {
+    let name = |k: usize| {
+        toks.get(k).and_then(Tok::word).is_some_and(|w| {
+            let l = lower(w);
+            w.chars().next().is_some_and(char::is_uppercase)
+                && l != "i"
+                && !LEADS.contains(&l.as_str())
+                && !SENTENCE_OPENERS.contains(&l.as_str())
+                && kind_of(w, false) == Kind::Name
+        })
+    };
+    let set_off = |k: usize| toks.get(k).is_none_or(|t| matches!(t, Tok::Punct(',')) || t.is_sentence_end());
+    name(i) && (set_off(i + 1) || (name(i + 1) && set_off(i + 2)))
+}
+
 /// A correction that restates one value of the previous sentence ("Our
 /// meeting is Thursday. Actually, scratch that. It's this Tuesday."): the
 /// previous sentence with that value replaced, or None when the restatement
 /// is not a short sentence around one value of a kind the previous sentence has.
-fn restate(toks: &[Tok], prev: std::ops::Range<usize>, rest: std::ops::Range<usize>) -> Option<Vec<Tok>> {
+///
+/// After an erase ("never mind"), a new day or time replaces the old one even
+/// when the kind differs ("at 4 a.m. Never mind. This Tuesday."). The speaker
+/// may carry on after a new time ("Tuesday 4pm and call Ashley") or after a
+/// new name for the person greeted ("Hey Colin. Never mind. Leo, the deck is
+/// ready."), when the old value ended its sentence.
+fn restate(toks: &[Tok], prev: std::ops::Range<usize>, rest: std::ops::Range<usize>, erased: bool) -> Option<Vec<Tok>> {
+    if prev.is_empty() {
+        return None;
+    }
     let words: Vec<usize> = rest.clone().filter(|&i| toks[i].is_word()).collect();
-    if words.is_empty() || words.len() > 8 {
+    if words.is_empty() || words.len() > 12 {
         return None;
     }
     let lw = |i: usize| toks[i].word().map(|w| lower(w.trim_end_matches(['.', ',']))).unwrap_or_default();
@@ -438,31 +533,81 @@ fn restate(toks: &[Tok], prev: std::ops::Range<usize>, rest: std::ops::Range<usi
     if kind == Kind::Other {
         return None;
     }
-    let value_len = run_len(toks, value_at, kind);
-    // Nothing but punctuation may follow the value.
-    if words.iter().any(|&i| i >= value_at + value_len) {
-        return None;
+    let when = is_when(kind);
+    let value_len = if when { when_len(toks, value_at) } else { run_len(toks, value_at, kind) };
+    let value_end = value_at + value_len;
+    // A new time that is both a day and a clock time replaces the whole old one.
+    let compound = when && {
+        let kinds: Vec<Kind> = (value_at..value_end).filter_map(|i| toks[i].word().map(|w| kind_of(w, false))).filter(|k| is_when(*k)).collect();
+        kinds.iter().any(|k| *k != kinds[0])
+    };
+    let mut new_mods: Vec<Tok> = words[first_mod..at].iter().map(|&i| toks[i].clone()).collect();
+    // "This Tuesday." opened its sentence; inside the old one it is "this Tuesday".
+    if let Some(Tok::Word(w)) = new_mods.first_mut() {
+        *w = lower(w);
     }
-    let new_mods: Vec<Tok> = words[first_mod..at].iter().map(|&i| toks[i].clone()).collect();
-    let new_value: Vec<Tok> = toks[value_at..value_at + value_len].to_vec();
+    let new_value: Vec<Tok> = toks[value_at..value_end].to_vec();
 
-    // The old value: the last one of the same kind in the previous sentence.
-    let old_at = prev.clone().rev().find(|&j| toks[j].word().is_some_and(|w| kind_of(w, j == prev.start) == kind))?;
-    let mut old_start = old_at;
+    // The old value: the last one of the same kind in the previous sentence,
+    // or after an erase, the last time or day of another kind.
+    let same = prev.clone().rev().find(|&j| toks[j].word().is_some_and(|w| kind_of(w, j == prev.start) == kind));
+    let (old_at, whole) = match same {
+        Some(j) => (j, compound),
+        None if erased && when && timeish(toks, value_at..value_end) => {
+            let j = prev.clone().rev().find(|&j| toks[j].word().is_some_and(|w| is_when(kind_of(w, j == prev.start))))?;
+            let s = when_start(toks, prev.start, j);
+            if !timeish(toks, s..(s + when_len(toks, s)).min(prev.end)) {
+                return None;
+            }
+            (j, true)
+        }
+        None => return None,
+    };
+    let (mut old_start, old_end) = if whole {
+        let s = when_start(toks, prev.start, old_at);
+        (s, (s + when_len(toks, s)).min(prev.end).max(old_at + 1))
+    } else {
+        let old_kind = toks[old_at].word().map_or(kind, |w| kind_of(w, old_at == prev.start));
+        (old_at, old_at + run_len(toks, old_at, old_kind).min(prev.end - old_at))
+    };
+    let value_from = old_start;
     while old_start > prev.start && toks[old_start - 1].word().is_some_and(|w| VALUE_MODIFIERS.contains(&lower(w).as_str())) {
         old_start -= 1;
     }
-    let old_mods: Vec<Tok> = toks[old_start..old_at].to_vec();
+    let old_mods: Vec<Tok> = toks[old_start..value_from].to_vec();
     while old_start > prev.start && toks[old_start - 1].word().is_some_and(|w| HEDGES.contains(&lower(w).as_str())) {
         old_start -= 1;
     }
-    let old_end = old_at + run_len(toks, old_at, kind).min(prev.end - old_at);
+
+    // Words after the new value carry on from it only where the old value ended its sentence.
+    let carries_on = words.iter().any(|&i| i >= value_end);
+    if carries_on {
+        let old_ends_sentence = !toks[old_end..prev.end].iter().any(Tok::is_word);
+        let next = toks.get(value_end);
+        let next_word = next.and_then(Tok::word).map(lower);
+        let continues = if when {
+            matches!(next, Some(Tok::Punct(','))) || next_word.as_deref().is_some_and(|w| CARRY_ON.contains(&w))
+        } else {
+            // A new name for the person greeted: "Hey Colin. Never mind. Leo, ...".
+            kind == Kind::Name
+                && old_start == prev.start + 1
+                && greeting_word(toks, prev.start)
+                && vocative_at(toks, value_at)
+        };
+        if !old_ends_sentence || !continues {
+            return None;
+        }
+    }
 
     let mut out: Vec<Tok> = toks[prev.start..old_start].to_vec();
     // The new value keeps the old modifiers unless it brings its own.
     out.extend(if new_mods.is_empty() { old_mods } else { new_mods });
     out.extend(new_value);
-    out.extend_from_slice(&toks[old_end..prev.end]);
+    if carries_on {
+        out.extend_from_slice(&toks[value_end..rest.end]);
+    } else {
+        out.extend_from_slice(&toks[old_end..prev.end]);
+    }
     Some(out)
 }
 
@@ -472,10 +617,14 @@ const SENTENCE_OPENERS: &[&str] = &[
     "would", "will", "please", "so", "and", "but",
 ];
 
+/// "Hey", "Hi", "Hello", "Dear", or "Yo".
+fn greeting_word(toks: &[Tok], i: usize) -> bool {
+    toks.get(i).and_then(Tok::word).is_some_and(|w| ["hey", "hi", "hello", "dear", "yo"].contains(&lower(w).as_str()))
+}
+
 /// A greeting at the start of a sentence ("Hey Ashlee,"), kept when the rest goes.
 fn greeting_len(toks: &[Tok], start: usize) -> usize {
-    let opens = toks.get(start).and_then(Tok::word).is_some_and(|w| ["hey", "hi", "hello", "dear", "yo"].contains(&lower(w).as_str()));
-    if !opens {
+    if !greeting_word(toks, start) {
         return 0;
     }
     match (toks.get(start + 1), toks.get(start + 2)) {
@@ -509,7 +658,7 @@ pub fn backtrack(mut toks: Vec<Tok>) -> (Vec<Tok>, bool) {
             if m > 0 && sentence_start(&toks, m) == m && SENTENCE_CORRECTIONS.iter().any(|p| match_phrase(&lw, m, p)) {
                 let prev_start = sentence_start(&toks, m - 1);
                 let rest_end = sentence_end(&toks, m);
-                if let Some(fixed) = restate(&toks, prev_start..m, m..rest_end) {
+                if let Some(fixed) = restate(&toks, prev_start..m, m..rest_end, false) {
                     let mut next: Vec<Tok> = toks[..prev_start].to_vec();
                     next.extend(fixed);
                     next.extend_from_slice(&toks[rest_end..]);
@@ -537,7 +686,7 @@ pub fn backtrack(mut toks: Vec<Tok>) -> (Vec<Tok>, bool) {
                 } else if opens_sentence {
                     let prev_start = sentence_start(&toks, start.saturating_sub(1));
                     let rest_end = sentence_end(&toks, end);
-                    if let Some(fixed) = restate(&toks, prev_start..start, end..rest_end) {
+                    if let Some(fixed) = restate(&toks, prev_start..start, end..rest_end, true) {
                         // "...is Thursday. Scratch that. It's this Tuesday." keeps the sentence, with Tuesday.
                         let mut next: Vec<Tok> = toks[..prev_start].to_vec();
                         next.extend(fixed);
@@ -559,7 +708,39 @@ pub fn backtrack(mut toks: Vec<Tok>) -> (Vec<Tok>, bool) {
                         toks = next;
                     }
                 } else {
-                    toks.drain(start..end);
+                    // Mid-sentence: what the marker takes back is the clause before it, after any greeting.
+                    let greet = greeting_len(&toks, start);
+                    let clause = start + greet;
+                    let mut clause_end = m;
+                    while clause_end > clause && matches!(toks[clause_end - 1], Tok::Punct(_)) {
+                        clause_end -= 1;
+                    }
+                    let rest_end = sentence_end(&toks, end);
+                    if let Some(mut fixed) = restate(&toks, clause..clause_end, end..rest_end, true) {
+                        // "let's meet at 3 never mind 4" keeps the sentence, with 4.
+                        if let Some(close) = toks[..rest_end].last().filter(|t| t.is_sentence_end() && !matches!(t, Tok::Newline(_)))
+                            && !fixed.last().is_some_and(Tok::is_sentence_end)
+                        {
+                            fixed.push(close.clone());
+                        }
+                        let mut next: Vec<Tok> = toks[..clause].to_vec();
+                        next.extend(fixed);
+                        next.extend_from_slice(&toks[rest_end..]);
+                        toks = next;
+                    } else if greet > 0 && m == clause && vocative_at(&toks, end) {
+                        // "Hey Colin, never mind, Leo, ..." greets Leo instead.
+                        toks.drain(start + 1..end);
+                    } else if greet > 0 && clause_end > clause {
+                        // "Hey Colin, the deck is late, never mind, ..." still greets Colin.
+                        toks.drain(clause..end);
+                        if let Some(Tok::Word(w)) = toks.get_mut(clause)
+                            && SENTENCE_OPENERS.contains(&lower(w).as_str())
+                        {
+                            *w = lower(w);
+                        }
+                    } else {
+                        toks.drain(start..end);
+                    }
                 }
                 toks = tidy(toks);
                 changed = true;
@@ -593,7 +774,7 @@ pub fn backtrack(mut toks: Vec<Tok>) -> (Vec<Tok>, bool) {
                 if sent > 0 {
                     let prev_start = sentence_start(&toks, sent - 1);
                     let rest_end = sentence_end(&toks, right);
-                    if let Some(fixed) = restate(&toks, prev_start..sent, right..rest_end) {
+                    if let Some(fixed) = restate(&toks, prev_start..sent, right..rest_end, false) {
                         let mut next: Vec<Tok> = toks[..prev_start].to_vec();
                         next.extend(fixed);
                         next.extend_from_slice(&toks[rest_end..]);
@@ -1171,6 +1352,70 @@ fn push_item(out: &mut Vec<Tok>, mut item: Vec<Tok>) {
     out.extend(item);
 }
 
+/* ---------------------------------------------------------- polish check */
+
+/// Words a polish may drop without losing what the speaker meant.
+const DROPPABLE: &[&str] = &[
+    "um", "umm", "uh", "uhh", "uhm", "erm", "er", "ah", "eh", "hmm", "mm", "like", "so", "basically", "actually", "just",
+    "really", "literally", "you", "know", "i", "mean", "well", "okay", "ok", "yeah", "oh", "kind", "sort", "of", "and", "but",
+    "then", "anyway", "right", "the", "a", "an",
+];
+
+/// Lower case words without surrounding punctuation, for comparing texts.
+fn plain_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| c.is_whitespace() || matches!(c, '-' | '/' | '\u{2013}' | '\u{2014}'))
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).replace(['\'', '\u{2019}'], ""))
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// Where the words after the last correction cue start ("never mind", "I mean").
+fn after_last_cue(words: &[String]) -> usize {
+    let lw: Vec<Option<String>> = words.iter().cloned().map(Some).collect();
+    let mut from = 0;
+    for i in 0..words.len() {
+        if let Some(len) = STRONG.iter().chain(ERASE).chain(SOFT).filter(|p| match_phrase(&lw, i, p)).map(|p| p.len()).max() {
+            from = from.max(i + len);
+        }
+    }
+    from.min(words.len())
+}
+
+/// The polished text still has `word`, maybe written another way ("four" as
+/// "4", "4am" as "4 a.m.", "colin" as "collin", "e mail" as "email").
+fn kept_word(word: &str, out: &[String]) -> bool {
+    if out.iter().any(|o| o == word) {
+        return true;
+    }
+    let digits = |w: &str| w.chars().filter(char::is_ascii_digit).collect::<String>();
+    let wanted = digits(word);
+    if !wanted.is_empty() && out.iter().any(|o| digits(o) == wanted) {
+        return true;
+    }
+    if NUMBER_WORDS.contains(&word) && out.iter().any(|o| !digits(o).is_empty() || NUMBER_WORDS.contains(&o.as_str())) {
+        return true;
+    }
+    let close = |o: &String| {
+        let longest = o.chars().count().max(word.chars().count());
+        longest > 0 && crate::text::edit_distance(o, word) * 10 <= longest * 4
+    };
+    out.iter().any(close) || out.windows(2).any(|p| format!("{}{}", p[0], p[1]) == word)
+}
+
+/// True when a polish kept what the speaker meant. Corrections only take back
+/// the words before them, so the meaningful words after the last correction
+/// cue must all still be there: "Hey Colin, never mind, Leo, meeting is at
+/// 4am" is not "Hey Leo, meeting." A missing word or two is a cleanup; more
+/// is lost meaning, and the deterministic text is used instead.
+pub fn polish_keeps_meaning(polished: &str, said: &str) -> bool {
+    let said_words = plain_words(said);
+    let out = plain_words(polished);
+    let tail: Vec<&String> = said_words[after_last_cue(&said_words)..].iter().filter(|w| !DROPPABLE.contains(&w.as_str())).collect();
+    let lost = tail.iter().filter(|w| !kept_word(w, &out)).count();
+    lost <= 1 || lost * 4 <= tail.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1243,6 +1488,52 @@ mod tests {
             "Actually, that works for me"
         );
         assert_eq!(bt("what I mean is simple"), "what I mean is simple");
+    }
+
+    #[test]
+    fn corrections_replace_the_value_and_keep_the_sentence() {
+        // Dictations from 2026-12-03, through the whole pipeline.
+        let run = |s: &str| crate::pipeline::process(s, &crate::pipeline::Options::light(), &crate::pipeline::Context::default()).text;
+        assert_eq!(run("Hey colin, nevermind, Leo, meeting is at 4, i mean 4am"), "Hey Leo, meeting is at 4am.");
+        assert_eq!(run("Hey Colin. Never mind. Leo, meeting is at four. I mean, 4 a.m."), "Hey Leo, meeting is at 4 a.m.");
+        assert_eq!(run("Hey Colin, never mind, Leo, the meeting is at 4, I mean 4 a.m."), "Hey Leo, the meeting is at 4 a.m.");
+        assert_eq!(
+            run("We need to make the call before Monday 3 p.m. Never mind, I mean Tuesday 4 p.m. and call Ashley."),
+            "We need to make the call before Tuesday 4 p.m. and call Ashley."
+        );
+        assert_eq!(
+            run("Hi Colin. I mean no, Leo. Let's have our meeting at 3 p.m. I mean 4 a.m. Never mind. Uh this Tuesday."),
+            "Hi Leo. Let's have our meeting this Tuesday."
+        );
+        assert_eq!(
+            run("Hi Colin, couple things to sort out. We need to make the call before Monday 3 p.m. Never mind, I mean Tuesday 4pm and call Ashley."),
+            "Hi Colin, couple things to sort out. We need to make the call before Tuesday 4pm and call Ashley."
+        );
+        assert_eq!(
+            run("We have the meeting on Monday I mean no, the meeting on Tuesday at 3 p.m. and the video to film."),
+            "We have the meeting on Tuesday at 3 p.m. and the video to film."
+        );
+        // A new sentence that is not a value for the old one still replaces it.
+        assert_eq!(run("I talked to John. Never mind. Mary called and she is upset."), "Mary called and she is upset.");
+        assert_eq!(run("The party is Friday. Never mind. Tuesday is better for everyone."), "Tuesday is better for everyone.");
+        // Mid-sentence, and a single kind of value keeps the rest of the time.
+        assert_eq!(bt("let's meet at 3 never mind 4"), "let's meet at 4");
+        assert_eq!(bt("Hey Colin, the meeting is at 4, never mind, it's at 5."), "Hey Colin, the meeting is at 5.");
+        assert_eq!(bt("meet on Tuesday at 3. Make it 4."), "meet on Tuesday at 4.");
+        assert_eq!(bt("meet on Tuesday at 3, I mean Wednesday"), "meet on Wednesday at 3");
+    }
+
+    #[test]
+    fn a_polish_must_keep_what_follows_a_correction() {
+        assert!(!polish_keeps_meaning("Hey leo, meeting.", "Hey Colin, nevermind, Leo, meeting is at 4am."));
+        assert!(!polish_keeps_meaning("Hi Leo. This Tuesday.", "Hi Leo. Let's have our meeting at 4 a.m. This Tuesday."));
+        assert!(polish_keeps_meaning("Hey Leo, meeting is at 4 a.m.", "Hey Leo, meeting is at 4am."));
+        assert!(polish_keeps_meaning("Let's meet at four.", "um so let's meet at three, actually four"));
+        assert!(polish_keeps_meaning(
+            "I was thinking we could meet on Wednesday at ten. Which room are we in?",
+            "So I was thinking we could meet on Wednesday at like ten and which room are we in"
+        ));
+        assert!(polish_keeps_meaning("My grocery list:\n- Eggs\n- Milk\n- Peanut butter", "my grocery list is eggs milk and peanut butter"));
     }
 
     #[test]

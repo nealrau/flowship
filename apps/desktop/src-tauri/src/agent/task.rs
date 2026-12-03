@@ -123,7 +123,13 @@ struct NotesInner {
     /// Tasks running now, oldest first.
     running: Vec<String>,
     waiting: HashMap<String, Vec<String>>,
+    /// Tasks whose note box the user opened with Tell Flow: Flow holds its
+    /// next action until the note comes (D89).
+    writing: std::collections::HashSet<String>,
 }
+
+/// How long Flow holds for a note the user started with Tell Flow.
+const NOTE_HOLD: Duration = Duration::from_secs(120);
 
 impl TaskNotes {
     fn lock(&self) -> std::sync::MutexGuard<'_, NotesInner> {
@@ -141,6 +147,23 @@ impl TaskNotes {
         let mut inner = self.lock();
         inner.running.retain(|p| p != plan_id);
         inner.waiting.remove(plan_id);
+        inner.writing.remove(plan_id);
+    }
+
+    /// Tell Flow: the user is writing a note for the task running now. Returns its plan.
+    pub fn start_writing(&self) -> Option<String> {
+        let mut inner = self.lock();
+        let id = inner.running.last().cloned()?;
+        inner.writing.insert(id.clone());
+        Some(id)
+    }
+
+    fn writing(&self, plan_id: &str) -> bool {
+        self.lock().writing.contains(plan_id)
+    }
+
+    fn stop_writing(&self, plan_id: &str) {
+        self.lock().writing.remove(plan_id);
     }
 
     /// Leaves a note for the task `plan_id`, or for the task running now.
@@ -158,6 +181,7 @@ impl TaskNotes {
             None => inner.running.last().cloned().ok_or_else(gone)?,
         };
         inner.waiting.entry(id.clone()).or_default().push(text);
+        inner.writing.remove(&id);
         drop(inner);
         self.arrived.notify_waiters();
         Ok(id)
@@ -286,6 +310,12 @@ fn emit(app: &AppHandle, event: TaskEvent) {
     }
 }
 
+/// FlowShip's own window is the front app (the user is in its note box).
+fn flowship_in_front(app: &AppHandle) -> bool {
+    let front = crate::platform::frontmost_app();
+    !front.id.is_empty() && (front.id == app.config().identifier || std::env::current_exe().is_ok_and(|exe| std::path::Path::new(&front.id) == exe))
+}
+
 fn str_arg<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
     input.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
@@ -308,6 +338,33 @@ impl Run {
 
     fn end_step(&self, id: &str, title: &str, status: &'static str, detail: Option<String>) {
         emit(&self.app, TaskEvent::Step { plan_id: self.plan_id.clone(), id: id.to_string(), title: title.to_string(), status, detail });
+    }
+
+    /// Tell Flow opened the note box: Flow holds its next action until the
+    /// note comes, the user goes back to another app without sending one, or
+    /// two minutes pass (D89). The user and Flow cannot share the keyboard,
+    /// and the note may change what Flow should do next.
+    async fn hold_for_note(&mut self) {
+        let app = self.app.clone();
+        let notes = app.state::<TaskNotes>();
+        if !notes.writing(&self.plan_id) {
+            return;
+        }
+        let step = self.step("Waiting for your note");
+        let started = std::time::Instant::now();
+        let mut seen_front = false;
+        while !self.stopped() && !notes.pending(&self.plan_id) && notes.writing(&self.plan_id) && started.elapsed() < NOTE_HOLD {
+            let front = flowship_in_front(&app);
+            seen_front |= front;
+            // The note box never came up, or the user went back to their work.
+            if (seen_front && !front) || (!seen_front && started.elapsed() >= Duration::from_secs(3)) {
+                break;
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(300), notes.arrived.notified()).await;
+        }
+        notes.stop_writing(&self.plan_id);
+        let detail = (!notes.pending(&self.plan_id)).then(|| "No note came, so Flow carried on.".to_string());
+        self.end_step(&step, "Waiting for your note", "done", detail);
     }
 
     /// Which app a call means: the one named, else the last one used, else the front app.
@@ -809,7 +866,8 @@ pub async fn run(app: AppHandle, start: TaskStart) -> Result<String, String> {
             _ => {}
         }
         if turn.tool_calls.is_empty() {
-            // A note that came in while Flow was wrapping up gets its answer before the task ends.
+            // A note being written, or one that came in while Flow was wrapping up, gets its answer before the task ends.
+            run.hold_for_note().await;
             let late = notes.take(&task_id);
             if !late.is_empty() {
                 conversation.add(vec![notes_block(&late)]);
@@ -820,6 +878,11 @@ pub async fn run(app: AppHandle, start: TaskStart) -> Result<String, String> {
         }
         let mut blocks = Vec::with_capacity(turn.tool_calls.len());
         for call in &turn.tool_calls {
+            if run.stopped() {
+                return Err("Stopped.".into());
+            }
+            // Tell Flow: the user is writing a note, which outranks this action (D89).
+            run.hold_for_note().await;
             if run.stopped() {
                 return Err("Stopped.".into());
             }
@@ -902,5 +965,16 @@ mod tests {
         assert!(block["text"].as_str().unwrap().starts_with("Note from the user, sent while you work: \"wait, undo that\""));
         notes.close("p1");
         assert!(notes.add(None, "anyone?").is_err());
+
+        // Tell Flow holds the running task until its note is sent (D89).
+        assert_eq!(notes.start_writing(), None, "no task, nothing to hold");
+        notes.open("p2");
+        assert_eq!(notes.start_writing().as_deref(), Some("p2"));
+        assert!(notes.writing("p2"));
+        notes.add(None, "use the blue one").unwrap();
+        assert!(!notes.writing("p2"), "sending the note ends the hold");
+        notes.start_writing();
+        notes.close("p2");
+        assert!(!notes.writing("p2"), "a finished task holds nothing");
     }
 }

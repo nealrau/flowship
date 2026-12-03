@@ -150,6 +150,13 @@ pub async fn run(models_dir: &std::path::Path, raw: &str, plan: &Plan) -> Proces
         }
     };
     let Some(polished) = polished else { return fallback };
+    // A polish that lost words the speaker said after a correction changed the
+    // meaning ("Hey Colin, never mind, Leo, meeting is at 4am" is not "Hey Leo,
+    // meeting."): the rules' text is safer (D90). Prompt Mode reshapes on purpose.
+    if !plan.prompt_mode && !flowship_core::edits::polish_keeps_meaning(&polished, &base.text) {
+        log::info!("polish dropped words the speaker meant; using the deterministic text");
+        return fallback;
+    }
 
     // Rules that must still hold after the model: dictionary spellings, snippets, and the cursor fit.
     let post_opts = Options {

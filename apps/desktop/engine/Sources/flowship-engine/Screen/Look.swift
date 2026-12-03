@@ -33,7 +33,10 @@ enum ScreenLook {
         let started = Date()
 
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let candidates = content.windows.filter { $0.owningApplication?.processID == pid_t(pid) && $0.windowLayer == 0 && $0.frame.width > 1 }
+        let displays = activeDisplayBounds()
+        let candidates = content.windows.filter {
+            $0.owningApplication?.processID == pid_t(pid) && $0.windowLayer == 0 && $0.isOnScreen && capturable($0.frame, on: displays)
+        }
         guard let window = candidates.min(by: { distance($0.frame, frame) < distance($1.frame, frame) }) else {
             throw EngineError("window_not_found", "That window is not on screen.")
         }
@@ -75,6 +78,30 @@ enum ScreenLook {
         ]
         out["latencyMs"] = .int(Int(Date().timeIntervalSince(started) * 1000))
         return .object(out)
+    }
+
+    /// A window ScreenCaptureKit can capture on its own: a real, finite size,
+    /// and some of it on an active display. A window mid-animation, minimized,
+    /// or off every display stops the helper inside ScreenCaptureKit (an
+    /// assertion in SkyLight's display lookup), so it is never asked for (D91).
+    static func capturable(_ frame: CGRect, on displays: [CGRect]) -> Bool {
+        let parts = [frame.minX, frame.minY, frame.width, frame.height]
+        guard parts.allSatisfy(\.isFinite), frame.width >= 2, frame.height >= 2, frame.width < 100_000, frame.height < 100_000 else {
+            return false
+        }
+        return displays.contains { display in
+            let overlap = display.intersection(frame)
+            return !overlap.isNull && overlap.width >= 1 && overlap.height >= 1
+        }
+    }
+
+    /// The active displays' bounds, in the same top-left space as window frames.
+    static func activeDisplayBounds() -> [CGRect] {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return [] }
+        return ids.prefix(Int(count)).map { CGDisplayBounds($0) }
     }
 
     /// Text with boxes in screen points. Vision's boxes are normalized with a

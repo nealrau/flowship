@@ -163,6 +163,9 @@ export function MainWindow() {
   const focusHeading = useCallback(() => {
     if (!focusOnArrive.current) return;
     focusOnArrive.current = false;
+    // A field on the new page already took focus (Tell Flow's note box): leave it there.
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && mainRef.current?.contains(active) && active.matches('input, textarea, [contenteditable="true"]')) return;
     const heading = mainRef.current?.querySelector<HTMLElement>('h1');
     if (!heading) return;
     if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');

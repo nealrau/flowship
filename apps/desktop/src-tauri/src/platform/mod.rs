@@ -257,9 +257,18 @@ pub fn main_screen_notch() -> Option<Notch> {
     imp::main_screen_notch()
 }
 
+static OVERLAY_TAKES_CLICKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Lets the overlay take clicks (over its buttons) or pass them all through.
 pub fn set_overlay_interactive(window: &tauri::WebviewWindow, interactive: bool) -> Result<(), PlatformError> {
+    OVERLAY_TAKES_CLICKS.store(interactive, std::sync::atomic::Ordering::SeqCst);
     imp::set_overlay_interactive(window, interactive)
+}
+
+/// True while the overlay takes clicks (the pointer is on its banner): then
+/// it, not the app under it, answers what is at a point on screen.
+pub fn overlay_takes_clicks() -> bool {
+    OVERLAY_TAKES_CLICKS.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Where the pointer is, in points from the main display's top-left.

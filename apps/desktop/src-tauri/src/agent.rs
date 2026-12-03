@@ -410,9 +410,13 @@ pub async fn agent_overlay_notch() -> Option<crate::platform::Notch> {
 }
 
 /// "Tell Flow" on the overlay: brings up the Agent screen with the note box
-/// ready. The task keeps going.
+/// ready. Flow holds its next action until the note comes, or the user goes
+/// back to their work without one (D89).
 #[tauri::command]
 pub fn agent_open_note(app: AppHandle) {
+    if let Some(plan) = app.state::<TaskNotes>().start_writing() {
+        log::info!("agent: Tell Flow; holding {plan} for a note");
+    }
     crate::ui::show_main(&app);
     let _ = app.emit("navigate", serde_json::json!({ "route": "/agent" }));
     let _ = app.emit("agent-note-open", serde_json::json!({}));

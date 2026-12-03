@@ -50,6 +50,9 @@ Some behavior needs a person, a microphone, and real apps. Automated tests cover
 - [ ] Wake word (D85): in a new Mail message, dictate "Hey Ashlee, the deck is ready. Hey Flow, in ninja mode send this email to Ashlee." The greeting and sentence are typed, the bubble says "Inserted. Flow is on it", a screen task starts in Ninja mode, and before sending it asks for your OK (Auto) with the Agent screen in front.
 - [ ] "Hey Flow, open DeltaMath" on its own types nothing and opens the site. "Hey Flow, fix the failing test in the Flowship repo" opens Code with the task (and starts it when a folder is chosen). "I said hey Flow and nothing happened" is typed as words. Settings, Agent, Wake word: set "Computer" and say "Computer, open Calendar".
 - [ ] Wake word routing (D87): "Hey Flow, do the CodeHS in Safari" runs a screen task in Safari, not Code, and so do "...in safar" and "...the Code HS...". "Hey Flow, play my liked songs in Spotify" stays in Agent. "Hey Flow, fix the failing test in the Flowship repo" still opens Code.
+- [ ] Tell Flow (D89): start a screen task in Watch mode, press Tell Flow on the banner. FlowShip comes up with the cursor in the note box and "Flow is waiting for your note"; Flow makes no move until you send the note, then reads it and carries on. Press Tell Flow again and click back into the task's app without sending: Flow carries on. FlowShip does not quit at any point.
+- [ ] Corrections (D90): in a text field, say "Hey Colin, never mind, Leo, the meeting is at 4, I mean 4 a.m." and get "Hey Leo, the meeting is at 4 a.m."; say "We need to make the call before Monday 3 p.m. Never mind, I mean Tuesday 4 p.m. and call Ashley." and get the sentence with Tuesday 4 p.m. and the call to Ashley.
+- [ ] Looking at windows (D91): during a screen task, minimize the task's window; the log shows no "speech engine exited" line and Flow carries on.
 
 ## Updates
 
