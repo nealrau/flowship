@@ -8,6 +8,7 @@
 //   icons-dark.png    the same, ivory on night
 //   brand.png         app icon at every size, and the menu bar icons
 //   modes.png         scribe, agent, code as the site tabs, ModeMark, and buttons color them
+//   connections.png   client-claude, client-openai, client-other with ember and muted ink
 //   cursor.png        every frame of Flow's pixel mouse on six backgrounds
 //   contact-sheet.png all of the above stacked in one image
 //
@@ -273,6 +274,47 @@ function modesPanel() {
   return c;
 }
 
+// --- connections panel: the app family marks in Connect an app --------------------
+// client-claude and client-openai take --ember as tone 2; client-other keeps a
+// muted ink. Shown as drawn (ink outline, tone 2 fill) and with tone 2 as
+// currentColor, on paper and on a raised card.
+const EMBER = { light: '#C06A1A', dark: '#C86D1E' };
+const MUTED = { light: '#5B5246', dark: '#B9AE9B' };
+
+function connectionsPanel() {
+  const marks = ['client-claude', 'client-openai', 'client-other'];
+  const tone2For = (theme, mark) => (mark === 'client-other' ? MUTED[theme] : EMBER[theme]);
+  const uses = [
+    ['as drawn: ink + ember (other: ink + muted), on a raised card', 'raised', (p) => p.ink, (p, a) => a],
+    ['as drawn, on paper', 'paper', (p) => p.ink, (p, a) => a],
+    ['tone 2 as currentColor', 'paper', (p) => p.ink, (p) => p.ink],
+  ];
+  const width = MARGIN * 2 + COLS * CELL_W;
+  const half = Math.floor(width / 2);
+  const rowH = 92;
+  const height = MARGIN + HEADER + uses.length * rowH + MARGIN;
+  const c = new Canvas(width, height, rgb(PAGE.light.paper));
+  c.rect(half, 0, width - half, height, rgb(PAGE.dark.paper));
+  ['light', 'dark'].forEach((theme, i) => {
+    const p = PAGE[theme];
+    const x0 = i * half + MARGIN;
+    text(c, `Connection marks, ${theme}: 16 px, 32 px, and 32 px at 2x`, x0, MARGIN, rgb(p.ink), 2);
+    uses.forEach(([label, bg, t1, t2], u) => {
+      const y = MARGIN + HEADER + u * rowH;
+      text(c, label, x0, y, rgb(p.ink), 1);
+      c.rect(x0, y + 10, half - 2 * MARGIN, 72, rgb(p[bg]));
+      marks.forEach((mark, m) => {
+        const colors = { 1: rgb(t1(p, tone2For(theme, mark))), 2: rgb(t2(p, tone2For(theme, mark))) };
+        const mx = x0 + 8 + m * 224;
+        drawGrid(c, icons[mark], mx, y + 38, 1, colors);
+        drawGrid(c, icons[mark], mx + 28, y + 30, 2, colors);
+        drawGrid(c, icons[mark], mx + 72, y + 14, 4, colors);
+      });
+    });
+  });
+  return c;
+}
+
 function stack(canvases, bg) {
   const width = Math.max(...canvases.map((c) => c.width));
   const height = canvases.reduce((s, c) => s + c.height, 0);
@@ -291,13 +333,15 @@ const dark = iconPanel('dark');
 const brand = brandPanel();
 const cursor = cursorPanel();
 const modes = modesPanel();
+const connections = connectionsPanel();
 const outputs = {
   'icons-light.png': light,
   'icons-dark.png': dark,
   'modes.png': modes,
+  'connections.png': connections,
   'brand.png': brand,
   'cursor.png': cursor,
-  'contact-sheet.png': stack([light, dark, modes, brand, cursor], THEMES.light.bg),
+  'contact-sheet.png': stack([light, dark, modes, connections, brand, cursor], THEMES.light.bg),
 };
 for (const [file, canvas] of Object.entries(outputs)) {
   writeFileSync(join(outDir, file), canvas.png());

@@ -19,6 +19,7 @@
   --sepia: #87663f;
   --moss: #55703d;
   --slate: #4c5b63;
+  --ember: #c06a1a;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -38,6 +39,7 @@
     --sepia: #c9a06c;
     --moss: #97b27d;
     --slate: #9daeb7;
+    --ember: #c86d1e;
   }
 }
 
@@ -57,4 +59,5 @@
   --sepia: #c9a06c;
   --moss: #97b27d;
   --slate: #9daeb7;
+  --ember: #c86d1e;
 }

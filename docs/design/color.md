@@ -20,6 +20,7 @@ All values live in `packages/ui/src/tokens.css`. Contrast was measured with the 
 | `sepia` | `#87663F` | `#C9A06C` | Scribe's pigment: dried ink. Only in the Scribe orb and its switcher tick. |
 | `moss` | `#55703D` | `#97B27D` | Agent's pigment: a living helper. Only in the Agent orb and its switcher tick. |
 | `slate` | `#4C5B63` | `#9DAEB7` | Code's pigment: a grey-green terminal stone. Only in the Code orb and its switcher tick. |
+| `ember` | `#C06A1A` | `#C86D1E` | Connection marks only: the tone 2 fill of `client-claude` and `client-openai` on the Connect an app cards. A warm orange kept a hue step from `live` (about 28 degrees against 8) so it never reads as recording. Never text, never UI chrome, never a state. |
 
 Text on `mark` is always the light-theme `ink` (`#1D1A16`) in both themes, because yellow is light in both.
 
@@ -37,6 +38,8 @@ Text on `mark` is always the light-theme `ink` (`#1D1A16`) in both themes, becau
 | paper text on live | 4.82 | 6.05 | 4.5 |
 | ink text on mark | 11.66 | 10.01 | 4.5 |
 | sepia / moss / slate against paper (graphic) | 4.62 / 4.90 / 6.20 | 7.57 / 7.79 / 7.96 | 3.0 |
+| ember against paper / raised (graphic) | 3.48 / 3.72 | 4.91 / 4.48 | 3.0 |
+| ink outline on an ember fill (graphic) | 4.39 | 3.10 | 3.0 |
 
 ## Rules
 
@@ -46,6 +49,7 @@ Text on `mark` is always the light-theme `ink` (`#1D1A16`) in both themes, becau
 4. **Modes:** shape and motion first (Scribe: a quill-nib orb that ripples with your voice; Agent: a four-point star orb that steps through plan stages; Code: a square cursor orb that blinks and scans). Pigment second.
 5. **Illustrations** use their own quantized 32-color palette (`packages/art/src/palette.ts`) so scenes can have sky and grass. The UI palette above is a strict subset of what any scene may use next to UI. Illustrations never use `live` except where a scene shows a recording light.
 6. **Dark theme** is not an inversion. Paper becomes warm night (`#171512`), ink becomes warm ivory, and `live` brightens so it still reads as a lamp.
+7. **Ember is only for connection marks.** It fills the `client-claude` and `client-openai` marks (tone 2, set with `--pixel-icon-2: var(--ember)`) inside their ink outline, and appears nowhere else. Those marks are FlowShip's own drawings, never a vendor's logo. In dark it stays deep instead of brightening, so the ivory outline still holds 3:1 against it.
 
 ## Addendum: the Code terminal and diffs
 

@@ -21,6 +21,7 @@
   --color-sepia: var(--sepia);
   --color-moss: var(--moss);
   --color-slate: var(--slate);
+  --color-ember: var(--ember);
 
   --font-display: "Inkstep Display", ui-serif, Georgia, serif;
   --font-pixel: "Inkstep Mono", ui-monospace, "SF Mono", Menlo, monospace;
