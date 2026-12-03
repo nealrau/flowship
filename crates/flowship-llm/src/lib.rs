@@ -386,6 +386,10 @@ fn plan(generator: &mut dyn Generator, params: &Value) -> Result<Value, TaskErro
     }
     let folders: Vec<&str> = context.get("approvedFolders").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     lines.push(format!("- Approved folders: {}", if folders.is_empty() { "none".to_string() } else { folders.join(", ") }));
+    // What the user's Mac knows about the names in the request (FlowShip D83).
+    for known in context.get("known").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).take(10) {
+        lines.push(format!("- {known}"));
+    }
     if let Some(v) = get("extra") {
         lines.push(format!("- Notes: {v}"));
     }

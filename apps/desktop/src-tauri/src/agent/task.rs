@@ -754,7 +754,7 @@ pub async fn run(app: AppHandle, start: TaskStart) -> Result<String, String> {
         Mode::Watch => "Watch: you control the screen and the user watches; apps come forward as you work in them.",
         Mode::Ninja => "Ninja: you work in the background while the user keeps using the computer; apps stay where they are.",
     };
-    let prompt = format!(
+    let mut prompt = format!(
         "Task: {}\n\nContext:\n- Mode: {mode_words}\n- Front app: {} ({} is in front because the user typed the request there.)\n- Permission mode: {:?}\n- Today: {}",
         start.goal,
         if front.name.is_empty() { "unknown".to_string() } else { front.name.clone() },
@@ -762,6 +762,10 @@ pub async fn run(app: AppHandle, start: TaskStart) -> Result<String, String> {
         start.permission,
         chrono_today(),
     );
+    // What this Mac knows about the names in the task (D83): only those it mentions go out.
+    for line in state.knowledge.mentions(&start.goal).iter().map(crate::knowledge::describe) {
+        prompt.push_str(&format!("\n- {line}"));
+    }
     log::info!("agent: screen task on {} with {}", choice.name, choice.model);
     let mut conversation = if choice.provider == "anthropic" {
         ScreenModel::Claude(AnthropicConversation::new(http, key, &choice.base_url, &choice.model, system_prompt(), tool_specs(), &prompt).with_effort("high"))

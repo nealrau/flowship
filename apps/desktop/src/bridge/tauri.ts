@@ -43,6 +43,14 @@ export const tauriBridge: Bridge = {
     upsert: (entry) => call('dictionary_upsert', { entry }),
     remove: (id) => call('dictionary_remove', { id }),
   },
+  context: {
+    status: () => call('context_status'),
+    scan: () => call('context_scan'),
+    list: (q) => call('context_list', { query: q.query ?? null, kind: q.kind ?? null, offset: q.offset, limit: q.limit }),
+    remove: (id) => call('context_remove', { id }),
+    restore: (entry) => call('context_restore', { entry }),
+    openPrivacy: (pane) => call('context_open_privacy', { pane }),
+  },
   snippets: {
     list: () => call('snippets_list'),
     upsert: (snippet) => call('snippets_upsert', { snippet }),

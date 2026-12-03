@@ -28,6 +28,7 @@ import { deviceWord, pushKeyCaps } from './format';
 import { HomeScreen } from './home-screen';
 import { HistoryScreen } from './history-screen';
 import { DictionaryScreen } from './dictionary-screen';
+import { ContextScreen } from './context-screen';
 import { SnippetsScreen } from './snippets-screen';
 import { SmartModeScreen } from './smart-mode-screen';
 import { SettingsScreen } from './settings-screen';
@@ -413,6 +414,7 @@ export function MainWindow() {
   else if (view === 'dictionary') screen = <DictionaryScreen />;
   else if (view === 'snippets') screen = <SnippetsScreen />;
   else if (view === 'smart') screen = <SmartModeScreen page={page} />;
+  else if (view === 'context') screen = <ContextScreen />;
   else if (view === 'agent') screen = <AgentScreen page={page} />;
   else if (view === 'code') screen = <CodeScreen page={page} />;
 

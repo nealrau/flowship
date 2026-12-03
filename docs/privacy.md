@@ -1,6 +1,6 @@
 # FlowShip privacy policy
 
-Last updated: 2026-12-02
+Last updated: 2026-12-03
 
 FlowShip is a free, open-source app that runs on your Mac. It has no accounts, no analytics, and no telemetry. The people who make FlowShip receive nothing from it: not your voice, not your text, not your screen, not usage statistics.
 
@@ -11,6 +11,7 @@ FlowShip is a free, open-source app that runs on your Mac. It has no accounts, n
 - **Flow's replies and voices.** Flow plans and speaks on your Mac. Voice models are downloaded once and run locally.
 - **Grammar, punctuation, and voice edits.** Flow's own language model (Qwen3, an open model downloaded once) runs on your Mac's GPU. Your dictation and the text you edit by voice never leave it.
 - **API keys for Code mode.** Stored in the macOS Keychain, never in files or logs.
+- **What Flow knows.** Only if you allow it on the What Flow knows page: the names of people in your contacts (macOS asks first; never their numbers, emails, or notes), the apps you have installed, your folder names, the names of sites you visit often (from browser history; only the site's name and address are kept), and, over time, the apps, sites, and names that come up while you dictate and ask Flow to do things. They are stored in FlowShip's database on your Mac and used to spell names right and to understand requests. You choose the sources, can remove any name, and can make Flow forget everything at once.
 
 ## When FlowShip uses the network
 
@@ -19,7 +20,7 @@ FlowShip connects to the internet only for these, and never sends your content t
 - **Model downloads** (speech, voice, and optional models), from Hugging Face, when you choose to download them.
 - **Update checks**, to the project's release page on GitHub, which you can turn off in Settings.
 - **Code mode**, which sends your coding task and the files you let it read to the model provider whose API key you added (for example Anthropic or OpenAI), under that provider's terms.
-- **Agent tasks that need a stronger model.** Flow decides what each request needs (Smart Detection). Opening apps, folders, pages, and settings, and tidying files, stay on your Mac. Work inside apps and pages, like an assignment in Safari or a reply to an email, runs on the model of an API key you saved in Code (Anthropic first), under that provider's terms: your request, and what Flow reads or sees on screen while it works on it, including any notes you send it, go to that provider. Without a saved key, Flow tells you instead of sending anything.
+- **Agent tasks that need a stronger model.** Flow decides what each request needs (Smart Detection). Opening apps, folders, pages, and settings, and tidying files, stay on your Mac. Work inside apps and pages, like an assignment in Safari or a reply to an email, runs on the model of an API key you saved in Code (Anthropic first), under that provider's terms: your request, and what Flow reads or sees on screen while it works on it, including any notes you send it, go to that provider. Without a saved key, Flow tells you instead of sending anything. If you allowed What Flow knows, the task also carries one line for each name its request mentions (for example, that DeltaMath is a site you use in Safari), and nothing else Flow learned.
 - **Remote model for Agent**, off by default and labeled in Settings as leaving your device. When you turn it on and have a Code mode key saved, Flow plans Agent requests with that key's provider (Anthropic first, otherwise the key you saved, with the model you chose for it), under that provider's terms. Each plan sends only your request, the list of Flow's tools, and the context Flow plans with: the names of the front app and your default browser, and the folders Agent may use. It never sends what is on your screen or in your files. If the provider does not answer, Flow plans on your Mac as usual.
 
 ## When other agents use Flow (Flow MCP)
@@ -28,7 +29,7 @@ If you turn on "Let other agents use Flow" and allow an agent app such as Claude
 
 ## Permissions FlowShip asks for
 
-Microphone (to hear you), Accessibility (to type into other apps and to read and operate them for Agent and Flow MCP), and optionally Input Monitoring and Screen Recording. You can change each one in System Settings, Privacy and Security.
+Microphone (to hear you), Accessibility (to type into other apps and to read and operate them for Agent and Flow MCP), and optionally Input Monitoring and Screen Recording. If you allow What Flow knows, macOS also asks for Contacts and for your Desktop, Documents, and Downloads folders, and Safari's history needs Full Disk Access, which is up to you. You can change each one in System Settings, Privacy and Security.
 
 ## Children
 

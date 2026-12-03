@@ -182,6 +182,81 @@ export interface Settings {
   voicePaceV2?: boolean;
   /** Medium cleanup became the default (D80); set once settings have moved. */
   cleanupV2?: boolean;
+  /** What Flow may learn from this Mac (D83). Nothing is read until `allowed`. */
+  context: ContextSettings;
+}
+
+/* ---------- What Flow knows (D83) ---------- */
+
+/**
+ * What Flow may learn from this Mac. Turning a source off forgets what it
+ * found; turning `allowed` off forgets everything.
+ */
+export interface ContextSettings {
+  allowed: boolean;
+  /** The user answered the question (Allow or Not now), so Home stops asking. */
+  asked: boolean;
+  /** Names of people in Contacts (macOS asks first). */
+  contacts: boolean;
+  /** Names of installed apps. */
+  apps: boolean;
+  /** Folder names in the approved folders and project folders. */
+  folders: boolean;
+  /** Site names from browser history. */
+  browser: boolean;
+  /** Apps, sites, and names that come up while dictating. */
+  dictation: boolean;
+  /** Names Agent requests mention. */
+  tasks: boolean;
+}
+
+export type ContextSource = 'contacts' | 'apps' | 'folders' | 'browser' | 'dictation' | 'tasks';
+export type KnownKind = 'person' | 'app' | 'site' | 'place' | 'word';
+
+/** A name Flow knows. */
+export interface KnownEntry {
+  id: string;
+  kind: KnownKind;
+  /** The spelling Flow uses: "Ashlee Smith", "DeltaMath". */
+  name: string;
+  /** A site's address, a folder's path, an app's bundle id, a nickname's full name. */
+  detail?: string;
+  /** The app a site is used in. */
+  app?: string;
+  source: ContextSource;
+  /** Visits, dictations, and requests it came up in. */
+  uses: number;
+  firstSeen: string;
+  lastSeen: string;
+}
+
+export interface KnownPage {
+  items: KnownEntry[];
+  /** How many match in all. */
+  total: number;
+}
+
+export interface ContextNote {
+  source: ContextSource;
+  text: string;
+  /** The System Settings page that fixes it. */
+  fix?: 'contacts' | 'full-disk';
+}
+
+export interface ContextStatus {
+  allowed: boolean;
+  asked: boolean;
+  scanning: boolean;
+  lastScan?: string;
+  counts: { person: number; app: number; site: number; place: number; word: number; total: number };
+  notes: ContextNote[];
+}
+
+export interface KnownQuery {
+  query?: string;
+  kind?: KnownKind;
+  offset: number;
+  limit: number;
 }
 
 /* ---------- Permissions and system ---------- */
@@ -443,6 +518,8 @@ export interface BridgeEvents {
   'agent-working': AgentWorking;
   /** "Tell Flow" was pressed on the screen overlay: the Agent screen readies its note box. */
   'agent-note-open': Record<string, never>;
+  /** What Flow knows changed: a scan started or ended, or names were removed. */
+  'context-status': ContextStatus;
   speech: SpeechState;
   /** Usage changed after a dictation. */
   stats: UsageStats;
@@ -492,6 +569,17 @@ export interface Bridge {
   settings: {
     get(): Promise<Settings>;
     set(patch: Partial<Settings>): Promise<Settings>;
+  };
+  /** What Flow knows from this Mac (D83). */
+  context: {
+    status(): Promise<ContextStatus>;
+    /** Reads the Mac again now. */
+    scan(): Promise<ContextStatus>;
+    list(q: KnownQuery): Promise<KnownPage>;
+    /** Removes a name; Flow does not learn it again. */
+    remove(id: string): Promise<KnownEntry | null>;
+    restore(entry: KnownEntry): Promise<void>;
+    openPrivacy(pane: 'contacts' | 'full-disk'): Promise<void>;
   };
   system: {
     info(): Promise<SystemInfo>;

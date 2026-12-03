@@ -41,6 +41,10 @@ Some behavior needs a person, a microphone, and real apps. Automated tests cover
 - [ ] The banner's Stop and Tell Flow take clicks; everything else on screen still gets your clicks during the task.
 - [ ] Notes: while the task runs, the Ask box says "Tell Flow something while it works". Type "wait, undo that" and press Send (or hold the mic and say it): it shows in the feed as yours, Flow says what it will do, undoes its last change, and keeps working. "Hold on" makes Flow wait for your next note.
 - [ ] Activity page: with more than a page of actions it shows a full page and holds still (it used to flip between 1 and 5 rows).
+- [ ] What Flow knows (D83): Home asks once ("Choose what Flow learns", "Not now"). On the page, Allow with every source on: macOS asks for Contacts and for the Desktop, Documents, and Downloads folders; after a few seconds the page lists people, apps, folders, and sites. Without Full Disk Access a line says Safari's history was not read, with a button that opens the right Settings page.
+- [ ] Dictate "open delta math and check the git hub repo" in Notes: it types "DeltaMath" and "GitHub". Dictate "Hey Ashley" with an Ashlee in Contacts: it types "Ashlee". Dictate "I will mark it" and "take notes": nothing changes to a name.
+- [ ] Agent: "open DeltaMath" opens deltamath.com in the browser you use it in, with "FlowShip built-in plan" under the plan. "Check my grades on DeltaMath" goes to a screen task with your key. "Text Ashlee that I'm late" goes to a screen task. "Quit Spotify" stays on the Mac.
+- [ ] Remove a name: it disappears, Undo brings it back, and Look again does not add a removed name. Sources, turn Sites off: the sites go. Stop and forget: the list empties and the page asks again.
 
 ## Updates
 

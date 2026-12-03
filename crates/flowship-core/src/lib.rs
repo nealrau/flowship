@@ -7,6 +7,7 @@ pub mod agent;
 pub mod dictation;
 pub mod diff;
 pub mod edits;
+pub mod known;
 pub mod learn;
 pub mod permissions;
 pub mod pipeline;
@@ -20,6 +21,7 @@ pub mod token;
 pub mod ui_risk;
 pub mod update;
 
+pub use known::{Known, KnownKind, Lexicon};
 pub use pipeline::{Cleanup, Context, Options, Output, process};
 pub use smart::{AppKind, StyleCategory, classify, prompt_mode};
 pub use text::{DictEntry, Snippet, Tone};

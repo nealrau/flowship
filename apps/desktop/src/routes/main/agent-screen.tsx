@@ -27,6 +27,7 @@ import { speechStore, stopSpeaking } from './agent/speech';
 import { MainContext } from './context';
 import { Screen } from './kit';
 import { RunsWhere } from './runs-where';
+import { ContextPage } from './context-screen';
 
 const EXAMPLES = [
   'Use my settings and install an extension that is the best ad blocker',
@@ -274,7 +275,7 @@ function AskPage({ agent, marker }: { agent: AgentController; marker: ReactNode 
 export function AgentScreen({ page, onOpenSettings }: AgentScreenProps = {}) {
   const main = useContext(MainContext);
   const agent = useAgent();
-  const current = page === 'activity' || page === 'about' ? page : 'ask';
+  const current = page === 'activity' || page === 'about' || page === 'knows' ? page : 'ask';
   const headingId = useId();
   const cloud = useCloudProvider();
   const marker = cloud ? <RunsWhere where="cloud" what={`your requests go to ${cloud}`} /> : <RunsWhere where="local" />;
@@ -321,6 +322,7 @@ export function AgentScreen({ page, onOpenSettings }: AgentScreenProps = {}) {
             />
           </>
         )}
+        {current === 'knows' && main && <ContextPage />}
         {current === 'about' && (
           <>
             <ScreenHeading id={headingId} title={`What ${FLOW} can do`} marker={marker} />

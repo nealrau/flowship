@@ -409,6 +409,38 @@ pub struct Settings {
     /// own model fixing grammar and punctuation); Light from earlier builds moves up once.
     #[serde(default)]
     pub cleanup_v2: bool,
+    /// What Flow may learn from this Mac (D83).
+    pub context: ContextSettings,
+}
+
+/// What Flow may learn from this Mac (D83). Nothing is read until the user
+/// allows it; each source can be turned off on its own, which forgets what
+/// it found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ContextSettings {
+    /// The user allowed Flow to learn names and words from this Mac.
+    pub allowed: bool,
+    /// The user answered the question (Allow or Not now), so Home stops asking.
+    pub asked: bool,
+    /// Names of people in Contacts.
+    pub contacts: bool,
+    /// Names of installed apps.
+    pub apps: bool,
+    /// Names of folders in the approved folders and project folders.
+    pub folders: bool,
+    /// Names of sites, from browser history.
+    pub browser: bool,
+    /// Apps, sites, and names that come up while the user dictates.
+    pub dictation: bool,
+    /// Names the user's Agent requests mention.
+    pub tasks: bool,
+}
+
+impl Default for ContextSettings {
+    fn default() -> Self {
+        ContextSettings { allowed: false, asked: false, contacts: true, apps: true, folders: true, browser: true, dictation: true, tasks: true }
+    }
 }
 
 /// The default voice (D70).
@@ -492,6 +524,7 @@ impl Default for Settings {
             voice_pace: 1.2,
             voice_pace_v2: true,
             cleanup_v2: true,
+            context: ContextSettings::default(),
         }
     }
 }
@@ -716,6 +749,10 @@ mod tests {
         assert_eq!(v["speakReplies"], json!(true));
         assert_eq!(v["agentVoice"], json!("phonon-hadley"));
         assert_eq!(v["voicePace"], json!(1.2));
+        assert_eq!(
+            v["context"],
+            json!({ "allowed": false, "asked": false, "contacts": true, "apps": true, "folders": true, "browser": true, "dictation": true, "tasks": true })
+        );
         if cfg!(target_os = "windows") {
             assert_eq!(v["pushKey"], json!("ctrl-win"));
         } else {
@@ -737,7 +774,7 @@ mod tests {
             "pushKey", "handsFree", "commandModifier", "sounds", "soundVolume", "bubble", "cleanup", "backtrack", "spokenFormatting", "smartMode",
             "promptMode", "learnCorrections", "styles", "language", "speechEngine", "polishModel", "historyRetentionDays", "launchAtLogin", "theme", "displayName",
             "checkForUpdates", "updateChannel", "agentExecution", "agentPermission", "agentCustomRules", "agentFolders", "agentRemoteModel",
-            "mcpEnabled", "mcpPermission", "speakReplies", "agentVoice", "voicePace", "voicePaceV2", "cleanupV2",
+            "mcpEnabled", "mcpPermission", "speakReplies", "agentVoice", "voicePace", "voicePaceV2", "cleanupV2", "context",
         ];
         let obj = v.as_object().unwrap();
         assert_eq!(obj.len(), fields.len());

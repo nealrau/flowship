@@ -157,11 +157,22 @@ pub async fn agent_plan(state: State<'_, AppState>, agent: State<'_, AgentState>
         return Err("That request is very long.".into());
     }
     let windows = cfg!(target_os = "windows");
+    // What this Mac knows about the names in the request (D83): "DeltaMath" is
+    // a site the user visits in Safari, "Ashlee" one of their contacts.
+    let mentioned = state.knowledge.learn_request(&request);
+    if !mentioned.is_empty() {
+        log::info!("agent: the request names {} thing(s) this Mac knows", mentioned.len());
+    }
+    if let Some(built) = plan::known_plan(&request, &mentioned, windows, new_id(), now_iso()) {
+        log::info!("agent: opening something this Mac knows, with a built-in plan");
+        return Ok(agent.runtime.insert(built, Vars::new(), &prefs(&state).policy));
+    }
     let approved_folders = state.settings.get().agent_folders;
+    let known_lines: Vec<String> = mentioned.iter().map(crate::knowledge::describe).collect();
     let ctx = tauri::async_runtime::spawn_blocking(move || {
         // FlowShip itself is usually in front while the user types; that is not useful context.
         let front = Some(crate::platform::frontmost_app()).filter(|a| !a.name.is_empty() && a.name != crate::brand::app_name());
-        plan::Context { default_browser: crate::platform::default_browser(), frontmost_app: front, approved_folders, windows }
+        plan::Context { default_browser: crate::platform::default_browser(), frontmost_app: front, approved_folders, windows, known: known_lines }
     })
     .await
     .unwrap_or_else(|_| plan::Context { windows, ..plan::Context::default() });
@@ -175,7 +186,8 @@ pub async fn agent_plan(state: State<'_, AppState>, agent: State<'_, AgentState>
     let screen = if windows { Err("Screen tasks are not on Windows yet.".to_string()) } else { crate::code::choose(&keys) };
     let policy = prefs(&state).policy;
     let screen_plan = |choice: &crate::code::Choice| plan::screen_task_plan(&request, &plan::screen_model_label(&choice.provider, &choice.name, &choice.model), new_id(), now_iso());
-    if !windows && plan::fit(&request) == plan::Fit::Screen {
+    let fit = if windows { plan::Fit::Local } else { plan::fit(&request, &mentioned) };
+    if fit == plan::Fit::Screen || (fit == plan::Fit::ScreenIfKey && screen.is_ok()) {
         let built = match &screen {
             Ok(choice) => screen_plan(choice),
             Err(why) => plan::needs_key_plan(&request, &too_big(keys.is_empty(), why), new_id(), now_iso()),

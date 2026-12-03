@@ -200,6 +200,9 @@ fn apply_side_effects(app: &AppHandle, state: &AppState, previous: &Settings, ne
     if previous.mcp_enabled != next.mcp_enabled {
         crate::mcp::enabled_changed(app, next.mcp_enabled);
     }
+    if previous.context != next.context {
+        state.knowledge.settings_changed(&previous.context, &next.context);
+    }
 }
 
 /// Registers or removes the login item.

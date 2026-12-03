@@ -1,16 +1,19 @@
 //! The Scribe pipeline: raw recognizer text in, the text FlowShip inserts out.
 //!
 //! Order matters: spoken commands first (they change structure), then fillers,
-//! self-corrections, lists, dictionary, names from context, sentence finishing,
-//! snippets, style, and finally fitting the text to the cursor.
+//! self-corrections, lists, names from the user's Mac, dictionary, names from
+//! context, people from the user's Mac, sentence finishing, snippets, style,
+//! and finally fitting the text to the cursor.
 
 use crate::edits::{backtrack, remove_fillers, spoken_commands, spoken_lists};
+use crate::known::{Known, Lexicon, apply_known_people, apply_known_terms, known_in};
 use crate::smart::{AppKind, prompt_mode};
 use crate::text::{
     DictEntry, Snippet, Tone, apply_context_names, apply_dictionary, apply_snippets, apply_tone,
     finish_sentences, fit_to_cursor,
 };
 use crate::token::{render, tokenize};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Cleanup {
@@ -56,6 +59,10 @@ pub struct Context {
     pub names: Vec<String>,
     pub before_cursor: String,
     pub after_cursor: String,
+    /// What Flow knows from the user's Mac (D83), empty unless the user allowed it.
+    pub known: Arc<Vec<Known>>,
+    /// Ordinary English words, so a known name never replaces one.
+    pub lexicon: Option<Arc<Lexicon>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +103,14 @@ pub fn process(raw: &str, opts: &Options, ctx: &Context) -> Output {
         }
     }
 
+    // Names from the user's Mac before the dictionary, so the user's own words still win.
+    let lexicon = ctx.lexicon.as_deref();
+    let mut from_mac = false;
+    if !ctx.known.is_empty() {
+        let (t, c) = apply_known_terms(toks, &ctx.known, lexicon);
+        toks = t;
+        from_mac |= c;
+    }
     let (t, c) = apply_dictionary(toks, &opts.dictionary);
     toks = t;
     if c {
@@ -107,6 +122,14 @@ pub fn process(raw: &str, opts: &Options, ctx: &Context) -> Output {
         if c {
             edits.push("names from context");
         }
+    }
+    if !ctx.known.is_empty() {
+        let (t, c) = apply_known_people(toks, &ctx.known, lexicon);
+        toks = t;
+        from_mac |= c;
+    }
+    if from_mac {
+        edits.push("names from your Mac");
     }
 
     if opts.cleanup != Cleanup::None {
@@ -151,15 +174,19 @@ pub fn process(raw: &str, opts: &Options, ctx: &Context) -> Output {
         kind,
         Some(AppKind::AiChat | AppKind::Code | AppKind::Terminal)
     );
+    // Known names in the text keep their capitals through styles and cursor fitting.
+    let mut keep_case: Vec<String> = ctx.names.clone();
+    if !ctx.known.is_empty() {
+        keep_case.extend(known_in(&text, &ctx.known));
+    }
     if let (Some(tone), true, true) = (opts.tone, opts.cleanup != Cleanup::None, styled_kind) {
-        let styled = apply_tone(&text, tone, &ctx.names);
+        let styled = apply_tone(&text, tone, &keep_case);
         if styled != text {
             edits.push("style");
         }
         text = styled;
     }
 
-    let mut keep_case: Vec<String> = ctx.names.clone();
     keep_case.extend(opts.dictionary.iter().map(|d| d.term.clone()));
     let fitted = fit_to_cursor(&text, &ctx.before_cursor, &ctx.after_cursor, &keep_case);
     Output {
@@ -193,6 +220,29 @@ mod tests {
         );
         assert_eq!(out.text, "Hey Ashlee can you send me the deck.");
         assert!(out.edits.contains(&"names from context"));
+    }
+
+    #[test]
+    fn names_from_the_users_mac() {
+        use crate::known::{Known, KnownKind, Lexicon};
+        let known = vec![
+            Known::new(KnownKind::Site, "DeltaMath"),
+            Known::new(KnownKind::Person, "Ashlee Smith"),
+            Known::new(KnownKind::App, "Notes"),
+        ];
+        let ctx = Context {
+            known: Arc::new(known),
+            lexicon: Some(Arc::new(Lexicon::from_lines("hey\ncan\nyou\nfinish\nmy\nhomework\nnotes\nin\nput\nit\nthe\ndelta\nmath"))),
+            ..Default::default()
+        };
+        let out = process("hey Ashley can you finish my delta math homework", &Options::light(), &ctx);
+        assert_eq!(out.text, "Hey Ashlee can you finish my DeltaMath homework.");
+        assert!(out.edits.contains(&"names from your Mac"));
+        // The user's dictionary still wins.
+        let opts = Options { dictionary: vec![DictEntry { term: "Deltamath".into(), heard_as: None }], ..Options::light() };
+        assert_eq!(process("my delta math homework", &opts, &ctx).text, "My Deltamath homework.");
+        // An ordinary word that names an app stays a word.
+        assert_eq!(process("put it in the notes", &Options::light(), &ctx).text, "Put it in the notes.");
     }
 
     #[test]

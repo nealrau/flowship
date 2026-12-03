@@ -10,6 +10,7 @@ import type {
   McpClient, Snippet, SpeechState, StructuredTask, SystemInfo, UsageDay, VoiceInfo,
 } from './types';
 import { detectProvider, maskKey } from '@/lib/providers';
+import { mockContext, mockContextSettings } from './mock-context';
 import { shapeSpokenTask } from '@/lib/task-shaper';
 import { applyPermissions, DEFAULT_CUSTOM_RULES } from '@/lib/permissions';
 import { CALENDAR_DAYS, estimateTokens, localDate, usageStats } from '@/lib/streak';
@@ -101,7 +102,10 @@ let settings: Settings = {
   voicePace: 1.2,
   voicePaceV2: true,
   cleanupV2: true,
+  context: mockContextSettings(),
 };
+
+const contextMock = mockContext(emit, () => settings.context);
 
 let permissions: PermissionStatus = {
   microphone: 'not-determined',
@@ -688,13 +692,16 @@ export const mockBridge: Bridge = {
     async set(patch) {
       const channelChanged = patch.updateChannel && patch.updateChannel !== settings.updateChannel;
       const mcpTurnedOn = patch.mcpEnabled === true && !settings.mcpEnabled;
-      settings = { ...settings, ...patch };
+      const contextBefore = settings.context;
+      settings = { ...settings, ...patch, context: { ...settings.context, ...patch.context } };
+      if (patch.context) contextMock.settingsChanged(contextBefore, settings.context);
       if (channelChanged) void simulateUpdateCheck();
       if (mcpTurnedOn) startMcpDemo();
       if (patch.mcpEnabled === false) clearTimeout(mcpDemoTimer);
       return settings;
     },
   },
+  context: contextMock.api,
   system: {
     async info() {
       return system;

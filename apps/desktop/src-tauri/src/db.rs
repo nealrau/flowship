@@ -79,6 +79,34 @@ CREATE TABLE IF NOT EXISTS usage_days (
 );
 "#;
 
+/// What Flow knows (D83): names and words learned from the user's Mac, only
+/// after they allowed it. Created on every open, like `usage_days`.
+const KNOWN_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS known (
+    id         TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    name       TEXT NOT NULL COLLATE NOCASE,
+    detail     TEXT,
+    app        TEXT,
+    source     TEXT NOT NULL,
+    uses       INTEGER NOT NULL DEFAULT 0,
+    first_seen TEXT NOT NULL,
+    last_seen  TEXT NOT NULL,
+    UNIQUE (kind, name)
+);
+CREATE INDEX IF NOT EXISTS known_source ON known (source);
+
+-- Names the user removed are never learned again.
+CREATE TABLE IF NOT EXISTS known_tombstones (
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY (kind, name)
+);
+"#;
+
+/// Sources that learn over time; a scan of the Mac takes their names over.
+const LEARNED_SOURCES: &str = "('dictation', 'tasks')";
+
 /* ------------------------------------------------------------------ types */
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +168,43 @@ pub struct DictionaryInput {
     pub heard_as: Option<String>,
     #[serde(default = "manual")]
     pub source: String,
+}
+
+/// A name Flow knows (D83), as the UI lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownEntry {
+    pub id: String,
+    /// "person" | "app" | "site" | "place" | "word"
+    pub kind: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// "contacts" | "apps" | "folders" | "browser" | "dictation" | "tasks"
+    pub source: String,
+    pub uses: u32,
+    pub first_seen: String,
+    pub last_seen: String,
+}
+
+/// A name found by a scan or learned in use.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KnownInput {
+    pub kind: String,
+    pub name: String,
+    pub detail: Option<String>,
+    pub app: Option<String>,
+    pub uses: u32,
+}
+
+/// One page of known names and how many match in all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownPage {
+    pub items: Vec<KnownEntry>,
+    pub total: u32,
 }
 
 fn manual() -> String {
@@ -265,6 +330,7 @@ impl Db {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         conn.execute_batch(USAGE_SCHEMA)?;
+        conn.execute_batch(KNOWN_SCHEMA)?;
         Ok(conn)
     }
 
@@ -570,6 +636,167 @@ impl Db {
         self.lock().execute("INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)", params![key, value]).map(|_| ()).map_err(err)
     }
 
+    /* -------------------------------------------------------------- known */
+
+    fn known_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<KnownEntry> {
+        Ok(KnownEntry {
+            id: r.get(0)?,
+            kind: r.get(1)?,
+            name: r.get(2)?,
+            detail: r.get(3)?,
+            app: r.get(4)?,
+            source: r.get(5)?,
+            uses: u32::try_from(r.get::<_, i64>(6)?).unwrap_or(u32::MAX),
+            first_seen: r.get(7)?,
+            last_seen: r.get(8)?,
+        })
+    }
+
+    /// Stores what one scan of `source` found. Names the scan no longer
+    /// finds (an app removed, a contact deleted) are dropped, names learned
+    /// in use are taken over, and names the user removed stay removed.
+    /// Returns how many names the source holds now.
+    pub fn known_replace_source(&self, source: &str, found: &[KnownInput]) -> DbResult<usize> {
+        let now = now_iso();
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(err)?;
+        // Every name this source had is unmarked; the ones found again are marked below.
+        tx.execute("UPDATE known SET last_seen = '' WHERE source = ?1", [source]).map_err(err)?;
+        {
+            let mut removed = tx.prepare("SELECT 1 FROM known_tombstones WHERE kind = ?1 AND name = ?2").map_err(err)?;
+            let mut upsert = tx
+                .prepare(&format!(
+                    "INSERT INTO known (id, kind, name, detail, app, source, uses, first_seen, last_seen)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+                     ON CONFLICT(kind, name) DO UPDATE SET
+                        name = CASE WHEN known.source IN {LEARNED_SOURCES} OR known.source = excluded.source THEN excluded.name ELSE known.name END,
+                        detail = COALESCE(excluded.detail, known.detail),
+                        app = COALESCE(excluded.app, known.app),
+                        source = CASE WHEN known.source IN {LEARNED_SOURCES} THEN excluded.source ELSE known.source END,
+                        uses = MAX(known.uses, excluded.uses),
+                        last_seen = excluded.last_seen"
+                ))
+                .map_err(err)?;
+            for item in found {
+                let name = item.name.trim();
+                if name.is_empty() || removed.exists(params![item.kind, name]).map_err(err)? {
+                    continue;
+                }
+                upsert.execute(params![new_id(), item.kind, name, item.detail, item.app, source, i64::from(item.uses), now]).map_err(err)?;
+            }
+        }
+        tx.execute("DELETE FROM known WHERE source = ?1 AND last_seen = ''", [source]).map_err(err)?;
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM known WHERE source = ?1", [source], |r| r.get(0)).map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    /// One more use of a name, from dictation or a request; adds it when it
+    /// is new. False when the user removed it before.
+    pub fn known_bump(&self, source: &str, item: &KnownInput) -> DbResult<bool> {
+        let name = item.name.trim();
+        if name.is_empty() {
+            return Ok(false);
+        }
+        let conn = self.lock();
+        let removed = conn
+            .query_row("SELECT 1 FROM known_tombstones WHERE kind = ?1 AND name = ?2", params![item.kind, name], |_| Ok(()))
+            .optional()
+            .map_err(err)?
+            .is_some();
+        if removed {
+            return Ok(false);
+        }
+        conn.execute(
+            "INSERT INTO known (id, kind, name, detail, app, source, uses, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7)
+             ON CONFLICT(kind, name) DO UPDATE SET
+                uses = known.uses + 1,
+                detail = COALESCE(known.detail, excluded.detail),
+                app = COALESCE(excluded.app, known.app),
+                last_seen = excluded.last_seen",
+            params![new_id(), item.kind, name, item.detail, item.app, source, now_iso()],
+        )
+        .map_err(err)?;
+        Ok(true)
+    }
+
+    /// Everything known, most used first.
+    pub fn known_all(&self) -> DbResult<Vec<KnownEntry>> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT id, kind, name, detail, app, source, uses, first_seen, last_seen FROM known ORDER BY uses DESC, name")
+            .map_err(err)?;
+        let rows = stmt.query_map([], Db::known_row).map_err(err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(err)
+    }
+
+    /// A page of known names: `kind` narrows to one kind, `query` matches the
+    /// name, the address or path, or the app. Most used first.
+    pub fn known_list(&self, query: Option<&str>, kind: Option<&str>, offset: u32, limit: u32) -> DbResult<KnownPage> {
+        let like = query.map(str::trim).filter(|q| !q.is_empty()).map(|q| format!("%{}%", escape_like(q)));
+        let kind = kind.filter(|k| !k.is_empty());
+        let filter = "(?1 IS NULL OR name LIKE ?1 ESCAPE '\\' OR detail LIKE ?1 ESCAPE '\\' OR app LIKE ?1 ESCAPE '\\') AND (?2 IS NULL OR kind = ?2)";
+        let conn = self.lock();
+        let total: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM known WHERE {filter}"), params![like, kind], |r| r.get(0)).map_err(err)?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT id, kind, name, detail, app, source, uses, first_seen, last_seen FROM known WHERE {filter}
+                 ORDER BY uses DESC, name LIMIT ?3 OFFSET ?4"
+            ))
+            .map_err(err)?;
+        let rows = stmt.query_map(params![like, kind, i64::from(limit.clamp(1, 200)), i64::from(offset)], Db::known_row).map_err(err)?;
+        let items = rows.collect::<Result<Vec<_>, _>>().map_err(err)?;
+        Ok(KnownPage { items, total: u32::try_from(total).unwrap_or(0) })
+    }
+
+    /// How many names of each kind.
+    pub fn known_counts(&self) -> DbResult<Vec<(String, u32)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT kind, COUNT(*) FROM known GROUP BY kind").map_err(err)?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, u32::try_from(r.get::<_, i64>(1)?).unwrap_or(0)))).map_err(err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(err)
+    }
+
+    /// Removes a name and remembers not to learn it again.
+    pub fn known_remove(&self, id: &str) -> DbResult<Option<KnownEntry>> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(err)?;
+        let entry = tx
+            .query_row("SELECT id, kind, name, detail, app, source, uses, first_seen, last_seen FROM known WHERE id = ?1", [id], Db::known_row)
+            .optional()
+            .map_err(err)?;
+        if let Some(e) = &entry {
+            tx.execute("DELETE FROM known WHERE id = ?1", [id]).map_err(err)?;
+            tx.execute("INSERT OR IGNORE INTO known_tombstones (kind, name) VALUES (?1, ?2)", params![e.kind, e.name]).map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok(entry)
+    }
+
+    /// Puts a removed name back (Undo).
+    pub fn known_restore(&self, entry: &KnownEntry) -> DbResult<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(err)?;
+        tx.execute("DELETE FROM known_tombstones WHERE kind = ?1 AND name = ?2", params![entry.kind, entry.name]).map_err(err)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO known (id, kind, name, detail, app, source, uses, first_seen, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![entry.id, entry.kind, entry.name, entry.detail, entry.app, entry.source, i64::from(entry.uses), entry.first_seen, entry.last_seen],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
+    /// Forgets the names one source found or learned.
+    pub fn known_clear_source(&self, source: &str) -> DbResult<usize> {
+        self.lock().execute("DELETE FROM known WHERE source = ?1", [source]).map_err(err)
+    }
+
+    /// Forgets everything, removed names included.
+    pub fn known_clear(&self) -> DbResult<()> {
+        self.lock().execute_batch("DELETE FROM known; DELETE FROM known_tombstones;").map_err(err)
+    }
+
     /* -------------------------------------------------------------- usage */
 
     /// Adds one finished dictation to its local day.
@@ -707,5 +934,44 @@ mod tests {
         assert_eq!(db.kv_get("x").unwrap(), None);
         db.kv_set("x", "1").unwrap();
         assert_eq!(db.kv_get("x").unwrap().as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn known_names_scan_learn_and_forget() {
+        let db = Db::open_in_memory().unwrap();
+        let input = |kind: &str, name: &str, uses: u32| KnownInput { kind: kind.into(), name: name.into(), uses, ..Default::default() };
+        // Learned in use first, then found by a scan: the scan takes it over.
+        assert!(db.known_bump("dictation", &KnownInput { app: Some("Safari".into()), ..input("site", "deltamath", 0) }).unwrap());
+        assert!(db.known_bump("dictation", &input("site", "DeltaMath", 0)).unwrap());
+        let site = KnownInput { detail: Some("https://www.deltamath.com".into()), ..input("site", "DeltaMath", 40) };
+        assert_eq!(db.known_replace_source("browser", &[site.clone(), input("site", "GitHub", 9)]).unwrap(), 2);
+        let all = db.known_all().unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!((all[0].name.as_str(), all[0].source.as_str(), all[0].uses), ("DeltaMath", "browser", 40));
+        assert_eq!(all[0].app.as_deref(), Some("Safari"), "what was learned in use is kept");
+        // A later scan that no longer finds GitHub drops it.
+        db.known_replace_source("browser", &[site]).unwrap();
+        assert_eq!(db.known_all().unwrap().len(), 1);
+        // Paging, kinds, and search.
+        db.known_replace_source("apps", &[input("app", "Figma", 0), input("app", "Xcode", 0)]).unwrap();
+        let page = db.known_list(Some("x"), None, 0, 10).unwrap();
+        assert_eq!((page.total, page.items[0].name.as_str()), (1, "Xcode"));
+        assert_eq!(db.known_list(None, Some("app"), 0, 1).unwrap().total, 2);
+        assert_eq!(db.known_list(None, Some("app"), 0, 1).unwrap().items.len(), 1);
+        let mut counts = db.known_counts().unwrap();
+        counts.sort();
+        assert_eq!(counts, vec![("app".to_string(), 2), ("site".to_string(), 1)]);
+        // Removed names are not learned or found again, until Undo.
+        let figma = db.known_list(Some("Figma"), None, 0, 1).unwrap().items.remove(0);
+        let removed = db.known_remove(&figma.id).unwrap().unwrap();
+        assert!(!db.known_bump("dictation", &input("app", "figma", 0)).unwrap());
+        db.known_replace_source("apps", &[input("app", "Figma", 0), input("app", "Xcode", 0)]).unwrap();
+        assert_eq!(db.known_list(None, Some("app"), 0, 10).unwrap().total, 1);
+        db.known_restore(&removed).unwrap();
+        assert_eq!(db.known_list(None, Some("app"), 0, 10).unwrap().total, 2);
+        // Forgetting a source, then everything.
+        assert_eq!(db.known_clear_source("apps").unwrap(), 2);
+        db.known_clear().unwrap();
+        assert!(db.known_all().unwrap().is_empty());
     }
 }

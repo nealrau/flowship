@@ -7,7 +7,8 @@
 //! used whenever it is slower, unavailable, or refuses.
 
 use crate::settings::{CleanupLevel, Settings, StyleTone};
-use flowship_core::{AppKind, Cleanup, Context, DictEntry, Options, Snippet, classify, process};
+use flowship_core::{AppKind, Cleanup, Context, DictEntry, Known, Lexicon, Options, Snippet, classify, process};
+use std::sync::Arc;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -38,6 +39,9 @@ pub struct Target<'a> {
     pub names: Vec<String>,
     pub before_cursor: String,
     pub after_cursor: String,
+    /// What Flow knows from this Mac (D83), and the words that are not names.
+    pub known: Arc<Vec<Known>>,
+    pub lexicon: Option<Arc<Lexicon>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +92,8 @@ pub fn plan(settings: &Settings, dictionary: Vec<DictEntry>, snippets: Vec<Snipp
         names: if settings.smart_mode { target.names } else { Vec::new() },
         before_cursor: target.before_cursor,
         after_cursor: target.after_cursor,
+        known: target.known,
+        lexicon: target.lexicon,
     };
     let polish = llm_available
         && settings.polish_enabled()
@@ -111,10 +117,16 @@ pub async fn run(models_dir: &std::path::Path, raw: &str, plan: &Plan) -> Proces
     }
     // The model gets cleaned text without snippets, style, prompt shaping, or cursor fitting.
     let base_opts = Options { snippets: Vec::new(), tone: None, app_kind: None, ..plan.opts.clone() };
-    let base_ctx = Context { names: plan.ctx.names.clone(), ..Default::default() };
+    let base_ctx = Context { names: plan.ctx.names.clone(), known: plan.ctx.known.clone(), lexicon: plan.ctx.lexicon.clone(), ..Default::default() };
     let base = process(raw, &base_opts, &base_ctx);
 
     let mut names: Vec<String> = plan.ctx.names.clone();
+    // Known names the text mentions, so the model keeps their spelling (D83).
+    for k in flowship_core::known::mentions(&base.text, &plan.ctx.known, plan.ctx.lexicon.as_deref()) {
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&k.name)) {
+            names.push(k.name.clone());
+        }
+    }
     for d in &plan.opts.dictionary {
         if !names.iter().any(|n| n.eq_ignore_ascii_case(&d.term)) {
             names.push(d.term.clone());

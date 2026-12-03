@@ -36,6 +36,7 @@ const EDITS: Record<string, string> = {
   'filler words': 'Removed filler words such as um and uh',
   backtrack: 'Kept only your correction when you changed your mind',
   'names from context': 'Spelled names the way they appear on screen',
+  'names from your mac': 'Spelled names the way your Mac knows them',
   'code names from context': 'Matched names from the code on screen',
   punctuation: 'Added punctuation and capitals',
   'spoken list': 'Turned a spoken list into a list',
