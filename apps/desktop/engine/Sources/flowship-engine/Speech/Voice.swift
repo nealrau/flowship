@@ -60,6 +60,8 @@ final class VoiceOutput: NSObject, AVSpeechSynthesizerDelegate, @unchecked Senda
         return [
             "voices": .array(list),
             "defaultLanguage": .string(AVSpeechSynthesisVoice.currentLanguageCode()),
+            // False when only compact voices are installed: Flow then shows replies as text only.
+            "naturalVoice": .bool(Self.hasNaturalVoice(language: nil)),
         ]
     }
 
@@ -71,29 +73,38 @@ final class VoiceOutput: NSObject, AVSpeechSynthesizerDelegate, @unchecked Senda
         }
     }
 
-    /// The system voice for the language when it is already Enhanced or
-    /// Premium; otherwise the best installed one of those; otherwise the system voice.
+    /// Only natural voices: the system voice for the language when it is
+    /// Enhanced or Premium, otherwise the best installed one of those. Returns
+    /// nil rather than a compact voice, because Flow never speaks robotically;
+    /// the app then shows the reply as captions only (decision D75).
     static func pick(identifier: String?, language: String?) -> AVSpeechSynthesisVoice? {
-        if let identifier, let voice = AVSpeechSynthesisVoice(identifier: identifier) {
+        if let identifier, let voice = AVSpeechSynthesisVoice(identifier: identifier), voice.quality != .default {
             return voice
         }
         let lang = language ?? AVSpeechSynthesisVoice.currentLanguageCode()
-        let system = AVSpeechSynthesisVoice(language: lang)
-        if let system, system.quality != .default {
+        if let system = AVSpeechSynthesisVoice(language: lang), system.quality != .default {
             return system
         }
         let installed = AVSpeechSynthesisVoice.speechVoices().filter {
             $0.language == lang && !$0.voiceTraits.contains(.isNoveltyVoice) && !$0.voiceTraits.contains(.isPersonalVoice)
         }
-        return installed.first(where: { $0.quality == .premium }) ?? installed.first(where: { $0.quality == .enhanced }) ?? system
+        return installed.first(where: { $0.quality == .premium }) ?? installed.first(where: { $0.quality == .enhanced })
+    }
+
+    /// True when a natural Mac voice is installed for the language (for the app's voice list).
+    static func hasNaturalVoice(language: String?) -> Bool {
+        pick(identifier: nil, language: language) != nil
     }
 
     func speak(_ p: Params) throws -> JSON {
         let id = try p.string("id")
         let text = try p.string("text")
         let pace = try p.double("rate", default: 1)
+        guard let voice = Self.pick(identifier: try p.optionalString("voice"), language: try p.optionalString("language")) else {
+            throw EngineError("no_natural_voice", "No natural Mac voice is installed, so Flow shows this reply as text only.")
+        }
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = Self.pick(identifier: try p.optionalString("voice"), language: try p.optionalString("language"))
+        utterance.voice = voice
         let rate = AVSpeechUtteranceDefaultSpeechRate * Float(max(0.5, min(2, pace)))
         utterance.rate = max(AVSpeechUtteranceMinimumSpeechRate, min(AVSpeechUtteranceMaximumSpeechRate, rate))
         let chosen = utterance.voice?.identifier ?? ""

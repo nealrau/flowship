@@ -101,9 +101,27 @@ pub trait Backend: Send + Sync {
 /// The Mac's voice through the Swift helper (`voice.speak` and friends).
 pub struct AppleBackend;
 
+/// Whether a natural (Enhanced or Premium) Mac voice is installed, as the helper last
+/// reported. Flow never speaks with a compact voice (D75), so without one the Mac voice
+/// is not ready and replies show as text only. Optimistic until the helper answers;
+/// the helper itself refuses a compact voice either way.
+static NATURAL_MAC_VOICE: AtomicBool = AtomicBool::new(true);
+
+/// Asks the helper whether a natural Mac voice is installed and remembers the answer.
+async fn refresh_natural_mac_voice(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else { return };
+    if let Ok(reply) = state.engine.request("voice.list", json!({}), Duration::from_secs(3)).await
+        && let Some(natural) = reply.get("naturalVoice").and_then(Value::as_bool)
+    {
+        NATURAL_MAC_VOICE.store(natural, Ordering::SeqCst);
+    }
+}
+
 impl Backend for AppleBackend {
     fn ready(&self, app: &AppHandle, _voice_id: &str) -> bool {
-        cfg!(target_os = "macos") && app.try_state::<AppState>().is_some_and(|s| s.engine.is_available())
+        cfg!(target_os = "macos")
+            && NATURAL_MAC_VOICE.load(Ordering::SeqCst)
+            && app.try_state::<AppState>().is_some_and(|s| s.engine.is_available())
     }
 
     fn speak<'a>(&'a self, app: &'a AppHandle, request: &'a SpeakRequest) -> BoxFuture<'a, Result<(), String>> {
@@ -192,7 +210,7 @@ pub fn list(app: &AppHandle) -> Vec<VoiceInfo> {
     out.push(VoiceInfo {
         id: APPLE_VOICE.into(),
         name: "Mac voice".into(),
-        description: "The spoken content voice from System Settings. Ready now, nothing to download.".into(),
+        description: "A natural Enhanced or Premium voice from System Settings, if one is installed. Flow never uses the basic compact voices.".into(),
         locale: "system".into(),
         engine: "apple",
         model_id: None,
@@ -374,6 +392,7 @@ pub fn word_range(data: &Value) -> Option<[usize; 2]> {
 
 #[tauri::command]
 pub async fn voice_list(app: AppHandle) -> Result<Vec<VoiceInfo>, String> {
+    refresh_natural_mac_voice(&app).await;
     Ok(list(&app))
 }
 

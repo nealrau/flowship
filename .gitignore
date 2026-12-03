@@ -28,3 +28,6 @@ apps/desktop/src-tauri/binaries/
 
 # Tauri build output (regenerated on every build)
 apps/desktop/src-tauri/gen/
+
+# Local review files (rendered voice samples and the like)
+review/
