@@ -211,6 +211,7 @@ fn text_for(tool: &str, v: &Value) -> String {
     let mut out = match tool {
         "status" => status_text(v),
         "screen" => screen_text(v),
+        "tabs" => tabs_text(v),
         "find" => find_text(v),
         "look" => look_text(v),
         "log" => log_text(v),
@@ -320,7 +321,35 @@ fn window_label(v: &Value) -> String {
     }
 }
 
+fn tabs_text(v: &Value) -> String {
+    if let Some(text) = v.get("text").and_then(Value::as_str) {
+        let message = v.get("message").and_then(Value::as_str).unwrap_or("");
+        return format!("{message}\n{text}").trim().to_string();
+    }
+    let app = v.get("app").map(app_label).unwrap_or_else(|| "The browser".into());
+    let tabs = v.get("tabs").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    if tabs.is_empty() {
+        return format!("{app} shows no tab bar.");
+    }
+    let mut out = format!("{app} has {} tabs:", tabs.len());
+    for (i, t) in tabs.iter().enumerate() {
+        let title = t.get("title").and_then(Value::as_str).unwrap_or("");
+        let window = t.get("window").and_then(Value::as_str).unwrap_or("");
+        let selected = if t.get("selected").and_then(Value::as_bool) == Some(true) { " (showing)" } else { "" };
+        let _ = write!(out, "\n{}. {title}{selected} (window \"{window}\")", i + 1);
+    }
+    out
+}
+
 fn screen_text(v: &Value) -> String {
+    if let Some(text) = v.get("text").and_then(Value::as_str) {
+        let mut out = text.to_string();
+        if let Some(note) = v.get("note").and_then(Value::as_str) {
+            out.push('\n');
+            out.push_str(note);
+        }
+        return out;
+    }
     let elements = v
         .get("elements")
         .and_then(Value::as_array)
@@ -518,6 +547,10 @@ fn action_text(v: &Value) -> String {
     let mut out = one_line(v.get("message").and_then(Value::as_str).unwrap_or("Done."));
     if v.get("screen_changed").and_then(Value::as_bool) == Some(true) {
         out.push_str(" The screen changed, so earlier element ids have expired.");
+    }
+    if let Some(changes) = v.get("changes").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+        out.push('\n');
+        out.push_str(changes);
     }
     out
 }

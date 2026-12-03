@@ -200,6 +200,7 @@ fn action_result(extra: Value) -> Value {
     let mut props = json!({
         "message": {"type": "string", "description": "What happened, in one sentence."},
         "screen_changed": {"type": "boolean", "description": "True when element ids from before this action have expired."},
+        "changes": {"type": "string", "description": "What changed on screen after the action, line by line (+ added, - removed), or the new screen when much changed."},
         "verdict": verdict()
     });
     if let (Some(p), Value::Object(more)) = (props.as_object_mut(), extra) {
@@ -307,18 +308,28 @@ fn build() -> Vec<ToolDef> {
         tool(
             "screen",
             "Read the screen",
-            "Reads the front window, or the front window of the named app, as an outline of \
-             accessibility elements. Each element has an id, role, label or value (truncated), \
-             frame [x, y, width, height] in screen points, enabled state, and the actions it \
-             supports. press, type, set_value, scroll, point, and look take these ids; ids expire \
-             when the window changes, and an expired id returns an error. Password field contents \
-             are never included.",
+            "Reads the front window, or the front window of the named app (for a browser, the tab \
+             in front), as text the way a screen reader would: headings (#), paragraphs with math \
+             written out (3x + 5 = 20, 6/8, 2^3 + √(16)), status lines such as \"status: Correct!\", \
+             and every control with an id in brackets, such as [e3-12] button \"Submit answer\", \
+             with its value and state. press, type, set_value, scroll, point, and look take these \
+             ids; ids expire when the window changes. Images and drawings are marked, so look can \
+             show them. format \"elements\" returns the element list with frames instead. \
+             Password field contents are never included.",
             input(
                 json!({
                     "app": app_arg("to read instead of the front app"),
+                    "format": {
+                        "type": "string", "enum": ["text", "elements"], "default": "text",
+                        "description": "text (default): the window as readable text with ids. elements: one entry per element with its frame."
+                    },
+                    "more": {
+                        "type": "boolean", "default": false,
+                        "description": "text: read a longer part of a long page."
+                    },
                     "max_elements": {
                         "type": "integer", "minimum": 1, "maximum": 1000, "default": 200,
-                        "description": "Most elements to return, in outline order. Default 200."
+                        "description": "elements: most elements to return, in outline order. Default 200."
                     }
                 }),
                 &[],
@@ -332,6 +343,8 @@ fn build() -> Vec<ToolDef> {
                     "elements": {"type": "array", "items": element()},
                     "total": {"type": "integer", "minimum": 0, "description": "Elements in the window before max_elements applied."},
                     "truncated": {"type": "boolean"},
+                    "text": {"type": "string", "description": "format text: the window as readable text, with element ids."},
+                    "note": {"type": "string", "description": "format text: what was left out of a long page."},
                     "verdict": verdict()
                 },
                 "required": ["app", "elements", "truncated"]
@@ -510,6 +523,36 @@ fn build() -> Vec<ToolDef> {
             ),
             action_result(json!({"app": app_ref()})),
             (false, false, false, true),
+        ),
+        tool(
+            "tabs",
+            "Browser tabs",
+            "Lists the tabs of a browser (Safari, Chrome, Arc, and others) in every window, or, \
+             with show, brings up the tab whose title contains those words and reads it. Use it \
+             to find a tab the user already has open instead of opening a new one.",
+            input(
+                json!({
+                    "app": app_arg("whose tabs to list, such as \"Safari\""),
+                    "show": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Words from the title of the tab to bring up."}
+                }),
+                &["app"],
+            ),
+            json!({
+                "type": "object",
+                "properties": {
+                    "app": app_ref(),
+                    "tabs": {"type": "array", "items": {"type": "object", "properties": {
+                        "title": {"type": "string"},
+                        "window": {"type": "string"},
+                        "selected": {"type": "boolean"}
+                    }, "required": ["title", "window", "selected"]}},
+                    "message": {"type": "string"},
+                    "text": {"type": "string", "description": "With show: the tab, read as text."},
+                    "verdict": verdict()
+                },
+                "required": ["app"]
+            }),
+            (false, false, true, false),
         ),
         tool(
             "look",

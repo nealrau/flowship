@@ -469,6 +469,7 @@ pub fn sample_args(tool: &str) -> Value {
         "scroll" => json!({ "direction": "down" }),
         "menu" => json!({ "path": ["File", "Export..."] }),
         "open" => json!({ "app": "Safari" }),
+        "tabs" => json!({ "app": "Safari", "show": "Practice" }),
         "point" => json!({ "element": "e2", "caption": "Save is here." }),
         "say" => json!({ "text": "Saving now." }),
         _ => json!({}),
@@ -534,6 +535,11 @@ pub fn sample_result(tool: &str) -> Value {
             "screen_changed": true
         }),
         "point" | "say" => json!({ "message": "Pointed at \"Save\".", "spoken": true }),
-        _ => json!({ "message": format!("Did {tool}."), "screen_changed": false }),
+        "tabs" => json!({
+            "app": { "name": "Safari", "bundle_id": "com.apple.Safari", "pid": 412 },
+            "message": "Showing the tab \"Practice set\" in Safari.",
+            "text": "Safari window \"Practice set\"\npage \"Practice set\"\n# Problem 1\nSolve for x: 3x + 5 = 20\n[e2-7] text area \"Answer\" (empty)"
+        }),
+        _ => json!({ "message": format!("Did {tool}."), "screen_changed": false, "changes": "What changed on screen:\n+ status: Correct!" }),
     }
 }

@@ -11,7 +11,8 @@
 
 use super::server::{Cancel, Events, Server, disabled};
 use crate::agent::{Mode, Outcome};
-use crate::uia::{Act, Direction, Permit, UiTarget, UiaError};
+use crate::uia::sight::{self, Line, SightOptions};
+use crate::uia::{Act, Direction, Permit, Sight, UiTarget, UiaError};
 use flowship_core::agent::{Risk, ValidStep};
 use flowship_core::permissions::{self, PermissionMode, Rule, Verdict};
 use flowship_core::ui_risk::{self, UiAction, UiKind};
@@ -20,6 +21,31 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub type Reply = Result<(Value, Option<WireVerdict>), (ErrorBody, Option<WireVerdict>)>;
+
+/// Each client's last reading (app, window title, lines), so an action can say what changed.
+static LAST: std::sync::Mutex<Option<std::collections::HashMap<String, (String, String, Vec<Line>)>>> = std::sync::Mutex::new(None);
+
+fn remember(client: &str, seen: &Sight) {
+    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    let title = seen.window.as_ref().map(|w| w.title.clone()).unwrap_or_default();
+    last.get_or_insert_with(Default::default).insert(client.to_string(), (format!("pid:{}", seen.app.pid), title, seen.lines.clone()));
+}
+
+/// What changed since the client's last reading of the same window, or the new reading.
+fn changes_since(client: &str, now: &Sight) -> String {
+    let before = LAST.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(client).cloned());
+    let key = format!("pid:{}", now.app.pid);
+    let title = now.window.as_ref().map(|w| w.title.clone()).unwrap_or_default();
+    let out = match before {
+        Some((k, t, lines)) if k == key && t == title => {
+            let c = sight::changes(&lines, &now.lines);
+            if c.is_big() { format!("The screen changed a lot. It now shows:\n{}", now.render()) } else { sight::describe(&c, 40) }
+        }
+        _ => format!("Now showing:\n{}", now.render()),
+    };
+    remember(client, now);
+    out
+}
 
 fn error(code: &str, message: impl Into<String>) -> ErrorBody {
     ErrorBody { code: code.into(), message: message.into(), data: None }
@@ -79,6 +105,25 @@ pub async fn run(server: &Arc<Server>, call: &CallParams, cancel: &Cancel, event
     server.client_ok(client, cancel, events).await.map_err(|e| (e, None))?;
     let uia = side.uia();
     match call.tool.as_str() {
+        "screen" if text(args, "format").unwrap_or("text") == "text" => {
+            let app = text(args, "app").map(str::to_string);
+            let more = args.get("more").and_then(Value::as_bool).unwrap_or(false);
+            let options = SightOptions { max_chars: if more { 30_000 } else { SightOptions::default().max_chars } };
+            let reader = uia.clone();
+            let shown = display.clone();
+            let seen = blocking(move || {
+                reader.reading(Some(&shown), "Reading the screen");
+                reader.sight(app.as_deref(), options)
+            })
+            .await?
+            .map_err(|e| (uia_error(&e), None))?;
+            remember(&display, &seen);
+            let window = seen.window.as_ref().map(|w| format!(" (window \"{}\")", w.title)).unwrap_or_default();
+            side.log(Some(&display), "ui.screen", &format!("Read {}{window} as text: {} lines.", seen.app.name, seen.lines.len()), Outcome::Done);
+            server.used(client, false);
+            Ok((json!({ "app": seen.app, "window": seen.window, "focused": seen.focused, "elements": [], "truncated": seen.note.is_some(), "text": seen.render() }), None))
+        }
+        "tabs" => tabs(server, call, cancel, events).await,
         "screen" => {
             let app = text(args, "app").map(str::to_string);
             let max = number(args, "max_elements", 200, 1, 1000)? as usize;
@@ -326,6 +371,13 @@ async fn perform(server: &Arc<Server>, call: &CallParams, act: Act, verdict: Ver
             if let Some(method) = acted.method {
                 result["method"] = json!(method);
             }
+            // Read the app again once it holds still, and say what changed.
+            if let Some(app) = uia.scope_app() {
+                let reader = uia.clone();
+                if let Ok(Ok(now)) = blocking(move || reader.settle(Some(&app), SightOptions::default(), std::time::Duration::from_secs(4), &|| false)).await {
+                    result["changes"] = json!(changes_since(&display, &now));
+                }
+            }
             Ok((result, Some(wire)))
         }
         Ok(Err(UiaError::NeedsApproval(_))) => Err((error(code::DENIED, format!("The user declined: {}.", lower_first(title))), Some(wire))),
@@ -337,6 +389,45 @@ async fn perform(server: &Arc<Server>, call: &CallParams, act: Act, verdict: Ver
 fn lower_first(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_lowercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// `tabs`: a browser's tabs, or one brought up by its title and read.
+async fn tabs(server: &Arc<Server>, call: &CallParams, cancel: &Cancel, events: &Events) -> Reply {
+    let side = server.side().clone();
+    let args = &call.arguments;
+    let display = call.client.display_name.clone();
+    let browser = required(args, "app", 200)?.trim().to_string();
+    let uia = side.uia();
+    let Some(query) = text(args, "show").map(str::to_string) else {
+        let reader = uia.clone();
+        let (app, tabs) = blocking(move || reader.tabs(&browser)).await?.map_err(|e| (uia_error(&e), None))?;
+        side.log(Some(&display), "ui.tabs", &format!("Listed {} tabs in {}.", tabs.len(), app.name), Outcome::Done);
+        server.used(&call.client, false);
+        return Ok((json!({ "app": app, "tabs": tabs }), None));
+    };
+    // Bringing up a tab only changes the view; it is judged like pressing the tab.
+    let target = UiTarget { kind: "press", role: "AXRadioButton".into(), subrole: "AXTabButton".into(), label: query.clone(), app: browser.clone(), ..UiTarget::default() };
+    let verdict = judge(&target, server);
+    let title = format!("Show the \"{query}\" tab in {browser}");
+    let mut wire = wire_verdict(&verdict);
+    let mut approved = false;
+    if let Verdict::Pause(reason) = &verdict {
+        match server.ask_user(&display, &title, "ui.tabs", reason, cancel, events).await {
+            Ok(answer) => {
+                approved = answer;
+                wire.answer = Some(if answer { "approved" } else { "denied" }.into());
+            }
+            Err(e) => return Err((e, Some(wire))),
+        }
+    }
+    let permit = Permit { verdict, approved };
+    let (actor, client_name, app_name) = (uia.clone(), display.clone(), browser.clone());
+    let acted = blocking(move || actor.show_tab(&app_name, &query, &permit, Some(&client_name))).await?.map_err(|e| (uia_error(&e), Some(wire.clone())))?;
+    let reader = uia.clone();
+    let seen = blocking(move || reader.settle(Some(&browser), SightOptions::default(), std::time::Duration::from_secs(4), &|| false)).await?.map_err(|e| (uia_error(&e), Some(wire.clone())))?;
+    remember(&display, &seen);
+    server.used(&call.client, true);
+    Ok((json!({ "app": seen.app, "message": acted.message, "text": seen.render() }), Some(wire)))
 }
 
 /// `open`: an app, an address, or a settings page, decided like the Agent's open tools.

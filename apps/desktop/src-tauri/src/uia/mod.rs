@@ -1170,6 +1170,11 @@ impl<P: Platform> Uia<P> {
         Ok((Acted { message: format!("Pointed at {what}."), screen_changed: false, method: None }, spoken))
     }
 
+    /// The app the current ids belong to, as "pid:123", if any.
+    pub fn scope_app(&self) -> Option<String> {
+        lock(&self.registry).scope().map(|s| format!("pid:{}", s.pid))
+    }
+
     /// The window frame and process an outline of `app` would read, and the
     /// frame of `element` if one is named, for capturing it.
     pub fn capture_target(&self, app: Option<&str>, element: Option<&str>) -> Result<(AppRef, WindowRef, Option<Frame>), UiaError> {

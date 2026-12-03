@@ -32,7 +32,8 @@ fn a_call_carries_client_tool_and_arguments() {
     );
     let result = &r["result"];
     assert!(result.get("isError").is_none(), "{r}");
-    assert_eq!(text_of(result), "Did press.");
+    // The action's message, then what changed on screen.
+    assert_eq!(text_of(result), "Did press.\nWhat changed on screen:\n+ status: Correct!");
     assert_eq!(result["structuredContent"]["message"], "Did press.");
     assert_eq!(result["structuredContent"]["verdict"]["decision"], "run");
 

@@ -8,7 +8,7 @@ use flowship_mcp::schema;
 use serde_json::{Value, json};
 use support::*;
 
-const NAMES: [&str; 14] = [
+const NAMES: [&str; 15] = [
     "status",
     "screen",
     "find",
@@ -19,13 +19,14 @@ const NAMES: [&str; 14] = [
     "scroll",
     "menu",
     "open",
+    "tabs",
     "look",
     "point",
     "say",
     "log",
 ];
 const READ_ONLY: [&str; 5] = ["status", "screen", "find", "look", "log"];
-const NOT_DESTRUCTIVE: [&str; 4] = ["scroll", "open", "point", "say"];
+const NOT_DESTRUCTIVE: [&str; 5] = ["scroll", "open", "tabs", "point", "say"];
 
 fn listed_tools() -> Vec<Value> {
     let mut mcp = Mcp::start(config(&temp_socket("none")));

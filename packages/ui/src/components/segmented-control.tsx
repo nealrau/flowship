@@ -182,7 +182,8 @@ export function SegmentedControl<V extends string = string>({
             onClick={() => setValue(option.value)}
             className={cn(
               'group/seg relative inline-flex cursor-pointer items-center justify-center whitespace-nowrap font-pixel text-px-1',
-              size === 'sm' ? 'h-7 px-3' : 'h-8 px-4',
+              // sm keeps its narrow sides: the sidebar's mode switcher has to fit its width.
+              size === 'sm' ? 'h-7 px-2' : 'h-8 px-4',
               selected ? 'text-ink' : 'text-ink-muted',
               raised && !selected && !off && 'hover:text-ink',
               // Indented: the selected segment is pressed in; flat ones lift on hover and press in at once.

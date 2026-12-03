@@ -44,7 +44,7 @@ Negotiation:
 | `notifications/initialized` | legacy | Accepted; no reply. |
 | `server/discover` | modern | `supportedVersions`, `capabilities: {"tools": {}}`, `instructions`, `ttlMs`, `cacheScope`, and the full `serverInfo` in `_meta`. Without the modern `_meta` it gets -32602. |
 | `ping` | both | Answers `{}`. Removed in 2026-07-28 but harmless to keep. |
-| `tools/list` | both | The 14 tools below, always in the same order. `cursor` is ignored; there is one page. |
+| `tools/list` | both | The 15 tools below, always in the same order. `cursor` is ignored; there is one page. |
 | `tools/call` | both | A legacy call before `initialize` gets -32602. Runs on its own thread, so other requests and cancellations are handled while it waits. |
 | `subscriptions/listen` | modern | Acknowledged with `notifications/subscriptions/acknowledged` and an empty `notifications` filter, because the tool list never changes. It stays open until the client cancels it (no response) or the bridge shuts down (a completion result carrying the subscription id). |
 | `notifications/cancelled` | both | See Cancellation. |
@@ -96,6 +96,7 @@ Names follow the 2025-11-25 rules (letters, digits, `_`, `-`, `.`; at most 64 ch
 | `scroll` | Scroll | no | no | no | no | Manual mode |
 | `menu` | Choose a menu command | no | yes | no | yes | yes |
 | `open` | Open an app, page, or setting | no | no | no | yes | yes |
+| `tabs` | Browser tabs | no | no | yes | no | showing a tab, where pressing would |
 | `look` | Look at the screen | yes | no | yes | no | only the first-use client approval |
 | `point` | Point with Flow's cursor | no | no | yes | no | only the first-use client approval |
 | `say` | Say something | no | no | no | no | only the first-use client approval |
@@ -108,7 +109,7 @@ Arguments reach FlowShip unchanged, in snake_case.
 | Tool | Arguments |
 |---|---|
 | `status` | none |
-| `screen` | `app` (name or bundle id; default the front app), `max_elements` (1 to 1000, default 200) |
+| `screen` | `app` (name or bundle id; default the front app), `format`: `text` (default; the window as readable text with element ids, math written out, D79) or `elements` (one entry per element with its frame), `more` (text: a longer part of a long page), `max_elements` (elements: 1 to 1000, default 200) |
 | `find` | `text`, `role` (at least one), `app`, `max_results` (1 to 100, default 20) |
 | `press` | `element` (required), `action`: `press` (default), `show_menu`, `increment`, `decrement`, `confirm`, `cancel`, `pick`, `raise` |
 | `type` | `text` (required, 1 to 20000 characters), `element` (focus it first) |
@@ -117,6 +118,7 @@ Arguments reach FlowShip unchanged, in snake_case.
 | `scroll` | `direction` (required: up, down, left, right), `element`, `amount` (1 to 100 steps, default 5) |
 | `menu` | `path` (required: 1 to 8 titles from the menu bar down, such as ["File", "Export..."]; matching ignores case and three dots match the ellipsis), `app` |
 | `open` | exactly one of `app`, `url` (with a scheme), `settings` (a pane such as accessibility, screen recording, wifi) |
+| `tabs` | `app` (required: the browser), `show` (words from the title of the tab to bring up and read) |
 | `look` | `app`, `element` (capture just that element), `ocr` (default true) |
 | `point` | `element`, or `x` and `y` in screen points; `caption` (up to 200 characters) |
 | `say` | `text` (required, up to 1000 characters) |
@@ -124,7 +126,7 @@ Arguments reach FlowShip unchanged, in snake_case.
 
 ### Results
 
-FlowShip's `result` object becomes the call's `structuredContent`, with the reply's `verdict` added. The bridge checks it against the tool's output schema and also writes a compact text block, which is what most clients show the model. Coordinates everywhere are screen points with the origin at the top left of the main display; a frame is `[x, y, width, height]`.
+FlowShip's `result` object becomes the call's `structuredContent`, with the reply's `verdict` added. `screen` in text format returns `text` (and an empty `elements`); `tabs` returns `tabs` (title, window, selected) or, with `show`, the tab read as `text`; every acting tool adds `changes`: what changed on screen once the app held still, line by line (+ added, - removed), or the new screen when much changed. The bridge checks it against the tool's output schema and also writes a compact text block, which is what most clients show the model. Coordinates everywhere are screen points with the origin at the top left of the main display; a frame is `[x, y, width, height]`.
 
 An element:
 

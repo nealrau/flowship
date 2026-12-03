@@ -89,7 +89,7 @@ fn discover_lists_versions_capabilities_and_identity() {
     assert_eq!(result["cacheScope"], "public");
     assert!(result["ttlMs"].as_u64().unwrap() > 0);
     assert_eq!(result["_meta"][SERVER_INFO]["name"], "flow");
-    assert_eq!(result["tools"].as_array().unwrap().len(), 14);
+    assert_eq!(result["tools"].as_array().unwrap().len(), 15);
     mcp.close().unwrap();
 }
 

@@ -53,6 +53,8 @@ fn show_main_now(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             .title(app.package_info().name.clone())
             .inner_size(980.0, 660.0)
             .min_inner_size(760.0, 520.0)
+            .resizable(true)
+            .maximizable(true)
             .center()
             .visible(true)
             .build()?,
@@ -70,7 +72,10 @@ pub fn show_onboarding(app: &AppHandle) {
             None => WebviewWindowBuilder::new(&app, ONBOARDING, WebviewUrl::App("index.html#/onboarding".into()))
                 .title(format!("Welcome to {}", app.package_info().name))
                 .inner_size(760.0, 600.0)
-                .resizable(false)
+                // Resizable, so the green button and Control-Command-F take it full screen too.
+                .resizable(true)
+                .maximizable(true)
+                .min_inner_size(760.0, 560.0)
                 .center()
                 .visible(true)
                 .build(),
