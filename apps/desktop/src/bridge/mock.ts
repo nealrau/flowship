@@ -79,9 +79,9 @@ let settings: Settings = {
   smartMode: true,
   promptMode: true,
   learnCorrections: true,
-  styles: { personal: 'casual', work: 'formal', email: 'formal', other: 'casual' },
+  styles: { personal: 'casual', work: 'formal', email: 'formal', other: 'formal' },
   language: 'auto',
-  speechEngine: 'apple-speech',
+  speechEngine: 'parakeet-tdt-0.6b-v2',
   polishModel: 'apple-foundation',
   historyRetentionDays: 30,
   launchAtLogin: true,
@@ -117,18 +117,24 @@ const system: SystemInfo = {
   memoryGb: 16,
   appleIntelligence: 'available',
   offline: false,
+  fullName: 'Sam Rivera',
 };
 
 let models: ModelInfo[] = [
   {
-    id: 'apple-speech', kind: 'speech', name: 'Apple on-device speech', source: 'built-into-macos', sizeBytes: 0,
-    languages: '40+ locales, installed per language by macOS', license: 'Part of macOS', status: 'ready', recommended: true,
-    note: 'Already on your Mac. Nothing to download.',
+    id: 'parakeet-tdt-0.6b-v2', kind: 'speech', name: 'Parakeet TDT 0.6B v2', source: 'download', sizeBytes: 476_732_896,
+    languages: 'English', license: 'CC-BY-4.0', status: 'available', recommended: true,
+    note: 'Best for English: the most accurate on names and fast enough to feel instant. By NVIDIA under CC-BY-4.0.',
   },
   {
-    id: 'parakeet-tdt-0.6b-v3', kind: 'speech', name: 'Parakeet TDT 0.6B v3', source: 'download', sizeBytes: 483_000_000,
+    id: 'parakeet-tdt-0.6b-v3', kind: 'speech', name: 'Parakeet TDT 0.6B v3', source: 'download', sizeBytes: 486_000_000,
     languages: '25 European languages', license: 'CC-BY-4.0', status: 'available',
-    note: 'Open model. Use it if Apple speech is unavailable or you prefer open weights.',
+    note: 'Best for the 25 European languages, English included. By NVIDIA under CC-BY-4.0.',
+  },
+  {
+    id: 'whisper-large-v3-turbo', kind: 'speech', name: 'Whisper large-v3-turbo', source: 'download', sizeBytes: 537_310_752,
+    languages: 'About 100 languages', license: 'MIT', status: 'available',
+    note: 'Best for the languages Parakeet does not cover, about 100 in all. By OpenAI under MIT.',
   },
   {
     id: 'apple-foundation', kind: 'language', name: 'Apple on-device language model', source: 'built-into-macos', sizeBytes: 0,

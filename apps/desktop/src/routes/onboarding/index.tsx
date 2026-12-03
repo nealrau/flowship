@@ -37,7 +37,7 @@ import { PermissionsStep } from './step-permissions';
 import { ChatStep } from './step-chat';
 import { ReadyStep } from './step-ready';
 import { usePractice } from './use-practice';
-import { APP, appendText, copyPlan, keyOk, permissionsOk, speechOk, stepFromRoute, STEPS, stepTitle, type Platform, type StepId } from './steps';
+import { APP, appendText, copyPlan, keyOk, modelsOk, permissionsOk, stepFromRoute, STEPS, stepTitle, type Platform, type StepId } from './steps';
 
 /** Permissions from the bridge, re-checked whenever the window comes back to the front (after System Settings). */
 function useLivePermissions(): PermissionStatus | null {
@@ -210,7 +210,7 @@ export function Onboarding() {
     hello: true,
     permissions: permissionsOk(permissions, platform),
     key: keyOk(permissions, settings, platform),
-    models: speechOk(models, settings),
+    models: modelsOk(models, settings),
     chat: true,
     modes: true,
     ready: true,

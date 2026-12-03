@@ -61,10 +61,11 @@ async function apply(
   heard: { raw: string; durationMs: number } | null,
   settings: Settings | null,
   updateSettings: (patch: Partial<Settings>) => Promise<void>,
+  accountName: string | null,
 ): Promise<Outcome> {
   switch (id) {
     case 'name': {
-      const name = firstName(answer);
+      const name = firstName(answer, accountName);
       if (!name) return { reaction: SKIPS[0] ?? '', learned: [] };
       await updateSettings({ displayName: name });
       return {
@@ -74,15 +75,17 @@ async function apply(
     }
     case 'people':
     case 'words': {
-      const found = id === 'people' ? names(answer) : terms(answer);
+      const found = id === 'people' ? names(answer).map((term) => ({ term, heardAs: undefined as string | undefined })) : terms(answer);
       const learned: LearnedItem[] = [];
-      for (const term of found) {
-        const entry = await bridge.dictionary.upsert({ term, source: 'manual' });
-        learned.push({ key: key('dictionary', term), kind: 'dictionary', label: id === 'people' ? 'A name' : 'A word', detail: term, id: entry.id });
+      for (const { term, heardAs } of found) {
+        const entry = await bridge.dictionary.upsert(heardAs ? { term, heardAs, source: 'manual' } : { term, source: 'manual' });
+        const detail = heardAs ? `${term} (heard as ${heardAs})` : term;
+        learned.push({ key: key('dictionary', term), kind: 'dictionary', label: id === 'people' ? 'A name' : 'A word', detail, id: entry.id });
       }
+      const said = found.map((f) => f.term);
       if (found.length === 0) return { reaction: 'Noted.', learned };
       return {
-        reaction: id === 'people' ? `Got it. I'll spell ${sayList(found)} just like that.` : `${sayList(found)}. They're in your dictionary now.`,
+        reaction: id === 'people' ? `Got it. I'll spell ${sayList(said)} just like that.` : `${sayList(said)}. They're in your dictionary now.`,
         learned,
       };
     }
@@ -197,7 +200,7 @@ function plain(say: readonly SpeechPart[], keyWords: string): string {
 }
 
 export function ChatStep() {
-  const { memory, remember, settings, updateSettings, platform, practice, reduced, goTo, headingRef, announce } = useOnboarding();
+  const { memory, remember, settings, updateSettings, platform, practice, reduced, goTo, headingRef, announce, info } = useOnboarding();
   const chat = memory.chat;
   const pushKey = effectivePushKey(settings, platform);
   const keyWords = pushKeyWords(pushKey);
@@ -254,7 +257,7 @@ export function ChatStep() {
     setBusy(true);
     try {
       const outcome = answer
-        ? await apply(question.id, answer, chat.heard, settings, updateSettings)
+        ? await apply(question.id, answer, chat.heard, settings, updateSettings, info?.fullName ?? null)
         : { reaction: SKIPS[chat.index % SKIPS.length] ?? 'Okay.', learned: [] };
       const learned = [...chat.learned.filter((l) => !outcome.learned.some((n) => n.key === l.key)), ...outcome.learned];
       const reaction = outcome.reaction.charAt(0).toUpperCase() + outcome.reaction.slice(1);

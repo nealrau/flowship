@@ -23,7 +23,7 @@ export function stepTitle(step: StepId, platform: Platform): string {
     case 'key':
       return platform === 'windows' ? 'Talk key' : 'fn key';
     case 'models':
-      return 'Speech model';
+      return 'Speech and voice';
     case 'chat':
       return 'Getting to know you';
     case 'modes':
@@ -88,6 +88,14 @@ export function chosenSpeechModel(models: readonly ModelInfo[], settings: Settin
 export function speechOk(models: readonly ModelInfo[], settings: Settings | null): boolean | null {
   if (models.length === 0 || !settings) return null;
   return chosenSpeechModel(models, settings)?.status === 'ready';
+}
+
+/** The models step is done: the speech model and Flow's voice are both here (the voice is required). */
+export function modelsOk(models: readonly ModelInfo[], settings: Settings | null): boolean | null {
+  const speech = speechOk(models, settings);
+  if (speech === null) return null;
+  const voiceReady = models.filter((m) => m.kind === 'voice').every((m) => m.status === 'ready' || m.status === 'unsupported');
+  return speech && voiceReady;
 }
 
 /** The mock (and any bridge) may mutate plan objects it already sent, so keep our own copy. */

@@ -196,6 +196,34 @@ mod tests {
     }
 
     #[test]
+    fn corrections_the_way_people_say_them() {
+        let ctx = Context { names: vec!["Ashlee".into()], ..Default::default() };
+        let said = |raw: &str| process(raw, &Options::light(), &ctx);
+        // A misheard "scratch that" with a restatement keeps the sentence and swaps the day.
+        let out = said("Hey Ashley, um, our board meeting is actually Thursday. Actually, scrapped that. Uh, it's this Tuesday.");
+        assert_eq!(out.text, "Hey Ashlee, our board meeting is this Tuesday.");
+        assert!(out.edits.contains(&"backtrack"));
+        assert_eq!(said("Our meeting is Thursday. Actually, it's Tuesday.").text, "Our meeting is Tuesday.");
+        assert_eq!(said("Let's meet on Thursday. Scratch that. Friday.").text, "Let's meet on Friday.");
+        assert_eq!(said("Send it at three. Make it four.").text, "Send it at four.");
+        // No value to swap: the sentence goes, the greeting stays.
+        assert_eq!(said("Hey Ashlee, the deck is ready. Scratch that. The memo is ready.").text, "Hey Ashlee, the memo is ready.");
+        assert_eq!(said("I'll call you tonight. Strike that. I'll text you.").text, "I'll text you.");
+        // An ordinary "actually" is not a correction.
+        assert_eq!(said("It actually went well.").text, "It actually went well.");
+    }
+
+    #[test]
+    fn web_addresses_stay_whole() {
+        assert_eq!(run("YouTube.com"), "YouTube.com");
+        assert_eq!(run("go to youtube dot com"), "Go to youtube.com.");
+        assert_eq!(run("open docs dot google dot com please"), "Open docs.google.com please.");
+        assert_eq!(run("email me at neal@veramast.com"), "Email me at neal@veramast.com.");
+        assert_eq!(run("version 2.5 is out"), "Version 2.5 is out.");
+        assert_eq!(run("she wore a polka dot dress"), "She wore a polka dot dress.");
+    }
+
+    #[test]
     fn questions_lists_and_commands() {
         assert_eq!(
             run("can we move the sync to friday"),

@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@ui/components/button';
+import { cn } from '@ui/components/cn';
 import { Input, Select, type SelectOption } from '@ui/components/input';
 import { SegmentedControl } from '@ui/components/segmented-control';
 import { Slider } from '@ui/components/slider';
@@ -462,14 +463,18 @@ function ModelRow({ model, inUse, onUse, onChange }: { model: ModelInfo; inUse: 
       </span>
     );
 
+  const best = model.recommended && model.kind === 'speech';
   return (
-    <div className="flex flex-col gap-2 py-4">
+    <div className={cn('flex flex-col gap-2 py-4', best && '-mx-3 border-2 border-moss px-3')}>
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-[14rem] flex-1 flex-col gap-1">
-          <p className="font-pixel text-px-1 text-ink">
-            {model.name}
-            {model.recommended && <span className="text-ink-muted"> (recommended)</span>}
-          </p>
+          <p className="font-pixel text-px-1 text-ink">{model.name}</p>
+          {best && (
+            <p className="flex items-center gap-2 font-pixel text-px-1 text-moss">
+              <PixelIcon name="check" />
+              Best for {device}
+            </p>
+          )}
           <p className="text-[13px] leading-5 text-ink-muted">
             {sourceText(model, device)}. {model.languages}. License: {model.license}.
           </p>
@@ -502,7 +507,8 @@ function ModelRow({ model, inUse, onUse, onChange }: { model: ModelInfo; inUse: 
 export function SpeechSection() {
   const { settings, updateSettings, system, notify } = useMain();
   const { models, refresh } = useModelList();
-  const speech = models.filter((m) => m.kind === 'speech');
+  // Open models only: no built-in recognizer, nothing that cannot run on this computer.
+  const speech = models.filter((m) => m.kind === 'speech' && m.source !== 'built-into-macos' && m.status !== 'unsupported');
   const statuses = useRef(new Map<string, ModelInfo['status']>());
 
   // Say so when a download finishes.

@@ -307,6 +307,12 @@ fn is_question(first: &str, second: Option<&str>) -> bool {
 /// Sentence casing, "i" to "I", and end punctuation. Sentences without an end
 /// mark get one; a recognizer's period after a clear question becomes "?".
 pub fn finish_sentences(toks: Vec<Tok>) -> Vec<Tok> {
+    // A web address, email, or file name on its own is not a sentence ("youtube.com").
+    if let [Tok::Word(w)] = toks.as_slice()
+        && (w.contains('@') || w.trim_end_matches('.').contains('.'))
+    {
+        return toks;
+    }
     let mut out: Vec<Tok> = Vec::with_capacity(toks.len() + 4);
     let mut at_start = true;
     let mut first_two: Vec<String> = Vec::new();
@@ -423,7 +429,8 @@ pub fn apply_tone(text: &str, tone: Tone, names: &[String]) -> String {
     match tone {
         Tone::Formal => {}
         Tone::Casual => {
-            if sentences <= 10 && t.ends_with('.') && !t.ends_with("..") {
+            // A one-line message loses its period, the way people text; longer text keeps every period.
+            if sentences <= 1 && t.ends_with('.') && !t.ends_with("..") {
                 t.pop();
             }
         }

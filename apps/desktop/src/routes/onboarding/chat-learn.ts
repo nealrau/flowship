@@ -26,34 +26,161 @@ export function splitList(text: string): string[] {
     .filter(Boolean);
 }
 
-/** The name to greet: the first word after any lead-in, capitalized. */
-export function firstName(text: string): string {
-  const cleaned = text.replace(FILLERS, ' ').replace(/[.!?,"]/g, ' ').trim().replace(LEAD_INS, '').trim();
-  return capitalize(cleaned.split(/\s+/)[0] ?? '').slice(0, 40);
+/** "Neal" from "N E A L", "N-E-A-L", "NeaL": letters joined, first one capital. */
+function asWord(letters: string): string {
+  const joined = letters.replace(/[^\p{L}\p{N}]/gu, '');
+  return joined ? joined.charAt(0).toUpperCase() + joined.slice(1).toLowerCase() : '';
+}
+
+/**
+ * Words spelled out loud. Speech models write them as single letters ("V E R
+ * A M A S T") or run some together ("Nea L"), so after "spelled" every short
+ * piece up to the next pause is a letter group. Returns each spelled word and
+ * the word said just before "spelled" (usually the misheard one), if any.
+ */
+export function spelled(text: string): { word: string; before?: string }[] {
+  const out: { word: string; before?: string }[] = [];
+  const re = /(?:([\p{L}][\p{L}'-]*)[\s,]+)?\b(?:spelled|spelt|spelling|that'?s)\b[\s:,]+((?:[\p{L}\p{N}]{1,3}(?:[\s.-]+|(?=[,;:!?])|$)){2,})/giu;
+  for (const m of text.matchAll(re)) {
+    const word = asWord(m[2] ?? '');
+    if (word.length < 2) continue;
+    const before = m[1] && !STOP.has(m[1].toLowerCase()) ? m[1] : undefined;
+    out.push({ word, before });
+  }
+  // Letters said one by one without "spelled": "it's S M I L E".
+  for (const m of text.matchAll(/(?:^|\s)((?:\p{Lu}[\s.-]+){3,}\p{Lu})(?=[\s.,!?]|$)/gu)) {
+    const word = asWord(m[1] ?? '');
+    if (word.length >= 4 && !out.some((o) => o.word === word)) out.push({ word });
+  }
+  return out;
+}
+
+/** A sound key for names (American Soundex): Neal, Neil, and Kneel... share N400. */
+export function soundKey(word: string): string {
+  const w = word.toLowerCase().replace(/[^a-z]/g, '');
+  if (!w) return '';
+  const code = (c: string) =>
+    'bfpv'.includes(c) ? '1' : 'cgjkqsxz'.includes(c) ? '2' : 'dt'.includes(c) ? '3' : c === 'l' ? '4' : 'mn'.includes(c) ? '5' : c === 'r' ? '6' : '';
+  let out = w.charAt(0).toUpperCase();
+  let last = code(w.charAt(0));
+  for (const c of w.slice(1)) {
+    const k = code(c);
+    if (k && k !== last) out += k;
+    if (c !== 'h' && c !== 'w') last = k;
+    if (out.length === 4) break;
+  }
+  return out.padEnd(4, '0');
+}
+
+/**
+ * The name to greet. Speech models cannot hear the difference between Neal
+ * and Neil, so the name on the Mac's account wins when what was heard sounds
+ * like it, and a spelled name ("N E A L") wins over what was heard.
+ */
+export function firstName(text: string, accountName?: string | null): string {
+  const cleaned = text.replace(FILLERS, ' ').replace(/[!?,"]/g, ' ').trim().replace(LEAD_INS, '').trim();
+  const heard = capitalize(cleaned.replace(/[.]/g, ' ').trim().split(/\s+/)[0] ?? '').slice(0, 40);
+  const account = (accountName ?? '').trim().split(/\s+/)[0] ?? '';
+  const spelledName = spelled(text)[0]?.word;
+  if (account) {
+    const close = (w: string) => !!w && (w.toLowerCase() === account.toLowerCase() || soundKey(w) === soundKey(account));
+    if (close(heard) || (spelledName && close(spelledName))) return account.slice(0, 40);
+  }
+  return (spelledName ?? heard).slice(0, 40);
 }
 
 /** People's names: in each list item, the capitalized words ("my manager Siobhan" gives Siobhan). */
 export function names(text: string): string[] {
   const found: string[] = [];
-  for (const item of splitList(text)) {
+  for (const { word } of spelled(text)) if (!found.includes(word)) found.push(word);
+  const withoutSpelling = text.replace(/\b(?:spelled|spelt|spelling)\b[\s:,]+(?:[\p{L}\p{N}]{1,3}(?:[\s.-]+|(?=[,;:!?])|$)){2,}/giu, ' ');
+  for (const item of splitList(withoutSpelling)) {
     const words = item.split(' ');
     const caps = words.filter((w, i) => /^[A-Z][\p{L}'-]+$/u.test(w) && !(i === 0 && STOP.has(w.toLowerCase())));
     const pick = caps.length > 0 ? caps.join(' ') : words.length <= 2 && !STOP.has(item.toLowerCase()) ? words.map(capitalize).join(' ') : '';
-    if (pick && !found.includes(pick)) found.push(pick);
+    // A spelled name replaces the way it was heard.
+    if (pick && !found.includes(pick) && !found.some((f) => soundKey(f) === soundKey(pick) && !pick.includes(' '))) found.push(pick);
   }
   return found.slice(0, 8);
 }
 
-/** Work words: what follows "like" or "such as" when present, otherwise every uncommon item. */
-export function terms(text: string): string[] {
-  const after = /\b(?:like|such as|for example|including)\b(.*)$/i.exec(text.replace(HESITATIONS, ' '));
-  const source = after?.[1] ?? text;
-  const found: string[] = [];
-  for (const item of splitList(source)) {
-    const words = item.split(' ').filter((w) => !STOP.has(w.toLowerCase()));
-    if (words.length === 0 || words.length > 3) continue;
-    const term = words.join(' ');
-    if (term.length >= 3 && !found.some((t) => t.toLowerCase() === term.toLowerCase())) found.push(term);
+/** A word for the dictionary, and how it was heard when that differs. */
+export interface Term {
+  term: string;
+  heardAs?: string;
+}
+
+/** Words a person says to describe a name rather than to name it. */
+const JOINERS = /\b(?:which is|that is|it's|its|is|just|all|one word|as one word|no spaces?|together|written as|spelled as)\b/gi;
+
+/**
+ * Work words, the way people explain them out loud:
+ *
+ * - spelled ones: "a startup called Veromast, spelled V E R A M A S T" gives
+ *   Veramast, heard as Veromast;
+ * - joined ones: "smile math, which is just one word, no spaces" gives
+ *   SmileMath, heard as "smile math";
+ * - named ones: what follows "called" or "named";
+ * - written ones: capitalized or CamelCase words in the middle of a sentence
+ *   (FlowShip), and the items of a list after "like" or "such as".
+ */
+export function terms(text: string): Term[] {
+  const found: Term[] = [];
+  const add = (term: string, heardAs?: string) => {
+    const t = term.trim();
+    if (t.length < 2 || STOP.has(t.toLowerCase())) return;
+    const same = found.find((f) => f.term.toLowerCase() === t.toLowerCase());
+    if (same) {
+      same.heardAs ??= heardAs;
+      return;
+    }
+    // A better spelling of a word found already replaces it.
+    const heardBefore = found.findIndex((f) => heardAs && f.term.toLowerCase() === heardAs.toLowerCase());
+    if (heardBefore >= 0) found.splice(heardBefore, 1);
+    found.push(heardAs && heardAs.toLowerCase() !== t.toLowerCase() ? { term: t, heardAs } : { term: t });
+  };
+  const clean = text.replace(HESITATIONS, ' ').replace(/\s+/g, ' ');
+
+  // Spelled words, with the word they correct.
+  const spellings = spelled(clean);
+  for (const { word, before } of spellings) add(word, before);
+  let rest = clean.replace(/\b(?:spelled|spelt|spelling)\b[\s:,]+(?:[\p{L}\p{N}]{1,3}(?:[\s.-]+|(?=[,;:!?])|$)){2,}/giu, ' ');
+
+  // Joined words: the two or three words before "one word" or "no spaces".
+  for (const m of rest.matchAll(/((?:[\p{L}][\p{L}'-]*[\s,]+){1,6}?)(?:which is |that is |it's |is )?(?:just |all )?(?:as )?(?:one word|no spaces?)\b/giu)) {
+    const before = (m[1] ?? '').replace(JOINERS, ' ').replace(/[,]/g, ' ').trim().split(/\s+/).filter((w) => w && !STOP.has(w.toLowerCase()));
+    const parts = before.slice(-3);
+    if (parts.length >= 2) add(parts.map(capitalize).join(''), parts.join(' ').toLowerCase());
+  }
+  rest = rest.replace(/\b(?:one word|no spaces?)\b/gi, ' ');
+
+  // Named words: what follows "called" or "named".
+  for (const m of rest.matchAll(/\b(?:called|named)\s+([\p{L}][\p{L}\p{N}'-]*(?:\s+[\p{Lu}][\p{L}\p{N}'-]*)?)/gu)) {
+    const named = (m[1] ?? '').trim();
+    if (named && !spellings.some((s) => s.before?.toLowerCase() === named.split(' ')[0]?.toLowerCase())) add(named.split(' ').map(capitalize).join(' '));
+  }
+
+  // Written words: capitalized or CamelCase, not at a sentence start.
+  for (const sentence of rest.split(/[.!?]\s*/)) {
+    const words = sentence.trim().split(/[\s,;:]+/).filter(Boolean);
+    words.forEach((w, i) => {
+      const bare = w.replace(/[^\p{L}\p{N}'-]/gu, '');
+      const camel = /\p{Ll}\p{Lu}/u.test(bare) || /^\p{Lu}{2,}\p{Ll}/u.test(bare);
+      const capital = /^\p{Lu}/u.test(bare) && i > 0 && bare !== 'I' && !/^I'/.test(bare);
+      if ((camel || capital) && bare.length >= 3 && !STOP.has(bare.toLowerCase())) {
+        const known = spellings.some((s) => s.before?.toLowerCase() === bare.toLowerCase());
+        if (!known) add(bare);
+      }
+    });
+  }
+
+  // A list after "like" or "such as" ("words like Kubernetes, Postgres, and Figma").
+  const listed = /\b(?:like|such as|for example|including)\b(.*)$/i.exec(rest);
+  if (listed) {
+    for (const item of splitList(listed[1] ?? '')) {
+      const words = item.split(' ').filter((w) => !STOP.has(w.toLowerCase()));
+      if (words.length >= 1 && words.length <= 3) add(words.join(' '));
+    }
   }
   return found.slice(0, 8);
 }
@@ -84,8 +211,8 @@ export function appTones(text: string): AppTones {
     summary.push('texts relaxed');
   }
   if (/\b(notes?|docs?|notion|obsidian|writing|journal)\b/.test(t)) {
-    styles.other = 'casual';
-    summary.push('notes natural');
+    styles.other = 'formal';
+    summary.push('notes in full sentences');
   }
   const aiChat = /\b(chatgpt|claude|gemini|perplexity|copilot|ai|prompts?)\b/.test(t);
   if (aiChat) summary.push('AI chats shaped into clear prompts');

@@ -585,6 +585,8 @@ async fn begin(state: &AppState) -> Result<Active, SpeechError> {
     let settings = state.settings.get();
     let ctx = capture(CONTEXT_CHARS).await;
     let names = if settings.smart_mode { crate::context::extract_names(&ctx.nearby_text, &ctx.window_title) } else { Vec::new() };
+    // The user's own name is always in play: as a word to listen for, and for corrections.
+    let names = crate::context::with_own_names(names, &settings.display_name);
     let strings = crate::context::contextual_strings(&dictionary_entries(state), &names, crate::context::MAX_CONTEXTUAL_STRINGS);
     let kind = scribe::app_kind(&settings, &ctx.app.id, &ctx.window_title, ctx.url.as_deref());
     state.bubble.set_target(app_ref(&ctx), scribe::smart_label(&settings, kind));
@@ -642,6 +644,7 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
         (text, vec!["voice edit".to_string()], None, selection.is_some(), "command")
     } else {
         let names = if names.is_empty() && settings.smart_mode { crate::context::extract_names(&ctx.nearby_text, &ctx.window_title) } else { names };
+        let names = crate::context::with_own_names(names, &settings.display_name);
         let target = scribe::Target {
             app_id: &ctx.app.id,
             app_name: &ctx.app.name,

@@ -118,7 +118,8 @@ pub struct Styles {
 
 impl Default for Styles {
     fn default() -> Self {
-        Styles { personal: StyleTone::Casual, work: StyleTone::Formal, email: StyleTone::Formal, other: StyleTone::Casual }
+        // Everywhere but personal messages, sentences keep their periods.
+        Styles { personal: StyleTone::Casual, work: StyleTone::Formal, email: StyleTone::Formal, other: StyleTone::Formal }
     }
 }
 
@@ -665,7 +666,7 @@ mod tests {
         assert_eq!(v["commandModifier"], json!("control"));
         assert_eq!(v["soundVolume"], json!(0.6));
         assert_eq!(v["bubble"], json!("while-dictating"));
-        assert_eq!(v["styles"], json!({ "personal": "casual", "work": "formal", "email": "formal", "other": "casual" }));
+        assert_eq!(v["styles"], json!({ "personal": "casual", "work": "formal", "email": "formal", "other": "formal" }));
         assert_eq!(v["language"], json!("auto"));
         assert_eq!(v["historyRetentionDays"], json!(30));
         assert_eq!(v["launchAtLogin"], json!(true));

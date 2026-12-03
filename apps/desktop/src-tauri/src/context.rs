@@ -153,3 +153,45 @@ mod tests {
         assert_eq!(contextual_strings(&dict, &names, 1), vec!["FlowShip"]);
     }
 }
+
+/// The name on the user's own account ("Neal Rau"), read once: macOS keeps
+/// it in the account record. Speech models cannot hear the difference
+/// between Neal and Neil, so this spelling wins whenever a name sounds like it.
+pub fn own_name() -> Option<String> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(read_own_name).clone()
+}
+
+#[cfg(unix)]
+fn read_own_name() -> Option<String> {
+    // SAFETY: getpwuid returns a pointer into static storage or null; the
+    // fields are read at once and copied, on a single call.
+    unsafe {
+        let entry = libc::getpwuid(libc::getuid());
+        if entry.is_null() || (*entry).pw_gecos.is_null() {
+            return None;
+        }
+        let gecos = std::ffi::CStr::from_ptr((*entry).pw_gecos).to_string_lossy().into_owned();
+        // The full name is the first comma-separated field.
+        let name = gecos.split(',').next().unwrap_or("").trim().to_string();
+        (!name.is_empty()).then_some(name)
+    }
+}
+
+#[cfg(not(unix))]
+fn read_own_name() -> Option<String> {
+    None
+}
+
+/// Names for correcting what was heard: the ones near the cursor, plus the
+/// user's own (the account's full name and the name they told Flow).
+pub fn with_own_names(mut names: Vec<String>, display_name: &str) -> Vec<String> {
+    let own = own_name().unwrap_or_default();
+    for part in own.split_whitespace().chain(display_name.split_whitespace()) {
+        let part = part.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-');
+        if part.chars().count() >= 2 && part.chars().next().is_some_and(char::is_uppercase) && !names.iter().any(|n| n == part) {
+            names.push(part.to_string());
+        }
+    }
+    names
+}

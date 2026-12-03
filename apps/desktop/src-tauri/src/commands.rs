@@ -230,6 +230,9 @@ pub struct SystemInfo {
     /// "available" | "disabled" | "unsupported"
     pub apple_intelligence: &'static str,
     pub offline: bool,
+    /// The name on the user's account ("Neal Rau"), when the system has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_name: Option<String>,
 }
 
 struct Machine {
@@ -312,6 +315,7 @@ pub async fn system_info(app: AppHandle, state: State<'_, AppState>) -> Res<Syst
         memory_gb: machine.2,
         apple_intelligence: apple_intelligence_label(intelligence.as_deref()),
         offline: state.offline(),
+        full_name: crate::context::own_name(),
     })
 }
 
@@ -524,6 +528,7 @@ mod tests {
             memory_gb: 16,
             apple_intelligence: "available",
             offline: false,
+            full_name: None,
         };
         let v = serde_json::to_value(info).unwrap();
         assert_eq!(v, json!({ "platform": "macos", "appVersion": "0.1.0", "macOS": "27.2", "chip": "Apple M3", "memoryGb": 16, "appleIntelligence": "available", "offline": false }));

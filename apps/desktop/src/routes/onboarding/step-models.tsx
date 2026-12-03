@@ -1,14 +1,16 @@
 /*
- * Step 4, speech models. Each model says plainly where it comes from and what
- * it costs: "Built into macOS, nothing to download" or "Download 483 MB". The
- * recommended one says so in words. Downloads show stepped progress with a
- * Cancel, and the disk note explains that models live in one shared folder and
- * are never bundled with the app.
+ * Step 4, the models Flow needs: one open speech model to hear you and Flow's
+ * voice to talk back, both required. Only the best model for each use case is
+ * offered (English, European languages, everything else), each one runs
+ * smoothly on every supported Mac, and the best one for this Mac is outlined
+ * in green. Downloads show stepped progress with a Cancel, and the disk note
+ * explains that models live in one shared folder and are never bundled.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { bridge } from '@/bridge';
 import type { ModelInfo } from '@/bridge/types';
 import { Button } from '@ui/components/button';
+import { cn } from '@ui/components/cn';
 import { DownloadProgress, formatBytes } from '@ui/components/progress';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { useOnboarding } from './context';
@@ -72,7 +74,8 @@ export function ModelsStep() {
     [reported, native, cancelVersion],
   );
   const speeds = useDownloadSpeeds(models);
-  const speech = models.filter((m) => m.kind === 'speech');
+  // Open models only: no built-in recognizer, nothing that cannot run here.
+  const speech = models.filter((m) => m.kind === 'speech' && m.source !== 'built-into-macos' && m.status !== 'unsupported');
   const language = models.filter((m) => m.kind === 'language');
   const voices = models.filter((m) => m.kind === 'voice');
   const chosen = chosenSpeechModel(models, settings);
@@ -134,15 +137,13 @@ export function ModelsStep() {
     announce(`Dictation now uses ${m.name}.`);
   };
 
-  const builtInReady = speech.some((m) => m.source === 'built-into-macos' && m.status === 'ready');
+  const voiceReady = voices.every((m) => m.status === 'ready' || m.status === 'unsupported');
   const say =
     speech.length === 0
       ? ['Looking for the speech models on this Mac.']
-      : builtInReady
-        ? [`Apple's model is built in, so you can skip the download.`]
-        : chosen?.status === 'ready'
-          ? [`Speech turns into text on ${device}, with the model below. Nothing you say leaves it.`]
-          : [`I need one speech model to hear you. Pick one below. It downloads once and stays on ${device}.`];
+      : chosen?.status === 'ready' && voiceReady
+        ? [`I can hear you and talk back now, all on ${device}. Nothing you say leaves it.`]
+        : [`I need two downloads: one to hear you, and my voice so I can talk back. The one in green is the best for ${device}. Both stay here.`];
 
   // src-tauri paths.rs: the data folder is named after the app (brand.json).
   const modelsFolder = platform === 'windows' ? `%APPDATA%\\${APP}\\models` : `~/Library/Application Support/${APP}/models`;
@@ -183,14 +184,17 @@ export function ModelsStep() {
           }
 
           return (
-            <Card as="li" key={m.id} className="flex flex-col gap-2 px-4 py-3">
+            <Card as="li" key={m.id} className={cn('flex flex-col gap-2 px-4 py-3', m.recommended && '[--frame-color:var(--moss)]')}>
               <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
                 <div className="flex min-w-0 flex-col gap-1">
                   <span className="font-pixel text-px-1 text-ink">{m.name}</span>
-                  <span className="text-[14px] leading-5 text-ink">
-                    {m.recommended && <span className="font-semibold">Recommended. </span>}
-                    {where}
-                  </span>
+                  {m.recommended && (
+                    <span className="flex items-center gap-2 font-pixel text-px-1 text-moss">
+                      <PixelIcon name="check" />
+                      Best for {device}
+                    </span>
+                  )}
+                  <span className="text-[14px] leading-5 text-ink">{where}</span>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {m.status === 'unsupported' ? (
@@ -220,7 +224,7 @@ export function ModelsStep() {
       {voices.length > 0 && (
         <section aria-labelledby="models-voice" className="flex flex-col gap-2">
           <p id="models-voice" className="text-[14px] leading-5 text-ink">
-            <span className="font-semibold">Optional:</span> {FLOW}&apos;s voice, for spoken Agent replies.
+            <span className="font-semibold">{FLOW}&apos;s voice.</span> How I talk to you during setup and answer you in Agent.
           </p>
           <ul className="flex flex-col gap-3" aria-labelledby="models-voice">
             {voices.map((m) => {
@@ -250,7 +254,7 @@ export function ModelsStep() {
                   <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
                     <div className="flex min-w-0 flex-col gap-1">
                       <span className="font-pixel text-px-1 text-ink">{m.name}</span>
-                      <span className="text-[14px] leading-5 text-ink">{m.status === 'ready' ? `Downloaded, ${size} on disk.` : `Download ${size}, or skip it for now.`}</span>
+                      <span className="text-[14px] leading-5 text-ink">{m.status === 'ready' ? `Downloaded, ${size} on disk.` : `Download ${size}. Required.`}</span>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       {m.status === 'ready' ? (

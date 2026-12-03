@@ -1,7 +1,8 @@
 //! Tokenizer and renderer shared by every pipeline step.
 //!
-//! Words keep inner apostrophes, hyphens, and digit punctuation ("don't",
-//! "e-mail", "3:30", "1,000", "2.5"). Sentence punctuation becomes its own
+//! Words keep inner apostrophes, hyphens, digit punctuation, and dots with no
+//! space around them ("don't", "e-mail", "3:30", "1,000", "2.5",
+//! "youtube.com", "neal@veramast.com"). Sentence punctuation becomes its own
 //! token so steps can reason about clauses. Newlines are explicit tokens.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,7 +76,13 @@ pub fn tokenize(input: &str) -> Vec<Tok> {
                     && i > start
                     && chars[i - 1].is_alphabetic()
                     && i - start == 1;
-                if !((prev_digit && next_digit && matches!(ch, ':' | ',' | '.')) || inner_abbrev) {
+                // A dot between letters or digits with no space is part of the word:
+                // web addresses, emails, file names, versions ("youtube.com", "a@b.io", "v1.2").
+                let inner_dot = ch == '.'
+                    && i > start
+                    && chars[i - 1].is_alphanumeric()
+                    && chars.get(i + 1).is_some_and(|c| c.is_alphanumeric());
+                if !((prev_digit && next_digit && matches!(ch, ':' | ',' | '.')) || inner_abbrev || inner_dot) {
                     break;
                 }
             }

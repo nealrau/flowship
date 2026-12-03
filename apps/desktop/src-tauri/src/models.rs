@@ -156,7 +156,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         name: "Parakeet TDT 0.6B v2",
         languages: "English",
         license: "CC-BY-4.0",
-        role: "The default for English: fast, light, and good with names.",
+        role: "Best for English: the most accurate on names and fast enough to feel instant.",
         credit: "By NVIDIA under CC-BY-4.0, converted to GGUF and quantized by handy-computer.",
     },
     SpeechModel {
@@ -164,7 +164,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         name: "Parakeet TDT 0.6B v3",
         languages: "25 European languages",
         license: "CC-BY-4.0",
-        role: "The default for European languages, English included.",
+        role: "Best for the 25 European languages, English included.",
         credit: "By NVIDIA under CC-BY-4.0, converted to GGUF and quantized by handy-computer.",
     },
     SpeechModel {
@@ -172,7 +172,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         name: "Whisper large-v3-turbo",
         languages: "About 100 languages",
         license: "MIT",
-        role: "For languages Parakeet does not cover. Slower than Parakeet.",
+        role: "Best for the languages Parakeet does not cover, about 100 in all.",
         credit: "By OpenAI under MIT, converted to GGUF and quantized by handy-computer.",
     },
 ];
@@ -319,28 +319,10 @@ impl Models {
                 note: Some(if status == Status::Unsupported { unsupported_note(spec.id) } else { format!("{} {}", model.role, model.credit) }),
             });
         }
-        if macos {
-            let status = match speech_locales {
-                Some(0) => Status::Available,
-                _ => Status::Ready,
-            };
-            out.push(ModelInfo {
-                id: settings::APPLE_SPEECH.into(),
-                kind: "speech",
-                name: "Apple on-device speech".into(),
-                source: Source::BuiltIntoMacos,
-                size_bytes: 0,
-                languages: "40+ locales, installed per language by macOS".into(),
-                license: "Part of macOS".into(),
-                status,
-                progress: None,
-                recommended: None,
-                note: Some(match status {
-                    Status::Available => "Built into macOS. FlowShip uses it only if you choose it here. Choose a language to install its speech files.".into(),
-                    _ => "Built into macOS, nothing to download. FlowShip uses it only if you choose it here.".into(),
-                }),
-            });
-        }
+        // Apple's built-in speech recognizer is not offered: the open models are
+        // more accurate, and each one below runs smoothly on every Mac FlowShip
+        // supports (user request: only the best model for each use case).
+        let _ = speech_locales;
         if macos {
             let status = match apple_intelligence {
                 Some("available") => Status::Ready,
@@ -778,12 +760,11 @@ mod tests {
         assert_eq!(recommended(&["ja-JP"]), settings::WHISPER_TURBO);
         let whisper = list.iter().find(|m| m.id == settings::WHISPER_TURBO).unwrap();
         assert_eq!((whisper.license.as_str(), whisper.size_bytes), ("MIT", 536_069_696 + 1_241_056));
+        // Only the open models are offered for speech: no built-in recognizer, nothing "light".
+        assert!(list.iter().all(|m| m.id != settings::APPLE_SPEECH));
+        assert!(list.iter().filter(|m| m.kind == "speech").all(|m| m.source == Source::Download && !m.note.as_deref().unwrap_or("").contains("light")));
         if cfg!(target_os = "macos") {
-            let apple = list.iter().find(|m| m.id == settings::APPLE_SPEECH).unwrap();
-            let v = serde_json::to_value(apple).unwrap();
-            assert_eq!(v["source"], "built-into-macos");
-            assert!(v.get("recommended").is_none(), "Apple speech is a choice, not the default");
-            assert_eq!(list.len(), 6);
+            assert_eq!(list.len(), 5);
         }
         let voice = list.iter().find(|m| m.id == crate::voice::VOICE_MODEL_ID).unwrap();
         let v = serde_json::to_value(voice).unwrap();

@@ -229,7 +229,8 @@ mod tests {
         t.names = vec!["Ashlee".into()];
         let p = plan(&s, vec![], vec![], t, true);
         assert_eq!(p.kind, None);
-        assert_eq!(p.tone, Some(StyleTone::Casual));
+        // "Other" apps keep full punctuation by default.
+        assert_eq!(p.tone, Some(StyleTone::Formal));
         assert!(p.ctx.names.is_empty());
     }
 
@@ -241,7 +242,7 @@ mod tests {
         t.before_cursor = "Hi team,".into();
         let p = plan(&s, vec![], vec![], t, false);
         let out = deterministic("um can Ashley send the deck", &p);
-        assert_eq!(out.text, " can Ashlee send the deck");
+        assert_eq!(out.text, " can Ashlee send the deck.");
         assert!(out.edits.contains(&"names from context".to_string()));
     }
 

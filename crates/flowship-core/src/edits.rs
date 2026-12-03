@@ -159,7 +159,51 @@ pub fn spoken_commands(toks: Vec<Tok>) -> (Vec<Tok>, bool) {
         out.push(toks[i].clone());
         i += 1;
     }
-    (tidy(out), changed)
+    let (out, dotted) = spoken_dots(out);
+    (tidy(out), changed || dotted)
+}
+
+/// Endings a spoken web address closes with ("youtube dot com").
+const TLDS: &[&str] = &[
+    "com", "org", "net", "io", "ai", "co", "edu", "gov", "app", "dev", "me", "us", "uk", "ca", "de", "fr", "jp", "au", "in", "info",
+    "biz", "xyz", "tv", "gg", "so", "sh", "ly", "fm", "page", "site", "tech", "cloud", "design", "studio", "news", "blog", "store",
+];
+
+/// "youtube dot com" and "docs dot google dot com" become web addresses. A
+/// "dot" joins two words only when the address ends with a known ending, so
+/// "polka dot dress" stays as it is.
+fn spoken_dots(toks: Vec<Tok>) -> (Vec<Tok>, bool) {
+    let is_dot = |t: &Tok| t.word().is_some_and(|w| lower(w.trim_end_matches(['.', ','])) == "dot");
+    let label = |t: &Tok| t.word().is_some_and(|w| w.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '.'));
+    let mut out: Vec<Tok> = Vec::with_capacity(toks.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < toks.len() {
+        // A run: label (dot label)+ ending in a known ending.
+        if label(&toks[i]) && !is_dot(&toks[i]) {
+            let mut j = i;
+            let mut parts = vec![toks[i].word().unwrap_or_default().to_string()];
+            while j + 2 < toks.len() + 1 && toks.get(j + 1).is_some_and(is_dot) && toks.get(j + 2).is_some_and(label) && !toks.get(j + 2).is_some_and(is_dot) {
+                parts.push(toks[j + 2].word().unwrap_or_default().to_string());
+                j += 2;
+            }
+            let ends_well = parts.len() >= 2 && parts.last().is_some_and(|p| TLDS.contains(&lower(p).as_str()));
+            if ends_well {
+                let mut address = parts[0].clone();
+                for p in &parts[1..] {
+                    address.push('.');
+                    address.push_str(&lower(p));
+                }
+                out.push(Tok::Word(address));
+                changed = true;
+                i = j + 1;
+                continue;
+            }
+        }
+        out.push(toks[i].clone());
+        i += 1;
+    }
+    (out, changed)
 }
 
 /* -------------------------------------------------------------- backtrack */
@@ -285,9 +329,58 @@ const STRONG: &[&[&str]] = &[
 ];
 const ERASE: &[&[&str]] = &[
     &["scratch", "that"],
+    // How speech models often hear "scratch that".
+    &["scrap", "that"],
+    &["scrapped", "that"],
+    &["scratched", "that"],
+    &["scratch", "this"],
+    &["strike", "that"],
     &["never", "mind"],
     &["forget", "that"],
     &["delete", "that"],
+    &["disregard", "that"],
+    &["ignore", "that"],
+    &["cancel", "that"],
+    &["erase", "that"],
+];
+/// Words that may come before a correction marker at the start of a sentence
+/// ("Actually, scratch that", "Oh wait, I mean").
+const LEADS: &[&str] = &["actually", "no", "oh", "wait", "ok", "okay", "sorry", "hmm", "well", "so", "and", "um", "uh", "ah"];
+/// Words in front of a value that belong to it ("this Tuesday", "on Friday", "at three").
+const VALUE_MODIFIERS: &[&str] = &["this", "next", "last", "coming", "on", "at", "by", "around", "about", "the"];
+/// Hedges in front of the old value that go with it ("is actually Thursday").
+const HEDGES: &[&str] = &["actually", "probably", "maybe", "now", "really", "definitely"];
+/// How a restatement may open before its value ("it's this Tuesday", "make it four").
+const RESTATE_OPENERS: &[&[&str]] = &[
+    &["it's"],
+    &["its"],
+    &["it", "is"],
+    &["it", "should", "be"],
+    &["should", "be"],
+    &["make", "it"],
+    &["let's", "do"],
+    &["let's", "say"],
+    &["how", "about"],
+    &["that's"],
+    &["that", "is"],
+    &["i", "meant"],
+    &["i", "mean"],
+    &["rather"],
+    &["instead"],
+    &["make", "that"],
+    &["change", "it", "to"],
+    &["change", "that", "to"],
+    &["switch", "it", "to"],
+    &["move", "it", "to"],
+];
+/// Sentences that correct the sentence before when they restate its value ("Send it at three. Make it four.").
+const SENTENCE_CORRECTIONS: &[&[&str]] = &[
+    &["make", "it"],
+    &["make", "that"],
+    &["change", "it", "to"],
+    &["change", "that", "to"],
+    &["switch", "it", "to"],
+    &["move", "it", "to"],
 ];
 const SOFT: &[&[&str]] = &[&["actually"]];
 const FUNCTION_WORDS: &[&str] = &[
@@ -301,6 +394,95 @@ fn match_phrase(lw: &[Option<String>], at: usize, phrase: &[&str]) -> bool {
             .map(|w| w.trim_end_matches(['.', ',']))
             == Some(*p)
     })
+}
+
+/// True when every word in `range` is a lead word ("Actually,", "Oh wait,").
+fn only_leads(toks: &[Tok], range: std::ops::Range<usize>) -> bool {
+    toks[range].iter().all(|t| t.word().is_none_or(|w| LEADS.contains(&lower(w.trim_end_matches(['.', ','])).as_str())))
+}
+
+/// The index just past the sentence that starts at `from` (its end mark included).
+fn sentence_end(toks: &[Tok], from: usize) -> usize {
+    let mut i = from;
+    while i < toks.len() {
+        if toks[i].is_sentence_end() {
+            return i + 1;
+        }
+        i += 1;
+    }
+    toks.len()
+}
+
+/// A correction that restates one value of the previous sentence ("Our
+/// meeting is Thursday. Actually, scratch that. It's this Tuesday."): the
+/// previous sentence with that value replaced, or None when the restatement
+/// is not a short sentence around one value of a kind the previous sentence has.
+fn restate(toks: &[Tok], prev: std::ops::Range<usize>, rest: std::ops::Range<usize>) -> Option<Vec<Tok>> {
+    let words: Vec<usize> = rest.clone().filter(|&i| toks[i].is_word()).collect();
+    if words.is_empty() || words.len() > 8 {
+        return None;
+    }
+    let lw = |i: usize| toks[i].word().map(|w| lower(w.trim_end_matches(['.', ',']))).unwrap_or_default();
+    // Skip how the restatement opens.
+    let mut at = 0;
+    if let Some(opener) = RESTATE_OPENERS.iter().filter(|o| o.iter().enumerate().all(|(k, p)| words.get(k).is_some_and(|&i| lw(i) == *p))).max_by_key(|o| o.len()) {
+        at = opener.len();
+    }
+    // The new value, with its own modifiers.
+    let first_mod = at;
+    while words.get(at).is_some_and(|&i| VALUE_MODIFIERS.contains(&lw(i).as_str())) {
+        at += 1;
+    }
+    let &value_at = words.get(at)?;
+    let kind = kind_of(toks[value_at].word()?, false);
+    if kind == Kind::Other {
+        return None;
+    }
+    let value_len = run_len(toks, value_at, kind);
+    // Nothing but punctuation may follow the value.
+    if words.iter().any(|&i| i >= value_at + value_len) {
+        return None;
+    }
+    let new_mods: Vec<Tok> = words[first_mod..at].iter().map(|&i| toks[i].clone()).collect();
+    let new_value: Vec<Tok> = toks[value_at..value_at + value_len].to_vec();
+
+    // The old value: the last one of the same kind in the previous sentence.
+    let old_at = prev.clone().rev().find(|&j| toks[j].word().is_some_and(|w| kind_of(w, j == prev.start) == kind))?;
+    let mut old_start = old_at;
+    while old_start > prev.start && toks[old_start - 1].word().is_some_and(|w| VALUE_MODIFIERS.contains(&lower(w).as_str())) {
+        old_start -= 1;
+    }
+    let old_mods: Vec<Tok> = toks[old_start..old_at].to_vec();
+    while old_start > prev.start && toks[old_start - 1].word().is_some_and(|w| HEDGES.contains(&lower(w).as_str())) {
+        old_start -= 1;
+    }
+    let old_end = old_at + run_len(toks, old_at, kind).min(prev.end - old_at);
+
+    let mut out: Vec<Tok> = toks[prev.start..old_start].to_vec();
+    // The new value keeps the old modifiers unless it brings its own.
+    out.extend(if new_mods.is_empty() { old_mods } else { new_mods });
+    out.extend(new_value);
+    out.extend_from_slice(&toks[old_end..prev.end]);
+    Some(out)
+}
+
+/// Common words that open a sentence and go lower case after a kept greeting.
+const SENTENCE_OPENERS: &[&str] = &[
+    "the", "a", "an", "it", "it's", "we", "we're", "they", "our", "my", "your", "this", "that", "there", "let's", "can", "could",
+    "would", "will", "please", "so", "and", "but",
+];
+
+/// A greeting at the start of a sentence ("Hey Ashlee,"), kept when the rest goes.
+fn greeting_len(toks: &[Tok], start: usize) -> usize {
+    let opens = toks.get(start).and_then(Tok::word).is_some_and(|w| ["hey", "hi", "hello", "dear", "yo"].contains(&lower(w).as_str()));
+    if !opens {
+        return 0;
+    }
+    match (toks.get(start + 1), toks.get(start + 2)) {
+        (Some(Tok::Word(_)), Some(Tok::Punct(','))) => 3,
+        (Some(Tok::Punct(',')), _) => 2,
+        _ => 0,
+    }
 }
 
 /// Resolves self-corrections. Returns the edited tokens and whether anything changed.
@@ -323,6 +505,19 @@ pub fn backtrack(mut toks: Vec<Tok>) -> (Vec<Tok>, bool) {
             if !toks[m].is_word() {
                 continue;
             }
+            // "Send it at three. Make it four." restates the value of the sentence before.
+            if m > 0 && sentence_start(&toks, m) == m && SENTENCE_CORRECTIONS.iter().any(|p| match_phrase(&lw, m, p)) {
+                let prev_start = sentence_start(&toks, m - 1);
+                let rest_end = sentence_end(&toks, m);
+                if let Some(fixed) = restate(&toks, prev_start..m, m..rest_end) {
+                    let mut next: Vec<Tok> = toks[..prev_start].to_vec();
+                    next.extend(fixed);
+                    next.extend_from_slice(&toks[rest_end..]);
+                    toks = tidy(next);
+                    changed = true;
+                    continue 'scan;
+                }
+            }
             // Erase markers drop the sentence (or clause) they close.
             if let Some(len) = ERASE
                 .iter()
@@ -334,12 +529,35 @@ pub fn backtrack(mut toks: Vec<Tok>) -> (Vec<Tok>, bool) {
                 while matches!(toks.get(end), Some(Tok::Punct(_))) {
                     end += 1;
                 }
-                if start == m && start == 0 {
-                    // Nothing before the marker in this sentence: drop the previous sentence too.
+                // "Actually, scratch that" starts its sentence just as "Scratch that" does.
+                let opens_sentence = start == m || only_leads(&toks, start..m);
+                if opens_sentence && start == 0 {
+                    // Nothing before the marker: drop it and what leads up to it.
                     toks.drain(0..end);
-                } else if start == m {
+                } else if opens_sentence {
                     let prev_start = sentence_start(&toks, start.saturating_sub(1));
-                    toks.drain(prev_start..end);
+                    let rest_end = sentence_end(&toks, end);
+                    if let Some(fixed) = restate(&toks, prev_start..start, end..rest_end) {
+                        // "...is Thursday. Scratch that. It's this Tuesday." keeps the sentence, with Tuesday.
+                        let mut next: Vec<Tok> = toks[..prev_start].to_vec();
+                        next.extend(fixed);
+                        next.extend_from_slice(&toks[rest_end..]);
+                        toks = next;
+                    } else {
+                        // The previous sentence goes, except a greeting that opened it.
+                        let keep = greeting_len(&toks, prev_start);
+                        let mut next: Vec<Tok> = toks[..prev_start + keep].to_vec();
+                        let mut after = toks[end..].to_vec();
+                        // "Hey Ashlee, the memo is ready." not "Hey Ashlee, The memo".
+                        if keep > 0
+                            && let Some(Tok::Word(w)) = after.first_mut()
+                            && SENTENCE_OPENERS.contains(&lower(w).as_str())
+                        {
+                            *w = lower(w);
+                        }
+                        next.extend(after);
+                        toks = next;
+                    }
                 } else {
                     toks.drain(start..end);
                 }
@@ -367,7 +585,23 @@ pub fn backtrack(mut toks: Vec<Tok>) -> (Vec<Tok>, bool) {
             while matches!(toks.get(right), Some(Tok::Punct(','))) {
                 right += 1;
             }
-            if left_end == sent || right >= toks.len() || !toks[right].is_word() {
+            if right >= toks.len() || !toks[right].is_word() {
+                continue;
+            }
+            if left_end == sent || only_leads(&toks, sent..m) {
+                // "Our meeting is Thursday. Actually, it's Tuesday." corrects the sentence before.
+                if sent > 0 {
+                    let prev_start = sentence_start(&toks, sent - 1);
+                    let rest_end = sentence_end(&toks, right);
+                    if let Some(fixed) = restate(&toks, prev_start..sent, right..rest_end) {
+                        let mut next: Vec<Tok> = toks[..prev_start].to_vec();
+                        next.extend(fixed);
+                        next.extend_from_slice(&toks[rest_end..]);
+                        toks = tidy(next);
+                        changed = true;
+                        continue 'scan;
+                    }
+                }
                 continue;
             }
             let y_word = toks[right].word().unwrap_or_default().to_string();

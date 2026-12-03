@@ -202,6 +202,8 @@ export interface SystemInfo {
   memoryGb: number;
   appleIntelligence: 'available' | 'disabled' | 'unsupported';
   offline: boolean;
+  /** The name on the user's account ("Neal Rau"), when the system has one. */
+  fullName?: string;
 }
 
 /* ---------- Models ---------- */
