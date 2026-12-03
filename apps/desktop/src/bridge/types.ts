@@ -139,6 +139,8 @@ export interface Settings {
   historyRetentionDays: number; // 0 keeps forever
   launchAtLogin: boolean;
   theme: 'system' | 'light' | 'dark';
+  /** What FlowShip calls you in greetings. Defaults to the first name of the Mac account; empty means no name. */
+  displayName: string;
   checkForUpdates: boolean;
   updateChannel: UpdateChannel;
   /** Agent execution mode. Watch: apps come forward, Flow's pixel cursor shows each step, a yellow ring marks the screen, Esc stops. Ninja: work happens in the background, Flow's cursor moves on its own, your mouse and keyboard stay yours. */
@@ -410,6 +412,8 @@ export interface Bridge {
     permissions(): Promise<PermissionStatus>;
     requestPermission(kind: PermissionKind): Promise<PermissionState>;
     openSettingsPane(pane: PermissionKind | 'keyboard'): Promise<void>;
+    /** Sets macOS "Press Globe key to" to Do Nothing in one step, so fn only talks to FlowShip. Returns the new status. */
+    fixGlobeKey(): Promise<PermissionStatus>;
     completeOnboarding(): Promise<void>;
     onboardingDone(): Promise<boolean>;
   };

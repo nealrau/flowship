@@ -85,6 +85,7 @@ let settings: Settings = {
   historyRetentionDays: 30,
   launchAtLogin: true,
   theme: 'system',
+  displayName: 'Sam',
   checkForUpdates: true,
   updateChannel: 'stable',
   agentExecution: 'watch',
@@ -593,6 +594,12 @@ export const mockBridge: Bridge = {
       permissions = { ...permissions, [kind]: 'granted' };
       emit('permissions', permissions);
       return 'granted';
+    },
+    async fixGlobeKey() {
+      await wait(400);
+      permissions = { ...permissions, globeKeyAction: 'do-nothing' };
+      emit('permissions', permissions);
+      return permissions;
     },
     async openSettingsPane(pane) {
       if (pane === 'keyboard') {

@@ -56,6 +56,7 @@ export const tauriBridge: Bridge = {
     permissions: () => call('system_permissions'),
     requestPermission: (kind) => call('system_request_permission', { kind }),
     openSettingsPane: (pane) => call('system_open_settings_pane', { pane }),
+    fixGlobeKey: () => call('system_fix_globe_key'),
     completeOnboarding: () => call('system_complete_onboarding'),
     onboardingDone: () => call('system_onboarding_done'),
   },

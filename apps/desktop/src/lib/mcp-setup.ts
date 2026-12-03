@@ -86,3 +86,57 @@ export function setupRecipes(serverPath: string): SetupRecipe[] {
     },
   ];
 }
+
+export type SetupGroupId = 'claude' | 'openai' | 'other';
+
+export interface SetupOption extends SetupRecipe {
+  /** Short label for the group's switch, such as Plugin, Server, or Desktop. */
+  short: string;
+}
+
+/**
+ * The recipes grouped by app family: one card each, with a mark and a switch between ways to connect.
+ * The marks are FlowShip's own original pixel icons. Vendor logos are never redrawn or bundled;
+ * the names identify the apps.
+ */
+export interface SetupGroup {
+  id: SetupGroupId;
+  title: string;
+  /** Which apps the group covers. */
+  line: string;
+  /** FlowShip's own mark for the group (an icon name in packages/ui). */
+  icon: 'client-claude' | 'client-openai' | 'client-other';
+  options: SetupOption[];
+}
+
+export function setupGroups(serverPath: string): SetupGroup[] {
+  const recipes = setupRecipes(serverPath);
+  const option = (id: SetupRecipe['id'], short: string): SetupOption => {
+    const recipe = recipes.find((r) => r.id === id);
+    if (!recipe) throw new Error(`no setup recipe ${id}`);
+    return { ...recipe, short };
+  };
+  return [
+    {
+      id: 'claude',
+      title: 'Claude',
+      line: 'Claude Code and Claude Desktop',
+      icon: 'client-claude',
+      options: [option('claude-code-plugin', 'Plugin'), option('claude-code', 'Server'), option('claude-desktop', 'Desktop')],
+    },
+    {
+      id: 'openai',
+      title: 'ChatGPT and Codex',
+      line: 'Codex in the terminal and in the ChatGPT desktop app',
+      icon: 'client-openai',
+      options: [option('codex-plugin', 'Plugin'), option('codex', 'Server')],
+    },
+    {
+      id: 'other',
+      title: 'Other apps',
+      line: 'VS Code with GitHub Copilot, and Grok Build',
+      icon: 'client-other',
+      options: [option('vscode', 'VS Code'), option('grok-build', 'Grok Build')],
+    },
+  ];
+}

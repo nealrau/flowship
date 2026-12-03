@@ -58,7 +58,7 @@ export function CodeScreen() {
   return (
     <div className="@container w-full">
       <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-6 px-8 py-8">
-        <ScreenHeading id={headingId} title="Code with your own key." rest="Every edit waits for your OK." />
+        <ScreenHeading id={headingId} title="Code freely with your own key." />
 
         <p className="flex max-w-[68ch] items-start gap-2 text-[14px] leading-6 text-ink">
           <PixelIcon name="globe" className="mt-1 shrink-0" />

@@ -34,10 +34,11 @@ export function Panel({
   );
 }
 
-export function ScreenHeading({ id, title, rest }: { id: string; title: string; rest: string }) {
+export function ScreenHeading({ id, title, rest }: { id: string; title: string; rest?: string }) {
   return (
     <h1 id={id} className="font-display text-disp-2 text-ink">
-      {title} <span className="text-ink-muted">{rest}</span>
+      {title}
+      {rest && <span className="text-ink-muted"> {rest}</span>}
     </h1>
   );
 }
