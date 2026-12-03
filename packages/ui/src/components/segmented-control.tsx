@@ -54,6 +54,8 @@ export interface SegmentedControlProps<V extends string = string> extends Omit<H
   appearance?: 'indented' | 'raised';
   /** Pins hover, press or focus on one option, for the gallery and screenshots. */
   demo?: { hover?: V; press?: V; focus?: V };
+  /** Fill the parent's width: equal segments that share it and shrink to fit (labels shorten before anything overflows). */
+  fill?: boolean;
   ref?: Ref<HTMLDivElement>;
 }
 
@@ -77,6 +79,7 @@ export function SegmentedControl<V extends string = string>({
   disabled = false,
   appearance = 'indented',
   demo,
+  fill = false,
   className,
   ref,
   ...props
@@ -146,7 +149,7 @@ export function SegmentedControl<V extends string = string>({
       aria-orientation={tabs ? 'horizontal' : undefined}
       aria-disabled={disabled || undefined}
       onKeyDown={onKeyDown}
-      className={cn('relative isolate inline-flex items-stretch p-[3px]', className)}
+      className={cn('relative isolate items-stretch p-[3px]', fill ? 'flex w-full min-w-0' : 'inline-flex', className)}
       {...props}
     >
       <FrameLayer className={raised ? '[--frame-fill:var(--paper-sunken)]' : disabled ? '[--frame-color:var(--ink-faint)]' : undefined} />
@@ -182,8 +185,8 @@ export function SegmentedControl<V extends string = string>({
             onClick={() => setValue(option.value)}
             className={cn(
               'group/seg relative inline-flex cursor-pointer items-center justify-center whitespace-nowrap font-pixel text-px-1',
-              // sm keeps its narrow sides: the sidebar's mode switcher has to fit its width.
-              size === 'sm' ? 'h-7 px-2' : 'h-8 px-4',
+              fill && 'min-w-0 flex-1',
+              fill ? (size === 'sm' ? 'h-7 px-1' : 'h-8 px-2') : size === 'sm' ? 'h-7 px-2' : 'h-8 px-4',
               selected ? 'text-ink' : 'text-ink-muted',
               raised && !selected && !off && 'hover:text-ink',
               // Indented: the selected segment is pressed in; flat ones lift on hover and press in at once.
@@ -197,7 +200,8 @@ export function SegmentedControl<V extends string = string>({
           >
             <span
               className={cn(
-                'inline-flex items-center gap-2',
+                'inline-flex items-center',
+                fill ? 'min-w-0 gap-1.5 overflow-hidden' : 'gap-2',
                 !raised && (selected || pressed ? NUDGE_IN : lifted ? NUDGE_OUT : !off && NUDGE_LIVE),
               )}
             >

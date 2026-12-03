@@ -144,7 +144,7 @@ export function Sidebar({
           if (tab?.getAttribute('aria-selected') === 'true') onModeReselect(mode);
         }}
       >
-        <ModeSwitcher size="sm" idPrefix={MODE_ID_PREFIX} value={mode} onValueChange={onModeChange} aria-label="Mode" />
+        <ModeSwitcher size="sm" fill idPrefix={MODE_ID_PREFIX} value={mode} onValueChange={onModeChange} aria-label="Mode" />
       </div>
 
       {inSettings ? (
