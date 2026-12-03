@@ -628,8 +628,42 @@ export function HistorySection() {
             />
           )}
         </SettingRow>
+        <Rule />
+        <SettingRow label="Streak" labelAs="span" description="Days in a row, tokens, and money saved. History stays.">
+          {() => <StreakReset />}
+        </SettingRow>
       </Panel>
     </SettingsSectionFrame>
+  );
+}
+
+/** Resets the streak and totals after a second click within five seconds. */
+function StreakReset() {
+  const [armed, setArmed] = useState(false);
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const id = window.setTimeout(() => setArmed(false), 5000);
+    return () => window.clearTimeout(id);
+  }, [armed]);
+  if (done) return <span className="text-[13px] leading-5 text-ink-muted">Streak reset</span>;
+  return (
+    <Button
+      size="sm"
+      variant={armed ? 'danger' : 'secondary'}
+      onClick={() => {
+        if (!armed) {
+          setArmed(true);
+          return;
+        }
+        void bridge.stats
+          .reset()
+          .then(() => setDone(true))
+          .catch(() => setArmed(false));
+      }}
+    >
+      {armed ? 'Click again to reset' : 'Reset streak'}
+    </Button>
   );
 }
 
