@@ -98,7 +98,8 @@ let settings: Settings = {
   mcpPermission: 'auto',
   speakReplies: true,
   agentVoice: DEFAULT_VOICE,
-  voicePace: 1,
+  voicePace: 1.2,
+  voicePaceV2: true,
 };
 
 let permissions: PermissionStatus = {
@@ -800,6 +801,9 @@ export const mockBridge: Bridge = {
       stoppedPlans.add(planId);
       stopSpeech();
       emit('agent-visual', { active: false, mode: settings.agentExecution });
+    },
+    async taskAnswer() {
+      // The preview's screen task never asks.
     },
     async log() {
       return actionLog;

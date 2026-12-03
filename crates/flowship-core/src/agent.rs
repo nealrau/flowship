@@ -162,6 +162,14 @@ pub const TOOLS: &[Tool] = &[
         windows: true,
     },
     Tool {
+        name: "screen.task",
+        description: "Work on the user's screen step by step, like a person: read apps and web pages, find tabs, click, type, and check each result, until the task is done. Each action inside asks for approval where the permission mode says so.",
+        parameters: r#"{"type":"object","properties":{"goal":{"type":"string"}},"required":["goal"]}"#,
+        risk: Risk::Read,
+        macos: true,
+        windows: false,
+    },
+    Tool {
         name: "handoff.install",
         description: "Hand an installation to the user: FlowShip opens the official page and the user clicks Install themselves.",
         parameters: r#"{"type":"object","properties":{"what":{"type":"string"},"url":{"type":"string"}},"required":["what"]}"#,

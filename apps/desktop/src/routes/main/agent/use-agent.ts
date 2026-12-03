@@ -140,7 +140,11 @@ async function ask(request: string) {
   patch({ asked: text, plan: null, answers: {}, error: null, planning: true, stopped: false });
   try {
     const next = await bridge.agent.plan(text);
-    if (mine === ticket) setPlan(copyPlan(next));
+    if (mine === ticket) {
+      setPlan(copyPlan(next));
+      // A screen task starts at once: each action in it asks for your OK where your mode says so.
+      if (next.steps.length === 1 && next.steps[0]?.tool === 'screen.task' && next.steps[0].status === 'pending') void run(next.id);
+    }
   } catch (e) {
     if (mine === ticket) patch({ error: `${errorText(e)} Try asking in fewer words.` });
   } finally {

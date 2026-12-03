@@ -226,25 +226,32 @@ export function ChatStep() {
 
   // Speak each new line when spoken replies are on; the app picks a natural voice or stays silent (D75).
   const spoken = plain(say, keyWords);
+  // The line being spoken now has finished (or nothing is being spoken), so the next may start.
+  const [voiceDone, setVoiceDone] = useState(true);
   useEffect(() => {
     setRevealed(false);
-    if (!settings?.speakReplies || !spoken) return;
-    void bridge.voice.speak(spoken, { id: 'onboarding' }).catch(() => {});
+    if (!settings?.speakReplies || !spoken) {
+      setVoiceDone(true);
+      return;
+    }
+    setVoiceDone(false);
+    void bridge.voice.speak(spoken, { id: 'onboarding' }).catch(() => setVoiceDone(true));
   }, [lineId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => bridge.on('speech', (s) => s.id === 'onboarding' && s.state !== 'speaking' && setVoiceDone(true)), []);
   useEffect(() => () => void bridge.voice.stop().catch(() => {}), []);
 
-  // After a reaction has been read, move on.
+  // After a reaction has been read and said in full, move on (never cut Flow off mid-sentence).
   useEffect(() => {
-    if (chat.phase !== 'react' || !revealed) return;
+    if (chat.phase !== 'react' || !revealed || !voiceDone) return;
     const id = window.setTimeout(
       () => {
         const next = chat.index + 1;
         remember('chat', next < QUESTIONS.length ? { phase: 'ask', index: next, answer: '', heard: null } : { phase: 'summary', answer: '', heard: null });
       },
-      reduced ? 900 : 1300,
+      reduced ? 500 : 600,
     );
     return () => window.clearTimeout(id);
-  }, [chat.phase, chat.index, revealed, reduced, remember]);
+  }, [chat.phase, chat.index, revealed, voiceDone, reduced, remember]);
 
   // Keep the reply box ready for the talk key: dictation types into the focused field.
   useEffect(() => {

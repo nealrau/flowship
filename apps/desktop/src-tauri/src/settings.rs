@@ -398,8 +398,12 @@ pub struct Settings {
     pub speak_replies: bool,
     /// A voice id from `voice_list`.
     pub agent_voice: String,
-    /// 0.8 to 1.2; 1 is the voice's natural pace.
+    /// 0.8 to 1.6; 1 is the voice's natural pace. 1.2 by default: at 1, Flow sounded slow.
     pub voice_pace: f64,
+    /// The pace was looked at since the default became 1.2; settings saved by
+    /// earlier builds hold the old default of 1 and are moved up once.
+    #[serde(default)]
+    pub voice_pace_v2: bool,
 }
 
 /// The default voice (D70).
@@ -479,7 +483,8 @@ impl Default for Settings {
             mcp_permission: AgentPermission::Auto,
             speak_replies: true,
             agent_voice: DEFAULT_VOICE.into(),
-            voice_pace: 1.0,
+            voice_pace: 1.2,
+            voice_pace_v2: true,
         }
     }
 }
@@ -502,9 +507,15 @@ impl Settings {
             self.polish_model = "off".into();
         }
         if !self.voice_pace.is_finite() {
-            self.voice_pace = 1.0;
+            self.voice_pace = 1.2;
         }
-        self.voice_pace = self.voice_pace.clamp(0.8, 1.2);
+        if !self.voice_pace_v2 {
+            if (self.voice_pace - 1.0).abs() < f64::EPSILON {
+                self.voice_pace = 1.2;
+            }
+            self.voice_pace_v2 = true;
+        }
+        self.voice_pace = self.voice_pace.clamp(0.8, 1.6);
         if self.agent_voice.trim().is_empty() {
             self.agent_voice = DEFAULT_VOICE.into();
         }
@@ -687,7 +698,7 @@ mod tests {
         assert_eq!(v["mcpPermission"], json!("auto"));
         assert_eq!(v["speakReplies"], json!(true));
         assert_eq!(v["agentVoice"], json!("phonon-hadley"));
-        assert_eq!(v["voicePace"], json!(1.0));
+        assert_eq!(v["voicePace"], json!(1.2));
         if cfg!(target_os = "windows") {
             assert_eq!(v["pushKey"], json!("ctrl-win"));
         } else {
@@ -709,7 +720,7 @@ mod tests {
             "pushKey", "handsFree", "commandModifier", "sounds", "soundVolume", "bubble", "cleanup", "backtrack", "spokenFormatting", "smartMode",
             "promptMode", "learnCorrections", "styles", "language", "speechEngine", "polishModel", "historyRetentionDays", "launchAtLogin", "theme", "displayName",
             "checkForUpdates", "updateChannel", "agentExecution", "agentPermission", "agentCustomRules", "agentFolders", "agentRemoteModel",
-            "mcpEnabled", "mcpPermission", "speakReplies", "agentVoice", "voicePace",
+            "mcpEnabled", "mcpPermission", "speakReplies", "agentVoice", "voicePace", "voicePaceV2",
         ];
         let obj = v.as_object().unwrap();
         assert_eq!(obj.len(), fields.len());
@@ -767,6 +778,20 @@ mod tests {
         let s = Styles::default();
         assert_eq!(s.for_category(StyleCategory::Work), Some(StyleTone::Formal));
         assert_eq!(s.for_category(StyleCategory::None), None);
+    }
+
+    #[test]
+    fn an_old_default_pace_moves_up_once() {
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old["voicePace"] = json!(1.0);
+        old.as_object_mut().unwrap().remove("voicePaceV2");
+        let s: Settings = serde_json::from_value(old).unwrap();
+        let s = s.normalized();
+        assert_eq!((s.voice_pace, s.voice_pace_v2), (1.2, true));
+        // Chosen afterwards, 1 stays 1.
+        let mut chosen = s.clone();
+        chosen.voice_pace = 1.0;
+        assert_eq!(chosen.normalized().voice_pace, 1.0);
     }
 
     #[test]
@@ -910,7 +935,7 @@ mod tests {
     fn voice_and_folders_patch_and_clamp() {
         let base = Settings::default();
         let next = merge_patch(&base, &json!({ "voicePace": 3.0, "speakReplies": false, "agentVoice": "phonon-zoey", "agentFolders": ["~/Projects", " ", "/Volumes/Work"] })).unwrap();
-        assert_eq!(next.voice_pace, 1.2);
+        assert_eq!(next.voice_pace, 1.6);
         assert!(!next.speak_replies);
         assert_eq!(next.agent_voice, "phonon-zoey");
         assert_eq!(next.agent_folders, vec!["~/Projects".to_string(), "/Volumes/Work".to_string()], "blank entries are dropped");

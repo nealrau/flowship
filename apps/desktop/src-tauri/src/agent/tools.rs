@@ -85,7 +85,7 @@ pub struct StepOutcome {
 }
 
 impl StepOutcome {
-    fn done(result: impl Into<String>) -> StepOutcome {
+    pub fn done(result: impl Into<String>) -> StepOutcome {
         StepOutcome { ok: true, result: result.into(), vars: Vec::new(), undo: None }
     }
 

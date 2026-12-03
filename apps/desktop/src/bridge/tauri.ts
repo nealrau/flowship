@@ -73,6 +73,7 @@ export const tauriBridge: Bridge = {
     deny: (planId, stepId) => call('agent_deny', { planId, stepId }),
     run: (planId) => call('agent_run', { planId }),
     stop: (planId) => call('agent_stop', { planId }),
+    taskAnswer: (requestId, allow) => call('agent_task_answer', { requestId, allow }),
     log: () => call('agent_log'),
     undo: (entryId) => call('agent_undo', { entryId }),
   },

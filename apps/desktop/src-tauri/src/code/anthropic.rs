@@ -335,6 +335,8 @@ pub struct AnthropicConversation {
     system: String,
     tools: Vec<ToolSpec>,
     messages: Vec<Value>,
+    /// Effort instead of the model's default (screen tasks reason harder than Code's edits).
+    effort: Option<&'static str>,
 }
 
 impl AnthropicConversation {
@@ -347,7 +349,20 @@ impl AnthropicConversation {
             system,
             tools,
             messages: vec![json!({ "role": "user", "content": prompt })],
+            effort: None,
         }
+    }
+
+    /// Uses this effort where the model takes one.
+    pub fn with_effort(mut self, effort: &'static str) -> AnthropicConversation {
+        self.effort = Some(effort);
+        self
+    }
+
+    /// Adds tool results whose content may hold pictures as well as text
+    /// (`{"type":"tool_result","tool_use_id":..,"content":[{"type":"image",..},{"type":"text",..}]}`).
+    pub fn add_result_blocks(&mut self, blocks: Vec<Value>) {
+        self.messages.push(json!({ "role": "user", "content": blocks }));
     }
 
     fn headers(&self) -> Result<HeaderMap, String> {
@@ -362,7 +377,12 @@ impl AnthropicConversation {
     }
 
     async fn turn(&mut self, on_text: &TextSink<'_>) -> Result<ModelTurn, String> {
-        let body = request_body(&self.model, &self.system, &self.tools, &self.messages);
+        let mut body = request_body(&self.model, &self.system, &self.tools, &self.messages);
+        if let Some(effort) = self.effort
+            && caps(&self.model).effort.is_some()
+        {
+            body["output_config"] = json!({ "effort": effort });
+        }
         let mut response = net::post_json(&self.http, &self.url, self.headers()?, &body, "Anthropic", None).await?;
         let mut parser = SseParser::default();
         let mut acc = Accumulator::default();

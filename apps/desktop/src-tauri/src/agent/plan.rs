@@ -200,6 +200,36 @@ pub fn build_remote(request: &str, answer: &Value, model: &str, windows: bool, i
     Ok(assemble(request, &drafts, details, summary, answer.reasoning, model.into(), windows, id, created_at))
 }
 
+/// A screen task (D79): one step that works on screen with Claude until the request is done.
+pub fn screen_task_plan(request: &str, id: String, created_at: String) -> BuiltPlan {
+    let step = PlanStep {
+        id: "s1".into(),
+        title: "Work on it on screen".into(),
+        detail: Some(request.to_string()),
+        tool: "screen.task".into(),
+        risk: "read".into(),
+        needs_approval: false,
+        status: StepStatus::Pending,
+        result: None,
+        verdict: None,
+        reason: None,
+        args: None,
+    };
+    BuiltPlan {
+        plan: AgentPlan {
+            id,
+            request: request.into(),
+            summary: request.into(),
+            reasoning: Some("Flow reads your open apps and tabs as text, acts one step at a time, and checks each result. Each action asks for your OK where your permission mode says so.".into()),
+            reply: Some("On it. I'll work in your open apps and show each step.".into()),
+            steps: vec![step],
+            model: "Claude, with your Anthropic key".into(),
+            created_at,
+        },
+        args: vec![vec![("goal".to_string(), request.to_string())]],
+    }
+}
+
 /// The summary, the reasoning, and what Flow says about a built-in plan.
 fn builtin_summary(drafts: &[StepDraft]) -> (String, Option<String>, String) {
     if drafts.iter().any(|d| d.tool == "handoff.install") {

@@ -10,7 +10,14 @@ const BRAND_JSON: &str = include_str!("../../../../brand.json");
 #[serde(rename_all = "camelCase")]
 pub struct Brand {
     pub name: String,
+    /// The assistant's name ("Flow").
+    #[serde(default = "default_assistant")]
+    pub assistant_name: String,
     pub channels: Channels,
+}
+
+fn default_assistant() -> String {
+    "Flow".into()
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -28,6 +35,7 @@ impl Brand {
     fn fallback() -> Brand {
         Brand {
             name: "FlowShip".into(),
+            assistant_name: default_assistant(),
             channels: Channels {
                 stable: Channel { manifest: "https://github.com/nealrau/flowship/releases/latest/download/latest.json".into() },
                 dev: Channel { manifest: "https://github.com/nealrau/flowship/releases/download/dev-channel/latest.json".into() },
@@ -48,6 +56,10 @@ pub fn brand() -> &'static Brand {
 
 pub fn app_name() -> &'static str {
     &brand().name
+}
+
+pub fn assistant_name() -> &'static str {
+    &brand().assistant_name
 }
 
 #[cfg(test)]

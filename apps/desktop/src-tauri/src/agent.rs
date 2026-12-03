@@ -27,13 +27,15 @@ mod overlay;
 mod plan;
 mod runtime;
 mod screen;
+pub mod task;
 mod tools;
 mod types;
 
 use crate::db::{Db, new_id, now_iso};
 use crate::settings::SettingsStore;
 use crate::state::AppState;
-use runtime::{FilesFactory, Hooks, Policy, RunPrefs, Runtime};
+use runtime::{FilesFactory, Hooks, Policy, RunPrefs, Runtime, TaskHook, TaskRequest};
+pub use task::TaskAnswers;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
@@ -78,6 +80,7 @@ impl AgentState {
             screen: Arc::new(move || overlay::main_screen(&screen_app)),
             say: Arc::new(move |plan_id: &str, reply: &str| crate::voice::say_reply(&say_app, plan_id, reply)),
             front_wait: FRONT_WAIT,
+            task: Some(task_hook(app.clone(), settings.clone())),
         };
         let folders = settings.clone();
         let files: FilesFactory = Arc::new(move || files::system_env(&folders.get().agent_folders));
@@ -104,6 +107,33 @@ impl AgentState {
     pub fn stop_active(&self) -> bool {
         self.runtime.stop_active(self.settings.get().agent_execution)
     }
+}
+
+/// Runs screen tasks under the permission mode and rules set when each one starts.
+fn task_hook(app: AppHandle, settings: Arc<SettingsStore>) -> TaskHook {
+    Arc::new(move |request: TaskRequest| {
+        let app = app.clone();
+        let s = settings.get();
+        Box::pin(async move {
+            let plan_id = request.plan_id.clone();
+            let start = task::TaskStart {
+                plan_id: request.plan_id,
+                goal: request.goal,
+                mode: request.mode,
+                permission: s.agent_permission.core(),
+                rules: s.agent_custom_rules.core(),
+                stop: request.stop,
+            };
+            let (ok, text) = match task::run(app.clone(), start).await {
+                Ok(text) => (true, text),
+                Err(text) => (false, text),
+            };
+            if let Err(e) = app.emit("agent-task", &task::TaskEvent::Done { plan_id, ok, text: text.clone() }) {
+                log::warn!("agent task: could not send the end: {e}");
+            }
+            if ok { tools::StepOutcome::done(text) } else { tools::StepOutcome::failed(text) }
+        })
+    })
 }
 
 fn mode(state: &AppState) -> Mode {
@@ -135,12 +165,18 @@ pub async fn agent_plan(state: State<'_, AppState>, agent: State<'_, AgentState>
     .await
     .unwrap_or_else(|_| plan::Context { windows, ..plan::Context::default() });
 
+    // Agent may always use the keys saved in FlowShip (user instruction). With an
+    // Anthropic key, Flow works on screen with Claude, step by step (D79).
+    let keys = state.db.keys_list().unwrap_or_default();
+    if !windows && keys.iter().any(|k| k.provider == "anthropic") {
+        let built = plan::screen_task_plan(&request, new_id(), now_iso());
+        return Ok(agent.runtime.insert(built, Vars::new(), &prefs(&state).policy));
+    }
+
     let params = plan::engine_params(&request, &ctx);
-    // With "Use a remote model for Agent" on and a Code key saved, that provider
-    // plans first; the on-device model and the built-in plans stay the fallback.
+    // Another provider's key plans first; the on-device model and the built-in plans stay the fallback.
     let mut remote = None;
-    if state.settings.get().agent_remote_model {
-        let keys = state.db.keys_list().unwrap_or_default();
+    if !keys.is_empty() {
         match crate::code::plan_remotely(&code, &keys, &params).await {
             Ok(Some((answer, model))) => match plan::build_remote(&request, &answer, &model, windows, new_id(), now_iso()) {
                 Ok(built) => remote = Some(built),

@@ -1,0 +1,146 @@
+/*
+ * A screen task, live (decision D79): what Flow says as it works (its working
+ * for each problem), each action with how it went, a question when an action
+ * needs your OK, and how it ended. The latest entries stay in view; earlier
+ * ones are counted above them. Events come from 'agent-task' and are kept per
+ * plan in a module store, so the feed survives switching screens.
+ */
+import { useState } from 'react';
+import { bridge } from '@/bridge';
+import type { AgentTaskEvent } from '@/bridge/types';
+import { Button } from '@ui/components/button';
+import { cn } from '@ui/components/cn';
+import { PixelSpinner } from '@ui/components/pixel';
+import { PixelIcon } from '@ui/icons/PixelIcon';
+import { FLOW } from './flow';
+import { createStore, useStore } from './store';
+
+type Entry =
+  | { kind: 'say'; key: string; text: string }
+  | { kind: 'step'; key: string; title: string; status: 'running' | 'done' | 'failed' | 'denied'; detail?: string }
+  | { kind: 'ask'; key: string; requestId: string; title: string; reason: string; answered?: boolean }
+  | { kind: 'done'; key: string; ok: boolean; text: string };
+
+const store = createStore<Record<string, Entry[]>>({});
+let seq = 0;
+
+function apply(event: AgentTaskEvent) {
+  store.set((all) => {
+    const list = [...(all[event.planId] ?? [])];
+    switch (event.kind) {
+      case 'say':
+        list.push({ kind: 'say', key: `s${seq++}`, text: event.text });
+        break;
+      case 'step': {
+        const at = list.findIndex((e) => e.kind === 'step' && e.key === `step-${event.id}`);
+        const entry: Entry = { kind: 'step', key: `step-${event.id}`, title: event.title, status: event.status, detail: event.detail };
+        if (at >= 0) list[at] = entry;
+        else list.push(entry);
+        break;
+      }
+      case 'ask':
+        list.push({ kind: 'ask', key: `ask-${event.requestId}`, requestId: event.requestId, title: event.title, reason: event.reason });
+        break;
+      case 'done':
+        list.push({ kind: 'done', key: `d${seq++}`, ok: event.ok, text: event.text });
+        break;
+    }
+    return { ...all, [event.planId]: list.slice(-200) };
+  });
+}
+
+bridge.on('agent-task', apply);
+
+/** Entries shown at once; the rest are counted. */
+const SHOWN = 12;
+
+export function TaskFeed({ planId }: { planId: string }) {
+  const entries = useStore(store)[planId] ?? [];
+  const [busy, setBusy] = useState<string | null>(null);
+  const hidden = Math.max(0, entries.length - SHOWN);
+  const shown = entries.slice(hidden);
+  const finished = entries.some((e) => e.kind === 'done');
+
+  // A question that was answered stops being one.
+  const answer = async (requestId: string, allow: boolean) => {
+    setBusy(requestId);
+    try {
+      await bridge.agent.taskAnswer(requestId, allow);
+    } finally {
+      setBusy(null);
+      store.set((all) => ({ ...all, [planId]: (all[planId] ?? []).map((e) => (e.kind === 'ask' && e.requestId === requestId ? { ...e, answered: true } : e)) }));
+    }
+  };
+
+
+  if (entries.length === 0) {
+    return (
+      <p className="flex items-center gap-2 border-t border-ink px-4 py-3 text-[14px] leading-5 text-ink-muted">
+        <PixelSpinner />
+        {FLOW} is getting started.
+      </p>
+    );
+  }
+
+  return (
+    <section aria-label={`What ${FLOW} is doing`} aria-live="polite" className="flex flex-col gap-2 border-t border-ink px-4 py-3">
+      {hidden > 0 && <p className="font-pixel text-px-1 text-ink-faint">{hidden} earlier {hidden === 1 ? 'entry' : 'entries'}</p>}
+      <ol className="flex flex-col gap-2">
+        {shown.map((e) => {
+          switch (e.kind) {
+            case 'say':
+              return (
+                <li key={e.key} className="whitespace-pre-wrap text-[15px] leading-6 text-ink">
+                  {e.text}
+                </li>
+              );
+            case 'step':
+              return (
+                <li key={e.key} className="flex items-start gap-2 text-[14px] leading-5 text-ink-muted">
+                  <span className="mt-[1px] shrink-0">
+                    {e.status === 'running' && !finished ? (
+                      <PixelSpinner />
+                    ) : e.status === 'done' ? (
+                      <PixelIcon name="check" className="text-moss" />
+                    ) : e.status === 'denied' ? (
+                      <PixelIcon name="lock" />
+                    ) : (
+                      <PixelIcon name="warning" />
+                    )}
+                  </span>
+                  <span className="min-w-0">
+                    {e.title}
+                    {e.detail && e.status !== 'done' && <span className="block text-[13px] text-ink-muted">{e.detail}</span>}
+                  </span>
+                </li>
+              );
+            case 'ask':
+              return (
+                <li key={e.key} className={cn('flex flex-col gap-2 border-2 border-ink bg-paper px-3 py-2', e.answered && 'opacity-60')}>
+                  <p className="font-pixel text-px-1 text-ink">Needs your OK: {e.title}</p>
+                  <p className="text-[14px] leading-5 text-ink-muted">{e.reason}</p>
+                  {!e.answered && !finished && (
+                    <span className="flex gap-2">
+                      <Button size="sm" loading={busy === e.requestId} onClick={() => void answer(e.requestId, true)}>
+                        Allow
+                      </Button>
+                      <Button size="sm" variant="secondary" disabled={busy === e.requestId} onClick={() => void answer(e.requestId, false)}>
+                        Don&apos;t
+                      </Button>
+                    </span>
+                  )}
+                </li>
+              );
+            case 'done':
+              return (
+                <li key={e.key} className="flex items-start gap-2 text-[15px] leading-6 text-ink">
+                  <PixelIcon name={e.ok ? 'check' : 'warning'} className={cn('mt-1 shrink-0', e.ok && 'text-moss')} />
+                  <span className="whitespace-pre-wrap">{e.text}</span>
+                </li>
+              );
+          }
+        })}
+      </ol>
+    </section>
+  );
+}

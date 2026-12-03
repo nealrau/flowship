@@ -93,7 +93,7 @@ export function VoiceSettings() {
           <Slider
             aria-labelledby={paceId}
             min={0.8}
-            max={1.2}
+            max={1.6}
             step={0.05}
             value={pace}
             disabled={!ready}

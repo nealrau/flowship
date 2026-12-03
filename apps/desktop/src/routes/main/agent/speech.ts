@@ -31,7 +31,7 @@ export function splitAtRange(text: string, range: [number, number] | undefined):
 
 type VoiceSettings = Pick<Settings, 'speakReplies' | 'agentVoice' | 'voicePace'>;
 
-const FALLBACK: VoiceSettings = { speakReplies: true, agentVoice: 'phonon-hadley', voicePace: 1 };
+const FALLBACK: VoiceSettings = { speakReplies: true, agentVoice: 'phonon-hadley', voicePace: 1.2 };
 
 /** speakReplies, agentVoice and voicePace. Inside the main window the shared settings copy is the source; elsewhere the bridge. */
 export function useVoiceSettings(): [VoiceSettings, (patch: Partial<VoiceSettings>) => void, boolean] {
@@ -42,7 +42,7 @@ export function useVoiceSettings(): [VoiceSettings, (patch: Partial<VoiceSetting
     let live = true;
     bridge.settings
       .get()
-      .then((s) => live && setOwn({ speakReplies: s.speakReplies ?? true, agentVoice: s.agentVoice ?? FALLBACK.agentVoice, voicePace: s.voicePace ?? 1 }))
+      .then((s) => live && setOwn({ speakReplies: s.speakReplies ?? true, agentVoice: s.agentVoice ?? FALLBACK.agentVoice, voicePace: s.voicePace ?? 1.2 }))
       .catch(() => {});
     return () => {
       live = false;
@@ -60,7 +60,7 @@ export function useVoiceSettings(): [VoiceSettings, (patch: Partial<VoiceSetting
   );
   const shared = main?.settings;
   const value: VoiceSettings = main
-    ? { speakReplies: shared?.speakReplies ?? true, agentVoice: shared?.agentVoice ?? FALLBACK.agentVoice, voicePace: shared?.voicePace ?? 1 }
+    ? { speakReplies: shared?.speakReplies ?? true, agentVoice: shared?.agentVoice ?? FALLBACK.agentVoice, voicePace: shared?.voicePace ?? 1.2 }
     : (own ?? FALLBACK);
   return [value, save, main ? Boolean(shared) : Boolean(own)];
 }

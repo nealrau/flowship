@@ -178,6 +178,8 @@ export interface Settings {
   agentVoice: string;
   /** Speaking pace from 0.8 to 1.2; 1 is the voice's natural pace. */
   voicePace: number;
+  /** The pace was moved past the old default of 1 once (settings.rs). */
+  voicePaceV2?: boolean;
 }
 
 /* ---------- Permissions and system ---------- */
@@ -394,6 +396,15 @@ export interface UpdateStatus {
   message?: string;
 }
 
+/* ---------- Screen tasks ---------- */
+
+/** One update from a screen task (agent/task.rs, decision D79). */
+export type AgentTaskEvent =
+  | { kind: 'say'; planId: string; text: string }
+  | { kind: 'step'; planId: string; id: string; title: string; status: 'running' | 'done' | 'failed' | 'denied'; detail?: string }
+  | { kind: 'ask'; planId: string; requestId: string; title: string; reason: string }
+  | { kind: 'done'; planId: string; ok: boolean; text: string };
+
 /* ---------- Events pushed from native ---------- */
 
 export interface BridgeEvents {
@@ -404,6 +415,8 @@ export interface BridgeEvents {
   permissions: PermissionStatus;
   'learned-word': DictionaryEntry;
   'agent-plan': AgentPlan;
+  /** A screen task's progress: what Flow says, each action, a question, the end. */
+  'agent-task': AgentTaskEvent;
   'code-event': { sessionId: string; event: CodeEvent };
   'agent-visual': AgentVisual;
   speech: SpeechState;
@@ -479,6 +492,8 @@ export interface Bridge {
     run(planId: string): Promise<AgentPlan>;
     /** Stops a running plan (Esc in Watch mode, the Stop button anywhere). */
     stop(planId: string): Promise<void>;
+    /** Answers a screen task's question: allow or deny one action. */
+    taskAnswer(requestId: string, allow: boolean): Promise<void>;
     log(): Promise<ActionLogEntry[]>;
     undo(entryId: string): Promise<ActionLogEntry>;
   };

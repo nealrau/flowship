@@ -15,14 +15,14 @@
 //! starts and sent only to the chosen provider. Nothing is logged except
 //! which provider and model a session used.
 
-mod anthropic;
+pub(crate) mod anthropic;
 mod events;
 mod net;
 mod openai;
 mod remote_plan;
-mod session;
+pub(crate) mod session;
 mod sse;
-mod tools;
+pub(crate) mod tools;
 
 use crate::db::{ProviderKeyStatus, new_id};
 use crate::state::AppState;
@@ -55,6 +55,11 @@ impl Default for CodeState {
 }
 
 impl CodeState {
+    /// The shared network client (Agent's screen tasks use it too).
+    pub fn http(&self) -> Result<reqwest::Client, String> {
+        self.http.clone()
+    }
+
     fn sessions(&self) -> MutexGuard<'_, HashMap<String, Arc<Broker>>> {
         self.sessions.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }

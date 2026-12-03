@@ -101,6 +101,7 @@ pub fn run() {
             agent::agent_deny,
             agent::agent_run,
             agent::agent_stop,
+            agent::task::agent_task_answer,
             agent::agent_log,
             agent::agent_undo,
             stats::stats_get,
@@ -172,6 +173,7 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     let updates = updater::Updates::new(app.package_info().version.to_string(), current.update_channel);
     app.manage(agent::AgentState::new(handle.clone(), db.clone(), settings.clone()));
     app.manage(code::CodeState::default());
+    app.manage(agent::TaskAnswers::default());
     app.manage(voice::VoiceState::default());
     app.manage(uia::UiaState::new(handle.clone()));
     let mcp = mcp::McpState::new(handle.clone());

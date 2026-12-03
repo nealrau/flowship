@@ -79,6 +79,18 @@ pub type FilesFactory = Arc<dyn Fn() -> FileEnv + Send + Sync>;
 /// Called with a plan id and its new reply, to speak it when spoken replies are on.
 pub type Say = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
+/// What a `screen.task` step hands to the screen-task runner (agent/task.rs).
+pub struct TaskRequest {
+    pub plan_id: String,
+    pub goal: String,
+    pub mode: Mode,
+    /// Set by Stop and Esc; the task ends between actions.
+    pub stop: Arc<AtomicBool>,
+}
+
+/// Runs a screen task to its end.
+pub type TaskHook = Arc<dyn Fn(TaskRequest) -> futures_util::future::BoxFuture<'static, StepOutcome> + Send + Sync>;
+
 /// Where the runtime reports to.
 #[derive(Clone)]
 pub struct Hooks {
@@ -88,6 +100,8 @@ pub struct Hooks {
     pub say: Say,
     /// How long Watch mode lets an app come forward before looking for its window.
     pub front_wait: Duration,
+    /// Runs `screen.task` steps; None in tests that do not need it.
+    pub task: Option<TaskHook>,
 }
 
 /// Replies are kept to about one breath.
@@ -432,6 +446,15 @@ impl Runtime {
 
         let tool = entry.plan.steps[i].tool.clone();
         let args = entry.resolved[i].clone().unwrap_or_else(|| entry.args[i].clone());
+        if tool == "screen.task"
+            && let Some(task) = self.hooks.task.clone()
+        {
+            let goal = args.iter().find(|(k, _)| k == "goal").map(|(_, v)| v.clone()).unwrap_or_else(|| entry.plan.request.clone());
+            let outcome = task(TaskRequest { plan_id: entry.plan.id.clone(), goal, mode, stop: slot.stop.clone() }).await;
+            let ok = outcome.ok;
+            self.finish(entry, i, outcome);
+            return ok;
+        }
         let vars = entry.vars.clone();
         let host = self.host.clone();
         let files = self.files.clone();
@@ -529,6 +552,7 @@ mod tests {
             screen: Arc::new(|| SCREEN),
             say: Arc::new(move |_plan: &str, text: &str| said_sink.lock().unwrap().push(text.to_string())),
             front_wait: Duration::ZERO,
+            task: None,
         };
         let sandbox = Sandbox::new();
         let env = sandbox.env.clone();

@@ -24,6 +24,7 @@ import { EXECUTION_SHORT, ExecutionPicker, useAgentExecution } from './execution
 import { CustomRulesDialog } from './custom-rules';
 import { PERMISSION_INFO, PermissionPicker, useAgentPermission } from './permission';
 import { ReplyBubble } from './reply';
+import { TaskFeed } from './task-feed';
 import { decide } from '@/lib/permissions';
 
 const WHY_ASK: Record<RiskLevel, string> = {
@@ -457,6 +458,8 @@ export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNe
             </div>
           )
         )}
+
+        {plan.steps.some((s) => s.tool === 'screen.task' && s.status !== 'pending') && <TaskFeed planId={plan.id} />}
 
         {guard && (
           <p className="flex items-start gap-2 border-t border-ink px-4 py-2 text-[13px] leading-5 text-ink">
