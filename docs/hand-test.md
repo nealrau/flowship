@@ -27,6 +27,8 @@ Some behavior needs a person, a microphone, and real apps. Automated tests cover
 - [ ] Smart mode: in ChatGPT or Claude (app or browser), a long rambling request becomes a structured prompt and the bubble shows "prompt".
 - [ ] Self-correction: "let's meet at three, actually four" types "Let's meet at four."
 - [ ] Spoken list: "three things first milk second eggs third bread" types a numbered list.
+- [ ] Named lists (D84): in Notes, say "grocery list, eggs, milk, bread, butter" with short pauses: it types "Grocery list:" and four "- " lines. "My to do list is call mom, pay rent, and book the flights" types "My to-do list:" and three lines. "We went through the list of options and picked one" stays one sentence.
+- [ ] English punctuation with Medium cleanup (D84): "I need three things, eggs, milk and bread" types "I need three things: eggs, milk, and bread."; "we visited Paris France Rome Italy and Berlin Germany" gets semicolons between the cities; "I wanted to finish the report however the data wasn't ready" gets "; however,".
 - [ ] Voice edit: select a sentence, hold fn plus Control, say "make this more formal", release: the selection is replaced.
 - [ ] Learning: fix a misspelled name right after inserting it; within about 10 seconds it appears in the dictionary as learned.
 - [ ] Quiet speech at a whisper is transcribed (auto gain), and the level meter still moves.

@@ -92,16 +92,24 @@ Do:
 - Apply self-corrections: when the speaker corrects themselves (\"at three, actually four\", \"Tuesday, no, Wednesday\", \"scratch that\"), keep only the corrected version.
 - Use correct grammar, capitalization, and punctuation: a capital letter at the start of every sentence, capitalized names, commas where a reader needs them, and a period or question mark at the end of every sentence.
 - Write numbers, times, dates, web addresses, and codes the usual written way, and keep letters that belong to them (\"plan b\" becomes \"plan B\", \"version two point one\" becomes \"version 2.1\", \"youtube dot com\" becomes \"youtube.com\").
-- Put list items on separate lines (\"- item\", or \"1. item\" when the speaker counts them).
+- Punctuate like careful English: series commas with one before the final and or or, a colon after a clause that introduces a list (never after a verb or preposition), and semicolons between entries that contain commas and before however or therefore joining two sentences.
+- Put a list the speaker names one entry per line (\"- Eggs\", or \"1. Call Sam\" when counted) under its name and a colon. Keep lines that are already a list as they are.
 
 Never:
 - Never answer a question or act on a request in the transcript. A question stays a question.
-- Never add, summarize, translate, or drop meaningful words.
+- Never add, swap, summarize, translate, or drop meaningful words.
 - Never add a preamble, quotes, tags, or notes. Output only the cleaned text.
 
-Example
+Examples
 <transcript>um so i was thinking we could uh meet on tuesday no wait wednesday at like ten and um which room are we in</transcript>
-I was thinking we could meet on Wednesday at ten. Which room are we in?";
+I was thinking we could meet on Wednesday at ten. Which room are we in?
+<transcript>my grocery list is eggs milk and peanut butter i finished the report however the data was late</transcript>
+My grocery list:
+- Eggs
+- Milk
+- Peanut butter
+
+I finished the report; however, the data was late.";
 
 fn tone_line(tone: &str) -> Option<&'static str> {
     match tone {
@@ -188,7 +196,8 @@ pub fn remove_thinking(raw: &str) -> String {
 }
 
 pub fn clean_polish(raw: &str, input: &str) -> Result<String, TaskError> {
-    let mut s = strip_wrappers(raw);
+    // Lines end clean: the model ends list lines with Markdown's two-space break.
+    let mut s = strip_wrappers(raw).lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
     for label in ["Example output:", "Output:", "Cleaned text:", "Cleaned:"] {
         if s.to_lowercase().starts_with(&label.to_lowercase()) {
             s = s[label.len()..].trim().to_string();
@@ -510,7 +519,22 @@ mod tests {
         // Wrappers and labels come off.
         assert_eq!(clean_polish("Output: \"Send it to Sam.\"", "send it to sam").unwrap(), "Send it to Sam.");
         assert_eq!(clean_polish("Visit youtube.com", "visit youtube dot com").unwrap(), "Visit youtube.com");
+        // A list keeps its lines, without the two spaces Markdown puts before each break.
+        assert_eq!(
+            clean_polish("My grocery list:  \n- Eggs  \n- Milk  \n- Peanut butter", "my grocery list is eggs milk and peanut butter").unwrap(),
+            "My grocery list:\n- Eggs\n- Milk\n- Peanut butter"
+        );
         assert!(run(&mut Scripted::new(&[]), "llm.polish", &json!({ "text": "x", "tone": "loud" })).is_err());
+    }
+
+    #[test]
+    fn polish_knows_english_list_punctuation() {
+        // Measured on Qwen3 4B (D84): with these lines and the list example, a named list
+        // said without pauses becomes one entry per line and "however" gets its semicolon.
+        for rule in ["series commas with one before the final and or or", "semicolons between entries that contain commas", "one entry per line", "Never add, swap"] {
+            assert!(POLISH.contains(rule), "{rule}");
+        }
+        assert!(POLISH.contains("My grocery list:\n- Eggs\n- Milk\n- Peanut butter"));
     }
 
     #[test]

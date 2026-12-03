@@ -429,8 +429,9 @@ pub fn apply_tone(text: &str, tone: Tone, names: &[String]) -> String {
     match tone {
         Tone::Formal => {}
         Tone::Casual => {
-            // A one-line message loses its period, the way people text; longer text keeps every period.
-            if sentences <= 1 && t.ends_with('.') && !t.ends_with("..") {
+            // A one-line message loses its period, the way people text; longer text,
+            // a list included, keeps every period.
+            if sentences <= 1 && !t.contains('\n') && t.ends_with('.') && !t.ends_with("..") {
                 t.pop();
             }
         }
