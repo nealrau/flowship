@@ -41,12 +41,11 @@ function errorText(error: unknown): string {
 }
 
 export function PermissionsStep() {
-  const { permissions, platform, info, announce } = useOnboarding();
+  const { permissions, platform, announce } = useOnboarding();
   const [asking, setAsking] = useState<PermissionKind | null>(null);
   const [waiting, setWaiting] = useState<ReadonlySet<PermissionKind>>(new Set());
   const [problem, setProblem] = useState<string | null>(null);
   const windows = platform === 'windows';
-  const macMajor = Number.parseInt(info?.macOS ?? '', 10);
 
   const rows: Row[] = windows
     ? [
@@ -75,8 +74,6 @@ export function PermissionsStep() {
           required: true,
           why: 'So I can type where your cursor is, read the field you are typing into so names come out right, and notice the fn key.',
           pane: 'Privacy and Security, Accessibility',
-          note:
-            macMajor >= 27 ? <>On macOS {info?.macOS}, System Settings may list this as Device Control and Data Access.</> : undefined,
         },
         {
           kind: 'inputMonitoring',
