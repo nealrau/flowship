@@ -16,6 +16,7 @@
  */
 import { brand } from '@site/brand';
 import { Icon } from '@site/components/icon';
+import { useMedia } from '@site/lib/media';
 import { Laptop } from '@art/Laptop.tsx';
 import type { IconName } from '@ui/icons/icons';
 
@@ -36,18 +37,21 @@ const SPECS: { icon: IconName; label: string; value: string; note?: string }[] =
 ];
 
 export function Specs() {
+  // The laptop is 158 x 138 art px: 632 px wide at 4x on wide screens, 474 px at 3x, 316 px at 2x on phones.
+  const wide = useMedia('(min-width: 1280px)');
+  const roomy = useMedia('(min-width: 560px)');
+  const scale = wide ? 4 : roomy ? 3 : 2;
   return (
     <section id="specs" aria-labelledby="specs-title" className="bg-paper py-20 sm:py-28">
-      <div className="mx-auto grid max-w-6xl items-start gap-10 px-4 sm:px-6 lg:grid-cols-[minmax(0,24rem)_1fr] lg:gap-16">
-        <div className="grid content-start gap-6">
-          <h2 id="specs-title" className="h-disp-2 text-ink">
-            Minimum specs. <span className="text-ink-muted">Any Apple Silicon Mac on macOS 26.</span>
-          </h2>
-          <div className="flex justify-center lg:justify-start">
-            <Laptop scale={2} title="" />
+      <div className="mx-auto grid max-w-6xl gap-10 px-4 sm:px-6">
+        <h2 id="specs-title" className="h-disp-2 text-ink">
+          Minimum specs. <span className="text-ink-muted">Any Apple Silicon Mac on macOS 26.</span>
+        </h2>
+        <div className="grid items-center gap-10 lg:grid-cols-[474px_minmax(0,1fr)] lg:gap-12 xl:grid-cols-[632px_minmax(0,1fr)]">
+          <div className="flex justify-center">
+            <Laptop scale={scale} title="" />
           </div>
-        </div>
-        <div className="px-shadow">
+          <div className="px-shadow">
           <div className="px-frame-lg px-4 py-2 sm:px-6">
             <table className="w-full border-collapse text-left">
               <caption className="sr-only">Minimum specs for {brand.name}</caption>
@@ -69,6 +73,7 @@ export function Specs() {
               </tbody>
             </table>
           </div>
+        </div>
         </div>
       </div>
     </section>
