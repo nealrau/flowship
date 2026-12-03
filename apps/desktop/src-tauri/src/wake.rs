@@ -48,8 +48,23 @@ fn mode_of(said: Option<SaidMode>) -> Option<Mode> {
     })
 }
 
+/// Cleans the request and routes it again with what the Mac knows (D87):
+/// "code hs" becomes "CodeHS" when CodeHS is a site the user visits, "in
+/// safar" becomes "in Safari", and a request about a site or a browser stays
+/// with Agent. The word list is the system's, so it is there even when the
+/// user has not allowed Flow to learn from the Mac.
+fn prepare(app: &AppHandle, mut wake: Wake) -> Wake {
+    let known = app.state::<crate::state::AppState>().knowledge.known();
+    let lexicon = crate::knowledge::lexicon();
+    let (request, code) = flowship_core::wake::clean_request(&wake.request, &known, lexicon.as_deref());
+    wake.request = request;
+    wake.code = code;
+    wake
+}
+
 /// Hands a request to Flow: Agent work runs, coding work opens in Code.
 pub fn hand_to_flow(app: &AppHandle, wake: Wake, dictated: Dictated) {
+    let wake = prepare(app, wake);
     let app = app.clone();
     if wake.code {
         log::info!("wake: a coding request, opening Code");
