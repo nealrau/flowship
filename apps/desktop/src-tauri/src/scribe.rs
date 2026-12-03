@@ -6,14 +6,13 @@
 //! may polish the text first: it gets 2.5 s, and the deterministic text is
 //! used whenever it is slower, unavailable, or refuses.
 
-use crate::engine::Engine;
 use crate::settings::{CleanupLevel, Settings, StyleTone};
 use flowship_core::{AppKind, Cleanup, Context, DictEntry, Options, Snippet, classify, process};
 use serde_json::{Value, json};
 use std::time::Duration;
 
 /// The model's whole budget, engine side.
-const POLISH_BUDGET_MS: u64 = 2500;
+const POLISH_BUDGET_MS: u64 = 4000;
 
 const PROMPT_INSTRUCTIONS: &str = "Shape this into a clear prompt for an AI assistant: the request first, then any background, then requirements as a short list. Keep the speaker's own words. Do not answer it.";
 
@@ -105,7 +104,7 @@ pub fn deterministic(raw: &str, plan: &Plan) -> Processed {
 }
 
 /// Full processing: polish when the plan allows it, deterministic otherwise.
-pub async fn run(engine: &Engine, raw: &str, plan: &Plan) -> Processed {
+pub async fn run(models_dir: &std::path::Path, raw: &str, plan: &Plan) -> Processed {
     let fallback = deterministic(raw, plan);
     if !plan.polish || fallback.text.trim().is_empty() {
         return fallback;
@@ -131,10 +130,10 @@ pub async fn run(engine: &Engine, raw: &str, plan: &Plan) -> Processed {
         "timeoutMs": POLISH_BUDGET_MS,
     });
     let budget = Duration::from_millis(POLISH_BUDGET_MS + 300);
-    let polished = match engine.request("llm.polish", params, budget).await {
+    let polished = match crate::llm::request(models_dir, "llm.polish", params, budget).await {
         Ok(v) => v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string),
         Err(e) => {
-            log::info!("polish skipped ({}); using the deterministic text", e.code());
+            log::info!("polish skipped ({e}); using the deterministic text");
             None
         }
     };
@@ -197,7 +196,7 @@ mod tests {
 
     #[test]
     fn plans_follow_the_app() {
-        let s = Settings { polish_model: crate::settings::APPLE_FOUNDATION.into(), ..Settings::default() };
+        let s = Settings { polish_model: crate::llm::QWEN3_4B.into(), cleanup: CleanupLevel::Light, ..Settings::default() };
         let slack = plan(&s, vec![], vec![], target("com.tinyspeck.slackmacgap", "Slack"), true);
         assert_eq!(slack.kind, Some(AppKind::WorkChat));
         assert_eq!(slack.tone, Some(StyleTone::Formal));

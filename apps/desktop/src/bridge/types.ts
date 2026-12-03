@@ -180,6 +180,8 @@ export interface Settings {
   voicePace: number;
   /** The pace was moved past the old default of 1 once (settings.rs). */
   voicePaceV2?: boolean;
+  /** Medium cleanup became the default (D80); set once settings have moved. */
+  cleanupV2?: boolean;
 }
 
 /* ---------- Permissions and system ---------- */
@@ -284,6 +286,22 @@ export interface AgentVisual {
   target?: { x: number; y: number; width: number; height: number };
   /** Set when another agent is driving Flow through MCP; the ring's label names it ("Claude Code is using Flow"). */
   client?: string;
+}
+
+/** Flow is working on a task, from its start to its end ('agent-working'). The overlay keeps the screen ring up the whole time and turns it rainbow after five minutes. */
+export interface AgentWorking {
+  active: boolean;
+  planId?: string;
+  mode: AgentExecution;
+  /** When the work started, in milliseconds since 1970. */
+  since: number;
+}
+
+/** The camera housing at the top of a built-in display, in points from the main display's top-left. */
+export interface ScreenNotch {
+  x: number;
+  width: number;
+  height: number;
 }
 
 /* ---------- Flow for other agents (MCP, D72) ---------- */
@@ -403,6 +421,8 @@ export type AgentTaskEvent =
   | { kind: 'say'; planId: string; text: string }
   | { kind: 'step'; planId: string; id: string; title: string; status: 'running' | 'done' | 'failed' | 'denied'; detail?: string }
   | { kind: 'ask'; planId: string; requestId: string; title: string; reason: string }
+  /** The user sent Flow a note while it works ("wait, undo that"). */
+  | { kind: 'note'; planId: string; text: string }
   | { kind: 'done'; planId: string; ok: boolean; text: string };
 
 /* ---------- Events pushed from native ---------- */
@@ -419,6 +439,10 @@ export interface BridgeEvents {
   'agent-task': AgentTaskEvent;
   'code-event': { sessionId: string; event: CodeEvent };
   'agent-visual': AgentVisual;
+  /** Flow started or finished working on a task. */
+  'agent-working': AgentWorking;
+  /** "Tell Flow" was pressed on the screen overlay: the Agent screen readies its note box. */
+  'agent-note-open': Record<string, never>;
   speech: SpeechState;
   /** Usage changed after a dictation. */
   stats: UsageStats;
@@ -494,6 +518,14 @@ export interface Bridge {
     stop(planId: string): Promise<void>;
     /** Answers a screen task's question: allow or deny one action. */
     taskAnswer(requestId: string, allow: boolean): Promise<void>;
+    /** Sends Flow a note while it works on a screen task; it reads it before its next action. Resolves to the plan it went to. */
+    taskNote(planId: string | null, text: string): Promise<string>;
+    /** The overlay's clickable areas (its buttons), in screen points. */
+    overlayHits(rects: { x: number; y: number; width: number; height: number }[]): Promise<void>;
+    /** The main display's notch, if it has one. */
+    overlayNotch(): Promise<ScreenNotch | null>;
+    /** Brings up the Agent screen with its note box ready (Tell Flow on the overlay). */
+    openNote(): Promise<void>;
     log(): Promise<ActionLogEntry[]>;
     undo(entryId: string): Promise<ActionLogEntry>;
   };

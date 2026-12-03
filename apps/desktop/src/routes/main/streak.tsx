@@ -5,7 +5,7 @@
  * 12-week calendar. The numbers come from bridge.stats, which the app keeps apart from history.
  */
 import { useEffect, useState } from 'react';
-import { FLAME_NAME, FireIcon, flameTier, nextFlame } from '@ui/icons/FireIcon';
+import { FLAME_NAME, FireIcon, flameTier } from '@ui/icons/FireIcon';
 import { cn } from '@ui/components/cn';
 import { bridge } from '@/bridge';
 import type { UsageDay, UsageStats } from '@/bridge/types';
@@ -115,21 +115,8 @@ export function StreakPage() {
         <div className="flex flex-col gap-1">
           <p className="font-display text-disp-2 text-ink">{lit ? `${days(stats.streak)} in a row` : 'No streak yet'}</p>
           <p className="text-[14px] leading-5 text-ink-muted">
-            {lit
-              ? stats.activeToday
-                ? `Today counts. Your best is ${days(stats.bestStreak)}.`
-                : `Dictate anything today to keep it going. Your best is ${days(stats.bestStreak)}.`
-              : 'Dictate once today and the flame lights.'}
+            {lit ? (stats.activeToday ? 'Today counts.' : 'Dictate anything today to keep it going.') : 'Dictate once today and the flame lights.'}
           </p>
-          {lit && (
-            <p className="font-pixel text-px-1 text-ink-muted">
-              {FLAME_NAME[flameTier(stats.streak)]}
-              {(() => {
-                const next = nextFlame(stats.streak);
-                return next ? `. ${FLAME_NAME[next.tier]} at ${next.at} days.` : '. The hottest flame there is.';
-              })()}
-            </p>
-          )}
         </div>
       </div>
       <div className="grid gap-3 @sm:grid-cols-3">

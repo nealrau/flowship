@@ -18,7 +18,7 @@
 pub(crate) mod anthropic;
 mod events;
 mod net;
-mod openai;
+pub(crate) mod openai;
 mod remote_plan;
 pub(crate) mod session;
 mod sse;
@@ -177,7 +177,7 @@ pub fn choose(keys: &[ProviderKeyStatus]) -> Result<Choice, String> {
     let model = match key.model.clone().filter(|m| !m.trim().is_empty()) {
         Some(model) => model,
         None if key.provider == "anthropic" => anthropic::DEFAULT_MODEL.to_string(),
-        None => return Err(format!("Choose a model for {name} in Settings, Code.")),
+        None => return Err(format!("Choose a model for {name} in Code, Key and folder.")),
     };
     Ok(Choice { provider: key.provider.clone(), name, base_url, model })
 }
@@ -209,14 +209,19 @@ pub async fn code_shape_task(state: State<'_, AppState>, spoken: String) -> Resu
         return Err("Say what you want built or fixed first.".into());
     }
     let params = json!({ "spoken": spoken, "timeoutMs": 5500 });
-    match state.engine.request("llm.shapeTask", params, Duration::from_secs(6)).await {
+    let shaped = if crate::llm::ready(&state.paths.models()) {
+        crate::llm::request(&state.paths.models(), "llm.shapeTask", params, Duration::from_secs(20)).await
+    } else {
+        Err("Flow's on-device model is not downloaded".to_string())
+    };
+    match shaped {
         Ok(v) => {
             if let Some(shaped) = read_shaped(&v) {
                 return Ok(shaped);
             }
             log::info!("code: the on-device model's task was empty; using the built-in shaper");
         }
-        Err(e) => log::info!("code: the on-device model did not shape the task ({})", e.code()),
+        Err(e) => log::info!("code: the on-device model did not shape the task ({e})"),
     }
     Ok(task::shape(&spoken).into())
 }
@@ -312,13 +317,13 @@ mod tests {
         let c = choose(&keys).unwrap();
         assert_eq!((c.provider.as_str(), c.model.as_str(), c.name.as_str()), ("anthropic", "claude-opus-5-5", "Anthropic"));
         // No guessed model names for anyone else.
-        assert_eq!(choose(&keys[..1]).unwrap_err(), "Choose a model for OpenAI in Settings, Code.");
-        assert_eq!(choose(&[key("groq", Some("https://api.groq.com/openai/v1"), Some(" "))]).unwrap_err(), "Choose a model for Groq in Settings, Code.");
+        assert_eq!(choose(&keys[..1]).unwrap_err(), "Choose a model for OpenAI in Code, Key and folder.");
+        assert_eq!(choose(&[key("groq", Some("https://api.groq.com/openai/v1"), Some(" "))]).unwrap_err(), "Choose a model for Groq in Code, Key and folder.");
         let own = choose(&[key("openai", Some("https://api.openai.com/v1"), Some("gpt-6.2-sol"))]).unwrap();
         assert_eq!(own.model, "gpt-6.2-sol");
         let local = choose(&[key("custom", Some("http://localhost:11434/v1"), Some("qwen3-coder"))]).unwrap();
         assert_eq!(local.name, "localhost:11434");
-        assert_eq!(choose(&[key("custom", Some("http://localhost:11434/v1"), None)]).unwrap_err(), "Choose a model for localhost:11434 in Settings, Code.");
+        assert_eq!(choose(&[key("custom", Some("http://localhost:11434/v1"), None)]).unwrap_err(), "Choose a model for localhost:11434 in Code, Key and folder.");
         assert!(choose(&[key("custom", Some("http://llm.example.com/v1"), Some("m"))]).unwrap_err().contains("https"));
         assert!(choose(&[]).unwrap_err().contains("Add an API key"));
     }

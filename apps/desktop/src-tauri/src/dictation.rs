@@ -626,13 +626,13 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
             .clone()
             .filter(|s| !s.trim().is_empty())
             .or_else(|| start_ctx.selection.clone().filter(|s| !s.trim().is_empty()));
-        if !state.engine.llm_available() {
-            state.bubble.error("Voice edits need Apple Intelligence. Turn it on in System Settings.");
+        if !crate::llm::ready(&state.paths.models()) {
+            state.bubble.error("Voice edits need Flow's on-device model. Download it in Settings, Speech.");
             play(state, "error");
             return;
         }
         let params = json!({ "instruction": transcript.text, "selection": selection.clone().unwrap_or_default(), "appName": ctx.app.name });
-        let edited = state.engine.request("llm.edit", params, Duration::from_secs(10)).await;
+        let edited = crate::llm::request(&state.paths.models(), "llm.edit", params, Duration::from_secs(20)).await;
         let text = match edited.ok().and_then(|v| v.get("text").and_then(|t| t.as_str()).map(str::to_string)) {
             Some(t) if !t.trim().is_empty() => t,
             _ => {
@@ -654,8 +654,8 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
             before_cursor: ctx.before_cursor.clone(),
             after_cursor: ctx.after_cursor.clone(),
         };
-        let plan = scribe::plan(&settings, dictionary_entries(state), snippet_entries(state), target, state.engine.llm_available());
-        let out = scribe::run(&state.engine, &transcript.text, &plan).await;
+        let plan = scribe::plan(&settings, dictionary_entries(state), snippet_entries(state), target, crate::llm::ready(&state.paths.models()));
+        let out = scribe::run(&state.paths.models(), &transcript.text, &plan).await;
         (out.text, out.edits, plan.kind, false, "dictation")
     };
     if text.trim().is_empty() {

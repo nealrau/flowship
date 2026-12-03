@@ -98,6 +98,13 @@ pub(crate) fn make_overlay(
         .map_err(|e| PlatformError::Other(format!("could not reach the main thread: {e}")))
 }
 
+/// Lets the overlay take clicks or pass them through.
+pub(crate) fn set_overlay_interactive(window: &tauri::WebviewWindow, interactive: bool) -> Result<(), PlatformError> {
+    window
+        .set_ignore_cursor_events(!interactive)
+        .map_err(|e| PlatformError::Other(format!("could not set click-through: {e}")))
+}
+
 pub(crate) fn show_overlay(window: &tauri::WebviewWindow) -> Result<(), PlatformError> {
     let handle = window_handle(window)?;
     let interactive = interactive_for(handle);

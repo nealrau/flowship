@@ -13,8 +13,9 @@
 //!    the shared one), and copies them to `binaries/<name>-<target triple>`
 //!    for `externalBin`: the Phonon voice worker (`crates/flowship-voice`,
 //!    D73; with the `phonon-tts` feature) and the Flow MCP bridge
-//!    (`crates/flowship-mcp`, D72). `FLOWSHIP_SKIP_VOICE_BUILD=1` and
-//!    `FLOWSHIP_SKIP_MCP_BUILD=1` skip them. A placeholder stands in for one
+//!    (`crates/flowship-mcp`, D72), and Flow's on-device language model
+//!    worker (`crates/flowship-llm`, D80). `FLOWSHIP_SKIP_VOICE_BUILD=1`,
+//!    `FLOWSHIP_SKIP_MCP_BUILD=1`, and `FLOWSHIP_SKIP_LLM_BUILD=1` skip them. A placeholder stands in for one
 //!    that is skipped or fails in a debug profile; a release build fails.
 //! 3. Detects the tray icon PNGs. When both exist they are embedded; otherwise
 //!    the app draws a simple fallback icon at runtime.
@@ -38,6 +39,7 @@ fn main() {
         engine(&manifest_dir, &target);
         sidecar(&manifest_dir, &target, &VOICE);
         sidecar(&manifest_dir, &target, &MCP);
+        sidecar(&manifest_dir, &target, &LLM);
     }
 
     tauri_build::build();
@@ -194,6 +196,18 @@ echo '{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"This build of
 exit 1
 "#,
     without: "other agents cannot reach Flow until it builds",
+};
+
+const LLM: Sidecar = Sidecar {
+    package: "flowship-llm",
+    feature: None,
+    skip_env: "FLOWSHIP_SKIP_LLM_BUILD",
+    placeholder: r#"#!/bin/sh
+# Placeholder written by apps/desktop/src-tauri/build.rs: this build has no
+# on-device language model worker, so dictation keeps its deterministic cleanup.
+exit 1
+"#,
+    without: "dictation keeps its deterministic cleanup until it builds",
 };
 
 fn sidecar(manifest_dir: &Path, target: &str, car: &Sidecar) {

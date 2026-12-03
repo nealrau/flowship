@@ -137,6 +137,25 @@ const WHISPER_TURBO_FILES: &[ModelFile] = &[
     SILERO_VAD,
 ];
 
+/// Flow's own language model (D80), one per memory tier, pinned to a
+/// revision: Qwen3 4B Instruct 2507 and Qwen3 1.7B (Apache-2.0, Alibaba's Qwen
+/// team), quantized to GGUF Q4_K_M by Unsloth.
+/// https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF
+/// https://huggingface.co/unsloth/Qwen3-1.7B-GGUF
+const QWEN3_4B_FILES: &[ModelFile] = &[ModelFile {
+    path: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+    url: "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+    size_bytes: 2_497_281_120,
+    sha256: "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+}];
+
+const QWEN3_1_7B_FILES: &[ModelFile] = &[ModelFile {
+    path: "Qwen3-1.7B-Q4_K_M.gguf",
+    url: "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/d7f544eead698dbd1f15126ef60b45a1e1933222/Qwen3-1.7B-Q4_K_M.gguf",
+    size_bytes: 1_107_409_472,
+    sha256: "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
+}];
+
 /// An open speech model as the model list shows it.
 pub struct SpeechModel {
     pub id: &'static str,
@@ -241,6 +260,8 @@ pub const DOWNLOADS: &[Download] = &[
     Download { id: settings::PARAKEET_V3, files: PARAKEET_V3_FILES },
     Download { id: settings::WHISPER_TURBO, files: WHISPER_TURBO_FILES },
     Download { id: crate::voice::VOICE_MODEL_ID, files: PHONON_FILES },
+    Download { id: crate::llm::QWEN3_4B, files: QWEN3_4B_FILES },
+    Download { id: crate::llm::QWEN3_1_7B, files: QWEN3_1_7B_FILES },
 ];
 
 pub fn download_spec(id: &str) -> Option<&'static Download> {
@@ -251,6 +272,7 @@ pub fn download_spec(id: &str) -> Option<&'static Download> {
 fn supported(id: &str) -> bool {
     match id {
         crate::voice::VOICE_MODEL_ID => crate::voice::PHONON_RUNTIME,
+        crate::llm::QWEN3_4B | crate::llm::QWEN3_1_7B => crate::llm::available(),
         _ => speech_model(id).is_some() && cfg!(feature = "open-asr"),
     }
 }
@@ -300,7 +322,6 @@ impl Models {
     /// recommended speech model (D74).
     pub fn list(&self, speech_locales: Option<usize>, apple_intelligence: Option<&str>, system_languages: &[String]) -> Vec<ModelInfo> {
         let mut out = Vec::new();
-        let macos = cfg!(target_os = "macos");
         let recommended = settings::speech_engine_for(system_languages);
         for model in SPEECH_MODELS {
             let Some(spec) = download_spec(model.id) else { continue };
@@ -323,27 +344,28 @@ impl Models {
         // more accurate, and each one below runs smoothly on every Mac FlowShip
         // supports (user request: only the best model for each use case).
         let _ = speech_locales;
-        if macos {
-            let status = match apple_intelligence {
-                Some("available") => Status::Ready,
-                Some("unsupported") => Status::Unsupported,
-                _ => Status::Available,
-            };
+        // Flow's own language model, the one sized for this Mac (D80); Apple's is no longer offered.
+        let _ = apple_intelligence;
+        let flow_model = crate::llm::model_for_this_mac();
+        if let Some(spec) = download_spec(flow_model) {
+            let (status, running) = self.status_of(spec);
+            let (name, size_word) = if flow_model == crate::llm::QWEN3_4B { ("Qwen3 4B Instruct", "4 billion") } else { ("Qwen3 1.7B", "1.7 billion") };
             out.push(ModelInfo {
-                id: settings::APPLE_FOUNDATION.into(),
+                id: flow_model.into(),
                 kind: "language",
-                name: "Apple on-device language model".into(),
-                source: Source::BuiltIntoMacos,
-                size_bytes: 0,
-                languages: "Apple Intelligence languages".into(),
-                license: "Part of macOS".into(),
+                name: format!("{} on-device model ({name})", crate::brand::assistant_name()),
+                source: Source::Download,
+                size_bytes: spec.size_bytes(),
+                languages: "English and about 100 more".into(),
+                license: "Apache-2.0".into(),
                 status,
-                progress: None,
+                progress: running,
                 recommended: Some(true),
                 note: Some(match status {
-                    Status::Ready => "Used for polish, voice edits, and Agent. Requires Apple Intelligence.".into(),
-                    Status::Unsupported => "This Mac does not support Apple Intelligence.".into(),
-                    _ => "Turn on Apple Intelligence in System Settings to use it.".into(),
+                    Status::Unsupported => "This build of FlowShip cannot run it.".into(),
+                    _ => format!(
+                        "Best for this Mac: a {size_word} parameter open model that runs on its GPU. It fixes grammar and punctuation in dictation, edits text by voice, and plans Agent requests, all on device. By Alibaba's Qwen team under Apache-2.0, quantized to GGUF by Unsloth."
+                    ),
                 }),
             });
         }

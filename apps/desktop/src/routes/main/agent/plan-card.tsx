@@ -7,7 +7,7 @@
  * step that waits for approval asks in an alert dialog (StepApproval), so the
  * question reaches you on any Agent page.
  */
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { AgentPlan, PlanStep, RiskLevel } from '@/bridge/types';
 import { ApprovalDetail, ApprovalDialog } from '@ui/components/approval-card';
 import { Button } from '@ui/components/button';
@@ -25,6 +25,7 @@ import { CustomRulesDialog } from './custom-rules';
 import { PERMISSION_INFO, PermissionPicker, useAgentPermission } from './permission';
 import { ReplyBubble } from './reply';
 import { TaskFeed } from './task-feed';
+import { MainContext } from '../context';
 import { decide } from '@/lib/permissions';
 
 const WHY_ASK: Record<RiskLevel, string> = {
@@ -268,6 +269,7 @@ function usePlanView(raw: AgentPlan | null): AgentPlan | null {
 }
 
 export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNewRequest: () => void }) {
+  const main = useContext(MainContext);
   const { runInFlight, answers, answering, error, run, discard, stop, stopping, stopped } = agent;
   const [execution, setExecution] = useAgentExecution();
   const permission = useAgentPermission();
@@ -364,9 +366,17 @@ export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNe
     );
   else
     actions = (
-      <Button ref={primaryRef} variant={stage === 'finished' ? 'primary' : 'secondary'} icon={<PixelIcon name="plus" />} onClick={onNewRequest}>
-        New request
-      </Button>
+      <>
+        {/* Smart Detection said this needs a saved API key (D81): one press to add it. */}
+        {stage === 'empty' && main && /Code, Key and folder/.test(plan.summary) && (
+          <Button variant="primary" icon={<PixelIcon name="key" />} onClick={() => main.go('code', { page: 'setup', focus: true })}>
+            Add a key
+          </Button>
+        )}
+        <Button ref={primaryRef} variant={stage === 'finished' ? 'primary' : 'secondary'} icon={<PixelIcon name="plus" />} onClick={onNewRequest}>
+          New request
+        </Button>
+      </>
     );
 
   return (

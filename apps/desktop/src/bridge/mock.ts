@@ -5,7 +5,7 @@
  */
 import type {
   UpdateStatus,
-  ActionLogEntry, AgentPlan, Bridge, BridgeEvents, BubbleSnapshot, CodeEvent, DictionaryEntry, HistoryEntry,
+  ActionLogEntry, AgentExecution, AgentPlan, Bridge, BridgeEvents, BubbleSnapshot, CodeEvent, DictionaryEntry, HistoryEntry,
   ModelInfo, PermissionKind, PermissionState, PermissionStatus, PlanStep, ProviderId, ProviderKeyStatus, Settings,
   McpClient, Snippet, SpeechState, StructuredTask, SystemInfo, UsageDay, VoiceInfo,
 } from './types';
@@ -73,7 +73,7 @@ let settings: Settings = {
   sounds: true,
   soundVolume: 0.6,
   bubble: 'while-dictating',
-  cleanup: 'light',
+  cleanup: 'medium',
   backtrack: true,
   spokenFormatting: true,
   smartMode: true,
@@ -82,7 +82,7 @@ let settings: Settings = {
   styles: { personal: 'casual', work: 'formal', email: 'formal', other: 'formal' },
   language: 'auto',
   speechEngine: 'parakeet-tdt-0.6b-v2',
-  polishModel: 'apple-foundation',
+  polishModel: 'qwen3-4b-instruct-2507',
   historyRetentionDays: 30,
   launchAtLogin: true,
   theme: 'system',
@@ -100,6 +100,7 @@ let settings: Settings = {
   agentVoice: DEFAULT_VOICE,
   voicePace: 1.2,
   voicePaceV2: true,
+  cleanupV2: true,
 };
 
 let permissions: PermissionStatus = {
@@ -138,9 +139,9 @@ let models: ModelInfo[] = [
     note: 'Best for the languages Parakeet does not cover, about 100 in all. By OpenAI under MIT.',
   },
   {
-    id: 'apple-foundation', kind: 'language', name: 'Apple on-device language model', source: 'built-into-macos', sizeBytes: 0,
-    languages: 'Apple Intelligence languages', license: 'Part of macOS', status: 'ready', recommended: true,
-    note: 'Used for polish, voice edits, and Agent. Requires Apple Intelligence.',
+    id: 'qwen3-4b-instruct-2507', kind: 'language', name: 'Flow on-device model (Qwen3 4B Instruct)', source: 'download', sizeBytes: 2_497_281_120,
+    languages: 'English and about 100 more', license: 'Apache-2.0', status: 'ready', recommended: true,
+    note: 'Best for this Mac: a 4 billion parameter open model that runs on its GPU. It fixes grammar and punctuation in dictation, edits text by voice, and plans Agent requests, all on device.',
   },
   {
     id: VOICE_MODEL_ID, kind: 'voice', name: 'Phonon 31M voices', source: 'download', sizeBytes: VOICE_MODEL_BYTES,
@@ -149,7 +150,75 @@ let models: ModelInfo[] = [
   },
 ];
 
-let actionLog: ActionLogEntry[] = [];
+// "?log=40" in the address starts the Activity page with that many past actions, to design paging.
+/* ---------- A preview screen task: Flow works through problems and reads notes between actions ---------- */
+
+let runningTask: string | null = null;
+let taskNotes: string[] = [];
+
+async function runScreenTask(plan: AgentPlan, task: AgentPlan['steps'][number], mode: AgentExecution, spot: (i: number) => { x: number; y: number }): Promise<AgentPlan> {
+  const planId = plan.id;
+  runningTask = planId;
+  taskNotes = [];
+  // "?worked=6" starts the clock six minutes ago, to see the rainbow ring.
+  const worked = typeof location === 'undefined' ? NaN : Number.parseFloat(new URLSearchParams(location.search).get('worked') ?? '');
+  emit('agent-working', { active: true, planId, mode, since: Date.now() - (Number.isFinite(worked) ? worked * 60_000 : 0) });
+  task.status = 'running';
+  emit('agent-plan', { ...plan });
+  const say = (text: string) => emit('agent-task', { kind: 'say', planId, text });
+  let n = 0;
+  const step = async (title: string, i: number, ms = 1400) => {
+    const sid = `t${++n}`;
+    emit('agent-task', { kind: 'step', planId, id: sid, title, status: 'running' });
+    emit('agent-visual', { active: true, mode, label: title, cursor: { ...spot(i), action: 'click' } });
+    await wait(ms);
+    emit('agent-task', { kind: 'step', planId, id: sid, title, status: 'done' });
+    emit('agent-visual', { active: false, mode });
+  };
+  const notes = async () => {
+    const came = taskNotes.splice(0);
+    for (const note of came) {
+      if (/undo/i.test(note)) {
+        say(`You asked me to undo that. Putting back my last answer.`);
+        await step('Pressing Command-Z in Safari', 1);
+      } else say(`Got your note: "${note}". Doing that next.`);
+    }
+  };
+  say('I found the DeltaMath tab in Safari and will work through the problems there.');
+  for (let p = 1; p <= 40 && !stoppedPlans.has(planId); p++) {
+    await notes();
+    if (stoppedPlans.has(planId)) break;
+    say(`Problem ${p}: 3x + ${p} = ${3 * p + p}, so 3x = ${3 * p} and x = ${p}.`);
+    await step(`Typing ${p} in the answer box`, p);
+    await notes();
+    if (stoppedPlans.has(planId)) break;
+    await step('Pressing Submit Answer', p + 1);
+    await wait(2500);
+  }
+  const stopped = stoppedPlans.has(planId);
+  task.status = stopped ? 'skipped' : 'done';
+  task.result = stopped ? 'Stopped.' : 'Done with the assignment.';
+  emit('agent-task', { kind: 'done', planId, ok: !stopped, text: task.result });
+  emit('agent-working', { active: false, planId, mode, since: 0 });
+  runningTask = null;
+  emit('agent-plan', { ...plan });
+  return plan;
+}
+
+let actionLog: ActionLogEntry[] = (() => {
+  const asked = typeof location === 'undefined' ? NaN : Number.parseInt(new URLSearchParams(location.search).get('log') ?? '', 10);
+  const outcomes: ActionLogEntry['outcome'][] = ['done', 'done', 'failed', 'denied', 'undone'];
+  return Array.from({ length: Number.isFinite(asked) ? Math.max(0, Math.min(500, asked)) : 0 }, (_, i) => ({
+    id: `seed-${i}`,
+    at: new Date(Date.now() - i * 7 * 60_000).toISOString(),
+    planId: `seed-plan-${Math.floor(i / 4)}`,
+    stepId: `s${i % 4}`,
+    description: i % 3 === 0 ? `Clicked Submit on problem ${i + 1} in Safari` : i % 3 === 1 ? `Typed the answer to problem ${i + 1}` : `Opened the DeltaMath tab`,
+    outcome: outcomes[i % outcomes.length] ?? 'done',
+    undoable: i % 5 === 0,
+    ...(i % 7 === 3 ? { client: 'Claude Code' } : {}),
+  }));
+})();
 const downloadTimers = new Map<string, ReturnType<typeof setInterval>>();
 const stoppedPlans = new Set<string>();
 const plans = new Map<string, AgentPlan>();
@@ -693,7 +762,13 @@ export const mockBridge: Bridge = {
   agent: {
     async plan(request) {
       await wait(900);
-      const plan = /ad ?block/i.test(request)
+      const plan = /deltamath|homework|assignment|music theory/i.test(request)
+        ? {
+            id: id(), request, model: 'Claude, with your Anthropic key', createdAt: new Date().toISOString(),
+            summary: request,
+            steps: [{ id: 's1', title: request, tool: 'screen.task', risk: 'read' as const, needsApproval: false, status: 'pending' as const }],
+          }
+        : /ad ?block/i.test(request)
         ? adBlockerPlan(request)
         : /tidy|organi[sz]e|screenshots/i.test(request)
         ? {
@@ -728,6 +803,8 @@ export const mockBridge: Bridge = {
       });
       const mode = settings.agentExecution;
       const spot = (i: number) => ({ x: Math.round(window.innerWidth * (0.25 + 0.17 * (i % 4))), y: Math.round(window.innerHeight * (0.3 + 0.12 * (i % 3))) });
+      const task = plan.steps.length === 1 && plan.steps[0]?.tool === 'screen.task' ? plan.steps[0] : null;
+      if (task && task.status === 'pending') return runScreenTask(plan, task, mode, spot);
       for (const [i, step] of plan.steps.entries()) {
         if (stoppedPlans.has(planId)) break;
         if (step.status !== 'pending') continue;
@@ -807,6 +884,28 @@ export const mockBridge: Bridge = {
     },
     async taskAnswer() {
       // The preview's screen task never asks.
+    },
+    async taskNote(planId, text) {
+      const target = planId ?? runningTask;
+      if (!target || target !== runningTask) throw new Error('Flow is not working on a task right now.');
+      const note = text.trim();
+      if (!note) throw new Error('Say or type something for Flow first.');
+      emit('agent-task', { kind: 'note', planId: target, text: note });
+      taskNotes.push(note);
+      return target;
+    },
+    async overlayHits() {
+      // The browser preview takes clicks anywhere.
+    },
+    async overlayNotch() {
+      // "?notch=1" draws the ring around a notch like a 14-inch MacBook Pro's.
+      if (typeof location === 'undefined' || !new URLSearchParams(location.search).has('notch')) return null;
+      const width = 186;
+      return { x: Math.round((window.innerWidth - width) / 2), width, height: 32 };
+    },
+    async openNote() {
+      emit('navigate', { route: '/agent' });
+      emit('agent-note-open', {});
     },
     async log() {
       return actionLog;

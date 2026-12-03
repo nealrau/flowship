@@ -83,7 +83,7 @@ export function AgentLog({
   );
   const listRef = useRef<HTMLDivElement | null>(null);
   // An entry with a detail line and its Undo row is about 96 px; plan for that so a page never overflows.
-  const perPage = useFitCount(listRef, { row: 96, reserve: 24 + 44 });
+  const perPage = useFitCount(listRef, { row: 96, reserve: 24 + 44, rows: 'li' });
   const paging = usePaging(visible, perPage, `${needle}|${status}`);
   const last = items.find((i) => i.undoable && i.status === 'done');
 

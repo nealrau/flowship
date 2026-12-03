@@ -14,6 +14,7 @@ mod dictation;
 mod engine;
 mod escape;
 mod keys;
+mod llm;
 mod logging;
 mod mcp;
 mod models;
@@ -102,6 +103,10 @@ pub fn run() {
             agent::agent_run,
             agent::agent_stop,
             agent::task::agent_task_answer,
+            agent::task::agent_task_note,
+            agent::agent_overlay_hits,
+            agent::agent_overlay_notch,
+            agent::agent_open_note,
             agent::agent_log,
             agent::agent_undo,
             stats::stats_get,
@@ -174,6 +179,7 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     app.manage(agent::AgentState::new(handle.clone(), db.clone(), settings.clone()));
     app.manage(code::CodeState::default());
     app.manage(agent::TaskAnswers::default());
+    app.manage(agent::TaskNotes::default());
     app.manage(voice::VoiceState::default());
     app.manage(uia::UiaState::new(handle.clone()));
     let mcp = mcp::McpState::new(handle.clone());
@@ -195,6 +201,11 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
 
     // Load the speech model and the language model now so the first dictation and polish are quick.
     speech.prewarm(&current.speech_engine, &current.language, current.polish_enabled());
+    // Flow's own model (D80) loads in its worker, so the first Medium cleanup is quick.
+    if current.polish_enabled() && current.cleanup == settings::CleanupLevel::Medium {
+        let models = app.state::<AppState>().paths.models();
+        tauri::async_runtime::spawn(async move { llm::warm(&models).await });
+    }
     updater::start_background(handle.clone());
     // Dev builds would register target/debug as the login item; only release builds sync it.
     if !cfg!(debug_assertions) {

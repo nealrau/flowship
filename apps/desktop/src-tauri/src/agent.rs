@@ -35,7 +35,7 @@ use crate::db::{Db, new_id, now_iso};
 use crate::settings::SettingsStore;
 use crate::state::AppState;
 use runtime::{FilesFactory, Hooks, Policy, RunPrefs, Runtime, TaskHook, TaskRequest};
-pub use task::TaskAnswers;
+pub use task::{TaskAnswers, TaskNotes};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
@@ -73,8 +73,9 @@ impl AgentState {
                 }
             }),
             visual: Arc::new(move |visual: &AgentVisual| {
-                // While a run is on screen, Esc belongs to Agent (escape.rs).
-                crate::escape::set_agent(visual.active);
+                // While a run is on screen, Esc belongs to Agent (escape.rs); in
+                // Watch mode for the whole task, not only during each action.
+                crate::escape::set_agent(visual.active || run_overlay.working_in_watch());
                 run_overlay.apply(visual);
             }),
             screen: Arc::new(move || overlay::main_screen(&screen_app)),
@@ -165,35 +166,72 @@ pub async fn agent_plan(state: State<'_, AppState>, agent: State<'_, AgentState>
     .await
     .unwrap_or_else(|_| plan::Context { windows, ..plan::Context::default() });
 
-    // Agent may always use the keys saved in FlowShip (user instruction). With an
-    // Anthropic key, Flow works on screen with Claude, step by step (D79).
+    // Smart Detection (D81): Flow decides what a request needs, so the user never
+    // has to say which model or key to use. Agent may always use the keys saved
+    // in FlowShip (user instruction): work inside apps and pages goes to a screen
+    // task on a saved key (Anthropic first, D79); what Flow's own tools can do
+    // stays on this Mac (D80); when neither can, Flow says what would let it.
     let keys = state.db.keys_list().unwrap_or_default();
-    if !windows && keys.iter().any(|k| k.provider == "anthropic") {
-        let built = plan::screen_task_plan(&request, new_id(), now_iso());
-        return Ok(agent.runtime.insert(built, Vars::new(), &prefs(&state).policy));
+    let screen = if windows { Err("Screen tasks are not on Windows yet.".to_string()) } else { crate::code::choose(&keys) };
+    let policy = prefs(&state).policy;
+    let screen_plan = |choice: &crate::code::Choice| plan::screen_task_plan(&request, &plan::screen_model_label(&choice.provider, &choice.name, &choice.model), new_id(), now_iso());
+    if !windows && plan::fit(&request) == plan::Fit::Screen {
+        let built = match &screen {
+            Ok(choice) => screen_plan(choice),
+            Err(why) => plan::needs_key_plan(&request, &too_big(keys.is_empty(), why), new_id(), now_iso()),
+        };
+        log::info!("agent: smart detection: work on screen ({})", if screen.is_ok() { "a saved key" } else { "no usable key; told the user" });
+        return Ok(agent.runtime.insert(built, Vars::new(), &policy));
     }
 
     let params = plan::engine_params(&request, &ctx);
-    // Another provider's key plans first; the on-device model and the built-in plans stay the fallback.
+    // Flow's own on-device model plans first, so what its tools can do stays on this Mac (D80).
+    let models = state.paths.models();
+    let engine = if crate::llm::ready(&models) {
+        crate::llm::request(&models, "llm.plan", params.clone(), Duration::from_secs(25)).await.map_err(|e| e.split(':').next().unwrap_or("failed").to_string())
+    } else {
+        Err("unavailable".to_string())
+    };
+    if let Err(code) = &engine {
+        log::info!("agent: the on-device model did not plan ({code})");
+    }
+    let planned_here = engine.as_ref().ok().and_then(|v| plan::read_engine_answer(v).ok()).is_some_and(|a| !a.steps.is_empty());
+    // A saved key plans with Flow's tools what the on-device model could not.
     let mut remote = None;
-    if !keys.is_empty() {
+    if !planned_here && !keys.is_empty() {
         match crate::code::plan_remotely(&code, &keys, &params).await {
             Ok(Some((answer, model))) => match plan::build_remote(&request, &answer, &model, windows, new_id(), now_iso()) {
-                Ok(built) => remote = Some(built),
-                Err(e) => log::info!("agent: {e}; asking the on-device model"),
+                Ok(built) if !built.plan.steps.is_empty() => remote = Some(built),
+                Ok(_) => log::info!("agent: the remote model found no steps for Flow's tools"),
+                Err(e) => log::info!("agent: {e}"),
             },
-            Ok(None) => log::info!("agent: the remote model is on but no Code key is saved; asking the on-device model"),
-            Err(e) => log::info!("agent: the remote model did not plan ({e}); asking the on-device model"),
+            Ok(None) => {}
+            Err(e) => log::info!("agent: the remote model did not plan ({e})"),
         }
     }
     let built = match remote {
-        Some(built) => built,
-        None => {
-            let engine = state.engine.request("llm.plan", params, Duration::from_millis(plan::ENGINE_WAIT_MS)).await.map_err(|e| e.code().to_string());
-            if let Err(code) = &engine {
-                log::info!("agent: the on-device model did not plan ({code})");
+        Some(built) => Ok(built),
+        None => plan::build_plan(&request, engine, windows, new_id(), now_iso()),
+    };
+    // Flow's tools cannot do it: a screen task on a saved key can, or Flow says what would let it.
+    let built = match built {
+        Ok(built) if !built.plan.steps.is_empty() => built,
+        other => {
+            if let Ok(choice) = &screen {
+                log::info!("agent: smart detection: Flow's tools cannot do this; working on screen instead");
+                return Ok(agent.runtime.insert(screen_plan(choice), Vars::new(), &policy));
             }
-            plan::build_plan(&request, engine, windows, new_id(), now_iso())?
+            let hint = if windows { String::new() } else { too_big(keys.is_empty(), screen.as_ref().err().map(String::as_str).unwrap_or_default()) };
+            match other {
+                Ok(mut built) => {
+                    if !hint.is_empty() {
+                        built.plan.summary = hint.clone();
+                        built.plan.reply = Some(hint);
+                    }
+                    built
+                }
+                Err(e) => return Err(if hint.is_empty() { e } else { hint }),
+            }
         }
     };
 
@@ -209,13 +247,28 @@ pub async fn agent_plan(state: State<'_, AppState>, agent: State<'_, AgentState>
     Ok(agent.runtime.insert(built, vars, &prefs(&state).policy))
 }
 
+/// What Flow says when a request is more than its on-device model can do and
+/// no saved key can take it (Smart Detection, D81).
+fn too_big(no_keys: bool, why: &str) -> String {
+    let lead = "This one means working inside your apps, which is more than Flow's on-device model can do well.";
+    if no_keys {
+        format!("{lead} Add an API key in Code, Key and folder (Anthropic works best), and Flow will use it for tasks like this on its own.")
+    } else {
+        format!("{lead} {why}")
+    }
+}
+
 /// Runs one waiting step, once; the next step that pauses asks again.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn agent_approve(app: AppHandle, state: State<'_, AppState>, agent: State<'_, AgentState>, plan_id: String, step_id: String) -> Result<PlanStep, String> {
     if crate::mcp::is_approval(&plan_id) {
         return answer_mcp(&app, &plan_id, &step_id, true);
     }
-    agent.runtime.approve(&plan_id, &step_id, &prefs(&state)).await
+    let prefs = prefs(&state);
+    agent.overlay.begin_work(&plan_id, prefs.mode);
+    let step = agent.runtime.approve(&plan_id, &step_id, &prefs).await;
+    agent.overlay.end_work(&plan_id);
+    step
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -272,7 +325,33 @@ pub fn open_for_mcp(target: OpenTarget, background: bool) -> Result<String, Stri
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn agent_run(state: State<'_, AppState>, agent: State<'_, AgentState>, plan_id: String) -> Result<AgentPlan, String> {
-    agent.runtime.run(&plan_id, &prefs(&state)).await
+    // The screen ring stays up from the first step to the last (overlay.rs).
+    let prefs = prefs(&state);
+    agent.overlay.begin_work(&plan_id, prefs.mode);
+    let plan = agent.runtime.run(&plan_id, &prefs).await;
+    agent.overlay.end_work(&plan_id);
+    plan
+}
+
+/// Where the overlay banner's buttons are on screen, so they take clicks.
+#[tauri::command]
+pub fn agent_overlay_hits(agent: State<'_, AgentState>, rects: Vec<Rect>) {
+    agent.overlay.set_hits(rects);
+}
+
+/// The main display's notch, so the screen ring can go around it.
+#[tauri::command]
+pub async fn agent_overlay_notch() -> Option<crate::platform::Notch> {
+    tauri::async_runtime::spawn_blocking(crate::platform::main_screen_notch).await.ok().flatten()
+}
+
+/// "Tell Flow" on the overlay: brings up the Agent screen with the note box
+/// ready. The task keeps going.
+#[tauri::command]
+pub fn agent_open_note(app: AppHandle) {
+    crate::ui::show_main(&app);
+    let _ = app.emit("navigate", serde_json::json!({ "route": "/agent" }));
+    let _ = app.emit("agent-note-open", serde_json::json!({}));
 }
 
 /// Stops a plan after its current step; the rest are skipped and logged.

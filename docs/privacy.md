@@ -9,6 +9,7 @@ FlowShip is a free, open-source app that runs on your Mac. It has no accounts, n
 - **Your voice and transcripts.** Speech is turned into text on your Mac, by an open speech model FlowShip downloads once (Parakeet or Whisper, run on your Mac with Metal), or by Apple's on-device speech engine if you choose it in Settings. Recordings that FlowShip keeps so you can undo a cancel or retry a failed transcription stay in `~/Library/Caches/FlowShip/audio` and are deleted automatically after 14 days at most. Taps and accidental key presses are never kept.
 - **History, dictionary, snippets, and settings.** Stored in a local database in `~/Library/Application Support/FlowShip`. History is kept for the number of days you choose, or forever if you choose that.
 - **Flow's replies and voices.** Flow plans and speaks on your Mac. Voice models are downloaded once and run locally.
+- **Grammar, punctuation, and voice edits.** Flow's own language model (Qwen3, an open model downloaded once) runs on your Mac's GPU. Your dictation and the text you edit by voice never leave it.
 - **API keys for Code mode.** Stored in the macOS Keychain, never in files or logs.
 
 ## When FlowShip uses the network
@@ -18,6 +19,7 @@ FlowShip connects to the internet only for these, and never sends your content t
 - **Model downloads** (speech, voice, and optional models), from Hugging Face, when you choose to download them.
 - **Update checks**, to the project's release page on GitHub, which you can turn off in Settings.
 - **Code mode**, which sends your coding task and the files you let it read to the model provider whose API key you added (for example Anthropic or OpenAI), under that provider's terms.
+- **Agent tasks that need a stronger model.** Flow decides what each request needs (Smart Detection). Opening apps, folders, pages, and settings, and tidying files, stay on your Mac. Work inside apps and pages, like an assignment in Safari or a reply to an email, runs on the model of an API key you saved in Code (Anthropic first), under that provider's terms: your request, and what Flow reads or sees on screen while it works on it, including any notes you send it, go to that provider. Without a saved key, Flow tells you instead of sending anything.
 - **Remote model for Agent**, off by default and labeled in Settings as leaving your device. When you turn it on and have a Code mode key saved, Flow plans Agent requests with that key's provider (Anthropic first, otherwise the key you saved, with the model you chose for it), under that provider's terms. Each plan sends only your request, the list of Flow's tools, and the context Flow plans with: the names of the front app and your default browser, and the folders Agent may use. It never sends what is on your screen or in your files. If the provider does not answer, Flow plans on your Mac as usual.
 
 ## When other agents use Flow (Flow MCP)

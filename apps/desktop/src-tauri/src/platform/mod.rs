@@ -243,6 +243,30 @@ pub fn hide_overlay(window: &tauri::WebviewWindow) -> Result<(), PlatformError> 
     imp::hide_overlay(window)
 }
 
+/// The camera housing at the top of a built-in display, in points from the
+/// main display's top-left: where it starts, how wide, and how tall.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct Notch {
+    pub x: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// The main display's notch, when it has one.
+pub fn main_screen_notch() -> Option<Notch> {
+    imp::main_screen_notch()
+}
+
+/// Lets the overlay take clicks (over its buttons) or pass them all through.
+pub fn set_overlay_interactive(window: &tauri::WebviewWindow, interactive: bool) -> Result<(), PlatformError> {
+    imp::set_overlay_interactive(window, interactive)
+}
+
+/// Where the pointer is, in points from the main display's top-left.
+pub fn pointer_location() -> Option<(f64, f64)> {
+    imp::pointer_location()
+}
+
 /// Bottom-centre position for the bubble on the screen that has the mouse pointer.
 pub fn bubble_position(width: f64, height: f64) -> (f64, f64) {
     imp::bubble_position(width, height)

@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 pub const ENGINE_TIMEOUT_MS: u64 = 7500;
 pub const ENGINE_WAIT_MS: u64 = 8000;
 const MAX_STEPS: usize = 8;
-const ON_DEVICE: &str = "Apple on-device language model";
+const ON_DEVICE: &str = "Flow's on-device model";
 
 #[derive(Clone, Debug, Default)]
 pub struct Context {
@@ -200,8 +200,77 @@ pub fn build_remote(request: &str, answer: &Value, model: &str, windows: bool, i
     Ok(assemble(request, &drafts, details, summary, answer.reasoning, model.into(), windows, id, created_at))
 }
 
-/// A screen task (D79): one step that works on screen with Claude until the request is done.
-pub fn screen_task_plan(request: &str, id: String, created_at: String) -> BuiltPlan {
+/// Smart Detection (D81): what a request needs, so the user never has to say
+/// which model or key to use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    /// Flow's own tools on this Mac can do it (open an app, a folder, a page or
+    /// a setting; tidy files), so Flow's on-device model plans it.
+    Local,
+    /// Work inside apps and pages (answering, filling in, writing, replying,
+    /// clicking through): a screen task on the user's own key.
+    Screen,
+}
+
+/// Verbs for work inside apps and pages.
+const SCREEN_VERBS: &[&str] = &[
+    "complete", "finish", "solve", "answer", "fill", "write", "draft", "reply", "respond", "summarize", "summarise", "review", "edit", "proofread", "translate",
+    "research", "compare", "book", "schedule", "practice", "practise", "study", "grade", "submit", "type", "click", "scroll", "watch", "listen", "transcribe",
+    "comment", "post", "rsvp", "unsubscribe", "checkout",
+];
+/// Things that live inside apps and pages.
+const SCREEN_THINGS: &[&str] = &[
+    "homework", "assignment", "assignments", "worksheet", "quiz", "quizzes", "test", "exam", "lesson", "problems", "questions", "essay", "form", "email",
+    "emails", "inbox", "message", "messages", "document", "doc", "spreadsheet", "slides", "presentation", "article", "cart", "flight", "flights", "hotel",
+    "reservation", "meeting", "deltamath", "canvas", "classroom", "khan", "quizlet", "schoology", "ixl",
+];
+/// Ways of pointing at what is on screen now.
+const ON_SCREEN: &[&str] = &["this page", "this tab", "the tab", "my tabs", "on screen", "on my screen", "what's on", "what is on", "this window", "this site", "this video", "this email"];
+/// A request this long is several things at once.
+const LONG_REQUEST_WORDS: usize = 18;
+
+/// Smart Detection: whether a request fits Flow's own tools or needs work on screen.
+pub fn fit(request: &str) -> Fit {
+    if fallback_plan(request).is_some() {
+        return Fit::Local;
+    }
+    let lower = request.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
+    let has = |list: &[&str]| words.iter().any(|w| list.contains(w));
+    let doing = words.iter().any(|w| *w == "do") || lower.contains("for me");
+    if has(SCREEN_VERBS) || (doing && has(SCREEN_THINGS)) || ON_SCREEN.iter().any(|p| lower.contains(p)) || words.len() > LONG_REQUEST_WORDS {
+        Fit::Screen
+    } else {
+        Fit::Local
+    }
+}
+
+/// What a screen task runs on, for the plan's model line.
+pub fn screen_model_label(provider: &str, provider_name: &str, model: &str) -> String {
+    if provider == "anthropic" { "Claude, with your Anthropic key".into() } else { format!("{model}, with your {provider_name} key") }
+}
+
+/// A request too big for Flow's on-device model when no saved key can take
+/// it: no steps, and a plain line on what would let Flow do it.
+pub fn needs_key_plan(request: &str, why: &str, id: String, created_at: String) -> BuiltPlan {
+    BuiltPlan {
+        plan: AgentPlan {
+            id,
+            request: request.into(),
+            summary: why.into(),
+            reasoning: None,
+            reply: Some(why.into()),
+            steps: Vec::new(),
+            model: ON_DEVICE.into(),
+            created_at,
+        },
+        args: Vec::new(),
+    }
+}
+
+/// A screen task (D79): one step that works on screen with the model on the
+/// user's key (`model`, from `screen_model_label`) until the request is done.
+pub fn screen_task_plan(request: &str, model: &str, id: String, created_at: String) -> BuiltPlan {
     let step = PlanStep {
         id: "s1".into(),
         title: "Work on it on screen".into(),
@@ -223,7 +292,7 @@ pub fn screen_task_plan(request: &str, id: String, created_at: String) -> BuiltP
             reasoning: Some("Flow reads your open apps and tabs as text, acts one step at a time, and checks each result. Each action asks for your OK where your permission mode says so.".into()),
             reply: Some("On it. I'll work in your open apps and show each step.".into()),
             steps: vec![step],
-            model: "Claude, with your Anthropic key".into(),
+            model: model.into(),
             created_at,
         },
         args: vec![vec![("goal".to_string(), request.to_string())]],
@@ -400,5 +469,26 @@ mod tests {
         assert!(none.plan.steps.is_empty());
         assert_eq!(none.plan.summary, "Flow cannot order food.");
         assert!(remote(json!({ "summary": "no list" }), "x").is_err());
+    }
+
+    #[test]
+    fn smart_detection_sends_work_inside_apps_to_the_screen() {
+        for big in [
+            "use my computer and complete the deltamath assignment in safari",
+            "Do the AP Music Theory assignment for me in safari. Find the tab and work in ninja mode while I do something else",
+            "reply to Ashlee's email and say Tuesday works",
+            "summarize this page",
+            "fill out the field trip form",
+            "what's on my screen right now",
+        ] {
+            assert_eq!(fit(big), Fit::Screen, "{big}");
+        }
+        for small in ["Open my Downloads folder", "Open Display settings", "open Safari", "turn on do not disturb", "tidy my screenshots", "Use my settings and install an extension that is the best ad blocker"] {
+            assert_eq!(fit(small), Fit::Local, "{small}");
+        }
+        assert_eq!(screen_model_label("anthropic", "Anthropic", "claude-opus-5-5"), "Claude, with your Anthropic key");
+        assert_eq!(screen_model_label("openai", "OpenAI", "gpt-6"), "gpt-6, with your OpenAI key");
+        let asked = needs_key_plan("do my homework", "Add a key.", "p".into(), "t".into());
+        assert!(asked.plan.steps.is_empty() && asked.plan.summary == "Add a key.");
     }
 }

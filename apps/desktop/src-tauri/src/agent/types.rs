@@ -109,7 +109,7 @@ pub enum CursorAction {
 }
 
 /// Screen points, origin at the top-left of the main display.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
     pub x: f64,
     pub y: f64,

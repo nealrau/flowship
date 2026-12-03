@@ -2,25 +2,35 @@
  * AgentOverlay: what Flow shows while it works on the Mac (decisions D66, D67;
  * color.md, Watch mode addendum; motion.md for the stepped clock).
  *
- * Watch mode: a ring in `mark` yellow frames the whole viewport (a solid band
- * that breathes between 2 and 4 px in 600 ms steps, a two-band dithered inner
- * edge, stepped inner corners); a framed banner at top centre says what Flow
- * is doing and offers Stop (Esc stops too); Flow's pixel cursor glides to each
- * position in whole-pixel 50 ms frames with a tag beside it, plays click and
- * think, and the target gets a stepped dotted outline. Ninja mode: only the
- * cursor and a smaller tag; no ring, no banner, no outline.
+ * The ring: a band in `mark` yellow frames the whole screen (a solid band that
+ * breathes between 2 and 4 px in 600 ms steps, a two-band dithered inner edge,
+ * stepped inner corners). It stays up for as long as Flow works on a task, in
+ * Watch and Ninja mode (user request: "ALL while Flow is working, the borders
+ * should be there"); Ninja's band holds still at 3 px. After five minutes on
+ * one task it turns rainbow, the hues stepping around the screen. On a display
+ * with a notch the band bends down around the notch, with stepped corners.
  *
- * Nothing takes clicks except Stop (pointer-events none everywhere else).
+ * Watch mode: a framed banner under the top edge (under the notch, when there
+ * is one) says what Flow is doing and offers Tell Flow and Stop (Esc stops
+ * too); Flow's pixel cursor glides to each position in whole-pixel 50 ms
+ * frames with a tag beside it, plays click and think, and the target gets a
+ * stepped dotted outline. Ninja mode: the ring, a smaller banner while Flow
+ * works on a task, and the cursor with a smaller tag; no outline.
+ *
+ * Nothing takes clicks except the banner (pointer-events none everywhere else;
+ * the native window takes clicks only while the pointer is over the banner,
+ * whose box it is sent). Tell Flow brings up the Agent screen with its note
+ * box ready; the task keeps going.
  * Reduced motion: the ring is still, the cursor jumps, the outline does not march.
  *
  * Native: a full-screen click-through window loads #/overlay, which renders
  * this on a transparent page. Browser preview: the Agent screen renders it over
  * the page while a plan runs, passing the plan and its Stop.
  */
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
-import { bridge } from '@/bridge';
-import type { AgentVisual, SpeechState } from '@/bridge/types';
+import { bridge, isNative } from '@/bridge';
+import type { AgentVisual, AgentWorking, ScreenNotch, SpeechState } from '@/bridge/types';
 import { currentRoute } from '@/lib/router';
 import { Button } from '@ui/components/button';
 import { cn } from '@ui/components/cn';
@@ -84,8 +94,16 @@ function receive(visual: AgentVisual) {
     }, wait);
 }
 
+// Flow working on a task, from start to end: the ring stays up between actions.
+let working: AgentWorking = { active: false, mode: 'watch', since: 0 };
+const workingListeners = new Set<() => void>();
+
 const unlisten = [
   bridge.on('agent-visual', receive),
+  bridge.on('agent-working', (next) => {
+    working = next;
+    workingListeners.forEach((listener) => listener());
+  }),
   // Flow's own plans only: another agent's "mcp-" questions are stopped through bridge.mcp.
   bridge.on('agent-plan', (plan) => {
     if (!plan.id.startsWith('mcp-')) publish({ planId: plan.id });
@@ -101,6 +119,47 @@ const subscribe = (listener: () => void) => {
   return () => listeners.delete(listener);
 };
 const useFeed = () => useSyncExternalStore(subscribe, () => feed, () => feed);
+const subscribeWorking = (listener: () => void) => {
+  workingListeners.add(listener);
+  return () => workingListeners.delete(listener);
+};
+const useWorking = () => useSyncExternalStore(subscribeWorking, () => working, () => working);
+
+/** True once Flow has worked on the current task for five minutes. */
+function useRainbow(work: AgentWorking): boolean {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!work.active || !work.since) return;
+    const left = work.since + RAINBOW_AFTER_MS - Date.now();
+    setNow(Date.now());
+    if (left <= 0) return;
+    const id = window.setTimeout(() => setNow(Date.now()), left + 50);
+    return () => window.clearTimeout(id);
+  }, [work.active, work.since]);
+  return work.active && work.since > 0 && now - work.since >= RAINBOW_AFTER_MS;
+}
+
+/** The main display's notch, read once (and again when the screen changes). */
+function useNotch(wanted: boolean): ScreenNotch | null {
+  const [notch, setNotch] = useState<ScreenNotch | null>(null);
+  useEffect(() => {
+    if (!wanted) return;
+    let live = true;
+    const read = () => {
+      bridge.agent
+        .overlayNotch()
+        .then((n) => live && setNotch(n))
+        .catch(() => live && setNotch(null));
+    };
+    read();
+    window.addEventListener('resize', read);
+    return () => {
+      live = false;
+      window.removeEventListener('resize', read);
+    };
+  }, [wanted]);
+  return wanted ? notch : null;
+}
 
 /* ---------------------------------------------------------- the cursor */
 
@@ -176,26 +235,107 @@ function useStepGlide(goal: { x: number; y: number } | null, animate: boolean) {
 /* ---------------------------------------------------------- the ring */
 
 const BREATH = [2, 3, 4, 3];
+/** The ring turns rainbow after Flow has worked on one task this long (user request). */
+export const RAINBOW_AFTER_MS = 5 * 60_000;
+/** The notch's own corner radius, roughly, in points. */
+const NOTCH_RADIUS = 8;
+/** Hues around the rainbow ring, and how often they step on. */
+const RAINBOW_HUES = 24;
+const RAINBOW_FPS = 4;
 
-function edges(inset: number, thick: number, w: number, h: number) {
+interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** A notch in whole points. */
+function wholeNotch(n: ScreenNotch | null): ScreenNotch | null {
+  if (!n || n.width <= 0 || n.height <= 0) return null;
+  return { x: Math.round(n.x), width: Math.round(n.width), height: Math.round(n.height) };
+}
+
+/**
+ * The four sides of a band `thick` px wide, `inset` px in from the screen's
+ * edges. With a notch the top side stops where the band turns down around it.
+ */
+function sides(inset: number, thick: number, w: number, h: number, notch: ScreenNotch | null): Box[] {
   const span = w - inset * 2;
   const tall = h - inset * 2 - thick * 2;
-  if (span <= 0 || tall <= 0) return null;
+  if (span <= 0 || tall <= 0) return [];
+  const top: Box[] = notch
+    ? [
+        { x: inset, y: inset, width: notch.x - inset * 2, height: thick },
+        { x: notch.x + notch.width + inset, y: inset, width: w - inset * 2 - notch.x - notch.width, height: thick },
+      ]
+    : [{ x: inset, y: inset, width: span, height: thick }];
+  return [
+    ...top,
+    { x: inset, y: h - inset - thick, width: span, height: thick },
+    { x: inset, y: inset + thick, width: thick, height: tall },
+    { x: w - inset - thick, y: inset + thick, width: thick, height: tall },
+  ].filter((b) => b.width > 0 && b.height > 0);
+}
+
+type Pt = [number, number];
+
+/** A quarter turn as whole-pixel steps around the outside of the curve (y grows down). */
+function steps(cx: number, cy: number, r: number, from: number, to: number): Pt[] {
+  const at = (a: number): Pt => [Math.round(cx + r * Math.cos(a)), Math.round(cy + r * Math.sin(a))];
+  if (r < 2) return [at(to)];
+  const count = Math.max(2, Math.round(r / 2));
+  const out: Pt[] = [];
+  let prev = at(from);
+  for (let k = 1; k <= count; k++) {
+    const p = at(from + ((to - from) * k) / count);
+    if (p[0] === prev[0] && p[1] === prev[1]) continue;
+    const a: Pt = [prev[0], p[1]];
+    const b: Pt = [p[0], prev[1]];
+    out.push(Math.hypot(a[0] - cx, a[1] - cy) >= Math.hypot(b[0] - cx, b[1] - cy) ? a : b, p);
+    prev = p;
+  }
+  return out;
+}
+
+/** The notch grown by `grow` px at its sides and bottom, from the line `top` down, its bottom corners stepped round. */
+function notchShape(n: ScreenNotch, grow: number, top: number): string {
+  const left = n.x - grow;
+  const right = n.x + n.width + grow;
+  const bottom = n.height + grow;
+  const r = Math.max(0, Math.min(NOTCH_RADIUS + grow, (right - left) / 2, bottom - top));
+  const pts: Pt[] = [
+    [left, top],
+    [right, top],
+    [right, bottom - r],
+    ...steps(right - r, bottom - r, r, 0, Math.PI / 2),
+    [left + r, bottom],
+    ...steps(left + r, bottom - r, r, Math.PI / 2, Math.PI),
+  ];
+  return `M${pts.map(([x, y]) => `${x} ${y}`).join('L')}Z`;
+}
+
+/** A band `thick` px wide, `inset` px out from the notch: down one side, along the bottom, and up the other. */
+function notchBand(n: ScreenNotch, inset: number, thick: number): ReactElement {
+  return <path key={`notch-${inset}-${thick}`} d={notchShape(n, inset + thick, inset) + notchShape(n, inset, inset)} fillRule="evenodd" />;
+}
+
+function band(inset: number, thick: number, w: number, h: number, notch: ScreenNotch | null) {
   return (
     <>
-      <rect x={inset} y={inset} width={span} height={thick} />
-      <rect x={inset} y={h - inset - thick} width={span} height={thick} />
-      <rect x={inset} y={inset + thick} width={thick} height={tall} />
-      <rect x={w - inset - thick} y={inset + thick} width={thick} height={tall} />
+      {sides(inset, thick, w, h, notch).map((b) => (
+        <rect key={`${b.x}-${b.y}-${b.width}`} x={b.x} y={b.y} width={b.width} height={b.height} />
+      ))}
+      {notch && notchBand(notch, inset, thick)}
     </>
   );
 }
 
-/** A 3-step stair of 2 px steps inside each corner, so the ring's inner edge turns in steps. */
+/** A 3-step stair of 2 px steps inside each screen corner, so the ring's inner edge turns in steps. */
 function corners(s: number, w: number, h: number) {
-  const steps = [6, 4, 2];
+  const stairs = [6, 4, 2];
   const out: { x: number; y: number; width: number }[] = [];
-  steps.forEach((len, i) => {
+  stairs.forEach((len, i) => {
     out.push({ x: s, y: s + i * 2, width: len });
     out.push({ x: w - s - len, y: s + i * 2, width: len });
     out.push({ x: s, y: h - s - 2 - i * 2, width: len });
@@ -204,31 +344,72 @@ function corners(s: number, w: number, h: number) {
   return out.map((r) => <rect key={`${r.x}-${r.y}`} x={r.x} y={r.y} width={r.width} height={2} />);
 }
 
-function Ring({ w, h, reduced }: { w: number; h: number; reduced: boolean }) {
-  const frame = useStepClock(1000 / 600, !reduced);
-  const s = reduced ? 4 : (BREATH[frame % BREATH.length] ?? 4);
+/** Wedges of colour from the screen's centre; the ring shows them where it is drawn. */
+function RainbowWedges({ w, h, turn }: { w: number; h: number; turn: number }) {
+  const cx = w / 2;
+  const cy = h / 2;
+  const far = Math.hypot(w, h);
+  const wedge = (2 * Math.PI) / RAINBOW_HUES;
+  return (
+    <g transform={`rotate(${(turn * 360) / RAINBOW_HUES} ${cx} ${cy})`}>
+      {Array.from({ length: RAINBOW_HUES }, (_, k) => {
+        const a = k * wedge;
+        const b = a + wedge + 0.004;
+        const d = `M${cx} ${cy}L${cx + far * Math.cos(a)} ${cy + far * Math.sin(a)}L${cx + far * Math.cos(b)} ${cy + far * Math.sin(b)}Z`;
+        return <path key={k} d={d} fill={`hsl(${Math.round((k * 360) / RAINBOW_HUES)} 92% 58%)`} />;
+      })}
+    </g>
+  );
+}
+
+function Ring({ w, h, reduced, notch: rawNotch, rainbow, calm }: { w: number; h: number; reduced: boolean; notch: ScreenNotch | null; rainbow: boolean; calm: boolean }) {
+  const frame = useStepClock(1000 / 600, !reduced && !calm);
+  const turn = useStepClock(RAINBOW_FPS, rainbow && !reduced);
+  const s = reduced || calm ? 3 : (BREATH[frame % BREATH.length] ?? 4);
+  const notch = wholeNotch(rawNotch);
   const id = useId();
   const half = `${id}half`;
   const quarter = `${id}quarter`;
+  const mask = `${id}mask`;
+  // In the rainbow the dither patterns cut a mask (white), otherwise they are the band's yellow.
+  const paint = rainbow ? { fill: 'white' } : { className: 'fill-mark' };
+  const shape = (
+    <>
+      {band(0, s, w, h, notch)}
+      {corners(s, w, h)}
+    </>
+  );
   return (
-    <svg aria-hidden width={w} height={h} viewBox={`0 0 ${w} ${h}`} shapeRendering="crispEdges" className="pointer-events-none fixed inset-0 block">
+    <svg aria-hidden width={w} height={h} viewBox={`0 0 ${w} ${h}`} shapeRendering="crispEdges" className="pointer-events-none fixed inset-0 block" data-ring={rainbow ? 'rainbow' : 'mark'}>
       <defs>
         <pattern id={half} width={2} height={2} patternUnits="userSpaceOnUse">
-          <rect width={1} height={1} className="fill-mark" />
-          <rect x={1} y={1} width={1} height={1} className="fill-mark" />
+          <rect width={1} height={1} {...paint} />
+          <rect x={1} y={1} width={1} height={1} {...paint} />
         </pattern>
         <pattern id={quarter} width={2} height={2} patternUnits="userSpaceOnUse">
-          <rect width={1} height={1} className="fill-mark" />
+          <rect width={1} height={1} {...paint} />
         </pattern>
+        {rainbow && (
+          <mask id={mask} maskUnits="userSpaceOnUse" x={0} y={0} width={w} height={h}>
+            <g fill={`url(#${half})`}>{band(s + 1, 2, w, h, notch)}</g>
+            <g fill={`url(#${quarter})`}>{band(s + 3, 2, w, h, notch)}</g>
+            <g fill="white">{shape}</g>
+          </mask>
+        )}
       </defs>
-      <g fill={`url(#${half})`}>{edges(s + 1, 2, w, h)}</g>
-      <g fill={`url(#${quarter})`}>{edges(s + 3, 2, w, h)}</g>
-      <g className="fill-mark">
-        {edges(0, s, w, h)}
-        {corners(s, w, h)}
-      </g>
-      {/* A 1 px ink line on the band's inner edge, so yellow still reads on light paper and white windows. */}
-      <g className="fill-ink">{edges(s, 1, w, h)}</g>
+      {rainbow ? (
+        <g mask={`url(#${mask})`}>
+          <RainbowWedges w={w} h={h} turn={turn % RAINBOW_HUES} />
+        </g>
+      ) : (
+        <>
+          <g fill={`url(#${half})`}>{band(s + 1, 2, w, h, notch)}</g>
+          <g fill={`url(#${quarter})`}>{band(s + 3, 2, w, h, notch)}</g>
+          <g className="fill-mark">{shape}</g>
+        </>
+      )}
+      {/* A 1 px ink line on the band's inner edge, so the band still reads on light paper and white windows. */}
+      <g className="fill-ink">{band(s, 1, w, h, notch)}</g>
     </svg>
   );
 }
@@ -341,8 +522,13 @@ export interface AgentOverlayProps {
 
 export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps = {}) {
   const { visual, seq, planId: lastPlanId } = useFeed();
+  const work = useWorking();
   const reduced = useReducedMotion();
   const { w, h } = useViewport();
+  const onOverlayPage = currentRoute().startsWith('/overlay');
+  // The native overlay covers the main display, so its notch is the page's notch; the preview fakes one with ?notch.
+  const notch = useNotch(onOverlayPage || !isNative);
+  const longWork = useRainbow(work);
   // Stop hides the overlay at once; the next event shows it again.
   const [stoppedAt, setStoppedAt] = useState<number | null>(null);
   // Another agent driving Flow (D72) stays out of sight for the rest of its run once
@@ -355,10 +541,37 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
     const id = window.setTimeout(() => setStoppedClient(null), 3000);
     return () => window.clearTimeout(id);
   }, [stoppedClient, seq]);
+  // Flow's own task keeps the overlay up from start to finish, between actions too.
+  const ownWork = work.active && !client;
   // `when` is the Agent screen's word on its own plan; another agent's run shows regardless.
-  const shown = (client ? true : when) && visual.active && stoppedAt !== seq && !(client && client === stoppedClient);
-  const watch = visual.mode === 'watch';
+  const shown = (client ? true : when) && (visual.active || ownWork) && stoppedAt !== seq && !(client && client === stoppedClient);
+  const watch = (visual.active ? visual.mode : work.mode) === 'watch';
   const scale = watch ? 2 : 1;
+  const rainbow = longWork && ownWork;
+  const bannerUp = shown && (watch || ownWork);
+  const bannerRef = useRef<HTMLDivElement | null>(null);
+
+  // The native window takes clicks only over the banner; tell it where the banner is.
+  useLayoutEffect(() => {
+    if (!onOverlayPage) return;
+    const node = bannerRef.current;
+    const clear = () => void bridge.agent.overlayHits([]).catch(() => {});
+    if (!bannerUp || !node) {
+      clear();
+      return;
+    }
+    const send = () => {
+      const r = node.getBoundingClientRect();
+      void bridge.agent.overlayHits([{ x: r.left, y: r.top, width: r.width, height: r.height }]).catch(() => {});
+    };
+    send();
+    const observer = new ResizeObserver(send);
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      clear();
+    };
+  }, [bannerUp, onOverlayPage, notch?.height]);
 
   // As its own page (the native overlay window), the page itself must be see-through.
   useEffect(() => {
@@ -472,7 +685,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
 
   const overlay = (
     <div className="pointer-events-none fixed inset-0 z-[1200]" data-agent-overlay={shown ? visual.mode : 'caption'}>
-      {shown && watch && <Ring w={w} h={h} reduced={reduced} />}
+      {shown && (watch || ownWork) && <Ring w={w} h={h} reduced={reduced} notch={notch} rainbow={rainbow} calm={!watch} />}
       {shown && watch && visual.target && <TargetOutline target={visual.target} reduced={reduced} />}
       {captioned && speech && captionStyle && <Caption speech={speech} style={captionStyle} watch={watch} />}
 
@@ -498,30 +711,44 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
         </>
       )}
 
-      {shown && watch && (
-        <div className="fixed inset-x-0 top-0 flex justify-center px-4 pt-[14px]">
-          <div className="relative isolate flex max-w-[min(640px,100%)] items-center gap-3 py-1.5 pr-1.5 pl-3">
+      {bannerUp && (
+        <div className="fixed inset-x-0 top-0 flex justify-center px-4" style={{ paddingTop: notch ? Math.round(notch.height) + 10 : 14 }}>
+          <div ref={bannerRef} className="pointer-events-auto relative isolate flex max-w-[min(680px,100%)] items-center gap-3 py-1.5 pr-1.5 pl-3" data-overlay-banner>
             <FrameLayer lg shadow />
             <PixelIcon name="agent" className="shrink-0 text-moss" />
             {/* A long step name gives way; the way out never does. */}
-            <p className="flex min-w-0 gap-1 text-[14px] leading-5 text-ink" role={currentRoute().startsWith('/overlay') ? 'status' : undefined}>
+            <p className="flex min-w-0 gap-1 text-[14px] leading-5 text-ink" role={onOverlayPage ? 'status' : undefined}>
               <span className="min-w-0 truncate">
                 {client
                   ? label
                     ? `${client} is using ${FLOW}: ${label}.`
                     : `${client} is using ${FLOW}.`
-                  : label
-                    ? `${FLOW} is working: ${label}.`
-                    : `${FLOW} is working.`}
+                  : !watch
+                    ? `${FLOW} is working in the background.`
+                    : label
+                      ? `${FLOW} is working: ${label}.`
+                      : `${FLOW} is working.`}
               </span>
-              <span className="shrink-0">Press Esc to stop</span>
+              {watch && <span className="shrink-0">Press Esc to stop</span>}
             </p>
+            {ownWork && (
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<PixelIcon name="bubble" />}
+                className="shrink-0"
+                aria-label={`Tell ${FLOW} something without stopping it`}
+                onClick={() => void bridge.agent.openNote().catch(() => {})}
+              >
+                Tell {FLOW}
+              </Button>
+            )}
             <Button
               size="sm"
               variant="secondary"
               icon={<PixelIcon name="stop" />}
-              className="pointer-events-auto shrink-0"
-              aria-keyshortcuts="Escape"
+              className="shrink-0"
+              aria-keyshortcuts={watch ? 'Escape' : undefined}
               aria-label={client ? `Stop ${client}` : `Stop ${FLOW}`}
               onClick={() => stopRef.current()}
             >

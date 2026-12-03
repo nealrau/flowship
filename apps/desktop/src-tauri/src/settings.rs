@@ -280,6 +280,7 @@ pub const PARAKEET_V2: &str = "parakeet-tdt-0.6b-v2";
 pub const PARAKEET_V3: &str = "parakeet-tdt-0.6b-v3";
 /// OpenAI Whisper large-v3-turbo: about 100 languages, for the rest.
 pub const WHISPER_TURBO: &str = "whisper-large-v3-turbo";
+/// Apple's on-device model, the polish model before D80; settings that still name it move to Flow's own.
 pub const APPLE_FOUNDATION: &str = "apple-foundation";
 
 /// The languages Parakeet TDT 0.6B v3 understands (ISO 639-1, its model card).
@@ -404,6 +405,10 @@ pub struct Settings {
     /// earlier builds hold the old default of 1 and are moved up once.
     #[serde(default)]
     pub voice_pace_v2: bool,
+    /// Cleanup was looked at since Medium became the default (D80, with Flow's
+    /// own model fixing grammar and punctuation); Light from earlier builds moves up once.
+    #[serde(default)]
+    pub cleanup_v2: bool,
 }
 
 /// The default voice (D70).
@@ -456,7 +461,7 @@ impl Default for Settings {
             sounds: true,
             sound_volume: 0.6,
             bubble: BubbleMode::WhileDictating,
-            cleanup: CleanupLevel::Light,
+            cleanup: CleanupLevel::Medium,
             backtrack: true,
             spoken_formatting: true,
             smart_mode: true,
@@ -467,7 +472,8 @@ impl Default for Settings {
             // An open model everywhere, picked by the system language (D74). Apple
             // speech stays a choice in Settings on macOS; nothing switches to it.
             speech_engine: speech_engine_for(&system_languages()).into(),
-            polish_model: if windows { "off".into() } else { APPLE_FOUNDATION.into() },
+            // Flow's own on-device model, the size that suits this Mac (D80).
+            polish_model: if windows { "off".into() } else { crate::llm::model_for_this_mac().into() },
             history_retention_days: 30,
             launch_at_login: true,
             theme: Theme::System,
@@ -485,6 +491,7 @@ impl Default for Settings {
             agent_voice: DEFAULT_VOICE.into(),
             voice_pace: 1.2,
             voice_pace_v2: true,
+            cleanup_v2: true,
         }
     }
 }
@@ -506,6 +513,10 @@ impl Settings {
         if self.polish_model.trim().is_empty() {
             self.polish_model = "off".into();
         }
+        // Apple's model is no longer offered (D80); Flow's own takes its place.
+        if self.polish_model == APPLE_FOUNDATION || (self.polish_model != "off" && self.polish_model != crate::llm::QWEN3_4B && self.polish_model != crate::llm::QWEN3_1_7B) {
+            self.polish_model = crate::llm::model_for_this_mac().into();
+        }
         if !self.voice_pace.is_finite() {
             self.voice_pace = 1.2;
         }
@@ -516,6 +527,12 @@ impl Settings {
             self.voice_pace_v2 = true;
         }
         self.voice_pace = self.voice_pace.clamp(0.8, 1.6);
+        if !self.cleanup_v2 {
+            if self.cleanup == CleanupLevel::Light {
+                self.cleanup = CleanupLevel::Medium;
+            }
+            self.cleanup_v2 = true;
+        }
         if self.agent_voice.trim().is_empty() {
             self.agent_voice = DEFAULT_VOICE.into();
         }
@@ -672,7 +689,7 @@ mod tests {
         assert_eq!(v["smartMode"], json!(true));
         assert_eq!(v["promptMode"], json!(true));
         assert_eq!(v["updateChannel"], json!("stable"));
-        assert_eq!(v["cleanup"], json!("light"));
+        assert_eq!(v["cleanup"], json!("medium"));
         assert_eq!(v["handsFree"], json!({ "doubleTap": true, "withSpace": true }));
         assert_eq!(v["commandModifier"], json!("control"));
         assert_eq!(v["soundVolume"], json!(0.6));
@@ -703,7 +720,7 @@ mod tests {
             assert_eq!(v["pushKey"], json!("ctrl-win"));
         } else {
             assert_eq!(v["pushKey"], json!("fn"));
-            assert_eq!(v["polishModel"], json!("apple-foundation"));
+            assert_eq!(v["polishModel"], json!(crate::llm::model_for_this_mac()));
         }
         // An open model on every system, never Apple speech (D74).
         assert_eq!(v["speechEngine"], json!(speech_engine_for(&system_languages())));
@@ -720,7 +737,7 @@ mod tests {
             "pushKey", "handsFree", "commandModifier", "sounds", "soundVolume", "bubble", "cleanup", "backtrack", "spokenFormatting", "smartMode",
             "promptMode", "learnCorrections", "styles", "language", "speechEngine", "polishModel", "historyRetentionDays", "launchAtLogin", "theme", "displayName",
             "checkForUpdates", "updateChannel", "agentExecution", "agentPermission", "agentCustomRules", "agentFolders", "agentRemoteModel",
-            "mcpEnabled", "mcpPermission", "speakReplies", "agentVoice", "voicePace", "voicePaceV2",
+            "mcpEnabled", "mcpPermission", "speakReplies", "agentVoice", "voicePace", "voicePaceV2", "cleanupV2",
         ];
         let obj = v.as_object().unwrap();
         assert_eq!(obj.len(), fields.len());
@@ -792,6 +809,22 @@ mod tests {
         let mut chosen = s.clone();
         chosen.voice_pace = 1.0;
         assert_eq!(chosen.normalized().voice_pace, 1.0);
+    }
+
+    #[test]
+    fn old_settings_move_to_flows_model_and_medium_cleanup_once() {
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old["cleanup"] = json!("light");
+        old["polishModel"] = json!("apple-foundation");
+        old.as_object_mut().unwrap().remove("cleanupV2");
+        let s: Settings = serde_json::from_value(old).unwrap();
+        let s = s.normalized();
+        assert_eq!((s.cleanup, s.cleanup_v2), (CleanupLevel::Medium, true));
+        assert_eq!(s.polish_model, crate::llm::model_for_this_mac());
+        // Chosen afterwards, Light and Off stay.
+        let chosen = Settings { cleanup: CleanupLevel::Light, polish_model: "off".into(), ..s };
+        let kept = chosen.normalized();
+        assert_eq!((kept.cleanup, kept.polish_model.as_str()), (CleanupLevel::Light, "off"));
     }
 
     #[test]
