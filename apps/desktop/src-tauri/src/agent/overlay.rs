@@ -229,6 +229,8 @@ impl Overlay {
             .resizable(false)
             .focused(false)
             .focusable(false)
+            // The panel never becomes key, so every click is a first click: the banner's buttons need it.
+            .accept_first_mouse(true)
             .visible(false)
             .build()?;
         // Click-through and above full-screen apps.

@@ -36,6 +36,11 @@ Some behavior needs a person, a microphone, and real apps. Automated tests cover
 
 - [ ] "Use my settings and install an extension that is the best ad blocker": Flow finds the default browser, names uBlock Origin Lite with a reason, opens the official store page, and waits for approval before the install step.
 - [ ] Code mode: pasting an Anthropic key stores it in the Keychain (Keychain Access shows "FlowShip Code"), the UI shows only a masked hint, and a session in a test folder asks before editing a file or running a command.
+- [ ] Smart Detection (D81): "Open my Downloads folder" plans on the Mac ("Flow's on-device model" under the plan); "Do the DeltaMath assignment in Safari" goes straight to a screen task ("Claude, with your Anthropic key") without mentioning the key. With no key saved, the second request answers in one line and shows Add a key.
+- [ ] Whole-task ring (D82): during a screen task the yellow ring stays up between actions, in Watch and in Ninja; on a MacBook with a notch it bends down around the notch, and the banner sits just under the notch. After five minutes it turns rainbow and the colours step around the screen.
+- [ ] The banner's Stop and Tell Flow take clicks; everything else on screen still gets your clicks during the task.
+- [ ] Notes: while the task runs, the Ask box says "Tell Flow something while it works". Type "wait, undo that" and press Send (or hold the mic and say it): it shows in the feed as yours, Flow says what it will do, undoes its last change, and keeps working. "Hold on" makes Flow wait for your next note.
+- [ ] Activity page: with more than a page of actions it shows a full page and holds still (it used to flip between 1 and 5 rows).
 
 ## Updates
 

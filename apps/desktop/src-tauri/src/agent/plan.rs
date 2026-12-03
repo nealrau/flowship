@@ -231,18 +231,18 @@ const LONG_REQUEST_WORDS: usize = 18;
 
 /// Smart Detection: whether a request fits Flow's own tools or needs work on screen.
 pub fn fit(request: &str) -> Fit {
-    if fallback_plan(request).is_some() {
-        return Fit::Local;
-    }
     let lower = request.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
     let has = |list: &[&str]| words.iter().any(|w| list.contains(w));
     let doing = words.iter().any(|w| *w == "do") || lower.contains("for me");
-    if has(SCREEN_VERBS) || (doing && has(SCREEN_THINGS)) || ON_SCREEN.iter().any(|p| lower.contains(p)) || words.len() > LONG_REQUEST_WORDS {
-        Fit::Screen
-    } else {
-        Fit::Local
+    // Work inside apps wins even when a built-in plan matches part of it ("open DeltaMath and do the assignment").
+    if has(SCREEN_VERBS) || (doing && has(SCREEN_THINGS)) || ON_SCREEN.iter().any(|p| lower.contains(p)) {
+        return Fit::Screen;
     }
+    if fallback_plan(request).is_some() {
+        return Fit::Local;
+    }
+    if words.len() > LONG_REQUEST_WORDS { Fit::Screen } else { Fit::Local }
 }
 
 /// What a screen task runs on, for the plan's model line.
@@ -480,6 +480,7 @@ mod tests {
             "summarize this page",
             "fill out the field trip form",
             "what's on my screen right now",
+            "Open DeltaMath in Safari and do the assignment",
         ] {
             assert_eq!(fit(big), Fit::Screen, "{big}");
         }

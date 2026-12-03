@@ -541,6 +541,10 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
     const id = window.setTimeout(() => setStoppedClient(null), 3000);
     return () => window.clearTimeout(id);
   }, [stoppedClient, seq]);
+  // A Stop hides this task only: the next task shows from its start, before its first action.
+  useEffect(() => {
+    if (work.active) setStoppedAt(null);
+  }, [work.active, work.planId, work.since]);
   // Flow's own task keeps the overlay up from start to finish, between actions too.
   const ownWork = work.active && !client;
   // `when` is the Agent screen's word on its own plan; another agent's run shows regardless.
