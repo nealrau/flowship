@@ -47,9 +47,9 @@ const BUILDS: { icon: IconName; title: string; body: string; cta: string; href: 
   {
     icon: 'app-window',
     title: 'Windows 11',
-    body: 'Experimental: built automatically, and not yet tested on Windows hardware.',
-    cta: 'Download for Windows',
-    href: links.windowsSetup,
+    body: 'Coming later. There is no Windows build yet; the releases page will have it first.',
+    cta: 'Watch releases',
+    href: links.releases,
   },
   {
     icon: 'history',

@@ -8,16 +8,25 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-03
+
+The first preview, for Apple silicon Macs on macOS 26 or later.
+
 ### Added
 
-The initial preview, 0.1.0.
-
-- Scribe: hold a key, talk, and FlowShip types what you said into the app you are using. Speech recognition runs locally on your machine.
-- Smart mode: names and spellings come from context (Ashlee, not Ashley), style adapts to the app you are in, and Prompt Mode shapes speech into a clear prompt when you are in an AI chat app.
-- Agent (experimental): ask Flow to do things on your computer. It asks before installing, deleting, sending, spending, or changing settings, and it never types passwords.
-- Code (experimental): voice for writing and editing code.
-- Windows (experimental): a Windows build made in CI. It has not been tested on real hardware and is unsigned.
-- Update channels: Stable (from `master`) and Dev (from `dev`). FlowShip checks for updates quietly in the background and shows an "Update FlowShip" button. Settings has a channel switch.
+- Scribe: hold fn, talk, and FlowShip types what you said into the app you are using. Speech recognition runs on your Mac.
+- Smart mode: names and spellings from context (Ashlee, not Ashley), a style for each app, and Prompt Mode in AI chat apps.
+- What Flow knows: with your permission, Flow learns the people, apps, places, and sites on your Mac and spells them right.
+- Natural edits: corrections ("at three, actually four", "never mind"), spoken lists with a colon and one entry per line, and spoken punctuation.
+- Agent (experimental): ask Flow to do things on your Mac, in Watch or Ninja mode. Say "Hey Flow" while dictating to hand off a task, or press Tell Flow to add a note while it works. It never types passwords.
+- Code (experimental): a coding terminal with your own API key.
+- Updates: FlowShip checks for updates in the background and shows an "Update FlowShip" button. Settings has a Stable and a Dev channel.
 - Open source under MIT OR Apache-2.0. Inkstep fonts under OFL-1.1.
 
-[Unreleased]: https://github.com/nealrau/flowship/commits/dev
+### Known issues
+
+- Not notarized by Apple yet, so the first launch needs Open Anyway in System Settings, Privacy & Security.
+- No Windows build yet.
+
+[Unreleased]: https://github.com/nealrau/flowship/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/nealrau/flowship/releases/tag/v0.1.0

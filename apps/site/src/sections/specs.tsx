@@ -33,7 +33,7 @@ const SPECS: { icon: IconName; label: string; value: string; note?: string }[] =
   },
   { icon: 'agent', label: 'Agent', value: 'Apple Intelligence turned on', note: 'Agent plans on your Mac with it' },
   { icon: 'code', label: 'Code mode', value: 'Your own API key', note: 'Anthropic or an OpenAI-compatible provider' },
-  { icon: 'app-window', label: 'Windows', value: 'Windows 11, experimental' },
+  { icon: 'app-window', label: 'Windows', value: 'Windows 11, coming later' },
 ];
 
 export function Specs() {

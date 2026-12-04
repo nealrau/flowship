@@ -53,6 +53,7 @@ Some behavior needs a person, a microphone, and real apps. Automated tests cover
 - [ ] Tell Flow (D89): start a screen task in Watch mode, press Tell Flow on the banner. FlowShip comes up with the cursor in the note box and "Flow is waiting for your note"; Flow makes no move until you send the note, then reads it and carries on. Press Tell Flow again and click back into the task's app without sending: Flow carries on. FlowShip does not quit at any point.
 - [ ] Corrections (D90): in a text field, say "Hey Colin, never mind, Leo, the meeting is at 4, I mean 4 a.m." and get "Hey Leo, the meeting is at 4 a.m."; say "We need to make the call before Monday 3 p.m. Never mind, I mean Tuesday 4 p.m. and call Priya." and get the sentence with Tuesday 4 p.m. and the call to Ashley.
 - [ ] Looking at windows (D91): during a screen task, minimize the task's window; the log shows no "speech engine exited" line and Flow carries on.
+- [ ] First release (D92): on a Mac that never had FlowShip, download from the website, drag FlowShip to Applications, open it with Open Anyway, and finish setup. The checksum matches `SHA256SUMS.txt`.
 
 ## Updates
 
