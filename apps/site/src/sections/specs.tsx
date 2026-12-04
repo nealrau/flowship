@@ -21,9 +21,9 @@ import { Laptop } from '@art/Laptop.tsx';
 import type { IconName } from '@ui/icons/icons';
 
 const SPECS: { icon: IconName; label: string; value: string; note?: string }[] = [
-  { icon: 'chip', label: 'Mac', value: 'Apple Silicon, M1 or later' },
+  { icon: 'chip', label: 'Mac', value: 'Any Apple Silicon Mac', note: 'Including MacBook Neo' },
   { icon: 'laptop', label: 'macOS', value: '26 or later' },
-  { icon: 'bolt', label: 'Memory', value: '8 GB or more' },
+  { icon: 'bolt', label: 'Memory', value: '8 GB or more', note: 'Under 12 GB, Flow uses a smaller model' },
   { icon: 'download', label: 'Free space', value: 'About 1 GB', note: 'For the app and the speech model' },
   {
     icon: 'waveform',
@@ -31,7 +31,7 @@ const SPECS: { icon: IconName; label: string; value: string; note?: string }[] =
     value: 'Parakeet, an open model that runs on your Mac',
     note: 'About a 480 MB download during setup. Other languages use Whisper, about 540 MB.',
   },
-  { icon: 'agent', label: 'Agent', value: 'Apple Intelligence turned on', note: 'Agent plans on your Mac with it' },
+  { icon: 'agent', label: 'Agent', value: "Flow's own model, on your Mac", note: 'A 1.1 GB download, or 2.5 GB with 12 GB of memory or more' },
   { icon: 'code', label: 'Code mode', value: 'Your own API key', note: 'Anthropic or an OpenAI-compatible provider' },
   { icon: 'app-window', label: 'Windows', value: 'Windows 11, coming later' },
 ];
