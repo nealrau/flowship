@@ -2,7 +2,7 @@ import Foundation
 import Synchronization
 
 enum EngineInfo {
-    static let version = "0.1.1"
+    static let version = "0.1.2"
     static let protocolVersion = 1
 }
 

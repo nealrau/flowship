@@ -19,6 +19,10 @@
 //!   discarding a probe tap, the only reliable revocation check). On failure it
 //!   sends `ListenerLost` once and tears the tap down, so a revoked active tap
 //!   can never wedge keyboard input.
+//! - `AXIsProcessTrusted()` is never the only word on the grant (D96): it can
+//!   stay false for a while after the user turns FlowShip on (a fresh install,
+//!   a new Mac) and stay true after they turn it off, so whether a probe tap
+//!   can be created decides, both to start and to give up.
 //!
 //! Trigger keys (HIToolbox virtual keycodes):
 //!
@@ -90,8 +94,7 @@ pub(crate) fn start_key_listener(
     set_trigger(trigger);
     // An active keyboard tap needs Accessibility. Checking first keeps callers
     // that retry until the grant arrives from spawning a thread each time.
-    // SAFETY: plain query without arguments.
-    if !unsafe { accessibility_sys::AXIsProcessTrusted() } {
+    if !accessibility_ready() {
         return Err(PlatformError::MissingPermission("Accessibility"));
     }
     stop_active_tap();
@@ -457,9 +460,8 @@ impl TapContext {
             ffi::CGEventTapEnable(port, true);
             ffi::CGEventTapIsEnabled(port)
         };
-        // SAFETY: plain query without arguments.
-        let trusted = unsafe { accessibility_sys::AXIsProcessTrusted() };
-        if !enabled || !trusted {
+        // The probe, not AXIsProcessTrusted, says whether the grant is gone (D96).
+        if !enabled || !probe_active_tap() {
             self.give_up();
             return;
         }
@@ -490,9 +492,7 @@ impl TapContext {
             }
             ffi::CGEventTapIsEnabled(port)
         };
-        // SAFETY: plain query without arguments.
-        let trusted = unsafe { accessibility_sys::AXIsProcessTrusted() };
-        if !(enabled && trusted && probe_active_tap()) {
+        if !(enabled && probe_active_tap()) {
             self.give_up();
         }
     }
@@ -712,10 +712,24 @@ extern "C" fn watchdog_callback(_timer: CFRunLoopTimerRef, info: *mut c_void) {
     }));
 }
 
+/// Whether FlowShip may tap the keyboard: `AXIsProcessTrusted`, or failing
+/// that a probe tap, since the first can lag a grant made while FlowShip runs.
+pub(crate) fn accessibility_ready() -> bool {
+    // SAFETY: plain query without arguments.
+    (unsafe { accessibility_sys::AXIsProcessTrusted() }) || probe_active_tap()
+}
+
+/// What each Accessibility check says, for the log while FlowShip waits.
+pub(crate) fn accessibility_checks() -> (bool, bool) {
+    // SAFETY: plain query without arguments.
+    (unsafe { accessibility_sys::AXIsProcessTrusted() }, probe_active_tap())
+}
+
 /// Creates and immediately discards an active keyboard tap. NULL means the
 /// Accessibility grant is gone (removing the app from the list does not
-/// reliably change `AXIsProcessTrusted` while the process runs).
-fn probe_active_tap() -> bool {
+/// reliably change `AXIsProcessTrusted` while the process runs, and a grant
+/// made while it runs can take a while to show there).
+pub(crate) fn probe_active_tap() -> bool {
     // SAFETY: the probe tap is never attached to a run loop and is disabled,
     // invalidated and released right away; its callback never runs.
     unsafe {

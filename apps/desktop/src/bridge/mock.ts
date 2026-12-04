@@ -119,7 +119,7 @@ let permissions: PermissionStatus = {
 
 const system: SystemInfo = {
   platform: 'macos',
-  appVersion: '0.1.1',
+  appVersion: '0.1.2',
   macOS: '27.2',
   chip: 'Apple M-series',
   memoryGb: 16,
@@ -358,7 +358,7 @@ async function runCodeSession(sessionId: string) {
 
 /* ---------- Updates simulation ---------- */
 
-let update: UpdateStatus = { state: 'idle', channel: 'stable', currentVersion: '0.1.1' };
+let update: UpdateStatus = { state: 'idle', channel: 'stable', currentVersion: '0.1.2' };
 
 function setUpdate(next: UpdateStatus) {
   update = next;

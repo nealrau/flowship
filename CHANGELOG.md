@@ -8,6 +8,12 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-03
+
+### Fixed
+
+- The fn key and the other trigger keys work right after you turn on Accessibility during setup on a Mac that never had FlowShip, such as a MacBook Neo, without reopening FlowShip. If FlowShip loses the keyboard, it listens again by itself once Accessibility is back.
+
 ## [0.1.1] - 2026-12-03
 
 ### Added
@@ -46,6 +52,7 @@ The first preview, for Apple silicon Macs on macOS 26 or later.
 - Not notarized by Apple yet, so the first launch needs Open Anyway in System Settings, Privacy & Security.
 - No Windows build yet.
 
-[Unreleased]: https://github.com/nealrau/flowship/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/nealrau/flowship/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/nealrau/flowship/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/nealrau/flowship/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/nealrau/flowship/releases/tag/v0.1.0
