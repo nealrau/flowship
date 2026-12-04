@@ -55,6 +55,7 @@ Some behavior needs a person, a microphone, and real apps. Automated tests cover
 - [ ] Looking at windows (D91): during a screen task, minimize the task's window; the log shows no "speech engine exited" line and Flow carries on.
 - [ ] First release (D92): on a Mac that never had FlowShip, download from the website, drag FlowShip to Applications, open it with Open Anyway, and finish setup. The checksum matches `SHA256SUMS.txt`.
 - [ ] Any key (D95): paste a free Google AI Studio key in Code, Key and folder, press Show models (it picks a Gemini model), and save. Ask Flow to do something in Safari: the log shows the screen task on Google Gemini, and Flow uses what it sees. Add a second key, press Use this key on the other one, and the next task uses it. A GitHub token is refused with the reason.
+- [ ] Trigger keys on a new Mac (D96): on a Mac that never had FlowShip (or after `tccutil reset All io.github.nealrau.flowship`), install, turn FlowShip on under Accessibility during setup without reopening it, and hold fn: dictation starts within a few seconds. The log shows "key listener started after N s". Turn Accessibility off and on again: the bubble says FlowShip lost the keyboard, and fn works again without reopening.
 
 ## Updates
 

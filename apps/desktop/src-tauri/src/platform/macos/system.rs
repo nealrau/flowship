@@ -77,7 +77,9 @@ fn accessibility(prompt: bool) -> PermissionState {
     // SAFETY: `options` is a live CFDictionary for the duration of the call.
     let trusted =
         unsafe { accessibility_sys::AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) };
-    if trusted {
+    // The answer can lag a grant made while FlowShip runs; a key tap that can
+    // be created is the grant (D96).
+    if trusted || super::keys::probe_active_tap() {
         PermissionState::Granted
     } else {
         PermissionState::NotDetermined

@@ -57,6 +57,20 @@ pub fn start_key_listener(trigger: Trigger, tx: Sender<KeyEvent>) -> Result<(), 
     imp::start_key_listener(trigger, tx)
 }
 
+/// What macOS's two Accessibility checks say (`AXIsProcessTrusted`, and
+/// whether a key tap can be made), for the log while FlowShip waits for the
+/// grant (D96). None on other systems.
+pub fn accessibility_checks() -> Option<(bool, bool)> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(imp::accessibility_checks())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 /// Changes the trigger key without restarting the app.
 pub fn set_trigger(trigger: Trigger) {
     imp::set_trigger(trigger)

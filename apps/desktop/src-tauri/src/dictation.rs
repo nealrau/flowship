@@ -112,34 +112,48 @@ pub fn spawn(app: AppHandle, rx: DictationReceiver, handle: DictationHandle) {
 }
 
 /// Starts the platform listener, retrying every 2 s until the needed
-/// permission is granted (onboarding grants it while the app runs).
+/// permission is granted (onboarding grants it while the app runs), and again
+/// after the listener is lost, so turning Accessibility back on is enough
+/// (D96). While it waits, the log says what each Accessibility check reports
+/// every 30 s, so a Mac where the keys stay silent can be read from its log.
 fn start_key_listener(app: AppHandle, handle: DictationHandle) {
     let spawned = std::thread::Builder::new().name("flowship-keys".into()).spawn(move || {
         let (ktx, krx) = mpsc::channel::<KeyEvent>();
-        let mut warned = false;
-        loop {
-            let trigger = match app.try_state::<AppState>() {
-                Some(state) => state.settings.get().push_key.trigger(),
-                None => crate::settings::Settings::default().push_key.trigger(),
-            };
-            match platform::start_key_listener(trigger, ktx.clone()) {
-                Ok(()) => {
-                    log::info!("key listener started");
-                    break;
-                }
-                Err(e) => {
-                    if !warned {
-                        log::warn!("key listener not started yet: {e}");
-                        warned = true;
+        'listen: loop {
+            let mut tries = 0u32;
+            loop {
+                let trigger = match app.try_state::<AppState>() {
+                    Some(state) => state.settings.get().push_key.trigger(),
+                    None => crate::settings::Settings::default().push_key.trigger(),
+                };
+                match platform::start_key_listener(trigger, ktx.clone()) {
+                    Ok(()) => {
+                        log::info!("key listener started{}", if tries > 0 { format!(" after {} s", tries * 2) } else { String::new() });
+                        break;
                     }
-                    std::thread::sleep(Duration::from_secs(2));
+                    Err(e) => {
+                        if tries.is_multiple_of(15) {
+                            let checks = platform::accessibility_checks()
+                                .map(|(trusted, tap)| format!(" (Accessibility reports {trusted}, a key tap can be made: {tap})"))
+                                .unwrap_or_default();
+                            log::warn!("key listener not started yet: {e}{checks}");
+                        }
+                        tries = tries.saturating_add(1);
+                        std::thread::sleep(Duration::from_secs(2));
+                    }
                 }
             }
-        }
-        for event in krx {
-            if handle.tx.send(Input::Key(event, Instant::now())).is_err() {
-                break;
+            for event in krx.iter() {
+                let lost = matches!(event, KeyEvent::ListenerLost);
+                if handle.tx.send(Input::Key(event, Instant::now())).is_err() {
+                    return;
+                }
+                if lost {
+                    // Listen again as soon as the grant is back.
+                    continue 'listen;
+                }
             }
+            return;
         }
     });
     if let Err(e) = spawned {
@@ -244,7 +258,7 @@ impl Runtime {
             KeyEvent::ListenerLost => {
                 log::warn!("the key listener stopped");
                 if let Some(state) = self.app.try_state::<AppState>() {
-                    state.bubble.error("FlowShip lost access to the keyboard. Check Accessibility in System Settings, then reopen FlowShip.");
+                    state.bubble.error("FlowShip lost access to the keyboard. Turn FlowShip on in System Settings, Privacy & Security, Accessibility, and it listens again.");
                 }
                 crate::commands::emit_permissions(self.app.clone());
                 return;
