@@ -622,6 +622,17 @@ impl Db {
             .map_err(err)
     }
 
+    /// Makes a saved key the newest, so it is the one in use (D95).
+    pub fn keys_touch(&self, provider: &str) -> DbResult<()> {
+        let changed = self.lock().execute("UPDATE provider_keys SET updated_at = ?2 WHERE provider = ?1", params![provider, now_iso()]).map_err(err)?;
+        if changed == 0 { Err("That key is not saved.".into()) } else { Ok(()) }
+    }
+
+    pub fn keys_set_model(&self, provider: &str, model: &str) -> DbResult<()> {
+        let changed = self.lock().execute("UPDATE provider_keys SET model = ?2 WHERE provider = ?1", params![provider, model]).map_err(err)?;
+        if changed == 0 { Err("That key is not saved.".into()) } else { Ok(()) }
+    }
+
     pub fn keys_remove(&self, provider: &str) -> DbResult<()> {
         self.lock().execute("DELETE FROM provider_keys WHERE provider = ?1", [provider]).map(|_| ()).map_err(err)
     }

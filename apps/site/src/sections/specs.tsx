@@ -32,7 +32,7 @@ const SPECS: { icon: IconName; label: string; value: string; note?: string }[] =
     note: 'About a 480 MB download during setup. Other languages use Whisper, about 540 MB.',
   },
   { icon: 'agent', label: 'Agent', value: "Flow's own model, on your Mac", note: 'A 1.1 GB download, or 2.5 GB with 12 GB of memory or more' },
-  { icon: 'code', label: 'Code mode', value: 'Your own API key', note: 'Anthropic or an OpenAI-compatible provider' },
+  { icon: 'code', label: 'Code mode', value: 'Your own API key', note: 'From any AI provider, including free ones' },
   { icon: 'app-window', label: 'Windows', value: 'Windows 11, coming later' },
 ];
 

@@ -14,6 +14,44 @@ use std::time::Duration;
 
 /// A non-streamed turn can take a while on a long answer.
 const TURN_TIMEOUT: Duration = Duration::from_secs(600);
+/// Screen pictures kept in the conversation; older ones become a line of text,
+/// so long tasks stay under providers' per-request image limits.
+const MAX_PICTURES: usize = 2;
+/// What a picture becomes for a model that reads text only.
+pub const TEXT_ONLY_PICTURE: &str = "(A picture was taken here; this model reads text only, so use the text found in it.)";
+const OLD_PICTURE: &str = "(An earlier picture, no longer shown.)";
+
+/// A provider refused a request that held pictures: the model reads text only.
+fn rejects_pictures(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    e.contains("did not accept the request") || ["image", "vision", "multimodal", "multi-modal", "content must be a string"].iter().any(|w| e.contains(w))
+}
+
+fn has_pictures(messages: &[Value]) -> bool {
+    messages.iter().any(|m| m["content"].as_array().is_some_and(|parts| parts.iter().any(|p| p["type"] == "image_url")))
+}
+
+/// Replaces picture parts in user messages, oldest first, keeping the newest `keep`.
+/// Returns how many were replaced.
+fn replace_pictures(messages: &mut [Value], keep: usize, with: &str) -> usize {
+    let total: usize = messages.iter().map(|m| m["content"].as_array().map_or(0, |parts| parts.iter().filter(|p| p["type"] == "image_url").count())).sum();
+    let mut drop = total.saturating_sub(keep);
+    let replaced = drop;
+    for message in messages.iter_mut() {
+        if drop == 0 {
+            break;
+        }
+        if let Some(parts) = message["content"].as_array_mut() {
+            for part in parts.iter_mut() {
+                if drop > 0 && part["type"] == "image_url" {
+                    *part = json!({ "type": "text", "text": with });
+                    drop -= 1;
+                }
+            }
+        }
+    }
+    replaced
+}
 
 pub fn chat_url(base: &str) -> String {
     format!("{}/chat/completions", base.trim().trim_end_matches('/'))
@@ -115,6 +153,8 @@ pub struct OpenAiConversation {
     tools: Vec<Value>,
     messages: Vec<Value>,
     next_id: usize,
+    /// Pictures go to the model until it turns out to read text only (D95).
+    vision: bool,
 }
 
 impl OpenAiConversation {
@@ -138,7 +178,26 @@ impl OpenAiConversation {
             tools: tools_json(tools),
             messages: vec![json!({ "role": "system", "content": system }), json!({ "role": "user", "content": prompt })],
             next_id: 0,
+            vision: true,
         }
+    }
+
+    /// Whether pictures still go to this model.
+    pub fn sees_pictures(&self) -> bool {
+        self.vision
+    }
+
+    /// Adds a user message with pictures (`(media type, base64)`), as image
+    /// parts the model can see; for a model that reads text only, a line instead.
+    pub fn add_user_pictures(&mut self, text: &str, pictures: &[(String, String)]) {
+        if !self.vision || pictures.is_empty() {
+            let line = if pictures.is_empty() { text.to_string() } else { format!("{text}\n{TEXT_ONLY_PICTURE}") };
+            self.add_user_text(&line);
+            return;
+        }
+        let mut parts = vec![json!({ "type": "text", "text": text })];
+        parts.extend(pictures.iter().map(|(mime, data)| json!({ "type": "image_url", "image_url": { "url": format!("data:{mime};base64,{data}") } })));
+        self.messages.push(json!({ "role": "user", "content": parts }));
     }
 
     /// Adds a plain user message (a note from the user between turns).
@@ -154,8 +213,20 @@ impl OpenAiConversation {
     }
 
     async fn turn(&mut self, on_text: &TextSink<'_>) -> Result<ModelTurn, String> {
+        replace_pictures(&mut self.messages, MAX_PICTURES, OLD_PICTURE);
         let body = request_body(&self.model, &self.messages, &self.tools);
-        let response = net::post_json(&self.http, &self.url, self.headers()?, &body, &self.provider, Some(TURN_TIMEOUT)).await?;
+        let response = match net::post_json(&self.http, &self.url, self.headers()?, &body, &self.provider, Some(TURN_TIMEOUT)).await {
+            Ok(response) => response,
+            // A model that reads text only: go on with the text found in the pictures.
+            Err(e) if self.vision && rejects_pictures(&e) && has_pictures(&self.messages) => {
+                log::info!("code: {} did not take pictures with {}; going on with text", self.provider, self.model);
+                self.vision = false;
+                replace_pictures(&mut self.messages, 0, TEXT_ONLY_PICTURE);
+                let body = request_body(&self.model, &self.messages, &self.tools);
+                net::post_json(&self.http, &self.url, self.headers()?, &body, &self.provider, Some(TURN_TIMEOUT)).await?
+            }
+            Err(e) => return Err(e),
+        };
         let value: Value = response.json().await.map_err(|_| format!("{} sent a reply that could not be read.", self.provider))?;
         let parsed = parse_response(&value, &mut self.next_id).map_err(|e| format!("{}: {e}.", self.provider))?;
         if let Some(text) = &parsed.text {
@@ -182,6 +253,20 @@ impl Conversation for OpenAiConversation {
 mod tests {
     use super::*;
     use crate::code::tools::specs;
+
+    #[test]
+    fn pictures_are_kept_newest_first_and_dropped_for_text_models() {
+        let picture = |n: u8| json!({ "role": "user", "content": [{ "type": "text", "text": format!("look {n}") }, { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{n}") } }] });
+        let mut messages = vec![json!({ "role": "user", "content": "task" }), picture(1), picture(2), picture(3)];
+        assert_eq!(replace_pictures(&mut messages, MAX_PICTURES, OLD_PICTURE), 1);
+        assert_eq!(messages[1]["content"][1]["text"], OLD_PICTURE);
+        assert_eq!(messages[3]["content"][1]["type"], "image_url");
+        assert_eq!(replace_pictures(&mut messages, 0, TEXT_ONLY_PICTURE), 2);
+        assert!(!serde_json::to_string(&messages).unwrap().contains("image_url"));
+        assert!(rejects_pictures("Groq did not accept the request (messages[3].content must be a string)."));
+        assert!(rejects_pictures("Cerebras did not accept the request."));
+        assert!(!rejects_pictures("Groq is limiting requests for this key right now."));
+    }
 
     #[test]
     fn requests_use_nested_function_tools() {

@@ -456,7 +456,20 @@ export interface SpeechState {
 
 /* ---------- Code ---------- */
 
-export type ProviderId = 'anthropic' | 'openai' | 'openrouter' | 'groq' | 'xai' | 'google' | 'mistral' | 'deepseek' | 'custom';
+export type ProviderId =
+  | 'anthropic'
+  | 'openai'
+  | 'openrouter'
+  | 'groq'
+  | 'xai'
+  | 'google'
+  | 'mistral'
+  | 'deepseek'
+  | 'cerebras'
+  | 'huggingface'
+  | 'nvidia'
+  | 'together'
+  | 'custom';
 
 export interface ProviderKeyStatus {
   provider: ProviderId;
@@ -662,6 +675,12 @@ export interface Bridge {
     /** Stores the key in the macOS Keychain. The key never comes back to the UI. */
     saveKey(key: string, options?: { baseUrl?: string; model?: string; provider?: ProviderId }): Promise<ProviderKeyStatus>;
     removeKey(provider: ProviderId): Promise<void>;
+    /** The models a provider offers, read from its own list with the key being added (or the saved key). */
+    models(provider: ProviderId, options?: { key?: string; baseUrl?: string }): Promise<string[]>;
+    /** Flow and Code use this saved key from now on (the newest key is the one in use). */
+    useKey(provider: ProviderId): Promise<ProviderKeyStatus[]>;
+    /** Changes the model a saved key uses. */
+    setModel(provider: ProviderId, model: string): Promise<ProviderKeyStatus>;
     shapeTask(spoken: string): Promise<StructuredTask>;
     start(task: StructuredTask | string, projectDir: string): Promise<{ sessionId: string }>;
     respond(sessionId: string, requestId: string, allow: boolean): Promise<void>;

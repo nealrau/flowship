@@ -54,6 +54,7 @@ Some behavior needs a person, a microphone, and real apps. Automated tests cover
 - [ ] Corrections (D90): in a text field, say "Hey Colin, never mind, Leo, the meeting is at 4, I mean 4 a.m." and get "Hey Leo, the meeting is at 4 a.m."; say "We need to make the call before Monday 3 p.m. Never mind, I mean Tuesday 4 p.m. and call Priya." and get the sentence with Tuesday 4 p.m. and the call to Ashley.
 - [ ] Looking at windows (D91): during a screen task, minimize the task's window; the log shows no "speech engine exited" line and Flow carries on.
 - [ ] First release (D92): on a Mac that never had FlowShip, download from the website, drag FlowShip to Applications, open it with Open Anyway, and finish setup. The checksum matches `SHA256SUMS.txt`.
+- [ ] Any key (D95): paste a free Google AI Studio key in Code, Key and folder, press Show models (it picks a Gemini model), and save. Ask Flow to do something in Safari: the log shows the screen task on Google Gemini, and Flow uses what it sees. Add a second key, press Use this key on the other one, and the next task uses it. A GitHub token is refused with the reason.
 
 ## Updates
 

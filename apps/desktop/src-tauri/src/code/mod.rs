@@ -16,6 +16,7 @@
 //! which provider and model a session used.
 
 pub(crate) mod anthropic;
+pub(crate) mod catalog;
 mod events;
 mod net;
 pub(crate) mod openai;
@@ -141,7 +142,7 @@ pub struct Choice {
     pub model: String,
 }
 
-fn provider_name(provider: &str, base_url: &str) -> String {
+pub(crate) fn provider_name(provider: &str, base_url: &str) -> String {
     match provider {
         "anthropic" => "Anthropic".into(),
         "openai" => "OpenAI".into(),
@@ -151,6 +152,10 @@ fn provider_name(provider: &str, base_url: &str) -> String {
         "google" => "Google Gemini".into(),
         "mistral" => "Mistral".into(),
         "deepseek" => "DeepSeek".into(),
+        "cerebras" => "Cerebras".into(),
+        "huggingface" => "Hugging Face".into(),
+        "nvidia" => "NVIDIA".into(),
+        "together" => "Together AI".into(),
         _ => base_url
             .split("://")
             .nth(1)
@@ -161,9 +166,10 @@ fn provider_name(provider: &str, base_url: &str) -> String {
     }
 }
 
-/// Anthropic first when there is an Anthropic key, otherwise the most recently saved key.
+/// The key saved or picked most recently ("Use this key"): any provider, so a
+/// free key works as well as a paid one (D95).
 pub fn choose(keys: &[ProviderKeyStatus]) -> Result<Choice, String> {
-    let key = keys.iter().find(|k| k.provider == "anthropic").or_else(|| keys.first()).ok_or("Add an API key for a model provider in Code settings first.")?;
+    let key = keys.first().ok_or("Add an API key for a model provider in Code settings first.")?;
     let base_url = key
         .base_url
         .clone()
@@ -312,12 +318,15 @@ mod tests {
     }
 
     #[test]
-    fn anthropic_comes_first_and_other_providers_need_a_model() {
-        let keys = vec![key("openai", Some("https://api.openai.com/v1"), None), key("anthropic", Some("https://api.anthropic.com"), None)];
+    fn the_newest_key_is_used_and_other_providers_need_a_model() {
+        // Keys arrive newest first (saved or picked with "Use this key"), whatever the provider.
+        let keys = vec![key("anthropic", Some("https://api.anthropic.com"), None), key("google", Some("https://generativelanguage.googleapis.com/v1beta/openai"), Some("gemini-2.5-flash"))];
         let c = choose(&keys).unwrap();
         assert_eq!((c.provider.as_str(), c.model.as_str(), c.name.as_str()), ("anthropic", "claude-opus-5-5", "Anthropic"));
-        // No guessed model names for anyone else.
-        assert_eq!(choose(&keys[..1]).unwrap_err(), "Choose a model for OpenAI in Code, Key and folder.");
+        let free = choose(&keys[1..]).unwrap();
+        assert_eq!((free.provider.as_str(), free.model.as_str(), free.name.as_str()), ("google", "gemini-2.5-flash", "Google Gemini"));
+        // No guessed model names for anyone but Anthropic.
+        assert_eq!(choose(&[key("openai", Some("https://api.openai.com/v1"), None)]).unwrap_err(), "Choose a model for OpenAI in Code, Key and folder.");
         assert_eq!(choose(&[key("groq", Some("https://api.groq.com/openai/v1"), Some(" "))]).unwrap_err(), "Choose a model for Groq in Code, Key and folder.");
         let own = choose(&[key("openai", Some("https://api.openai.com/v1"), Some("gpt-6.2-sol"))]).unwrap();
         assert_eq!(own.model, "gpt-6.2-sol");
