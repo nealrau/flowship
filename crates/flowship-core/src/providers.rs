@@ -14,6 +14,10 @@ pub enum Provider {
     DeepSeek,
     Fireworks,
     Perplexity,
+    Cerebras,
+    HuggingFace,
+    Nvidia,
+    Together,
     Custom,
 }
 
@@ -47,6 +51,10 @@ impl Provider {
             Provider::DeepSeek => "deepseek",
             Provider::Fireworks => "fireworks",
             Provider::Perplexity => "perplexity",
+            Provider::Cerebras => "cerebras",
+            Provider::HuggingFace => "huggingface",
+            Provider::Nvidia => "nvidia",
+            Provider::Together => "together",
             Provider::Custom => "custom",
         }
     }
@@ -65,6 +73,10 @@ impl Provider {
             Provider::DeepSeek => "https://api.deepseek.com/v1",
             Provider::Fireworks => "https://api.fireworks.ai/inference/v1",
             Provider::Perplexity => "https://api.perplexity.ai",
+            Provider::Cerebras => "https://api.cerebras.ai/v1",
+            Provider::HuggingFace => "https://router.huggingface.co/v1",
+            Provider::Nvidia => "https://integrate.api.nvidia.com/v1",
+            Provider::Together => "https://api.together.xyz/v1",
             Provider::Custom => "",
         }
     }
@@ -79,6 +91,11 @@ pub fn detect(key: &str) -> Detection {
     if k.starts_with("sk-ant-oat") {
         return Detection::Refused {
             reason: "This looks like a Claude subscription token. Code mode needs an API key from the Anthropic Console.",
+        };
+    }
+    if k.starts_with("github_pat_") || k.starts_with("ghp_") || k.starts_with("gho_") {
+        return Detection::Refused {
+            reason: "This is a GitHub token. GitHub Models closed on July 30, 2026, so GitHub tokens cannot run models anymore. A free key from Google AI Studio or Groq works instead.",
         };
     }
     if k.starts_with("sk-ant-") {
@@ -104,6 +121,22 @@ pub fn detect(key: &str) -> Detection {
     }
     if k.starts_with("pplx-") {
         return certain(Provider::Perplexity);
+    }
+    if k.starts_with("csk-") {
+        return certain(Provider::Cerebras);
+    }
+    if k.starts_with("hf_") {
+        return certain(Provider::HuggingFace);
+    }
+    if k.starts_with("nvapi-") {
+        return certain(Provider::Nvidia);
+    }
+    if k.starts_with("tgp_v1_") {
+        return certain(Provider::Together);
+    }
+    // Google AI Studio's keys since May 2026.
+    if k.starts_with("AQ.") {
+        return certain(Provider::Google);
     }
     if k.starts_with("AIza") && k.len() == 39 {
         return Detection::Key {
@@ -148,6 +181,11 @@ pub fn mask(key: &str) -> String {
         "xai-",
         "fw_",
         "pplx-",
+        "csk-",
+        "hf_",
+        "nvapi-",
+        "tgp_v1_",
+        "AQ.",
         "AIza",
     ];
     let prefix = prefixes
@@ -214,8 +252,29 @@ mod tests {
     }
 
     #[test]
+    fn detects_the_free_tier_providers() {
+        for (key, provider) in [
+            ("csk-abc123", Provider::Cerebras),
+            ("hf_abc123", Provider::HuggingFace),
+            ("AQ.Ab8RN6abc123", Provider::Google),
+            ("nvapi-abc123", Provider::Nvidia),
+            ("tgp_v1_abc123", Provider::Together),
+        ] {
+            assert_eq!(detect(key), Detection::Key { provider, confidence: Confidence::Certain }, "{key}");
+            assert!(!provider.base_url().is_empty() && provider.base_url().starts_with("https://"));
+        }
+        // GitHub Models is gone (July 30, 2026): its tokens are refused with the reason, never stored.
+        assert!(matches!(detect("github_pat_11ABC_def"), Detection::Refused { .. }));
+        assert!(matches!(detect("ghp_abc123"), Detection::Refused { .. }));
+        // Anything else is still accepted, as an OpenAI-compatible service with its own address.
+        assert_eq!(detect("my-local-server"), Detection::Key { provider: Provider::Custom, confidence: Confidence::Unknown });
+    }
+
+    #[test]
     fn masks_keys() {
         assert_eq!(mask("sk-ant-api03-SECRETSECRET7Qxz"), "sk-ant-...7Qxz");
         assert_eq!(mask("gsk_SECRETabcd"), "gsk_...abcd");
+        assert_eq!(mask("nvapi-SECRETwxyz"), "nvapi-...wxyz");
+        assert_eq!(mask("AQ.SECRETwxyz"), "AQ....wxyz");
     }
 }

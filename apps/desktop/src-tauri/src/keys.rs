@@ -23,12 +23,18 @@ fn ui_provider(p: Provider) -> (&'static str, Option<&'static str>) {
         Provider::Google => ("google", None),
         Provider::Mistral => ("mistral", None),
         Provider::DeepSeek => ("deepseek", None),
+        Provider::Cerebras => ("cerebras", None),
+        Provider::HuggingFace => ("huggingface", None),
+        Provider::Nvidia => ("nvidia", None),
+        Provider::Together => ("together", None),
         Provider::Fireworks | Provider::Perplexity => ("custom", Some(p.base_url())),
         Provider::Custom => ("custom", None),
     }
 }
 
-const KNOWN: &[&str] = &["anthropic", "openai", "openrouter", "groq", "xai", "google", "mistral", "deepseek", "custom"];
+const KNOWN: &[&str] = &[
+    "anthropic", "openai", "openrouter", "groq", "xai", "google", "mistral", "deepseek", "cerebras", "huggingface", "nvidia", "together", "custom",
+];
 
 fn default_base_url(provider_id: &str) -> Option<String> {
     let p = match provider_id {
@@ -40,6 +46,10 @@ fn default_base_url(provider_id: &str) -> Option<String> {
         "google" => Provider::Google,
         "mistral" => Provider::Mistral,
         "deepseek" => Provider::DeepSeek,
+        "cerebras" => Provider::Cerebras,
+        "huggingface" => Provider::HuggingFace,
+        "nvidia" => Provider::Nvidia,
+        "together" => Provider::Together,
         _ => return None,
     };
     Some(p.base_url().to_string())
@@ -138,9 +148,80 @@ pub async fn code_remove_key(state: State<'_, AppState>, provider: String) -> Re
     Ok(())
 }
 
+/// The models a provider offers, for the model picker: read with the key being
+/// added, or with the saved key for that provider. The key goes only to that
+/// provider's own address (D95).
+#[tauri::command(rename_all = "camelCase")]
+pub async fn code_models(
+    state: State<'_, AppState>,
+    code: State<'_, crate::code::CodeState>,
+    provider: String,
+    key: Option<String>,
+    base_url: Option<String>,
+) -> Result<Vec<String>, String> {
+    let provider = provider.trim().to_ascii_lowercase();
+    if !KNOWN.contains(&provider.as_str()) {
+        return Err("Unknown provider.".into());
+    }
+    let saved = state.db.keys_list()?.into_iter().find(|k| k.provider == provider);
+    let base_url = clean(base_url)
+        .or_else(|| saved.as_ref().and_then(|s| s.base_url.clone()))
+        .or_else(|| default_base_url(&provider))
+        .ok_or("Add the service's base URL first.")?;
+    let key = match clean(key) {
+        Some(key) => key,
+        None => {
+            let id = provider.clone();
+            tauri::async_runtime::spawn_blocking(move || load_secret(&id)).await.map_err(|_| "The keychain did not answer.".to_string())??.ok_or("Paste the key first.")?
+        }
+    };
+    let name = crate::code::provider_name(&provider, &base_url);
+    crate::code::catalog::list(&code.http()?, &provider, &base_url, &key, &name).await
+}
+
+/// "Use this key": Flow and Code use the key saved or picked most recently (D95).
+#[tauri::command]
+pub async fn code_use_key(state: State<'_, AppState>, provider: String) -> Result<Vec<ProviderKeyStatus>, String> {
+    if !KNOWN.contains(&provider.as_str()) {
+        return Err("Unknown provider.".into());
+    }
+    state.db.keys_touch(&provider)?;
+    log::info!("using the {provider} key");
+    state.db.keys_list()
+}
+
+/// Changes the model a saved key uses, without pasting the key again.
+#[tauri::command]
+pub async fn code_set_model(state: State<'_, AppState>, provider: String, model: String) -> Result<ProviderKeyStatus, String> {
+    let model = model.trim();
+    if model.is_empty() {
+        return Err("Choose a model first.".into());
+    }
+    state.db.keys_set_model(&provider, model)?;
+    state.db.keys_list()?.into_iter().find(|k| k.provider == provider).ok_or_else(|| "That key is not saved.".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_tier_providers_keep_their_own_names_and_addresses() {
+        for (key, id, url) in [
+            ("csk-SECRETabcd", "cerebras", "https://api.cerebras.ai/v1"),
+            ("hf_SECRETabcd", "huggingface", "https://router.huggingface.co/v1"),
+            ("nvapi-SECRETabcd", "nvidia", "https://integrate.api.nvidia.com/v1"),
+            ("tgp_v1_SECRETabcd", "together", "https://api.together.xyz/v1"),
+        ] {
+            let s = describe(key, None, Some("m".into()), None).unwrap();
+            assert_eq!((s.provider.as_str(), s.base_url.as_deref()), (id, Some(url)), "{key}");
+            assert!(KNOWN.contains(&id) && !s.hint.contains("SECRET"));
+        }
+        let google = describe("AQ.Ab8RN6SECRETabcd", None, Some("gemini-3.8-flash".into()), None).unwrap();
+        assert_eq!(google.provider, "google");
+        // GitHub Models closed on July 30, 2026: a GitHub token is refused, with why, and never stored.
+        assert!(describe("github_pat_11SECRET", None, Some("m".into()), None).unwrap_err().contains("GitHub Models closed"));
+    }
 
     #[test]
     fn describes_keys_without_keeping_them() {

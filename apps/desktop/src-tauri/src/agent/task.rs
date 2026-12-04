@@ -750,7 +750,7 @@ impl Run {
 enum ScreenModel {
     /// Claude: tool results may hold pictures.
     Claude(AnthropicConversation),
-    /// An OpenAI-compatible provider: text only, so a picture becomes a line saying one was taken.
+    /// An OpenAI-compatible provider: pictures go along for models that take them; for a text-only model, a line saying one was taken.
     Other(crate::code::openai::OpenAiConversation),
 }
 
@@ -767,8 +767,12 @@ impl ScreenModel {
         match self {
             ScreenModel::Claude(c) => c.add_result_blocks(blocks),
             ScreenModel::Other(c) => {
+                // Tool results are text here; a picture follows in a user message,
+                // for any model that takes pictures (D95).
+                let sees = c.sees_pictures();
                 let mut results = Vec::new();
                 let mut notes = Vec::new();
+                let mut pictures: Vec<(String, String)> = Vec::new();
                 for block in blocks {
                     if block["type"] == "tool_result" {
                         let content = block["content"]
@@ -777,7 +781,16 @@ impl ScreenModel {
                             .flatten()
                             .filter_map(|part| match part["type"].as_str() {
                                 Some("text") => part["text"].as_str().map(str::to_string),
-                                Some("image") => Some("(A picture was taken here; this model reads text only, so use the text found in it.)".to_string()),
+                                Some("image") => {
+                                    let source = (part.pointer("/source/media_type").and_then(Value::as_str), part.pointer("/source/data").and_then(Value::as_str));
+                                    match source {
+                                        (Some(mime), Some(data)) if sees => {
+                                            pictures.push((mime.to_string(), data.to_string()));
+                                            Some("(The picture is in the next message.)".to_string())
+                                        }
+                                        _ => Some(crate::code::openai::TEXT_ONLY_PICTURE.to_string()),
+                                    }
+                                }
                                 _ => None,
                             })
                             .collect::<Vec<_>>()
@@ -790,8 +803,13 @@ impl ScreenModel {
                 if !results.is_empty() {
                     c.add_results(results);
                 }
-                if !notes.is_empty() {
-                    c.add_user_text(&notes.join("\n\n"));
+                // One user message for the pictures and any notes, since some providers want turns to alternate.
+                let notes = notes.join("\n\n");
+                if !pictures.is_empty() {
+                    let caption = if notes.is_empty() { "The picture you asked for.".to_string() } else { format!("The picture you asked for.\n\n{notes}") };
+                    c.add_user_pictures(&caption, &pictures);
+                } else if !notes.is_empty() {
+                    c.add_user_text(&notes);
                 }
             }
         }

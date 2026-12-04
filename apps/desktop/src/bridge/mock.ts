@@ -9,7 +9,7 @@ import type {
   ModelInfo, PermissionKind, PermissionState, PermissionStatus, PlanStep, ProviderId, ProviderKeyStatus, Settings,
   McpClient, Snippet, SpeechState, StructuredTask, SystemInfo, UsageDay, VoiceInfo,
 } from './types';
-import { detectProvider, maskKey } from '@/lib/providers';
+import { PROVIDERS, detectProvider, maskKey } from '@/lib/providers';
 import { mockContext, mockContextSettings } from './mock-context';
 import { shapeSpokenTask } from '@/lib/task-shaper';
 import { applyPermissions, DEFAULT_CUSTOM_RULES } from '@/lib/permissions';
@@ -999,6 +999,30 @@ export const mockBridge: Bridge = {
     },
     async removeKey(provider) {
       keys = keys.filter((k) => k.provider !== provider);
+    },
+    async models(provider) {
+      // Sample lists for designing the picker; the native side asks the provider.
+      await wait(400);
+      const lists: Partial<Record<ProviderId, string[]>> = {
+        anthropic: ['claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5'],
+        google: ['gemini-3.8-flash', 'gemini-3.8-flash-lite', 'gemini-4-hydrogen'],
+        groq: ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b'],
+        openrouter: ['google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-super-vl:free', 'openai/gpt-4.1'],
+      };
+      const list = lists[provider];
+      if (!list) throw new Error(`${PROVIDERS[provider]?.name ?? provider} listed no models for this key. Type the model's name instead.`);
+      return list;
+    },
+    async useKey(provider) {
+      const picked = keys.find((k) => k.provider === provider);
+      if (picked) keys = [picked, ...keys.filter((k) => k.provider !== provider)];
+      return keys;
+    },
+    async setModel(provider, model) {
+      keys = keys.map((k) => (k.provider === provider ? { ...k, model } : k));
+      const status = keys.find((k) => k.provider === provider);
+      if (!status) throw new Error('That key is not saved.');
+      return status;
     },
     async shapeTask(spoken): Promise<StructuredTask> {
       return shapeSpokenTask(spoken);

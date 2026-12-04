@@ -12,7 +12,7 @@ import { Button } from '@ui/components/button';
 import { PixelSpinner } from '@ui/components/pixel';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { ScreenHeading, errorText } from './agent/panel';
-import { KeyPanel, providerName, providerOf } from './code/key-setup';
+import { KeyPanel, providerName, providerOf, type KeysChange } from './code/key-setup';
 import { ProjectFolder } from './code/project-folder';
 import { CodePrompt, SessionView } from './code/session-view';
 import { TaskComposer } from './code/task-composer';
@@ -48,11 +48,14 @@ export function CodeScreen({ page }: { page?: string } = {}) {
   useEffect(loadKeys, [loadKeys]);
 
   const [keyFocus, setKeyFocus] = useState(0);
-  const onKeysChange = (change: { saved?: ProviderKeyStatus; removed?: ProviderId }) => {
+  const onKeysChange = (change: KeysChange) => {
     if (change.removed) setKeys((list) => list?.filter((k) => k.provider !== change.removed) ?? null);
+    if (change.reordered) setKeys(change.reordered);
     // The form or the removed row is gone: keep focus in the key panel.
-    setKeyFocus((n) => n + 1);
+    if (change.saved || change.removed) setKeyFocus((n) => n + 1);
     loadKeys();
+    if (change.reordered?.[0]) main?.notify({ kind: 'success', title: `${FLOW} now uses your ${providerName(providerOf(change.reordered[0]))} key`, message: 'For Code and for screen work.' });
+    if (change.changed) main?.notify({ kind: 'success', title: 'Model changed', message: `${providerName(providerOf(change.changed))} now runs ${change.changed.model}.` });
     if (change.saved) main?.notify({ kind: 'success', title: 'Key saved to your Keychain', message: `${providerName(providerOf(change.saved))}, ${change.saved.hint}. It is never shown again.` });
     if (change.removed) main?.notify({ kind: 'info', title: 'Key removed', message: `The ${providerName(change.removed)} key is gone from your Keychain.` });
   };

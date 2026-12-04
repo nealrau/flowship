@@ -36,7 +36,7 @@ Other agents, like Claude Code and Codex, can use Flow too, once you allow them.
 
 ## Code out loud.
 
-A coding terminal that turns what you say into clear tasks. Bring your own API key. It stays in your Keychain.
+A coding terminal that turns what you say into clear tasks. Bring a key from any AI provider, even [a free one](docs/free-keys.md). It stays in your Keychain.
 
 ## Private by design.
 
