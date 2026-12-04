@@ -120,12 +120,14 @@ async function apply(
     case 'talk': {
       if (!heard) return { reaction: "Thanks. Next time, say it out loud and I'll learn your pace.", learned: [] };
       const traits = speechTraits(heard);
-      const cleanup = traits.fillersPer100 >= 3 ? 'medium' : 'light';
+      // Medium for everyone (D80): Flow's own model fixes grammar and punctuation; the ums only change what Flow says.
+      const cleanup = 'medium';
+      const ums = traits.fillersPer100 >= 3;
       const previous: Record<string, unknown> = { cleanup: settings?.cleanup, spokenFormatting: settings?.spokenFormatting };
       await updateSettings({ cleanup, ...(traits.spokenPunctuation ? { spokenFormatting: true } : {}) });
       const pace = traits.wordsPerMinute > 0 ? `About ${traits.wordsPerMinute} words a minute` : 'Got your pace';
       return {
-        reaction: `${pace}${cleanup === 'medium' ? ', with a few ums in there' : ''}. I'll ${cleanup === 'medium' ? 'tidy those up for you' : 'keep cleanup light'}.`,
+        reaction: `${pace}${ums ? ', with a few ums in there' : ''}. I'll ${ums ? 'tidy those up and fix the punctuation for you' : 'keep your wording and fix the punctuation'}.`,
         learned: [
           {
             key: 'settings:talk',

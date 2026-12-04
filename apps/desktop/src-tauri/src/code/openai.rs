@@ -141,6 +141,11 @@ impl OpenAiConversation {
         }
     }
 
+    /// Adds a plain user message (a note from the user between turns).
+    pub fn add_user_text(&mut self, text: &str) {
+        self.messages.push(json!({ "role": "user", "content": text }));
+    }
+
     fn headers(&self) -> Result<HeaderMap, String> {
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, net::secret_header(&format!("Bearer {}", self.key))?);

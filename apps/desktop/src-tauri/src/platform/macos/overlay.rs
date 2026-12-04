@@ -99,6 +99,78 @@ pub(crate) fn hide_overlay(window: &tauri::WebviewWindow) -> Result<(), Platform
     })
 }
 
+/// Lets the overlay take clicks (the pointer is over one of its buttons) or
+/// pass every click through to the apps under it.
+pub(crate) fn set_overlay_interactive(window: &tauri::WebviewWindow, interactive: bool) -> Result<(), PlatformError> {
+    let target = window.clone();
+    run_on_main_detached(window, move || {
+        if let Some(panel) = existing_panel(&target) {
+            panel.set_ignores_mouse_events(!interactive);
+        }
+    })
+}
+
+/// Where the pointer is, in points from the top-left of the main display.
+/// CoreGraphics, so any thread may ask.
+pub(crate) fn pointer_location() -> Option<(f64, f64)> {
+    // SAFETY: creates and releases a NULL-source event just to read the cursor.
+    unsafe {
+        let event = ffi::CGEventCreate(ptr::null_mut());
+        if event.is_null() {
+            return None;
+        }
+        let point = ffi::CGEventGetLocation(event);
+        CFRelease(event as CFTypeRef);
+        Some((point.x, point.y))
+    }
+}
+
+/// The camera housing at the top of the main display (MacBooks since 2021):
+/// its left edge and width from the display's left, and its height (the
+/// safe-area inset). `None` on a display without one, and before macOS 12.
+pub(crate) fn main_screen_notch() -> Option<super::super::Notch> {
+    main_thread::run_on_main(POSITION_TIMEOUT, appkit_notch).flatten()
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct EdgeInsets {
+    top: f64,
+    left: f64,
+    bottom: f64,
+    right: f64,
+}
+
+// SAFETY: the same layout and encoding as AppKit's NSEdgeInsets (four CGFloats).
+unsafe impl objc2::Encode for EdgeInsets {
+    const ENCODING: objc2::Encoding = objc2::Encoding::Struct("NSEdgeInsets", &[<f64 as objc2::Encode>::ENCODING; 4]);
+}
+
+/// Main thread only (NSScreen).
+fn appkit_notch() -> Option<super::super::Notch> {
+    let mtm = MainThreadMarker::new()?;
+    autoreleasepool(|_| {
+        let screens = NSScreen::screens(mtm);
+        let screen = screens.firstObject()?;
+        let has = |name: &std::ffi::CStr| -> bool {
+            let selector = objc2::runtime::Sel::register(name);
+            // SAFETY: respondsToSelector: exists on every NSObject.
+            unsafe { msg_send![&*screen, respondsToSelector: selector] }
+        };
+        if !has(c"safeAreaInsets") || !has(c"auxiliaryTopLeftArea") || !has(c"auxiliaryTopRightArea") {
+            return None;
+        }
+        // SAFETY: the selectors exist (checked above) and return these types.
+        let (insets, left, right): (EdgeInsets, objc2_foundation::NSRect, objc2_foundation::NSRect) = unsafe {
+            (msg_send![&*screen, safeAreaInsets], msg_send![&*screen, auxiliaryTopLeftArea], msg_send![&*screen, auxiliaryTopRightArea])
+        };
+        let frame = screen.frame();
+        let start = left.origin.x + left.size.width;
+        let width = right.origin.x - start;
+        (insets.top > 0.0 && width > 0.0 && left.size.width > 0.0).then(|| super::super::Notch { x: start - frame.origin.x, width, height: insets.top })
+    })
+}
+
 pub(crate) fn bubble_position(width: f64, height: f64) -> (f64, f64) {
     let (width, height) = (positive_or_zero(width), positive_or_zero(height));
     main_thread::run_on_main(POSITION_TIMEOUT, move || {

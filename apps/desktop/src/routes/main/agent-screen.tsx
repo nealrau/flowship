@@ -27,6 +27,7 @@ import { speechStore, stopSpeaking } from './agent/speech';
 import { MainContext } from './context';
 import { Screen } from './kit';
 import { RunsWhere } from './runs-where';
+import { ContextPage } from './context-screen';
 
 const EXAMPLES = [
   'Use my settings and install an extension that is the best ad blocker',
@@ -62,6 +63,97 @@ function useCloudProvider(): string | null {
   return remote && provider ? PROVIDERS[provider].name : null;
 }
 
+/* --------------------------------------------------------------- notes */
+
+// "Tell Flow" on the screen overlay asks for the note box; the Ask page may mount after the request.
+let noteWanted = false;
+const noteListeners = new Set<() => void>();
+bridge.on('agent-note-open', () => {
+  noteWanted = true;
+  noteListeners.forEach((listener) => listener());
+});
+
+/**
+ * While Flow works on a screen task, the Ask box becomes a note to Flow
+ * ("wait, undo that"): typed and sent, or held-to-talk and sent as soon as it
+ * is written. Flow reads it before its next action and keeps working.
+ */
+function NoteComposer({ planId }: { planId: string }) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputId = useId();
+  const hintId = useId();
+  const [note, setNote] = useState('');
+  const [sending, setSending] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const send = async (text: string) => {
+    const t = text.trim();
+    if (!t) return;
+    setSending(true);
+    try {
+      await bridge.agent.taskNote(planId, t);
+      setNote('');
+      setNotice(`Sent. ${FLOW} reads it before its next step and keeps going.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const talk = useHoldToTalk((text) => {
+    void send(text);
+    return `Sent what you said. ${FLOW} reads it before its next step.`;
+  });
+
+  useEffect(() => {
+    const take = () => {
+      if (!noteWanted) return;
+      noteWanted = false;
+      inputRef.current?.focus();
+      // Tell Flow holds Flow's next step until the note is sent (D89).
+      setNotice(`${FLOW} is waiting for your note. Send it, or go back to your work and ${FLOW} carries on.`);
+    };
+    take();
+    noteListeners.add(take);
+    return () => {
+      noteListeners.delete(take);
+    };
+  }, []);
+
+  return (
+    <form
+      className="flex flex-col gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void send(note);
+      }}
+    >
+      <label htmlFor={inputId} className="font-pixel text-px-1 text-ink">
+        Tell {FLOW} something while it works
+      </label>
+      <div className="flex items-center gap-3">
+        <TalkButton talk={talk} purpose={`a note for ${FLOW}`} describedBy={hintId} />
+        <Input
+          ref={inputRef}
+          id={inputId}
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          placeholder="Wait, undo that"
+          autoComplete="off"
+          aria-describedby={hintId}
+          wrapperClassName="h-10"
+          className="text-[15px]"
+        />
+        <Button type="submit" variant="primary" size="lg" icon={<PixelIcon name="send" />} disabled={!note.trim()} loading={sending}>
+          Send
+        </Button>
+      </div>
+      <TalkStatus talk={{ ...talk, notice: talk.notice ?? notice }} id={hintId} idleHint={`${FLOW} keeps working while you type or talk. It reads your note before its next step.`} />
+    </form>
+  );
+}
+
 /* ---------------------------------------------------------------- ask */
 
 function AskPage({ agent, marker }: { agent: AgentController; marker: ReactNode }) {
@@ -84,6 +176,8 @@ function AskPage({ agent, marker }: { agent: AgentController; marker: ReactNode 
   const stage = agent.plan ? planStage(agent.plan, agent.runInFlight) : null;
   const locked = agent.planning || stage === 'running' || stage === 'waiting';
   const showingPlan = Boolean(agent.plan) || agent.planning;
+  // A screen task running now takes notes instead of new requests.
+  const taskPlan = agent.plan && stage === 'running' && agent.plan.steps.some((s) => s.tool === 'screen.task' && s.status === 'running') ? agent.plan.id : null;
 
   const ask = (text: string) => {
     const t = text.trim();
@@ -104,6 +198,9 @@ function AskPage({ agent, marker }: { agent: AgentController; marker: ReactNode 
     <>
       <ScreenHeading id={headingId} title={`Ask ${FLOW}.`} rest={showingPlan ? undefined : 'It shows you the plan first.'} marker={marker} />
 
+      {taskPlan ? (
+        <NoteComposer planId={taskPlan} />
+      ) : (
       <form
         aria-labelledby={headingId}
         className="flex flex-col gap-2"
@@ -134,6 +231,7 @@ function AskPage({ agent, marker }: { agent: AgentController; marker: ReactNode 
         </div>
         {(hint || talk.state !== 'idle' || talk.notice) && <TalkStatus talk={talk} id={hintId} idleHint={hint} />}
       </form>
+      )}
 
       {!showingPlan && (
         <div className="flex flex-col gap-1" role="group" aria-labelledby={examplesId}>
@@ -179,7 +277,7 @@ function AskPage({ agent, marker }: { agent: AgentController; marker: ReactNode 
 export function AgentScreen({ page, onOpenSettings }: AgentScreenProps = {}) {
   const main = useContext(MainContext);
   const agent = useAgent();
-  const current = page === 'activity' || page === 'about' ? page : 'ask';
+  const current = page === 'activity' || page === 'about' || page === 'knows' ? page : 'ask';
   const headingId = useId();
   const cloud = useCloudProvider();
   const marker = cloud ? <RunsWhere where="cloud" what={`your requests go to ${cloud}`} /> : <RunsWhere where="local" />;
@@ -226,6 +324,7 @@ export function AgentScreen({ page, onOpenSettings }: AgentScreenProps = {}) {
             />
           </>
         )}
+        {current === 'knows' && main && <ContextPage />}
         {current === 'about' && (
           <>
             <ScreenHeading id={headingId} title={`What ${FLOW} can do`} marker={marker} />

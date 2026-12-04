@@ -23,6 +23,7 @@ import { FoldersSettings } from './folders-settings';
 import { HARD_LIMITS, PERMISSION_INFO, PermissionLine, PermissionPicker, useAgentPermission } from './permission';
 import { useAgent } from './use-agent';
 import { VoiceSettings } from './voice-settings';
+import { WakeSettings } from './wake-settings';
 
 /** The saved Code keys, read again when the remote switch changes. */
 function useCodeKey(deps: unknown): ProviderKeyStatus | null | undefined {
@@ -147,7 +148,7 @@ export function AgentSection({ page }: { page?: string } = {}) {
   const key = useCodeKey(remote);
   const idBase = 'settings-agent';
   // The Remote model page is about the cloud; the others follow the switch.
-  const cloud = current === 'remote' || (remote && current !== 'voice' && current !== 'folders');
+  const cloud = current === 'remote' || (remote && current !== 'voice' && current !== 'folders' && current !== 'wake');
   return (
     <SettingsPage
       section="agent"
@@ -159,6 +160,7 @@ export function AgentSection({ page }: { page?: string } = {}) {
         {current === 'permissions' && <PermissionsPage />}
         {current === 'rules' && <RulesPage />}
         {current === 'voice' && <VoiceSettings />}
+        {current === 'wake' && <WakeSettings />}
         {current === 'folders' && (
           <Panel tone="quiet" className="px-4 py-4">
             <FoldersSettings />

@@ -9,7 +9,7 @@ import type { IconName } from '@ui/icons/icons';
 import type { FlowMode } from '@ui/components/pixel';
 import { isNative } from '@/bridge';
 
-export type ScribeView = 'home' | 'history' | 'dictionary' | 'snippets' | 'smart';
+export type ScribeView = 'home' | 'history' | 'dictionary' | 'snippets' | 'smart' | 'context';
 export type View = ScribeView | 'settings' | 'agent' | 'code';
 
 export interface ViewInfo {
@@ -25,12 +25,13 @@ export const VIEWS: Record<View, ViewInfo> = {
   dictionary: { label: 'Dictionary', icon: 'dictionary', path: 'dictionary' },
   snippets: { label: 'Snippets', icon: 'snippet', path: 'snippets' },
   smart: { label: 'Smart mode', icon: 'bolt', path: 'smart-mode' },
+  context: { label: 'What Flow knows', icon: 'context', path: 'what-flow-knows' },
   settings: { label: 'Settings', icon: 'settings', path: 'settings' },
   agent: { label: 'Agent', icon: 'agent', path: 'agent' },
   code: { label: 'Code', icon: 'code', path: 'code' },
 };
 
-export const SCRIBE_VIEWS: readonly ScribeView[] = ['home', 'history', 'dictionary', 'snippets', 'smart'];
+export const SCRIBE_VIEWS: readonly ScribeView[] = ['home', 'history', 'dictionary', 'snippets', 'smart', 'context'];
 
 /*
  * Pages. No screen is a long scroll: what does not fit the window at its
@@ -61,6 +62,7 @@ export const VIEW_PAGES: Partial<Record<View, readonly PageInfo[]>> = {
   agent: [
     { id: 'ask', label: 'Ask', icon: 'agent', keywords: 'plan run request' },
     { id: 'activity', label: 'Activity', icon: 'history', keywords: 'action log undo' },
+    { id: 'knows', label: 'What Flow knows', icon: 'context', keywords: 'names contacts apps sites folders context learn' },
     { id: 'about', label: 'What Flow can do', icon: 'chip', keywords: 'capabilities remote model' },
   ],
   code: [
@@ -133,6 +135,7 @@ export const SECTION_PAGES: Partial<Record<SettingsSection, readonly PageInfo[]>
     { id: 'permissions', label: 'Permissions', icon: 'shield', keywords: 'watch ninja manual auto rogue custom' },
     { id: 'rules', label: 'Custom rules', icon: 'mode-custom', keywords: 'ask allow trusted folders sites tools' },
     { id: 'voice', label: 'Voice', icon: 'sound-on', keywords: 'spoken replies voices pace download' },
+    { id: 'wake', label: 'Wake word', icon: 'mic', keywords: 'hey flow trigger dictate call agent code ninja' },
     { id: 'folders', label: 'Folders', icon: 'folder', keywords: 'approved folders files' },
     { id: 'remote', label: 'Remote model', icon: 'runs-cloud', keywords: 'leaves your mac provider key cloud' },
   ],
@@ -182,6 +185,9 @@ export function parseLocation(route: string): Location {
     case 'smart-mode':
     case 'smart':
       return { view: 'smart', page: knownPage(pagesOf('smart'), second) };
+    case 'what-flow-knows':
+    case 'context':
+      return { view: 'context' };
     case 'agent':
       return { view: 'agent', page: knownPage(pagesOf('agent'), second) };
     case 'code':

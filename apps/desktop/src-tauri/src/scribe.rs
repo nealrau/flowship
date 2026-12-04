@@ -6,14 +6,14 @@
 //! may polish the text first: it gets 2.5 s, and the deterministic text is
 //! used whenever it is slower, unavailable, or refuses.
 
-use crate::engine::Engine;
 use crate::settings::{CleanupLevel, Settings, StyleTone};
-use flowship_core::{AppKind, Cleanup, Context, DictEntry, Options, Snippet, classify, process};
+use flowship_core::{AppKind, Cleanup, Context, DictEntry, Known, Lexicon, Options, Snippet, classify, process};
+use std::sync::Arc;
 use serde_json::{Value, json};
 use std::time::Duration;
 
 /// The model's whole budget, engine side.
-const POLISH_BUDGET_MS: u64 = 2500;
+const POLISH_BUDGET_MS: u64 = 4000;
 
 const PROMPT_INSTRUCTIONS: &str = "Shape this into a clear prompt for an AI assistant: the request first, then any background, then requirements as a short list. Keep the speaker's own words. Do not answer it.";
 
@@ -39,6 +39,9 @@ pub struct Target<'a> {
     pub names: Vec<String>,
     pub before_cursor: String,
     pub after_cursor: String,
+    /// What Flow knows from this Mac (D83), and the words that are not names.
+    pub known: Arc<Vec<Known>>,
+    pub lexicon: Option<Arc<Lexicon>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +92,8 @@ pub fn plan(settings: &Settings, dictionary: Vec<DictEntry>, snippets: Vec<Snipp
         names: if settings.smart_mode { target.names } else { Vec::new() },
         before_cursor: target.before_cursor,
         after_cursor: target.after_cursor,
+        known: target.known,
+        lexicon: target.lexicon,
     };
     let polish = llm_available
         && settings.polish_enabled()
@@ -105,17 +110,23 @@ pub fn deterministic(raw: &str, plan: &Plan) -> Processed {
 }
 
 /// Full processing: polish when the plan allows it, deterministic otherwise.
-pub async fn run(engine: &Engine, raw: &str, plan: &Plan) -> Processed {
+pub async fn run(models_dir: &std::path::Path, raw: &str, plan: &Plan) -> Processed {
     let fallback = deterministic(raw, plan);
     if !plan.polish || fallback.text.trim().is_empty() {
         return fallback;
     }
     // The model gets cleaned text without snippets, style, prompt shaping, or cursor fitting.
     let base_opts = Options { snippets: Vec::new(), tone: None, app_kind: None, ..plan.opts.clone() };
-    let base_ctx = Context { names: plan.ctx.names.clone(), ..Default::default() };
+    let base_ctx = Context { names: plan.ctx.names.clone(), known: plan.ctx.known.clone(), lexicon: plan.ctx.lexicon.clone(), ..Default::default() };
     let base = process(raw, &base_opts, &base_ctx);
 
     let mut names: Vec<String> = plan.ctx.names.clone();
+    // Known names the text mentions, so the model keeps their spelling (D83).
+    for k in flowship_core::known::mentions(&base.text, &plan.ctx.known, plan.ctx.lexicon.as_deref()) {
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&k.name)) {
+            names.push(k.name.clone());
+        }
+    }
     for d in &plan.opts.dictionary {
         if !names.iter().any(|n| n.eq_ignore_ascii_case(&d.term)) {
             names.push(d.term.clone());
@@ -131,14 +142,21 @@ pub async fn run(engine: &Engine, raw: &str, plan: &Plan) -> Processed {
         "timeoutMs": POLISH_BUDGET_MS,
     });
     let budget = Duration::from_millis(POLISH_BUDGET_MS + 300);
-    let polished = match engine.request("llm.polish", params, budget).await {
+    let polished = match crate::llm::request(models_dir, "llm.polish", params, budget).await {
         Ok(v) => v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string),
         Err(e) => {
-            log::info!("polish skipped ({}); using the deterministic text", e.code());
+            log::info!("polish skipped ({e}); using the deterministic text");
             None
         }
     };
     let Some(polished) = polished else { return fallback };
+    // A polish that lost words the speaker said after a correction changed the
+    // meaning ("Hey Colin, never mind, Leo, meeting is at 4am" is not "Hey Leo,
+    // meeting."): the rules' text is safer (D90). Prompt Mode reshapes on purpose.
+    if !plan.prompt_mode && !flowship_core::edits::polish_keeps_meaning(&polished, &base.text) {
+        log::info!("polish dropped words the speaker meant; using the deterministic text");
+        return fallback;
+    }
 
     // Rules that must still hold after the model: dictionary spellings, snippets, and the cursor fit.
     let post_opts = Options {
@@ -197,7 +215,7 @@ mod tests {
 
     #[test]
     fn plans_follow_the_app() {
-        let s = Settings { polish_model: crate::settings::APPLE_FOUNDATION.into(), ..Settings::default() };
+        let s = Settings { polish_model: crate::llm::QWEN3_4B.into(), cleanup: CleanupLevel::Light, ..Settings::default() };
         let slack = plan(&s, vec![], vec![], target("com.tinyspeck.slackmacgap", "Slack"), true);
         assert_eq!(slack.kind, Some(AppKind::WorkChat));
         assert_eq!(slack.tone, Some(StyleTone::Formal));

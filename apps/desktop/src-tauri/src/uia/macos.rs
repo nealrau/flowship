@@ -139,10 +139,124 @@ impl Clone for Ax {
     }
 }
 
+/// This process: FlowShip.
+fn own_pid() -> i32 {
+    i32::try_from(std::process::id()).unwrap_or(i32::MAX)
+}
+
+fn pid_of(raw: AXUIElementRef) -> Option<i32> {
+    let mut pid = 0;
+    // SAFETY: a live element, valid out pointer.
+    let err = unsafe { AXUIElementGetPid(raw, &mut pid) };
+    (err == kAXErrorSuccess && pid > 0).then_some(pid)
+}
+
+/// An on-screen window from the window server: owner, layer, and frame in screen points.
+struct ScreenWindow {
+    pid: i32,
+    layer: i64,
+    frame: [f64; 4],
+}
+
+impl ScreenWindow {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        let [left, top, width, height] = self.frame;
+        x >= left && x < left + width && y >= top && y < top + height
+    }
+}
+
+/// On-screen windows, front to back. The window server answers; no app is asked.
+fn screen_windows() -> Vec<ScreenWindow> {
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::string::CFStringRef;
+    use core_graphics::window::{
+        copy_window_info, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
+        kCGWindowOwnerPID,
+    };
+
+    fn value(dict: &CFDictionary, key: *const c_void) -> Option<CFType> {
+        let raw: *const c_void = *dict.find(key)?;
+        if raw.is_null() {
+            return None;
+        }
+        // SAFETY: values in a window-info dictionary are CF objects owned by the
+        // dictionary; the get rule retains them for the wrapper's lifetime.
+        Some(unsafe { CFType::wrap_under_get_rule(raw as CFTypeRef) })
+    }
+    fn number(dict: &CFDictionary, key: *const c_void) -> Option<f64> {
+        value(dict, key)?.downcast::<CFNumber>()?.to_f64()
+    }
+    // SAFETY: constant CFString keys exported by CoreGraphics.
+    let key = |k: CFStringRef| unsafe { CFString::wrap_under_get_rule(k) };
+    let (layer_key, pid_key, bounds_key) = unsafe { (key(kCGWindowLayer), key(kCGWindowOwnerPID), key(kCGWindowBounds)) };
+    let names = [CFString::from_static_string("X"), CFString::from_static_string("Y"), CFString::from_static_string("Width"), CFString::from_static_string("Height")];
+    let Some(list) = copy_window_info(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in list.iter() {
+        let raw: *const c_void = *item;
+        // SAFETY: each entry of the window list is a CFDictionary owned by the list.
+        let Some(dict) = (unsafe { CFType::wrap_under_get_rule(raw as CFTypeRef) }).downcast::<CFDictionary>() else { continue };
+        let (Some(pid), Some(layer)) = (number(&dict, pid_key.as_concrete_TypeRef() as *const c_void), number(&dict, layer_key.as_concrete_TypeRef() as *const c_void)) else {
+            continue;
+        };
+        let Some(bounds) = value(&dict, bounds_key.as_concrete_TypeRef() as *const c_void).and_then(|b| b.downcast::<CFDictionary>()) else { continue };
+        let parts: Vec<Option<f64>> = names.iter().map(|n| number(&bounds, n.as_concrete_TypeRef() as *const c_void)).collect();
+        if let [Some(x), Some(y), Some(width), Some(height)] = parts[..] {
+            out.push(ScreenWindow { pid: pid as i32, layer: layer as i64, frame: [x, y, width, height] });
+        }
+    }
+    out
+}
+
+/// The app whose window is frontmost under FlowShip's own: what "the front
+/// app" means while FlowShip is in front (the user pressed Tell Flow, or typed
+/// the request in FlowShip).
+fn app_under_flowship() -> Option<i32> {
+    let own = own_pid();
+    screen_windows()
+        .into_iter()
+        .filter(|w| w.pid != own && w.layer == 0 && w.frame[2] >= 50.0 && w.frame[3] >= 50.0)
+        .find(|w| running(w.pid).is_some())
+        .map(|w| w.pid)
+}
+
+/// Whether a hit test at this point would be answered by FlowShip itself: its
+/// window is the first at the spot that takes clicks. The overlay covers the
+/// whole screen but lets clicks through except while the pointer is on its
+/// banner.
+fn flowship_at(x: f64, y: f64) -> bool {
+    let own = own_pid();
+    for w in screen_windows().into_iter().filter(|w| w.contains(x, y)) {
+        if w.pid == own {
+            let overlay = w.layer > 0 && w.frame[2] >= 400.0 && w.frame[3] >= 300.0;
+            if !overlay || crate::platform::overlay_takes_clicks() {
+                return true;
+            }
+            continue;
+        }
+        if w.layer == 0 {
+            return false;
+        }
+    }
+    false
+}
+
 impl Ax {
     /// Takes a +1 reference and caps how long requests to it may wait.
+    ///
+    /// Never one of FlowShip's own elements (D89): requests to them are
+    /// answered in this process on the calling thread, and WebKit stops the
+    /// app when that is not the main thread. Flow never works in FlowShip
+    /// itself, so without a handle no request can reach it.
     fn owned(raw: AXUIElementRef) -> Option<Ax> {
         if raw.is_null() {
+            return None;
+        }
+        if pid_of(raw) == Some(own_pid()) {
+            // SAFETY: we own exactly this one retain and give it up.
+            unsafe { CFRelease(raw as CFTypeRef) };
             return None;
         }
         // SAFETY: a live element; the timeout applies to this reference only.
@@ -427,6 +541,33 @@ fn running(pid: i32) -> Option<AppRef> {
     autoreleasepool(|_| NSRunningApplication::runningApplicationWithProcessIdentifier(pid).map(|a| app_ref(&a)))
 }
 
+/// A running app by "pid:123", bundle id, or name.
+fn find_running_app(query: &str) -> Result<AppRef, UiaError> {
+    if let Some(pid) = query.strip_prefix("pid:").and_then(|p| p.parse().ok()) {
+        return running(pid).ok_or_else(|| UiaError::NoApp(query.to_string()));
+    }
+    let wanted = query.trim().to_lowercase();
+    let apps: Vec<(AppRef, bool)> = autoreleasepool(|_| {
+        let list = NSWorkspace::sharedWorkspace().runningApplications();
+        (0..list.count()).map(|i| list.objectAtIndex(i)).map(|a| (app_ref(&a), a.activationPolicy() == NSApplicationActivationPolicy::Regular)).collect()
+    });
+    let exact = |a: &AppRef| a.bundle_id.to_lowercase() == wanted || a.name.to_lowercase() == wanted;
+    let near = |a: &AppRef| a.name.to_lowercase().contains(&wanted);
+    let pick = |apps: &[(AppRef, bool)], test: &dyn Fn(&AppRef) -> bool| apps.iter().filter(|(a, _)| test(a)).max_by_key(|(_, regular)| *regular).map(|(a, _)| a.clone());
+    if let Some(app) = pick(&apps, &exact) {
+        return Ok(app);
+    }
+    // An app that started since the list was last updated: ask about each process.
+    let fresh: Vec<(AppRef, bool)> = autoreleasepool(|_| {
+        all_pids()
+            .into_iter()
+            .filter_map(NSRunningApplication::runningApplicationWithProcessIdentifier)
+            .map(|a| (app_ref(&a), a.activationPolicy() == NSApplicationActivationPolicy::Regular))
+            .collect()
+    });
+    pick(&fresh, &exact).or_else(|| pick(&fresh, &near).filter(|_| wanted.len() >= 3)).ok_or_else(|| UiaError::NoApp(query.to_string()))
+}
+
 fn is_electron(pid: i32) -> bool {
     autoreleasepool(|_| {
         let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return false };
@@ -488,39 +629,24 @@ impl Platform for Mac {
     }
 
     fn front_app(&self) -> Result<AppRef, UiaError> {
-        let pid = Ax::system().and_then(|s| s.element("AXFocusedApplication")).and_then(|a| a.pid());
-        let pid = pid.or_else(|| autoreleasepool(|_| NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier())));
+        let own = own_pid();
+        let front = autoreleasepool(|_| NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier()));
+        // FlowShip in front (Tell Flow, or a request typed in it): the app under it.
+        // The system-wide element is not asked then; it would ask FlowShip.
+        let pid = if front == Some(own) {
+            app_under_flowship()
+        } else {
+            Ax::system().and_then(|s| s.element("AXFocusedApplication")).and_then(|a| a.pid()).or(front).filter(|p| *p != own).or_else(app_under_flowship)
+        };
         pid.and_then(running).ok_or_else(|| UiaError::NoApp("the front app".into()))
     }
 
     fn find_app(&self, query: &str) -> Result<AppRef, UiaError> {
-        if let Some(pid) = query.strip_prefix("pid:").and_then(|p| p.parse().ok()) {
-            return running(pid).ok_or_else(|| UiaError::NoApp(query.to_string()));
+        let found = find_running_app(query)?;
+        if found.pid == own_pid() {
+            return Err(UiaError::NoApp(format!("{} (Flow does not work in its own windows)", found.name)));
         }
-        let wanted = query.trim().to_lowercase();
-        let apps: Vec<(AppRef, bool)> = autoreleasepool(|_| {
-            let list = NSWorkspace::sharedWorkspace().runningApplications();
-            (0..list.count()).map(|i| list.objectAtIndex(i)).map(|a| (app_ref(&a), a.activationPolicy() == NSApplicationActivationPolicy::Regular)).collect()
-        });
-        let exact = |a: &AppRef| a.bundle_id.to_lowercase() == wanted || a.name.to_lowercase() == wanted;
-        let near = |a: &AppRef| a.name.to_lowercase().contains(&wanted);
-        let pick = |apps: &[(AppRef, bool)], test: &dyn Fn(&AppRef) -> bool| {
-            apps.iter().filter(|(a, _)| test(a)).max_by_key(|(_, regular)| *regular).map(|(a, _)| a.clone())
-        };
-        if let Some(app) = pick(&apps, &exact) {
-            return Ok(app);
-        }
-        // An app that started since the list was last updated: ask about each process.
-        let fresh: Vec<(AppRef, bool)> = autoreleasepool(|_| {
-            all_pids()
-                .into_iter()
-                .filter_map(NSRunningApplication::runningApplicationWithProcessIdentifier)
-                .map(|a| (app_ref(&a), a.activationPolicy() == NSApplicationActivationPolicy::Regular))
-                .collect()
-        });
-        pick(&fresh, &exact)
-            .or_else(|| pick(&fresh, &near).filter(|_| wanted.len() >= 3))
-            .ok_or_else(|| UiaError::NoApp(query.to_string()))
+        Ok(found)
     }
 
     fn prepare(&self, app: &AppRef) {
@@ -839,6 +965,11 @@ impl Platform for Mac {
     }
 
     fn visible_at(&self, x: f64, y: f64, pid: i32) -> bool {
+        // A FlowShip window over the spot would answer the hit test in this
+        // process, off the main thread (D89); it also means the spot is covered.
+        if flowship_at(x, y) {
+            return false;
+        }
         let Some(system) = Ax::system() else { return false };
         let mut raw: AXUIElementRef = ptr::null_mut();
         // SAFETY: live system-wide element, valid out pointer; the result is +1.

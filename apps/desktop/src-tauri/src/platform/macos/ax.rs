@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use accessibility_sys::{
     AXUIElementCopyAttributeValue, AXUIElementCopyAttributeValues,
     AXUIElementCopyParameterizedAttributeValue, AXUIElementCreateApplication,
-    AXUIElementCreateSystemWide, AXUIElementGetTypeID, AXUIElementIsAttributeSettable,
+    AXUIElementCreateSystemWide, AXUIElementGetPid, AXUIElementGetTypeID, AXUIElementIsAttributeSettable,
     AXUIElementRef, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, AXValueCreate,
     AXValueGetTypeID, AXValueGetValue, AXValueRef, kAXErrorCannotComplete, kAXErrorSuccess,
     kAXValueTypeCFRange,
@@ -69,9 +69,22 @@ impl Clone for AxElement {
 }
 
 impl AxElement {
-    /// Takes ownership of a +1 reference (create or copy rule).
+    /// Takes ownership of a +1 reference (create or copy rule). Never one of
+    /// FlowShip's own elements: requests to them run in this process on the
+    /// calling thread, and WebKit stops the app off the main thread (D89).
     fn from_owned(raw: AXUIElementRef) -> Option<Self> {
-        (!raw.is_null()).then_some(Self(raw))
+        if raw.is_null() {
+            return None;
+        }
+        let mut pid = 0;
+        // SAFETY: a live element, valid out pointer.
+        let err = unsafe { AXUIElementGetPid(raw, &mut pid) };
+        if err == kAXErrorSuccess && pid > 0 && i64::from(pid) == i64::from(std::process::id()) {
+            // SAFETY: we own exactly this one retain and give it up.
+            unsafe { CFRelease(raw as CFTypeRef) };
+            return None;
+        }
+        Some(Self(raw))
     }
 
     pub(crate) fn system_wide() -> Option<Self> {

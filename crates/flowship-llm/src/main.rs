@@ -10,7 +10,7 @@
 //!
 //! | Request | Result |
 //! |---|---|
-//! | `{"id":1,"method":"load","params":{"path":"<model.gguf>"}}` | `{loadMs}` |
+//! | `{"id":1,"method":"load","params":{"path":"<model.gguf>"}}` | `{loadMs, primeMs}`: the polish instructions are read ahead (D86) |
 //! | `{"id":2,"method":"llm.polish","params":{...}}` (also `llm.edit`, `llm.plan`, `llm.shapeTask`) | the task's result plus `latencyMs` |
 //! | `{"id":3,"method":"shutdown"}` | `{}`, then the process exits; so does closing stdin |
 //!
@@ -68,10 +68,18 @@ fn main() {
             let Some(llama) = runtime.as_mut() else { continue };
             match method {
                 "load" => match params.get("path").and_then(Value::as_str) {
-                    Some(path) => match llama.load(path) {
-                        Ok(ms) => send(&json!({ "id": id, "result": { "loadMs": ms } })),
-                        Err(e) => fail(&id, e.code, &e.message),
-                    },
+                    Some(path) => {
+                        let fresh = llama.loaded() != Some(path);
+                        match llama.load(path) {
+                            Ok(ms) => {
+                                // The polish instructions go into the kept context now, so even the
+                                // first dictation reads only itself (D86). A failure here costs speed only.
+                                let prime_ms = if fresh { llama.prime(flowship_llm::POLISH).unwrap_or(0) } else { 0 };
+                                send(&json!({ "id": id, "result": { "loadMs": ms, "primeMs": prime_ms } }));
+                            }
+                            Err(e) => fail(&id, e.code, &e.message),
+                        }
+                    }
                     None => fail(&id, "invalid_params", "load needs the model's path."),
                 },
                 _ if llama.loaded().is_none() => fail(&id, "not_loaded", "Load a model first."),

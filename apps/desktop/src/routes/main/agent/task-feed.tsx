@@ -10,7 +10,7 @@ import { bridge } from '@/bridge';
 import type { AgentTaskEvent } from '@/bridge/types';
 import { Button } from '@ui/components/button';
 import { cn } from '@ui/components/cn';
-import { PixelSpinner } from '@ui/components/pixel';
+import { FrameLayer, PixelSpinner } from '@ui/components/pixel';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from './flow';
 import { createStore, useStore } from './store';
@@ -19,6 +19,7 @@ type Entry =
   | { kind: 'say'; key: string; text: string }
   | { kind: 'step'; key: string; title: string; status: 'running' | 'done' | 'failed' | 'denied'; detail?: string }
   | { kind: 'ask'; key: string; requestId: string; title: string; reason: string; answered?: boolean }
+  | { kind: 'note'; key: string; text: string }
   | { kind: 'done'; key: string; ok: boolean; text: string };
 
 const store = createStore<Record<string, Entry[]>>({});
@@ -40,6 +41,9 @@ function apply(event: AgentTaskEvent) {
       }
       case 'ask':
         list.push({ kind: 'ask', key: `ask-${event.requestId}`, requestId: event.requestId, title: event.title, reason: event.reason });
+        break;
+      case 'note':
+        list.push({ kind: 'note', key: `n${seq++}`, text: event.text });
         break;
       case 'done':
         list.push({ kind: 'done', key: `d${seq++}`, ok: event.ok, text: event.text });
@@ -129,6 +133,17 @@ export function TaskFeed({ planId }: { planId: string }) {
                       </Button>
                     </span>
                   )}
+                </li>
+              );
+            case 'note':
+              // Your own words, set apart from Flow's.
+              return (
+                <li key={e.key} className="flex items-start gap-2 self-end text-[15px] leading-6 text-ink">
+                  <span className="relative isolate max-w-[46ch] px-3 py-1">
+                    <FrameLayer className="[--frame-fill:var(--paper-sunken)]" />
+                    <span className="mr-1 font-pixel text-px-1 text-ink-muted">You</span>
+                    {e.text}
+                  </span>
                 </li>
               );
             case 'done':

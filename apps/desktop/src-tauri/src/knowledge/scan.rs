@@ -1,0 +1,508 @@
+//! Reading names from this Mac for what Flow knows (D83): installed apps,
+//! folder names, and site names from browser history. Only names are kept:
+//! an app's name and bundle id, a folder's name and path, a site's name and
+//! address. Page titles are read to find a site's own name and then dropped.
+
+use super::{Note, Source};
+use crate::db::KnownInput;
+use flowship_core::known::squash;
+use rusqlite::{Connection, OpenFlags};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+
+/* ------------------------------------------------------------------- apps */
+
+/// Where apps are installed.
+pub fn app_roots(home: &Path) -> Vec<PathBuf> {
+    [
+        PathBuf::from("/Applications"),
+        PathBuf::from("/Applications/Utilities"),
+        PathBuf::from("/System/Applications"),
+        PathBuf::from("/System/Applications/Utilities"),
+        PathBuf::from("/System/Library/CoreServices/Applications"),
+        home.join("Applications"),
+    ]
+    .into_iter()
+    .filter(|p| p.is_dir())
+    .collect()
+}
+
+/// Installed apps by name, with their bundle ids. Folders of apps one level
+/// down count too ("/Applications/Adobe Photoshop 2026/").
+pub fn apps(roots: &[PathBuf]) -> Vec<KnownInput> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    let mut add = |bundle: &Path| {
+        let Some(stem) = bundle.file_stem().and_then(|s| s.to_str()) else { return };
+        let plist = plist::Value::from_file(bundle.join("Contents/Info.plist")).ok();
+        let dict = plist.as_ref().and_then(plist::Value::as_dictionary);
+        let read = |key: &str| dict.and_then(|d| d.get(key)).and_then(plist::Value::as_string).map(str::trim).filter(|s| !s.is_empty());
+        // "zoom.us" names itself Zoom in its bundle; most names are the file name.
+        let name = if stem.contains('.') { read("CFBundleDisplayName").or_else(|| read("CFBundleName")).unwrap_or(stem) } else { stem };
+        let lower = name.to_lowercase();
+        if name.chars().count() < 2 || name.contains('.') || ["uninstall", "installer", "helper", "updater"].iter().any(|w| lower.contains(w)) || !seen.insert(lower) {
+            return;
+        }
+        out.push(KnownInput { kind: "app".into(), name: name.to_string(), detail: read("CFBundleIdentifier").map(str::to_string), app: None, uses: 0 });
+    };
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else { continue };
+        let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for path in entries {
+            if is_app(&path) {
+                add(&path);
+            } else if path.is_dir() && !hidden(&path) && root.starts_with("/Applications") {
+                for inner in std::fs::read_dir(&path).into_iter().flatten().flatten().map(|e| e.path()) {
+                    if is_app(&inner) {
+                        add(&inner);
+                    }
+                }
+            }
+        }
+    }
+    let finder = Path::new("/System/Library/CoreServices/Finder.app");
+    if finder.is_dir() {
+        add(finder);
+    }
+    out
+}
+
+fn is_app(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "app") && path.is_dir()
+}
+
+fn hidden(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_none_or(|n| n.starts_with('.'))
+}
+
+/* ---------------------------------------------------------------- folders */
+
+/// How deep below each folder names are read.
+const FOLDER_DEPTH: usize = 3;
+/// Folders looked at, and names kept, at most.
+const MAX_FOLDERS: usize = 6000;
+const MAX_PLACES: usize = 600;
+
+/// Folder names that say nothing about the user: build output, code layout,
+/// caches. They are not kept, and nothing inside them is read.
+const GENERIC: &[&str] = &[
+    "node_modules", "target", "build", "builds", "dist", "out", "vendor", "pods", "deriveddata", "venv", "env", "__pycache__", "coverage", "tmp", "temp",
+    "cache", "caches", "logs", "log", "library", "applications", "bin", "obj", "packages", "site-packages", "bower_components", "public", "static", "assets",
+    "images", "img", "icons", "fonts", "src", "lib", "libs", "test", "tests", "spec", "specs", "docs", "doc", "scripts", "config", "configs", "components",
+    "pages", "styles", "css", "js", "utils", "helpers", "types", "models", "views", "controllers", "migrations", "fixtures", "examples", "samples",
+    "new folder", "untitled folder", "resources", "res", "data", "gen", "generated", "include", "includes", "internal", "vendor_modules", "artifacts",
+];
+
+/// Files that mark a code project: its folder is kept, its insides are not read.
+const PROJECT_MARKERS: &[&str] = &["package.json", "Cargo.toml", ".git", "pyproject.toml", "go.mod", "Package.swift", "pom.xml", "build.gradle", "Gemfile", "composer.json"];
+
+/// Folders whose names Flow reads: the folders Agent may use (D71) and
+/// common project folders in the home folder.
+pub fn folder_roots(home: &Path, approved: &[String]) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = approved.iter().map(|f| expand(f, home)).collect();
+    for name in ["Developer", "Projects", "Code", "code", "dev", "src", "GitHub", "repos", "workspace", "Sites"] {
+        roots.push(home.join(name));
+    }
+    let mut seen = HashSet::new();
+    roots.retain(|p| p.is_dir() && seen.insert(p.clone()));
+    roots
+}
+
+fn expand(raw: &str, home: &Path) -> PathBuf {
+    match raw.strip_prefix('~') {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(raw),
+    }
+}
+
+/// "~/Desktop/Projects/Flowship" for a folder in the home folder.
+fn tilde(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// A folder name worth knowing: "Flowship", "Figment Projects", "AP Music
+/// Theory". Not bundles ("Photos Library.photoslibrary"), dates, or numbers.
+fn folder_name(name: &str) -> bool {
+    let len = name.chars().count();
+    if !(3..=40).contains(&len) || name.starts_with('.') || !name.chars().any(char::is_alphabetic) {
+        return false;
+    }
+    if let Some((_, ext)) = name.rsplit_once('.')
+        && (2..=15).contains(&ext.len())
+        && ext.chars().all(|c| c.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    let letters = name.chars().filter(|c| c.is_alphabetic()).count();
+    letters * 2 >= len && !GENERIC.contains(&name.to_lowercase().as_str())
+}
+
+/// Folder names under `roots`, a few levels down, shallow ones first.
+pub fn folders(roots: &[PathBuf], home: &Path) -> Vec<KnownInput> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut queue: VecDeque<(PathBuf, usize)> = roots.iter().map(|r| (r.clone(), 0)).collect();
+    let mut visited = 0;
+    while let Some((dir, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > MAX_FOLDERS || out.len() >= MAX_PLACES {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut children: Vec<PathBuf> = entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .collect();
+        children.sort();
+        for child in children {
+            let Some(name) = child.file_name().and_then(|n| n.to_str()) else { continue };
+            if !folder_name(name) {
+                continue;
+            }
+            if seen.insert(name.to_lowercase()) {
+                out.push(KnownInput { kind: "place".into(), name: name.to_string(), detail: Some(tilde(&child, home)), app: None, uses: 0 });
+            }
+            let project = PROJECT_MARKERS.iter().any(|m| child.join(m).exists());
+            if depth + 1 < FOLDER_DEPTH && !project {
+                queue.push_back((child, depth + 1));
+            }
+        }
+    }
+    out
+}
+
+/* ------------------------------------------------------------------ sites */
+
+/// A host must be visited this often before its name is kept.
+const MIN_VISITS: u32 = 3;
+/// Most sites kept, most visited first.
+const MAX_SITES: usize = 200;
+/// History rows read per browser profile.
+const HISTORY_ROWS: u32 = 4000;
+
+/// Suffixes with two parts, so "bbc.co.uk" gives "bbc".
+const TWO_PART: &[&str] = &[
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "edu.au", "co.nz", "co.jp", "co.in", "com.br", "com.mx", "co.za", "com.sg", "com.tr",
+    "com.cn", "com.hk", "co.kr", "com.ar",
+];
+
+/// The host of an http or https address, lowercase, without "www.".
+pub fn host_of(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?.split(':').next()?.trim_end_matches('.').to_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+    let ip = host.parse::<std::net::IpAddr>().is_ok();
+    (!host.is_empty() && host.contains('.') && !ip && !host.ends_with(".local") && !host.ends_with(".localhost")).then_some(host)
+}
+
+/// The site's own label: "deltamath" for app.deltamath.com, "bbc" for
+/// bbc.co.uk; and the part before it, if any ("docs" for docs.google.com).
+fn labels(host: &str) -> Option<(String, Option<String>)> {
+    let parts: Vec<&str> = host.split('.').filter(|p| !p.is_empty()).collect();
+    let n = parts.len();
+    if n < 2 {
+        return None;
+    }
+    let tail = format!("{}.{}", parts[n - 2], parts[n - 1]);
+    let at = if n >= 3 && TWO_PART.contains(&tail.as_str()) { n - 3 } else { n - 2 };
+    let sub = (at > 0).then(|| parts[at - 1].to_string()).filter(|s| s != "m" && s != "app");
+    Some((parts[at].to_string(), sub))
+}
+
+/// Title parts: "Assignment 4 - DeltaMath" gives "Assignment 4" and "DeltaMath".
+fn title_parts(title: &str) -> Vec<&str> {
+    let mut parts = vec![title.trim()];
+    for sep in [" - ", " | ", " \u{2014} ", " \u{2013} ", " \u{00b7} ", " \u{2022} ", ": "] {
+        parts = parts.into_iter().flat_map(|p| p.split(sep)).map(str::trim).filter(|p| !p.is_empty()).collect();
+    }
+    parts
+}
+
+/// A site's name as its own pages write it: "DeltaMath" from "Assignment 4 -
+/// DeltaMath" on deltamath.com, "Google Docs" from "Essay - Google Docs" on
+/// docs.google.com. Only a title part that spells the site's own address
+/// counts, so the rest of a page title (which can be personal) is never kept.
+pub fn site_name(host: &str, titles: &[(String, u32)]) -> Option<String> {
+    let (label, sub) = labels(host)?;
+    if label.len() < 3 {
+        return None;
+    }
+    let mut votes: HashMap<&str, u32> = HashMap::new();
+    for (title, weight) in titles {
+        for part in title_parts(title) {
+            if part.chars().count() > 40 || !part.chars().any(char::is_alphabetic) {
+                continue;
+            }
+            let key = squash(part);
+            let fits = key == label || sub.as_ref().is_some_and(|s| key == format!("{label}{s}") || key == format!("{s}{label}"));
+            if fits {
+                *votes.entry(part).or_default() += (*weight).max(1);
+            }
+        }
+    }
+    votes.into_iter().max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0))).map(|(name, _)| name.to_string())
+}
+
+/// One row of browser history.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Visit {
+    pub url: String,
+    pub title: String,
+    pub visits: u32,
+}
+
+struct HostStats {
+    visits: u32,
+    origin: String,
+    titles: Vec<(String, u32)>,
+}
+
+/// Site names from history rows of one browser.
+pub fn sites_from(visits: &[Visit], browser: &str) -> Vec<KnownInput> {
+    let mut hosts: HashMap<String, HostStats> = HashMap::new();
+    for v in visits {
+        let Some(host) = host_of(&v.url) else { continue };
+        let scheme = if v.url.starts_with("http://") { "http" } else { "https" };
+        let full = v.url.split("://").nth(1).and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or(&host).to_lowercase();
+        let stats = hosts.entry(host).or_insert_with(|| HostStats { visits: 0, origin: format!("{scheme}://{full}"), titles: Vec::new() });
+        stats.visits = stats.visits.saturating_add(v.visits);
+        if !v.title.trim().is_empty() && stats.titles.len() < 40 {
+            stats.titles.push((v.title.clone(), v.visits));
+        }
+    }
+    let mut out: Vec<KnownInput> = hosts
+        .into_iter()
+        .filter(|(_, s)| s.visits >= MIN_VISITS)
+        .filter_map(|(host, s)| {
+            let name = site_name(&host, &s.titles)?;
+            Some(KnownInput { kind: "site".into(), name, detail: Some(s.origin), app: Some(browser.to_string()), uses: s.visits })
+        })
+        .collect();
+    out.sort_by(|a, b| b.uses.cmp(&a.uses).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
+/// Browser history files: (browser, kind, file).
+fn history_files(home: &Path) -> Vec<(&'static str, HistoryKind, PathBuf)> {
+    let support = home.join("Library/Application Support");
+    let mut out = vec![("Safari", HistoryKind::Safari, home.join("Library/Safari/History.db"))];
+    for (browser, dir) in [
+        ("Google Chrome", "Google/Chrome"),
+        ("Arc", "Arc/User Data"),
+        ("Brave Browser", "BraveSoftware/Brave-Browser"),
+        ("Microsoft Edge", "Microsoft Edge"),
+        ("Vivaldi", "Vivaldi"),
+        ("Chromium", "Chromium"),
+    ] {
+        let root = support.join(dir);
+        let Ok(entries) = std::fs::read_dir(&root) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == "Default" || name.starts_with("Profile ") {
+                out.push((browser, HistoryKind::Chromium, entry.path().join("History")));
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(support.join("Firefox/Profiles")) {
+        for entry in entries.flatten() {
+            out.push(("Firefox", HistoryKind::Firefox, entry.path().join("places.sqlite")));
+        }
+    }
+    out.retain(|(_, _, f)| f.is_file() || f.ends_with("Safari/History.db"));
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryKind {
+    Safari,
+    Chromium,
+    Firefox,
+}
+
+/// Why a history file could not be read.
+enum ReadError {
+    /// macOS keeps it private (Safari needs Full Disk Access).
+    Private,
+    Missing,
+    Other(String),
+}
+
+/// Copies a history database (and its journal files) aside and reads it, so
+/// a running browser is never disturbed and its locks never get in the way.
+fn read_history(kind: HistoryKind, file: &Path, scratch: &Path) -> Result<Vec<Visit>, ReadError> {
+    let copy = scratch.join(format!("history-{}.sqlite", std::process::id()));
+    let side = |suffix: &str| PathBuf::from(format!("{}{suffix}", file.display()));
+    let copied_side = |suffix: &str| PathBuf::from(format!("{}{suffix}", copy.display()));
+    if let Err(e) = std::fs::copy(file, &copy) {
+        return Err(match e.kind() {
+            std::io::ErrorKind::PermissionDenied => ReadError::Private,
+            std::io::ErrorKind::NotFound => ReadError::Missing,
+            _ => ReadError::Other(e.to_string()),
+        });
+    }
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(copied_side(suffix));
+        if side(suffix).is_file() {
+            let _ = std::fs::copy(side(suffix), copied_side(suffix));
+        }
+    }
+    let result = query_history(kind, &copy).map_err(|e| ReadError::Other(e.to_string()));
+    for path in [copy.clone(), copied_side("-wal"), copied_side("-shm"), copied_side("-journal")] {
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
+fn query_history(kind: HistoryKind, file: &Path) -> rusqlite::Result<Vec<Visit>> {
+    let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    let sql = match kind {
+        HistoryKind::Safari => {
+            "SELECT i.url,
+                    COALESCE((SELECT v.title FROM history_visits v WHERE v.history_item = i.id AND v.title IS NOT NULL AND v.title <> '' ORDER BY v.visit_time DESC LIMIT 1), ''),
+                    i.visit_count
+             FROM history_items i ORDER BY i.visit_count DESC LIMIT ?1"
+        }
+        HistoryKind::Chromium => "SELECT url, COALESCE(title, ''), visit_count FROM urls WHERE hidden = 0 ORDER BY visit_count DESC LIMIT ?1",
+        HistoryKind::Firefox => "SELECT url, COALESCE(title, ''), visit_count FROM moz_places WHERE visit_count > 0 ORDER BY visit_count DESC LIMIT ?1",
+    };
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([HISTORY_ROWS], |r| {
+        Ok(Visit { url: r.get(0)?, title: r.get(1)?, visits: u32::try_from(r.get::<_, i64>(2)?.max(0)).unwrap_or(u32::MAX) })
+    })?;
+    rows.collect()
+}
+
+/// Site names from every browser's history. Safari's history is private to
+/// apps with Full Disk Access; without it Flow says so and reads the rest.
+pub fn browsers(home: &Path, scratch: &Path) -> (Vec<KnownInput>, Vec<Note>) {
+    let _ = std::fs::create_dir_all(scratch);
+    let mut notes = Vec::new();
+    let mut best: HashMap<String, KnownInput> = HashMap::new();
+    for (browser, kind, file) in history_files(home) {
+        match read_history(kind, &file, scratch) {
+            Ok(visits) => {
+                for site in sites_from(&visits, browser) {
+                    let key = site.name.to_lowercase();
+                    match best.get_mut(&key) {
+                        Some(found) => {
+                            // The browser it is used in most is where it lives.
+                            if site.uses > found.uses {
+                                found.app = site.app.clone();
+                                found.detail = site.detail.clone();
+                            }
+                            found.uses = found.uses.saturating_add(site.uses);
+                        }
+                        None => {
+                            best.insert(key, site);
+                        }
+                    }
+                }
+            }
+            Err(ReadError::Private) => notes.push(Note {
+                source: Source::Browser,
+                text: format!("{browser}'s history is private to apps with Full Disk Access, so its sites were not read."),
+                fix: Some("full-disk".into()),
+            }),
+            Err(ReadError::Missing) => {}
+            Err(ReadError::Other(e)) => log::info!("context: {browser}'s history could not be read ({e})"),
+        }
+    }
+    let mut out: Vec<KnownInput> = best.into_values().collect();
+    out.sort_by(|a, b| b.uses.cmp(&a.uses).then_with(|| a.name.cmp(&b.name)));
+    out.truncate(MAX_SITES);
+    (out, notes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn titles(list: &[&str]) -> Vec<(String, u32)> {
+        list.iter().map(|t| (t.to_string(), 5)).collect()
+    }
+
+    #[test]
+    fn sites_are_named_the_way_their_pages_spell_them() {
+        assert_eq!(site_name("deltamath.com", &titles(&["Assignment 4 - DeltaMath", "DeltaMath"])), Some("DeltaMath".into()));
+        assert_eq!(site_name("app.deltamath.com", &titles(&["DeltaMath | Student"])), Some("DeltaMath".into()));
+        assert_eq!(site_name("docs.google.com", &titles(&["My essay - Google Docs"])), Some("Google Docs".into()));
+        assert_eq!(site_name("github.com", &titles(&["GitHub - owner/repo: a thing", "Pull requests"])), Some("GitHub".into()));
+        assert_eq!(site_name("khanacademy.org", &titles(&["Unit 3 | Khan Academy"])), Some("Khan Academy".into()));
+        assert_eq!(site_name("bbc.co.uk", &titles(&["Home - BBC News", "BBC"])), Some("BBC".into()));
+        // A title that never spells the address gives no name: page titles are not kept.
+        assert_eq!(site_name("mail.google.com", &titles(&["Inbox (3) - someone@example.com - Gmail"])), None);
+        assert_eq!(site_name("example.com", &[]), None);
+    }
+
+    #[test]
+    fn hosts_skip_local_addresses() {
+        assert_eq!(host_of("https://www.DeltaMath.com/app/student"), Some("deltamath.com".into()));
+        assert_eq!(host_of("http://user@intranet.example.org:8080/x"), Some("intranet.example.org".into()));
+        assert_eq!(host_of("http://localhost:3000/"), None);
+        assert_eq!(host_of("http://192.168.1.4/"), None);
+        assert_eq!(host_of("http://printer.local/"), None);
+        assert_eq!(host_of("file:///Users/x"), None);
+    }
+
+    #[test]
+    fn history_rows_become_sites_seen_often_enough() {
+        let visits = vec![
+            Visit { url: "https://www.deltamath.com/app/student/123".into(), title: "Assignment - DeltaMath".into(), visits: 30 },
+            Visit { url: "https://www.deltamath.com/".into(), title: "DeltaMath".into(), visits: 10 },
+            Visit { url: "https://github.com/x".into(), title: "GitHub".into(), visits: 2 },
+            Visit { url: "https://news.example.com/a".into(), title: "A story about someone".into(), visits: 50 },
+        ];
+        let sites = sites_from(&visits, "Safari");
+        assert_eq!(sites.len(), 1, "{sites:?}");
+        assert_eq!(sites[0].name, "DeltaMath");
+        assert_eq!(sites[0].detail.as_deref(), Some("https://www.deltamath.com"));
+        assert_eq!((sites[0].app.as_deref(), sites[0].uses), (Some("Safari"), 40));
+    }
+
+    #[test]
+    fn folder_names_worth_knowing() {
+        for good in ["Flowship", "Figment Projects", "AP Music Theory", "Unit 3 notes", "Taxes 2026"] {
+            assert!(folder_name(good), "{good}");
+        }
+        for bad in ["node_modules", "src", "Photos Library.photoslibrary", ".git", "2026-01-03", "IMG_1234_5678", "ab", "New Folder"] {
+            assert!(!folder_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn folders_are_read_a_few_levels_down_and_not_inside_projects() {
+        let home = std::env::temp_dir().join(format!("flowship-folders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for dir in ["Desktop/Projects/Flowship/apps/desktop", "Desktop/Figment Projects/Client A/Drafts/Old", "Desktop/node_modules/thing", "Documents/School"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        std::fs::write(home.join("Desktop/Projects/Flowship/Cargo.toml"), "").unwrap();
+        let roots = folder_roots(&home, &["~/Desktop".to_string(), "~/Documents".to_string()]);
+        assert_eq!(roots.len(), 2);
+        let found = folders(&roots, &home);
+        let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
+        assert!(names.contains(&"Flowship") && names.contains(&"Projects") && names.contains(&"School"), "{names:?}");
+        assert!(names.contains(&"Client A") && names.contains(&"Drafts"), "three levels down: {names:?}");
+        assert!(!names.contains(&"Old"), "deeper than three levels: {names:?}");
+        assert!(!names.contains(&"apps") && !names.contains(&"node_modules") && !names.contains(&"thing"), "{names:?}");
+        let flowship = found.iter().find(|f| f.name == "Flowship").unwrap();
+        assert_eq!(flowship.detail.as_deref(), Some("~/Desktop/Projects/Flowship"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn this_macs_apps_are_found() {
+        let found = apps(&app_roots(Path::new("/nonexistent")));
+        let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
+        assert!(names.contains(&"Safari") && names.contains(&"Finder"), "{names:?}");
+        let safari = found.iter().find(|f| f.name == "Safari").unwrap();
+        assert_eq!(safari.detail.as_deref(), Some("com.apple.Safari"));
+    }
+}

@@ -28,6 +28,7 @@ import { deviceWord, pushKeyCaps } from './format';
 import { HomeScreen } from './home-screen';
 import { HistoryScreen } from './history-screen';
 import { DictionaryScreen } from './dictionary-screen';
+import { ContextScreen } from './context-screen';
 import { SnippetsScreen } from './snippets-screen';
 import { SmartModeScreen } from './smart-mode-screen';
 import { SettingsScreen } from './settings-screen';
@@ -162,6 +163,9 @@ export function MainWindow() {
   const focusHeading = useCallback(() => {
     if (!focusOnArrive.current) return;
     focusOnArrive.current = false;
+    // A field on the new page already took focus (Tell Flow's note box): leave it there.
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && mainRef.current?.contains(active) && active.matches('input, textarea, [contenteditable="true"]')) return;
     const heading = mainRef.current?.querySelector<HTMLElement>('h1');
     if (!heading) return;
     if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');
@@ -413,6 +417,7 @@ export function MainWindow() {
   else if (view === 'dictionary') screen = <DictionaryScreen />;
   else if (view === 'snippets') screen = <SnippetsScreen />;
   else if (view === 'smart') screen = <SmartModeScreen page={page} />;
+  else if (view === 'context') screen = <ContextScreen />;
   else if (view === 'agent') screen = <AgentScreen page={page} />;
   else if (view === 'code') screen = <CodeScreen page={page} />;
 

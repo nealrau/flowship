@@ -88,6 +88,15 @@ pub fn tokenize(input: &str) -> Vec<Tok> {
             }
             i += 1;
         }
+        // "3 p.m. and the video": the dot of a.m. or p.m. before a lower case
+        // word belongs to the abbreviation and does not end the sentence.
+        if i > start && chars.get(i) == Some(&'.') {
+            let word: String = chars[start..i].iter().collect::<String>().to_lowercase();
+            let next = chars[i + 1..].iter().find(|c| !c.is_whitespace() || **c == '\n');
+            if (word == "a.m" || word == "p.m") && next.is_some_and(|c| c.is_lowercase()) {
+                i += 1;
+            }
+        }
         if i > start {
             out.push(Tok::Word(chars[start..i].iter().collect()));
         } else {
@@ -197,6 +206,15 @@ pub fn tidy(toks: Vec<Tok>) -> Vec<Tok> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn p_m_ends_a_sentence_only_before_a_capital() {
+        let inside = tokenize("the meeting at 3 p.m. and the video");
+        assert!(!inside.iter().any(Tok::is_sentence_end), "{inside:?}");
+        assert_eq!(render(&inside), "the meeting at 3 p.m. and the video");
+        let ends = tokenize("the meeting at 3 p.m. Then the video");
+        assert!(ends.iter().any(Tok::is_sentence_end), "{ends:?}");
+    }
 
     #[test]
     fn roundtrip_keeps_numbers_and_contractions() {

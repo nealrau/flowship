@@ -52,6 +52,10 @@ pub fn prompt(params: &Value) -> String {
     }
     let folders: Vec<&str> = context["approvedFolders"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     lines.push(format!("- Approved folders: {}", if folders.is_empty() { "none".to_string() } else { folders.join(", ") }));
+    // What this Mac knows about the names in the request (D83).
+    for known in context["known"].as_array().into_iter().flatten().filter_map(Value::as_str).take(10) {
+        lines.push(format!("- {known}"));
+    }
     if let Some(v) = context["extra"].as_str().filter(|v| !v.is_empty()) {
         lines.push(format!("- Notes: {v}"));
     }

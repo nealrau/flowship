@@ -4,6 +4,7 @@ use crate::bubble::Bubble;
 use crate::db::Db;
 use crate::dictation::DictationHandle;
 use crate::engine::Engine;
+use crate::knowledge::Knowledge;
 use crate::models::Models;
 use crate::paths::Paths;
 use crate::settings::SettingsStore;
@@ -22,6 +23,8 @@ pub struct AppState {
     pub dictation: DictationHandle,
     pub models: Arc<Models>,
     pub updates: Updates,
+    /// What Flow knows from this Mac (D83).
+    pub knowledge: Arc<Knowledge>,
     offline: AtomicBool,
     last_text: Mutex<Option<String>>,
 }
@@ -38,8 +41,9 @@ impl AppState {
         dictation: DictationHandle,
         models: Arc<Models>,
         updates: Updates,
+        knowledge: Arc<Knowledge>,
     ) -> AppState {
-        AppState { paths, settings, db, engine, speech, bubble, dictation, models, updates, offline: AtomicBool::new(false), last_text: Mutex::new(None) }
+        AppState { paths, settings, db, engine, speech, bubble, dictation, models, updates, knowledge, offline: AtomicBool::new(false), last_text: Mutex::new(None) }
     }
 
     /// True after a download or update check failed to connect, until one succeeds.

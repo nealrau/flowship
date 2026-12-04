@@ -91,8 +91,8 @@ pub async fn dictation_process(state: State<'_, AppState>, raw: String, app_bund
     let settings = state.settings.get();
     let app_id = app_bundle_id.unwrap_or_default();
     let target = scribe::Target { app_id: &app_id, ..Default::default() };
-    let plan = scribe::plan(&settings, dictionary_entries(&state), snippet_entries(&state), target, state.engine.llm_available());
-    let out = scribe::run(&state.engine, &raw, &plan).await;
+    let plan = scribe::plan(&settings, dictionary_entries(&state), snippet_entries(&state), target, crate::llm::ready(&state.paths.models()));
+    let out = scribe::run(&state.paths.models(), &raw, &plan).await;
     Ok(ProcessResult { text: out.text, edits: out.edits })
 }
 
@@ -200,6 +200,9 @@ fn apply_side_effects(app: &AppHandle, state: &AppState, previous: &Settings, ne
     if previous.mcp_enabled != next.mcp_enabled {
         crate::mcp::enabled_changed(app, next.mcp_enabled);
     }
+    if previous.context != next.context {
+        state.knowledge.settings_changed(&previous.context, &next.context);
+    }
 }
 
 /// Registers or removes the login item.
@@ -252,6 +255,11 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
     }
     let out = cmd.output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// The Mac's memory in GB (0 when unknown), for sizing Flow's on-device model.
+pub fn memory_gb() -> u32 {
+    machine().memory_gb
 }
 
 fn machine() -> &'static Machine {

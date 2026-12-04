@@ -36,6 +36,7 @@ import { PagePanel, PageTabs, useFitCount } from './pages';
 import { pagesOf } from './routes';
 import { RunsWhere } from './runs-where';
 import { StreakPage } from './streak';
+import { LearnNudge } from './context-screen';
 
 /* ------------------------------------------------------------ permissions */
 
@@ -545,6 +546,7 @@ export function HomeScreen({ page }: { page?: string } = {}) {
           {current === 'start' && (
             <>
               {issues.length > 0 && <GetSetUp issues={issues} />}
+              <LearnNudge />
               {canHear ? (
                 <TryIt talkWords={talkWords} compact={issues.length > 0} />
               ) : (

@@ -109,6 +109,11 @@ export interface FitOptions {
   gap?: number;
   min?: number;
   max?: number;
+  /**
+   * A selector for the rows, when they are not the list's own children (a list
+   * drawn by another component). Without it the list's first child is the row.
+   */
+  rows?: string;
 }
 
 /**
@@ -116,17 +121,19 @@ export interface FitOptions {
  * area, so one page of the list never makes the window scroll. Measured again
  * when the window, the text size, or anything above the list changes.
  */
-export function useFitCount(listRef: RefObject<HTMLElement | null>, { row, reserve = 64, gap = 0, min = 1, max = 50 }: FitOptions): number {
+export function useFitCount(listRef: RefObject<HTMLElement | null>, { row, reserve = 64, gap = 0, min = 1, max = 50, rows }: FitOptions): number {
   const [count, setCount] = useState(() => Math.max(min, Math.min(max, 6)));
-  const options = useRef({ row, reserve, gap, min, max });
-  options.current = { row, reserve, gap, min, max };
+  const options = useRef({ row, reserve, gap, min, max, rows });
+  options.current = { row, reserve, gap, min, max, rows };
   const measure = useRef(() => {});
   measure.current = () => {
     const node = listRef.current;
     if (!node) return;
     const o = options.current;
     const area = document.getElementById('main-content');
-    const first = node.firstElementChild as HTMLElement | null;
+    // One row, never the whole list: a list's height depends on the count, and measuring it
+    // would make the count swing back and forth (the Activity page flickered between 1 and 5).
+    const first = (o.rows ? node.querySelector(o.rows) : node.firstElementChild) as HTMLElement | null;
     const rowHeight = Math.max(o.row, first ? first.getBoundingClientRect().height : 0);
     const areaTop = area ? area.getBoundingClientRect().top : 0;
     const areaHeight = area ? area.clientHeight : window.innerHeight;

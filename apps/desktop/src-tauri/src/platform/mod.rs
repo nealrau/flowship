@@ -243,6 +243,39 @@ pub fn hide_overlay(window: &tauri::WebviewWindow) -> Result<(), PlatformError> 
     imp::hide_overlay(window)
 }
 
+/// The camera housing at the top of a built-in display, in points from the
+/// main display's top-left: where it starts, how wide, and how tall.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct Notch {
+    pub x: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// The main display's notch, when it has one.
+pub fn main_screen_notch() -> Option<Notch> {
+    imp::main_screen_notch()
+}
+
+static OVERLAY_TAKES_CLICKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Lets the overlay take clicks (over its buttons) or pass them all through.
+pub fn set_overlay_interactive(window: &tauri::WebviewWindow, interactive: bool) -> Result<(), PlatformError> {
+    OVERLAY_TAKES_CLICKS.store(interactive, std::sync::atomic::Ordering::SeqCst);
+    imp::set_overlay_interactive(window, interactive)
+}
+
+/// True while the overlay takes clicks (the pointer is on its banner): then
+/// it, not the app under it, answers what is at a point on screen.
+pub fn overlay_takes_clicks() -> bool {
+    OVERLAY_TAKES_CLICKS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Where the pointer is, in points from the main display's top-left.
+pub fn pointer_location() -> Option<(f64, f64)> {
+    imp::pointer_location()
+}
+
 /// Bottom-centre position for the bubble on the screen that has the mouse pointer.
 pub fn bubble_position(width: f64, height: f64) -> (f64, f64) {
     imp::bubble_position(width, height)

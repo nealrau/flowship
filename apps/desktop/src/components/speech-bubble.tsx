@@ -123,7 +123,7 @@ export function SpeechBubble({ snapshot, getLevel, showPartial, onStop, onCancel
     body = (
       <div className="flex h-12 items-center gap-2 px-3">
         <span aria-hidden className="block size-2 bg-moss" />
-        <span className="font-pixel text-px-1 text-ink">Inserted</span>
+        <span className="font-pixel text-px-1 text-ink">{snapshot.message ?? 'Inserted'}</span>
       </div>
     );
   } else if (state === 'copied') {

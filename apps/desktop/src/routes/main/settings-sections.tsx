@@ -294,7 +294,9 @@ export function BubbleSection() {
 export function CleanupSection() {
   const { settings, updateSettings, system, go } = useMain();
   const device = deviceWord(system?.platform);
-  const modelReady = system?.appleIntelligence === 'available' && settings?.polishModel !== 'off';
+  const { models } = useModelList();
+  // Medium uses Flow's own on-device model (D80) once it is downloaded and not turned off.
+  const modelReady = settings?.polishModel !== 'off' && models.some((m) => m.kind === 'language' && m.status === 'ready');
   const options: { value: CleanupLevel; label: string; description: ReactNode }[] = [
     { value: 'none', label: 'None', description: 'Exactly what the speech engine heard.' },
     { value: 'light', label: 'Light', description: 'Takes out ums and repeated words, and fixes punctuation and capitals. Instant, and it never changes your wording.' },
@@ -302,8 +304,8 @@ export function CleanupSection() {
       value: 'medium',
       label: 'Medium',
       description: modelReady
-        ? `Also smooths grammar and awkward phrasing with the language model on this ${device}. Takes a moment longer.`
-        : `Also smooths grammar and awkward phrasing with an on-device language model. None is available on this ${device} right now, so Medium works like Light.`,
+        ? `Also fixes grammar, punctuation and awkward phrasing with Flow's own model on this ${device}. Takes a moment longer.`
+        : `Also fixes grammar, punctuation and awkward phrasing with Flow's own model once it is downloaded (Settings, Polish model). Until then Medium works like Light.`,
     },
   ];
   const level = settings?.cleanup ?? 'light';
@@ -553,15 +555,15 @@ export function SpeechSection() {
 
 export function PolishSection() {
   const { settings, updateSettings, system } = useMain();
-  const { models } = useModelList();
+  const { models, refresh } = useModelList();
   const language = models.filter((m) => m.kind === 'language');
   const device = deviceWord(system?.platform);
-  const intelligence = system?.appleIntelligence;
+  const waiting = language.find((m) => m.status !== 'ready');
   const options = [
     ...language.map((m) => ({
       value: m.id,
       label: m.recommended ? `${m.name} (recommended)` : m.name,
-      disabled: m.status !== 'ready' || (m.source === 'built-into-macos' && intelligence !== 'available'),
+      disabled: m.status !== 'ready',
       description: (
         <>
           {sourceText(m, device)}. {m.note ?? ''}
@@ -583,12 +585,10 @@ export function PolishSection() {
         value={settings?.polishModel}
         onValueChange={(polishModel) => void updateSettings({ polishModel })}
       />
-      {intelligence && intelligence !== 'available' && (
-        <MarkNote>
-          {intelligence === 'disabled'
-            ? 'Apple Intelligence is off, so the built-in model cannot run. Turn it on in System Settings.'
-            : `This ${device} does not support Apple Intelligence, so the built-in model is not available.`}
-        </MarkNote>
+      {waiting && (
+        <Panel tone="quiet" className="px-4">
+          <ModelRow model={waiting} inUse={false} onUse={() => void updateSettings({ polishModel: waiting.id })} onChange={refresh} />
+        </Panel>
       )}
     </SettingsSectionFrame>
   );

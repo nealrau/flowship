@@ -318,6 +318,9 @@ fn run_len(toks: &[Tok], start: usize, kind: Kind) -> usize {
 }
 
 const STRONG: &[&[&str]] = &[
+    // "No, I mean" and "I mean, no" are one correction, not "I mean" and a word.
+    &["no", "i", "mean"],
+    &["i", "mean", "no"],
     &["no", "wait"],
     &["wait", "no"],
     &["i", "mean"],
@@ -336,6 +339,8 @@ const ERASE: &[&[&str]] = &[
     &["scratch", "this"],
     &["strike", "that"],
     &["never", "mind"],
+    // Speech models often write it as one word.
+    &["nevermind"],
     &["forget", "that"],
     &["delete", "that"],
     &["disregard", "that"],
@@ -365,6 +370,8 @@ const RESTATE_OPENERS: &[&[&str]] = &[
     &["that", "is"],
     &["i", "meant"],
     &["i", "mean"],
+    &["i", "mean", "no"],
+    &["no", "i", "mean"],
     &["rather"],
     &["instead"],
     &["make", "that"],
@@ -413,13 +420,101 @@ fn sentence_end(toks: &[Tok], from: usize) -> usize {
     toks.len()
 }
 
+/// Words that join two parts of one time or date ("Tuesday at 4", "the 5th of May").
+const WHEN_JOINS: &[&str] = &["at", "on", "the", "of"];
+/// Words a restatement may carry on with after its new time ("Tuesday 4pm and call Priya").
+const CARRY_ON: &[&str] = &["and", "or", "but", "so", "because", "with", "for", "to", "then", "instead", "please"];
+
+/// Times, days, and dates: values a speaker corrects one for another.
+fn is_when(kind: Kind) -> bool {
+    matches!(kind, Kind::Number | Kind::Weekday | Kind::Month)
+}
+
+/// A word that is part of a time or date: a number, a day, a month, or a unit ("p.m.").
+fn when_word(toks: &[Tok], i: usize) -> bool {
+    toks.get(i)
+        .and_then(Tok::word)
+        .is_some_and(|w| is_when(kind_of(w, false)) || TIME_SUFFIX.contains(&lower(w.trim_end_matches('.')).as_str()))
+}
+
+fn join_word(toks: &[Tok], i: usize) -> bool {
+    toks.get(i).and_then(Tok::word).is_some_and(|w| WHEN_JOINS.contains(&lower(w).as_str()))
+}
+
+/// How many tokens from `start` make one time or date ("Monday 3 p.m.", "Tuesday at 4").
+fn when_len(toks: &[Tok], start: usize) -> usize {
+    let mut n = 0;
+    loop {
+        if when_word(toks, start + n) {
+            n += 1;
+        } else if n > 0 && join_word(toks, start + n) && when_word(toks, start + n + 1) {
+            n += 2;
+        } else {
+            break;
+        }
+    }
+    n.max(1)
+}
+
+/// Where the time or date that holds `at` starts, no earlier than `floor`.
+fn when_start(toks: &[Tok], floor: usize, at: usize) -> usize {
+    let mut s = at;
+    loop {
+        if s > floor && when_word(toks, s - 1) {
+            s -= 1;
+        } else if s >= floor + 2 && join_word(toks, s - 1) && when_word(toks, s - 2) {
+            s -= 2;
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+/// The tokens name a clock time or a day, not just a count ("4 a.m.", "Tuesday", not "three").
+fn timeish(toks: &[Tok], range: std::ops::Range<usize>) -> bool {
+    toks[range].iter().filter_map(Tok::word).any(|w| {
+        let w = lower(w.trim_end_matches(['.', ',']));
+        let digit = w.starts_with(|c: char| c.is_ascii_digit());
+        WEEKDAYS.contains(&w.as_str())
+            || (MONTHS.contains(&w.as_str()) && w != "may")
+            || ["am", "pm", "a.m", "p.m", "o'clock", "oclock", "noon", "midnight"].contains(&w.as_str())
+            || (digit && (w.ends_with("am") || w.ends_with("pm") || w.contains(':')))
+    })
+}
+
+/// A name said to someone, set off by a comma ("Leo," or "Leo Smith,").
+fn vocative_at(toks: &[Tok], i: usize) -> bool {
+    let name = |k: usize| {
+        toks.get(k).and_then(Tok::word).is_some_and(|w| {
+            let l = lower(w);
+            w.chars().next().is_some_and(char::is_uppercase)
+                && l != "i"
+                && !LEADS.contains(&l.as_str())
+                && !SENTENCE_OPENERS.contains(&l.as_str())
+                && kind_of(w, false) == Kind::Name
+        })
+    };
+    let set_off = |k: usize| toks.get(k).is_none_or(|t| matches!(t, Tok::Punct(',')) || t.is_sentence_end());
+    name(i) && (set_off(i + 1) || (name(i + 1) && set_off(i + 2)))
+}
+
 /// A correction that restates one value of the previous sentence ("Our
 /// meeting is Thursday. Actually, scratch that. It's this Tuesday."): the
 /// previous sentence with that value replaced, or None when the restatement
 /// is not a short sentence around one value of a kind the previous sentence has.
-fn restate(toks: &[Tok], prev: std::ops::Range<usize>, rest: std::ops::Range<usize>) -> Option<Vec<Tok>> {
+///
+/// After an erase ("never mind"), a new day or time replaces the old one even
+/// when the kind differs ("at 4 a.m. Never mind. This Tuesday."). The speaker
+/// may carry on after a new time ("Tuesday 4pm and call Priya") or after a
+/// new name for the person greeted ("Hey Colin. Never mind. Leo, the deck is
+/// ready."), when the old value ended its sentence.
+fn restate(toks: &[Tok], prev: std::ops::Range<usize>, rest: std::ops::Range<usize>, erased: bool) -> Option<Vec<Tok>> {
+    if prev.is_empty() {
+        return None;
+    }
     let words: Vec<usize> = rest.clone().filter(|&i| toks[i].is_word()).collect();
-    if words.is_empty() || words.len() > 8 {
+    if words.is_empty() || words.len() > 12 {
         return None;
     }
     let lw = |i: usize| toks[i].word().map(|w| lower(w.trim_end_matches(['.', ',']))).unwrap_or_default();
@@ -438,31 +533,81 @@ fn restate(toks: &[Tok], prev: std::ops::Range<usize>, rest: std::ops::Range<usi
     if kind == Kind::Other {
         return None;
     }
-    let value_len = run_len(toks, value_at, kind);
-    // Nothing but punctuation may follow the value.
-    if words.iter().any(|&i| i >= value_at + value_len) {
-        return None;
+    let when = is_when(kind);
+    let value_len = if when { when_len(toks, value_at) } else { run_len(toks, value_at, kind) };
+    let value_end = value_at + value_len;
+    // A new time that is both a day and a clock time replaces the whole old one.
+    let compound = when && {
+        let kinds: Vec<Kind> = (value_at..value_end).filter_map(|i| toks[i].word().map(|w| kind_of(w, false))).filter(|k| is_when(*k)).collect();
+        kinds.iter().any(|k| *k != kinds[0])
+    };
+    let mut new_mods: Vec<Tok> = words[first_mod..at].iter().map(|&i| toks[i].clone()).collect();
+    // "This Tuesday." opened its sentence; inside the old one it is "this Tuesday".
+    if let Some(Tok::Word(w)) = new_mods.first_mut() {
+        *w = lower(w);
     }
-    let new_mods: Vec<Tok> = words[first_mod..at].iter().map(|&i| toks[i].clone()).collect();
-    let new_value: Vec<Tok> = toks[value_at..value_at + value_len].to_vec();
+    let new_value: Vec<Tok> = toks[value_at..value_end].to_vec();
 
-    // The old value: the last one of the same kind in the previous sentence.
-    let old_at = prev.clone().rev().find(|&j| toks[j].word().is_some_and(|w| kind_of(w, j == prev.start) == kind))?;
-    let mut old_start = old_at;
+    // The old value: the last one of the same kind in the previous sentence,
+    // or after an erase, the last time or day of another kind.
+    let same = prev.clone().rev().find(|&j| toks[j].word().is_some_and(|w| kind_of(w, j == prev.start) == kind));
+    let (old_at, whole) = match same {
+        Some(j) => (j, compound),
+        None if erased && when && timeish(toks, value_at..value_end) => {
+            let j = prev.clone().rev().find(|&j| toks[j].word().is_some_and(|w| is_when(kind_of(w, j == prev.start))))?;
+            let s = when_start(toks, prev.start, j);
+            if !timeish(toks, s..(s + when_len(toks, s)).min(prev.end)) {
+                return None;
+            }
+            (j, true)
+        }
+        None => return None,
+    };
+    let (mut old_start, old_end) = if whole {
+        let s = when_start(toks, prev.start, old_at);
+        (s, (s + when_len(toks, s)).min(prev.end).max(old_at + 1))
+    } else {
+        let old_kind = toks[old_at].word().map_or(kind, |w| kind_of(w, old_at == prev.start));
+        (old_at, old_at + run_len(toks, old_at, old_kind).min(prev.end - old_at))
+    };
+    let value_from = old_start;
     while old_start > prev.start && toks[old_start - 1].word().is_some_and(|w| VALUE_MODIFIERS.contains(&lower(w).as_str())) {
         old_start -= 1;
     }
-    let old_mods: Vec<Tok> = toks[old_start..old_at].to_vec();
+    let old_mods: Vec<Tok> = toks[old_start..value_from].to_vec();
     while old_start > prev.start && toks[old_start - 1].word().is_some_and(|w| HEDGES.contains(&lower(w).as_str())) {
         old_start -= 1;
     }
-    let old_end = old_at + run_len(toks, old_at, kind).min(prev.end - old_at);
+
+    // Words after the new value carry on from it only where the old value ended its sentence.
+    let carries_on = words.iter().any(|&i| i >= value_end);
+    if carries_on {
+        let old_ends_sentence = !toks[old_end..prev.end].iter().any(Tok::is_word);
+        let next = toks.get(value_end);
+        let next_word = next.and_then(Tok::word).map(lower);
+        let continues = if when {
+            matches!(next, Some(Tok::Punct(','))) || next_word.as_deref().is_some_and(|w| CARRY_ON.contains(&w))
+        } else {
+            // A new name for the person greeted: "Hey Colin. Never mind. Leo, ...".
+            kind == Kind::Name
+                && old_start == prev.start + 1
+                && greeting_word(toks, prev.start)
+                && vocative_at(toks, value_at)
+        };
+        if !old_ends_sentence || !continues {
+            return None;
+        }
+    }
 
     let mut out: Vec<Tok> = toks[prev.start..old_start].to_vec();
     // The new value keeps the old modifiers unless it brings its own.
     out.extend(if new_mods.is_empty() { old_mods } else { new_mods });
     out.extend(new_value);
-    out.extend_from_slice(&toks[old_end..prev.end]);
+    if carries_on {
+        out.extend_from_slice(&toks[value_end..rest.end]);
+    } else {
+        out.extend_from_slice(&toks[old_end..prev.end]);
+    }
     Some(out)
 }
 
@@ -472,10 +617,14 @@ const SENTENCE_OPENERS: &[&str] = &[
     "would", "will", "please", "so", "and", "but",
 ];
 
+/// "Hey", "Hi", "Hello", "Dear", or "Yo".
+fn greeting_word(toks: &[Tok], i: usize) -> bool {
+    toks.get(i).and_then(Tok::word).is_some_and(|w| ["hey", "hi", "hello", "dear", "yo"].contains(&lower(w).as_str()))
+}
+
 /// A greeting at the start of a sentence ("Hey Ashlee,"), kept when the rest goes.
 fn greeting_len(toks: &[Tok], start: usize) -> usize {
-    let opens = toks.get(start).and_then(Tok::word).is_some_and(|w| ["hey", "hi", "hello", "dear", "yo"].contains(&lower(w).as_str()));
-    if !opens {
+    if !greeting_word(toks, start) {
         return 0;
     }
     match (toks.get(start + 1), toks.get(start + 2)) {
@@ -509,7 +658,7 @@ pub fn backtrack(mut toks: Vec<Tok>) -> (Vec<Tok>, bool) {
             if m > 0 && sentence_start(&toks, m) == m && SENTENCE_CORRECTIONS.iter().any(|p| match_phrase(&lw, m, p)) {
                 let prev_start = sentence_start(&toks, m - 1);
                 let rest_end = sentence_end(&toks, m);
-                if let Some(fixed) = restate(&toks, prev_start..m, m..rest_end) {
+                if let Some(fixed) = restate(&toks, prev_start..m, m..rest_end, false) {
                     let mut next: Vec<Tok> = toks[..prev_start].to_vec();
                     next.extend(fixed);
                     next.extend_from_slice(&toks[rest_end..]);
@@ -537,7 +686,7 @@ pub fn backtrack(mut toks: Vec<Tok>) -> (Vec<Tok>, bool) {
                 } else if opens_sentence {
                     let prev_start = sentence_start(&toks, start.saturating_sub(1));
                     let rest_end = sentence_end(&toks, end);
-                    if let Some(fixed) = restate(&toks, prev_start..start, end..rest_end) {
+                    if let Some(fixed) = restate(&toks, prev_start..start, end..rest_end, true) {
                         // "...is Thursday. Scratch that. It's this Tuesday." keeps the sentence, with Tuesday.
                         let mut next: Vec<Tok> = toks[..prev_start].to_vec();
                         next.extend(fixed);
@@ -559,7 +708,39 @@ pub fn backtrack(mut toks: Vec<Tok>) -> (Vec<Tok>, bool) {
                         toks = next;
                     }
                 } else {
-                    toks.drain(start..end);
+                    // Mid-sentence: what the marker takes back is the clause before it, after any greeting.
+                    let greet = greeting_len(&toks, start);
+                    let clause = start + greet;
+                    let mut clause_end = m;
+                    while clause_end > clause && matches!(toks[clause_end - 1], Tok::Punct(_)) {
+                        clause_end -= 1;
+                    }
+                    let rest_end = sentence_end(&toks, end);
+                    if let Some(mut fixed) = restate(&toks, clause..clause_end, end..rest_end, true) {
+                        // "let's meet at 3 never mind 4" keeps the sentence, with 4.
+                        if let Some(close) = toks[..rest_end].last().filter(|t| t.is_sentence_end() && !matches!(t, Tok::Newline(_)))
+                            && !fixed.last().is_some_and(Tok::is_sentence_end)
+                        {
+                            fixed.push(close.clone());
+                        }
+                        let mut next: Vec<Tok> = toks[..clause].to_vec();
+                        next.extend(fixed);
+                        next.extend_from_slice(&toks[rest_end..]);
+                        toks = next;
+                    } else if greet > 0 && m == clause && vocative_at(&toks, end) {
+                        // "Hey Colin, never mind, Leo, ..." greets Leo instead.
+                        toks.drain(start + 1..end);
+                    } else if greet > 0 && clause_end > clause {
+                        // "Hey Colin, the deck is late, never mind, ..." still greets Colin.
+                        toks.drain(clause..end);
+                        if let Some(Tok::Word(w)) = toks.get_mut(clause)
+                            && SENTENCE_OPENERS.contains(&lower(w).as_str())
+                        {
+                            *w = lower(w);
+                        }
+                    } else {
+                        toks.drain(start..end);
+                    }
                 }
                 toks = tidy(toks);
                 changed = true;
@@ -593,7 +774,7 @@ pub fn backtrack(mut toks: Vec<Tok>) -> (Vec<Tok>, bool) {
                 if sent > 0 {
                     let prev_start = sentence_start(&toks, sent - 1);
                     let rest_end = sentence_end(&toks, right);
-                    if let Some(fixed) = restate(&toks, prev_start..sent, right..rest_end) {
+                    if let Some(fixed) = restate(&toks, prev_start..sent, right..rest_end, false) {
                         let mut next: Vec<Tok> = toks[..prev_start].to_vec();
                         next.extend(fixed);
                         next.extend_from_slice(&toks[rest_end..]);
@@ -730,9 +911,13 @@ fn marker_at(lw: &[Option<String>], i: usize, idx: usize, cardinal: bool) -> Opt
     None
 }
 
-/// Formats spoken enumerations as a numbered list, and "bullet point" runs as
-/// a bulleted list. Cardinal lists ("one ... two ...") need a count phrase
-/// before them ("three things", "the following") to avoid false positives.
+/// Formats spoken lists. Enumerations become a numbered list and "bullet
+/// point" runs a bulleted one; cardinal lists ("one ... two ...") need a count
+/// phrase before them ("three things", "the following") to avoid false
+/// positives. A list said by name ("grocery list, eggs, milk, bread", "my
+/// to-do list is call Sam, pay rent, and book the flights") becomes its name
+/// with a colon and one item per line, and a counted series inside a sentence
+/// gets a colon ("I need three things: eggs, milk, and bread").
 pub fn spoken_lists(toks: Vec<Tok>) -> (Vec<Tok>, bool) {
     let lw: Vec<Option<String>> = toks.iter().map(|t| t.word().map(lower)).collect();
 
@@ -834,7 +1019,315 @@ pub fn spoken_lists(toks: Vec<Tok>) -> (Vec<Tok>, bool) {
         }
         return (out, true);
     }
-    (toks, false)
+    if let Some(out) = named_list(&toks) {
+        return (out, true);
+    }
+    counted_colon(toks)
+}
+
+/* ------------------------------------------------------------ named lists */
+
+/// Words that name a list: "grocery list", "my to-do list", "ingredients".
+const LIST_WORDS: &[&str] = &[
+    "list", "lists", "checklist", "groceries", "ingredients", "supplies", "agenda", "errands", "chores", "todos", "to-dos", "menu",
+];
+/// Words that name a list only with what follows: "things to bring", "stuff we need".
+const WEAK_LIST_WORDS: &[&str] = &["things", "stuff", "items"];
+/// Words between a list's name and its items: "my list is eggs, milk".
+const LIST_LINKS: &[&str] = &["is", "are", "includes", "include", "has", "contains"];
+/// Words that start an item but are not part of it: "and butter", "oh and apples".
+const ITEM_LEADS: &[&str] = &["and", "or", "also", "plus", "then", "oh"];
+/// Words that make a phrase a clause, not a list item.
+const CLAUSE_WORDS: &[&str] = &[
+    "i", "i'm", "i'll", "i've", "i'd", "we", "we're", "we'll", "we've", "you", "you're", "you'll", "he", "she", "he's", "she's", "they", "they're",
+    "it's", "let's", "that's", "there's", "is", "are", "was", "were", "because", "but", "so", "if", "when", "while", "although", "which", "who",
+];
+/// Words in one item at most; a longer run is prose, not a list.
+const MAX_ITEM_WORDS: usize = 6;
+/// Items said as separate sentences ("Eggs. Milk. Bread.") are shorter still.
+const MAX_SENTENCE_ITEM_WORDS: usize = 4;
+
+/// One run of an item's tokens, and where it started.
+struct Segment {
+    at: usize,
+    toks: Vec<Tok>,
+}
+
+fn word_count(toks: &[Tok]) -> usize {
+    toks.iter().filter(|t| t.is_word()).count()
+}
+
+/// Drops "and", "oh and", "also" from the start of an item and punctuation from its end.
+fn clean_item(mut item: Vec<Tok>) -> Vec<Tok> {
+    while matches!(item.first(), Some(Tok::Punct(_))) || item.first().and_then(Tok::word).is_some_and(|w| ITEM_LEADS.contains(&lower(w).as_str())) {
+        item.remove(0);
+    }
+    strip_end(&mut item);
+    item
+}
+
+fn is_item(item: &[Tok], max_words: usize) -> bool {
+    let n = word_count(item);
+    (1..=max_words).contains(&n) && !item.iter().filter_map(Tok::word).any(|w| CLAUSE_WORDS.contains(&lower(w).as_str()))
+}
+
+/// Where the items begin after a list's name: past a colon, comma, period,
+/// or line break, or past a linking word ("is", "are"). The flag says a
+/// linking word was used, which asks for a longer list before formatting.
+fn list_opening(toks: &[Tok], lw: &[Option<String>], at: usize) -> Option<(usize, bool)> {
+    match toks.get(at)? {
+        Tok::Punct(':' | ',' | '.' | ';') | Tok::Newline(_) => {
+            let mut i = at;
+            while matches!(toks.get(i), Some(Tok::Punct(_) | Tok::Newline(_))) {
+                i += 1;
+            }
+            Some((i, false))
+        }
+        Tok::Word(_) => {
+            let w = lw.get(at)?.as_deref()?;
+            if LIST_LINKS.contains(&w) {
+                return Some((at + 1, true));
+            }
+            // "would be", "will be"
+            if matches!(w, "would" | "will") && lw.get(at + 1).and_then(|x| x.as_deref()) == Some("be") {
+                return Some((at + 2, true));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// The items of a list from `from`, and where the text after the list starts.
+/// Items separated by commas run to the end of the sentence, the last one
+/// split at its "and" ("bread and butter" in "eggs, milk, bread and butter").
+/// Items said as separate sentences run while each is a few words with no
+/// clause in it. None when the words read as prose.
+fn list_items(toks: &[Tok], from: usize) -> Option<(Vec<Vec<Tok>>, usize)> {
+    let mut segments: Vec<Segment> = Vec::new();
+    let mut current = Segment { at: from, toks: Vec::new() };
+    let mut commas = false;
+    let mut sentences = false;
+    let mut end = toks.len();
+    let mut i = from;
+    while i < toks.len() {
+        match &toks[i] {
+            Tok::Punct(',' | ';') => {
+                commas = true;
+                segments.push(std::mem::replace(&mut current, Segment { at: i + 1, toks: Vec::new() }));
+            }
+            Tok::Punct('.' | '!' | '?') | Tok::Newline(_) => {
+                segments.push(std::mem::replace(&mut current, Segment { at: i + 1, toks: Vec::new() }));
+                if commas || matches!(toks[i], Tok::Punct('!' | '?')) {
+                    end = i + 1;
+                    break;
+                }
+                sentences = true;
+            }
+            Tok::Punct(':') => {
+                end = i;
+                break;
+            }
+            other => current.toks.push(other.clone()),
+        }
+        i += 1;
+    }
+    if i >= toks.len() {
+        segments.push(current);
+    }
+    segments.retain(|s| s.toks.iter().any(Tok::is_word));
+
+    let mut items: Vec<Vec<Tok>> = Vec::new();
+    if sentences && !commas {
+        // "Eggs. Milk. Bread. I'll be home at five." The list ends where a sentence begins.
+        let mut sentence_end = end;
+        for seg in &segments {
+            let item = clean_item(seg.toks.clone());
+            if !is_item(&item, MAX_SENTENCE_ITEM_WORDS) {
+                sentence_end = seg.at;
+                break;
+            }
+            items.push(item);
+        }
+        if items.len() >= 2 {
+            return Some((items, sentence_end));
+        }
+        // One sentence: its items are joined by "and" ("a toothbrush and a charger").
+        items.clear();
+        end = segments.get(1).map_or(toks.len(), |s| s.at);
+        segments.truncate(1);
+    }
+    let count = segments.len();
+    let is_and = |t: &Tok| t.word().is_some_and(|w| matches!(lower(w).as_str(), "and" | "or"));
+    for (k, seg) in segments.into_iter().enumerate() {
+        let starts_with_and = seg.toks.first().is_some_and(is_and);
+        let item = clean_item(seg.toks);
+        // The last part of a series without a comma before its "and" holds more
+        // than one item. After commas, its first "and" starts the final item, which
+        // may have an "and" of its own ("eggs, milk, bread and butter",
+        // "pay rent and buy milk and eggs"); with no commas at all, every "and"
+        // separates two ("eggs and milk and bread").
+        let parts = if k + 1 == count && !starts_with_and { split_at_and(item, count == 1) } else { vec![item] };
+        for part in parts {
+            if !is_item(&part, MAX_ITEM_WORDS) {
+                return None;
+            }
+            items.push(part);
+        }
+    }
+    Some((items, end))
+}
+
+/// Splits an item at its first "and" or "or", or at every one when `every`.
+fn split_at_and(item: Vec<Tok>, every: bool) -> Vec<Vec<Tok>> {
+    let mut parts: Vec<Vec<Tok>> = Vec::new();
+    let mut current: Vec<Tok> = Vec::new();
+    for t in item {
+        let joins = t.word().is_some_and(|w| matches!(lower(w).as_str(), "and" | "or"));
+        if joins && !current.is_empty() && (every || parts.is_empty()) {
+            parts.push(clean_item(std::mem::take(&mut current)));
+            continue;
+        }
+        current.push(t);
+    }
+    let last = clean_item(current);
+    if !last.is_empty() || parts.is_empty() {
+        parts.push(last);
+    }
+    // "bread and" with nothing after it was one item.
+    if parts.iter().any(Vec::is_empty) {
+        return vec![clean_item(parts.into_iter().flatten().collect())];
+    }
+    parts
+}
+
+/// Words a spoken list's name may start with that are not part of it: "Okay,
+/// so my shopping list". Dropped only before "my", "the", "our", and the like.
+const HEADER_LEADS: &[&str] = &["okay", "ok", "alright", "so", "well", "um", "uh"];
+const HEADER_STARTS: &[&str] = &["my", "our", "your", "the", "this", "here's", "here", "i", "we", "his", "her", "their"];
+
+fn trim_header_lead(header: &mut Vec<Tok>) {
+    let lead = header.iter().take_while(|t| matches!(t, Tok::Punct(',')) || t.word().is_some_and(|w| HEADER_LEADS.contains(&lower(w).as_str()))).count();
+    if lead > 0 && header.get(lead).and_then(Tok::word).is_some_and(|w| HEADER_STARTS.contains(&lower(w).as_str())) {
+        header.drain(..lead);
+    }
+}
+
+/// "to do list" is written "to-do list".
+fn hyphenate_to_do(header: &mut Vec<Tok>) {
+    let mut k = 0;
+    while k + 2 < header.len() {
+        let w = |t: &Tok| t.word().map(lower);
+        if w(&header[k]).as_deref() == Some("to") && w(&header[k + 1]).as_deref() == Some("do") && w(&header[k + 2]).is_some_and(|x| x.starts_with("list")) {
+            let to = header[k].word().unwrap_or("to").to_string();
+            header.splice(k..k + 2, [Tok::Word(format!("{to}-do"))]);
+        }
+        k += 1;
+    }
+}
+
+/// A list said by its name ("grocery list, eggs, milk, bread"; "my to-do
+/// list is call Sam, pay rent, and book the flights") as its name with a
+/// colon and one item per line. The name must open a sentence (after a few
+/// words at most), and the items must be short and not read as clauses.
+fn named_list(toks: &[Tok]) -> Option<Vec<Tok>> {
+    let lw: Vec<Option<String>> = toks.iter().map(|t| t.word().map(lower)).collect();
+    for name in 0..toks.len() {
+        let Some(w) = lw[name].as_deref() else { continue };
+        let strong = LIST_WORDS.contains(&w);
+        if !strong && !WEAK_LIST_WORDS.contains(&w) {
+            continue;
+        }
+        let start = sentence_start(toks, name);
+        if word_count(&toks[start..name]) > 8 {
+            continue;
+        }
+        // The name may go on: "list for tomorrow", "things to bring", "stuff we need".
+        let weak_ok = matches!(lw.get(name + 1).and_then(|x| x.as_deref()), Some("to" | "i" | "we" | "you" | "for"));
+        for ext in 0..=4 {
+            let after = name + 1 + ext;
+            if (name + 1..after).any(|k| !toks.get(k).is_some_and(Tok::is_word) || lw[k].as_deref().is_some_and(|x| LIST_LINKS.contains(&x))) {
+                break;
+            }
+            if !strong && (ext == 0 || !weak_ok) {
+                continue;
+            }
+            let Some((items_at, linked)) = list_opening(toks, &lw, after) else { continue };
+            let (items, end) = list_items(toks, items_at)?;
+            if items.len() < if linked { 3 } else { 2 } {
+                return None;
+            }
+            let mut out: Vec<Tok> = tidy(toks[..start].to_vec());
+            if out.iter().any(Tok::is_word) {
+                strip_trailing_space(&mut out);
+                out.push(Tok::Newline(1));
+            } else {
+                out.clear();
+            }
+            let mut header = tidy(toks[start..after].to_vec());
+            strip_end(&mut header);
+            trim_header_lead(&mut header);
+            hyphenate_to_do(&mut header);
+            if let Some(Tok::Word(first)) = header.first_mut() {
+                *first = capitalize(first);
+            }
+            out.extend(header);
+            out.push(Tok::Punct(':'));
+            for item in items {
+                out.push(Tok::Newline(1));
+                out.push(Tok::Word("-".into()));
+                push_item(&mut out, item);
+            }
+            let rest = tidy(toks.get(end..).unwrap_or_default().to_vec());
+            if rest.iter().any(Tok::is_word) {
+                out.push(Tok::Newline(2));
+                match named_list(&rest) {
+                    Some(more) => out.extend(more),
+                    None => out.extend(rest),
+                }
+            }
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// Line breaks the text before a list may end with.
+fn strip_trailing_space(out: &mut Vec<Tok>) {
+    while matches!(out.last(), Some(Tok::Newline(_))) {
+        out.pop();
+    }
+}
+
+/// "I need three things, eggs, milk and bread" introduces its series with a
+/// colon: "three things: eggs, milk and bread". Also "the following,".
+fn counted_colon(mut toks: Vec<Tok>) -> (Vec<Tok>, bool) {
+    const COUNTS: &[&str] = &["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "few", "couple", "several"];
+    let lw: Vec<Option<String>> = toks.iter().map(|t| t.word().map(lower)).collect();
+    let mut changed = false;
+    for i in 1..toks.len() {
+        if toks[i] != Tok::Punct(',') {
+            continue;
+        }
+        let prev = lw[i - 1].as_deref().unwrap_or_default();
+        let before = if i >= 2 { lw[i - 2].as_deref().unwrap_or_default() } else { "" };
+        let counted = COUNT_NOUNS.contains(&prev) && (COUNTS.contains(&before) || before.chars().all(|c| c.is_ascii_digit()) && !before.is_empty());
+        let following = prev == "following" && before == "the";
+        if !(counted || following) {
+            continue;
+        }
+        // A series follows in the same sentence: another comma, or "and" / "or".
+        let series = toks[i + 1..]
+            .iter()
+            .take_while(|t| !t.is_sentence_end())
+            .any(|t| *t == Tok::Punct(',') || t.word().is_some_and(|w| matches!(lower(w).as_str(), "and" | "or")));
+        let clause = toks[i + 1..].iter().take_while(|t| !t.is_sentence_end()).filter_map(Tok::word).any(|w| CLAUSE_WORDS.contains(&lower(w).as_str()));
+        if series && !clause {
+            toks[i] = Tok::Punct(':');
+            changed = true;
+        }
+    }
+    (toks, changed)
 }
 
 fn strip_end(item: &mut Vec<Tok>) {
@@ -857,6 +1350,70 @@ fn push_item(out: &mut Vec<Tok>, mut item: Vec<Tok>) {
         *w = capitalize(w);
     }
     out.extend(item);
+}
+
+/* ---------------------------------------------------------- polish check */
+
+/// Words a polish may drop without losing what the speaker meant.
+const DROPPABLE: &[&str] = &[
+    "um", "umm", "uh", "uhh", "uhm", "erm", "er", "ah", "eh", "hmm", "mm", "like", "so", "basically", "actually", "just",
+    "really", "literally", "you", "know", "i", "mean", "well", "okay", "ok", "yeah", "oh", "kind", "sort", "of", "and", "but",
+    "then", "anyway", "right", "the", "a", "an",
+];
+
+/// Lower case words without surrounding punctuation, for comparing texts.
+fn plain_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| c.is_whitespace() || matches!(c, '-' | '/' | '\u{2013}' | '\u{2014}'))
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).replace(['\'', '\u{2019}'], ""))
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// Where the words after the last correction cue start ("never mind", "I mean").
+fn after_last_cue(words: &[String]) -> usize {
+    let lw: Vec<Option<String>> = words.iter().cloned().map(Some).collect();
+    let mut from = 0;
+    for i in 0..words.len() {
+        if let Some(len) = STRONG.iter().chain(ERASE).chain(SOFT).filter(|p| match_phrase(&lw, i, p)).map(|p| p.len()).max() {
+            from = from.max(i + len);
+        }
+    }
+    from.min(words.len())
+}
+
+/// The polished text still has `word`, maybe written another way ("four" as
+/// "4", "4am" as "4 a.m.", "colin" as "collin", "e mail" as "email").
+fn kept_word(word: &str, out: &[String]) -> bool {
+    if out.iter().any(|o| o == word) {
+        return true;
+    }
+    let digits = |w: &str| w.chars().filter(char::is_ascii_digit).collect::<String>();
+    let wanted = digits(word);
+    if !wanted.is_empty() && out.iter().any(|o| digits(o) == wanted) {
+        return true;
+    }
+    if NUMBER_WORDS.contains(&word) && out.iter().any(|o| !digits(o).is_empty() || NUMBER_WORDS.contains(&o.as_str())) {
+        return true;
+    }
+    let close = |o: &String| {
+        let longest = o.chars().count().max(word.chars().count());
+        longest > 0 && crate::text::edit_distance(o, word) * 10 <= longest * 4
+    };
+    out.iter().any(close) || out.windows(2).any(|p| format!("{}{}", p[0], p[1]) == word)
+}
+
+/// True when a polish kept what the speaker meant. Corrections only take back
+/// the words before them, so the meaningful words after the last correction
+/// cue must all still be there: "Hey Colin, never mind, Leo, meeting is at
+/// 4am" is not "Hey Leo, meeting." A missing word or two is a cleanup; more
+/// is lost meaning, and the deterministic text is used instead.
+pub fn polish_keeps_meaning(polished: &str, said: &str) -> bool {
+    let said_words = plain_words(said);
+    let out = plain_words(polished);
+    let tail: Vec<&String> = said_words[after_last_cue(&said_words)..].iter().filter(|w| !DROPPABLE.contains(&w.as_str())).collect();
+    let lost = tail.iter().filter(|w| !kept_word(w, &out)).count();
+    lost <= 1 || lost * 4 <= tail.len()
 }
 
 #[cfg(test)]
@@ -934,6 +1491,52 @@ mod tests {
     }
 
     #[test]
+    fn corrections_replace_the_value_and_keep_the_sentence() {
+        // Dictations from 2026-12-03, through the whole pipeline.
+        let run = |s: &str| crate::pipeline::process(s, &crate::pipeline::Options::light(), &crate::pipeline::Context::default()).text;
+        assert_eq!(run("Hey colin, nevermind, Leo, meeting is at 4, i mean 4am"), "Hey Leo, meeting is at 4am.");
+        assert_eq!(run("Hey Colin. Never mind. Leo, meeting is at four. I mean, 4 a.m."), "Hey Leo, meeting is at 4 a.m.");
+        assert_eq!(run("Hey Colin, never mind, Leo, the meeting is at 4, I mean 4 a.m."), "Hey Leo, the meeting is at 4 a.m.");
+        assert_eq!(
+            run("We need to make the call before Monday 3 p.m. Never mind, I mean Tuesday 4 p.m. and call Priya."),
+            "We need to make the call before Tuesday 4 p.m. and call Priya."
+        );
+        assert_eq!(
+            run("Hi Colin. I mean no, Leo. Let's have our meeting at 3 p.m. I mean 4 a.m. Never mind. Uh this Tuesday."),
+            "Hi Leo. Let's have our meeting this Tuesday."
+        );
+        assert_eq!(
+            run("Hi Colin, couple things to sort out. We need to make the call before Monday 3 p.m. Never mind, I mean Tuesday 4pm and call Priya."),
+            "Hi Colin, couple things to sort out. We need to make the call before Tuesday 4pm and call Priya."
+        );
+        assert_eq!(
+            run("We have the meeting on Monday I mean no, the meeting on Tuesday at 3 p.m. and the video to film."),
+            "We have the meeting on Tuesday at 3 p.m. and the video to film."
+        );
+        // A new sentence that is not a value for the old one still replaces it.
+        assert_eq!(run("I talked to John. Never mind. Mary called and she is upset."), "Mary called and she is upset.");
+        assert_eq!(run("The party is Friday. Never mind. Tuesday is better for everyone."), "Tuesday is better for everyone.");
+        // Mid-sentence, and a single kind of value keeps the rest of the time.
+        assert_eq!(bt("let's meet at 3 never mind 4"), "let's meet at 4");
+        assert_eq!(bt("Hey Colin, the meeting is at 4, never mind, it's at 5."), "Hey Colin, the meeting is at 5.");
+        assert_eq!(bt("meet on Tuesday at 3. Make it 4."), "meet on Tuesday at 4.");
+        assert_eq!(bt("meet on Tuesday at 3, I mean Wednesday"), "meet on Wednesday at 3");
+    }
+
+    #[test]
+    fn a_polish_must_keep_what_follows_a_correction() {
+        assert!(!polish_keeps_meaning("Hey leo, meeting.", "Hey Colin, nevermind, Leo, meeting is at 4am."));
+        assert!(!polish_keeps_meaning("Hi Leo. This Tuesday.", "Hi Leo. Let's have our meeting at 4 a.m. This Tuesday."));
+        assert!(polish_keeps_meaning("Hey Leo, meeting is at 4 a.m.", "Hey Leo, meeting is at 4am."));
+        assert!(polish_keeps_meaning("Let's meet at four.", "um so let's meet at three, actually four"));
+        assert!(polish_keeps_meaning(
+            "I was thinking we could meet on Wednesday at ten. Which room are we in?",
+            "So I was thinking we could meet on Wednesday at like ten and which room are we in"
+        ));
+        assert!(polish_keeps_meaning("My grocery list:\n- Eggs\n- Milk\n- Peanut butter", "my grocery list is eggs milk and peanut butter"));
+    }
+
+    #[test]
     fn spoken_commands_work_and_stay_literal_when_needed() {
         let (t, _) = spoken_commands(tokenize(
             "hello comma how are you question mark new paragraph see you",
@@ -960,6 +1563,76 @@ mod tests {
         assert_eq!(render(&t), "two things:\n1. Call Sam\n2. Book the room");
         let (_, c) = spoken_lists(tokenize("one of us should call and two of them will come"));
         assert!(!c);
+    }
+
+    fn lists(s: &str) -> String {
+        render(&spoken_lists(tokenize(s)).0)
+    }
+
+    #[test]
+    fn lists_said_by_name() {
+        assert_eq!(lists("Grocery list, eggs, milk, bread, butter, apples."), "Grocery list:\n- Eggs\n- Milk\n- Bread\n- Butter\n- Apples");
+        assert_eq!(lists("Grocery list. Eggs. Milk. Bread. Butter."), "Grocery list:\n- Eggs\n- Milk\n- Bread\n- Butter");
+        assert_eq!(lists("my grocery list is eggs, milk, bread and butter"), "My grocery list:\n- Eggs\n- Milk\n- Bread\n- Butter");
+        assert_eq!(
+            lists("My shopping list for tomorrow is eggs, milk, a loaf of sourdough bread, and peanut butter."),
+            "My shopping list for tomorrow:\n- Eggs\n- Milk\n- A loaf of sourdough bread\n- Peanut butter"
+        );
+        assert_eq!(lists("Here's my to do list: call mom, pay rent, book the flights."), "Here's my to-do list:\n- Call mom\n- Pay rent\n- Book the flights");
+        assert_eq!(lists("Things to bring, sunscreen, towels and snacks."), "Things to bring:\n- Sunscreen\n- Towels\n- Snacks");
+        assert_eq!(lists("Ingredients, two cups flour, one cup sugar, three eggs."), "Ingredients:\n- Two cups flour\n- One cup sugar\n- Three eggs");
+        // A list in the middle: its own lines, and the rest after it.
+        assert_eq!(
+            lists("Hi Sam. The agenda is budget review, hiring plan and Q3 goals. Let me know if I missed anything."),
+            "Hi Sam.\nThe agenda:\n- Budget review\n- Hiring plan\n- Q3 goals\n\nLet me know if I missed anything."
+        );
+        assert_eq!(lists("Grocery list. Eggs. Milk. I'll be home at five."), "Grocery list:\n- Eggs\n- Milk\n\nI'll be home at five.");
+        // Two items need the name said as a list.
+        assert_eq!(lists("Packing list: a toothbrush and a charger."), "Packing list:\n- A toothbrush\n- A charger");
+        // "Okay, so" is not part of the list's name.
+        assert_eq!(lists("Okay, so my grocery list is eggs, milk, and bread."), "My grocery list:\n- Eggs\n- Milk\n- Bread");
+        assert_eq!(lists("So many things to bring, tents, stoves and food."), "So many things to bring:\n- Tents\n- Stoves\n- Food");
+        // Every "and" separates items when no commas were said; after commas, the first one does.
+        assert_eq!(lists("My grocery list is eggs and milk and bread and butter."), "My grocery list:\n- Eggs\n- Milk\n- Bread\n- Butter");
+        assert_eq!(lists("My to do list is call mom, pay rent and buy milk and eggs."), "My to-do list:\n- Call mom\n- Pay rent\n- Buy milk and eggs");
+        assert_eq!(lists("Packing list: tent, stove, and salt and pepper."), "Packing list:\n- Tent\n- Stove\n- Salt and pepper");
+    }
+
+    #[test]
+    fn prose_that_mentions_a_list_stays_prose() {
+        for prose in [
+            "We went through the list of options and picked one.",
+            "add eggs milk and bread to the grocery list",
+            "The agenda is packed today, so let's be quick.",
+            "My list is long.",
+            "The list is eggs and milk.",
+            "I made a list, but I lost it.",
+            "Things are going well, thanks.",
+            "Put it on the list, then we can talk about the budget for next quarter and the hiring plan in detail.",
+        ] {
+            assert_eq!(lists(prose), render(&tokenize(prose)), "{prose}");
+        }
+    }
+
+    #[test]
+    fn a_spoken_list_through_the_whole_pipeline() {
+        use crate::pipeline::{Context, Options, process};
+        use crate::text::Tone;
+        let out = process("um so my grocery list is uh eggs, milk, bread and butter", &Options::light(), &Context::default());
+        assert_eq!(out.text, "My grocery list:\n- Eggs\n- Milk\n- Bread\n- Butter");
+        assert!(out.edits.contains(&"filler words") && out.edits.contains(&"spoken list"), "{:?}", out.edits);
+        // Styles and fitting to the cursor keep the lines and add no periods to the items.
+        let casual = Options { tone: Some(Tone::Casual), ..Options::light() };
+        let ctx = Context { before_cursor: "Hi team,\n\n".into(), after_cursor: "\n\nThanks".into(), ..Default::default() };
+        let out = process("the agenda for Monday is budget review, hiring plan and Q3 goals. let me know if I missed anything", &casual, &ctx);
+        assert_eq!(out.text, "The agenda for Monday:\n- Budget review\n- Hiring plan\n- Q3 goals\n\nLet me know if I missed anything.");
+    }
+
+    #[test]
+    fn a_counted_series_gets_a_colon() {
+        assert_eq!(lists("I need three things, eggs, milk and bread."), "I need three things: eggs, milk and bread.");
+        assert_eq!(lists("Please bring the following, plates, cups, and napkins."), "Please bring the following: plates, cups, and napkins.");
+        assert_eq!(lists("I have two things, but I forgot them."), "I have two things, but I forgot them.");
     }
 
     #[test]

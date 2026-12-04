@@ -130,6 +130,12 @@ pub(crate) fn capture_context(max_chars: usize) -> FieldContext {
     };
     let secure_input = secure_input_enabled();
     ctx.secure = secure_input;
+    // Dictating into FlowShip itself: its fields take a paste, and reading
+    // them here would run WebKit off the main thread, which stops the app (D89).
+    if flowship_in_front(pid) {
+        ctx.editable = true;
+        return ctx;
+    }
 
     let reader = AxReader::new(CAPTURE_BUDGET);
     let Some(system) = AxElement::system_wide() else {
@@ -199,7 +205,7 @@ pub(crate) fn capture_context(max_chars: usize) -> FieldContext {
 }
 
 pub(crate) fn read_focused_text() -> Option<String> {
-    if secure_input_enabled() {
+    if secure_input_enabled() || flowship_in_front(front_process().1) {
         return None;
     }
     let reader = AxReader::new(CAPTURE_BUDGET);
@@ -219,7 +225,7 @@ pub(crate) fn read_focused_text() -> Option<String> {
 /// writes report success but do nothing in some Chromium and Electron views).
 /// Never writes into secure fields.
 pub(crate) fn ax_replace_selection(text: &str) -> bool {
-    if text.is_empty() || secure_input_enabled() {
+    if text.is_empty() || secure_input_enabled() || flowship_in_front(front_process().1) {
         return false;
     }
     let reader = AxReader::new(Duration::from_millis(500));
@@ -250,6 +256,13 @@ pub(crate) fn ax_replace_selection(text: &str) -> bool {
 }
 
 /* ------------------------------------------------------- internal helpers */
+
+/// FlowShip itself is the front app. The system-wide element would then ask
+/// this process for its focused field on the calling thread, which WebKit
+/// does not allow off the main thread.
+fn flowship_in_front(front_pid: i32) -> bool {
+    front_pid > 0 && i64::from(front_pid) == i64::from(std::process::id())
+}
 
 /// The frontmost app and its process id.
 fn front_process() -> (AppInfo, i32) {

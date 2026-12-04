@@ -587,7 +587,16 @@ async fn begin(state: &AppState) -> Result<Active, SpeechError> {
     let names = if settings.smart_mode { crate::context::extract_names(&ctx.nearby_text, &ctx.window_title) } else { Vec::new() };
     // The user's own name is always in play: as a word to listen for, and for corrections.
     let names = crate::context::with_own_names(names, &settings.display_name);
-    let strings = crate::context::contextual_strings(&dictionary_entries(state), &names, crate::context::MAX_CONTEXTUAL_STRINGS);
+    let mut strings = crate::context::contextual_strings(&dictionary_entries(state), &names, crate::context::MAX_CONTEXTUAL_STRINGS);
+    // Then the names used most from what Flow knows (D83).
+    for hint in state.knowledge.hints() {
+        if strings.len() >= crate::context::MAX_CONTEXTUAL_STRINGS {
+            break;
+        }
+        if !strings.iter().any(|s| s.eq_ignore_ascii_case(&hint)) {
+            strings.push(hint);
+        }
+    }
     let kind = scribe::app_kind(&settings, &ctx.app.id, &ctx.window_title, ctx.url.as_deref());
     state.bubble.set_target(app_ref(&ctx), scribe::smart_label(&settings, kind));
     let backend = state.speech.backend_for(&settings.speech_engine)?;
@@ -620,19 +629,32 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
         return;
     }
 
+    // The wake word (D85): what follows "Hey Flow" goes to Flow; what came before is typed as usual.
+    let wake = if mode != Mode::Command && settings.wake_enabled { flowship_core::wake::find_wake(&transcript.text, &settings.wake_word) } else { None };
+    if let Some(w) = &wake
+        && w.before.trim().is_empty()
+    {
+        state.bubble.finish(BubbleState::Inserted, Some(format!("{} is on it", crate::brand::assistant_name())), Duration::from_millis(1600));
+        play(state, "done");
+        crate::wake::hand_to_flow(app, w.clone(), crate::wake::Dictated { app: ctx.app.name.clone(), title: ctx.window_title.clone(), text: String::new() });
+        return;
+    }
+    let heard = wake.as_ref().map_or_else(|| transcript.text.clone(), |w| w.before.clone());
+
+    let mut on_screen: Vec<String> = Vec::new();
     let (text, edits, kind, replace, history_mode) = if mode == Mode::Command {
         let selection = ctx
             .selection
             .clone()
             .filter(|s| !s.trim().is_empty())
             .or_else(|| start_ctx.selection.clone().filter(|s| !s.trim().is_empty()));
-        if !state.engine.llm_available() {
-            state.bubble.error("Voice edits need Apple Intelligence. Turn it on in System Settings.");
+        if !crate::llm::ready(&state.paths.models()) {
+            state.bubble.error("Voice edits need Flow's on-device model. Download it in Settings, Speech.");
             play(state, "error");
             return;
         }
         let params = json!({ "instruction": transcript.text, "selection": selection.clone().unwrap_or_default(), "appName": ctx.app.name });
-        let edited = state.engine.request("llm.edit", params, Duration::from_secs(10)).await;
+        let edited = crate::llm::request(&state.paths.models(), "llm.edit", params, Duration::from_secs(20)).await;
         let text = match edited.ok().and_then(|v| v.get("text").and_then(|t| t.as_str()).map(str::to_string)) {
             Some(t) if !t.trim().is_empty() => t,
             _ => {
@@ -645,6 +667,10 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
     } else {
         let names = if names.is_empty() && settings.smart_mode { crate::context::extract_names(&ctx.nearby_text, &ctx.window_title) } else { names };
         let names = crate::context::with_own_names(names, &settings.display_name);
+        on_screen = names.clone();
+        // What Flow knows from this Mac (D83): empty unless the user allowed it.
+        let known = state.knowledge.known();
+        let lexicon = if known.is_empty() { None } else { crate::knowledge::lexicon() };
         let target = scribe::Target {
             app_id: &ctx.app.id,
             app_name: &ctx.app.name,
@@ -653,9 +679,11 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
             names,
             before_cursor: ctx.before_cursor.clone(),
             after_cursor: ctx.after_cursor.clone(),
+            known,
+            lexicon,
         };
-        let plan = scribe::plan(&settings, dictionary_entries(state), snippet_entries(state), target, state.engine.llm_available());
-        let out = scribe::run(&state.engine, &transcript.text, &plan).await;
+        let plan = scribe::plan(&settings, dictionary_entries(state), snippet_entries(state), target, crate::llm::ready(&state.paths.models()));
+        let out = scribe::run(&state.paths.models(), &heard, &plan).await;
         (out.text, out.edits, plan.kind, false, "dictation")
     };
     if text.trim().is_empty() {
@@ -686,6 +714,7 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
     };
     match method {
         InsertMethod::Clipboard => state.bubble.finish(BubbleState::Copied, Some(text.trim().to_string()), Duration::from_secs(6)),
+        _ if wake.is_some() => state.bubble.finish(BubbleState::Inserted, Some(format!("Inserted. {} is on it", crate::brand::assistant_name())), Duration::from_millis(1800)),
         _ => state.bubble.finish(BubbleState::Inserted, None, Duration::from_millis(1200)),
     }
     play(state, "done");
@@ -696,7 +725,7 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
         created_at: crate::db::now_iso(),
         app: app_ref(&ctx),
         mode: history_mode.to_string(),
-        raw: transcript.text.clone(),
+        raw: heard.clone(),
         text: text.clone(),
         duration_ms: transcript.duration_ms,
         words: text.split_whitespace().count() as u32,
@@ -715,6 +744,17 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
             }
         }
         Err(e) => log::warn!("could not save history: {e}"),
+    }
+
+    // Flow learns the app, the site, and names on screen the user said (D83).
+    if mode != Mode::Command {
+        let knowledge = state.knowledge.clone();
+        let (app_name, bundle, url, title, said) = (ctx.app.name.clone(), ctx.app.id.clone(), ctx.url.clone(), ctx.window_title.clone(), text.clone());
+        tauri::async_runtime::spawn_blocking(move || knowledge.learn_dictation(&app_name, &bundle, url.as_deref(), &title, &on_screen, &said));
+    }
+
+    if let Some(w) = wake {
+        crate::wake::hand_to_flow(app, w, crate::wake::Dictated { app: ctx.app.name.clone(), title: ctx.window_title.clone(), text: text.clone() });
     }
 
     let typed = matches!(method, InsertMethod::Paste | InsertMethod::Accessibility | InsertMethod::Typing);

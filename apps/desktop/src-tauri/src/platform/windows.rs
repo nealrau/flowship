@@ -25,7 +25,17 @@ mod util;
 pub(super) use context::{capture_context, frontmost_app, read_focused_text};
 pub(super) use insert::{copy_to_clipboard, insert_text, replace_selection};
 pub(super) use keys::{set_capture_escape, set_trigger, start_key_listener};
-pub(super) use overlay::{bubble_position, hide_overlay, make_overlay, show_overlay};
+pub(super) use overlay::{bubble_position, hide_overlay, make_overlay, set_overlay_interactive, show_overlay};
+
+/// Windows displays have no notch.
+pub(super) fn main_screen_notch() -> Option<super::Notch> {
+    None
+}
+
+/// The overlay's buttons are not clickable on Windows yet; Esc stops Flow there.
+pub(super) fn pointer_location() -> Option<(f64, f64)> {
+    None
+}
 pub(super) use system::{
     default_browser, fix_globe_key, globe_key_action, open_settings_pane, permission_state, request_permission,
 };

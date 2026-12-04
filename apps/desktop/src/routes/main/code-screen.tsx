@@ -16,7 +16,8 @@ import { KeyPanel, providerName, providerOf } from './code/key-setup';
 import { ProjectFolder } from './code/project-folder';
 import { CodePrompt, SessionView } from './code/session-view';
 import { TaskComposer } from './code/task-composer';
-import { projectFolder, useCodeSession } from './code/use-code-session';
+import { projectFolder, taskDraft, useCodeSession, useWakeRequest } from './code/use-code-session';
+import { FLOW } from './agent/flow';
 import { tildify } from './agent/folders-settings';
 import { useStore } from './agent/store';
 import { MainContext } from './context';
@@ -60,6 +61,20 @@ export function CodeScreen({ page }: { page?: string } = {}) {
   const provider = active ? providerName(providerOf(active)) : 'your provider';
   const { status } = code.session;
   const busy = status === 'starting' || status === 'running';
+
+  // "Hey Flow, fix the failing test" while dictating (D85): with a folder chosen and
+  // nothing running, the session starts; otherwise the task waits in the box.
+  useWakeRequest((request) => {
+    if (dir && active && !busy) {
+      void code.start(request, dir, provider);
+      go('session');
+      return;
+    }
+    taskDraft.set({ text: request, card: null, heard: null });
+    go(active ? 'task' : 'setup');
+    const why = !active ? 'Add a key, then send it.' : !dir ? 'Choose a project folder, then send it.' : 'A session is running; send it when that one ends.';
+    main?.notify({ kind: 'info', title: `${FLOW} has your coding task`, message: why });
+  }, keys !== null);
   const marker = <RunsWhere where="cloud" what={`prompts and the files you approve go to ${active ? provider : 'the provider of your key'}`} />;
 
   const title = current === 'task' ? 'Code freely with your own key.' : current === 'session' ? 'Session' : 'Key and folder';

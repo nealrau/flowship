@@ -159,7 +159,7 @@ Give each marker a `title` (or an `aria-label` on its trigger), because no visib
 | Where it runs | `runs-local` `runs-cloud` |
 | Brand | `ship` (the FlowShip mark: the logo's two-masted ship, from its 16 px drawing) |
 | Keys | `keyboard` `fn-key` `escape-key` `command-key` `shift-key` `option-key` `control-key` `return-key` `shortcut` |
-| Writing | `style` (feather pen) `polish` (broom, instead of a magic wand) `edit` `text-cursor` `dictionary` `snippet` `language` `bubble` |
+| Writing | `style` (feather pen) `polish` (broom, instead of a magic wand) `edit` `text-cursor` `dictionary` `context` (contact card: what Flow knows) `snippet` `language` `bubble` |
 | Navigation | `arrow-up` `arrow-down` `arrow-left` `arrow-right` `chevron-up` `chevron-down` `chevron-left` `chevron-right` `external` `link` |
 | Actions | `plus` `minus` `close` `menu` `more` `drag` `search` `filter` `refresh` `undo` `redo` `copy` `clipboard` `trash` `download` `upload` `send` `pin` |
 | Files | `folder` `folder-open` `file` `file-diff` `package` `branch` (source code in general) `github` (only as the link to FlowShip's repository on GitHub) |

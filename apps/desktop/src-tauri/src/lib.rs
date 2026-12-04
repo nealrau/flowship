@@ -13,7 +13,9 @@ mod db;
 mod dictation;
 mod engine;
 mod escape;
+mod knowledge;
 mod keys;
+mod llm;
 mod logging;
 mod mcp;
 mod models;
@@ -29,6 +31,7 @@ mod ui;
 mod uia;
 mod updater;
 mod voice;
+mod wake;
 
 use crate::bubble::Bubble;
 use crate::dictation::DictationHandle;
@@ -102,6 +105,16 @@ pub fn run() {
             agent::agent_run,
             agent::agent_stop,
             agent::task::agent_task_answer,
+            agent::task::agent_task_note,
+            knowledge::context_status,
+            knowledge::context_scan,
+            knowledge::context_list,
+            knowledge::context_remove,
+            knowledge::context_restore,
+            knowledge::context_open_privacy,
+            agent::agent_overlay_hits,
+            agent::agent_overlay_notch,
+            agent::agent_open_note,
             agent::agent_log,
             agent::agent_undo,
             stats::stats_get,
@@ -174,12 +187,22 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     app.manage(agent::AgentState::new(handle.clone(), db.clone(), settings.clone()));
     app.manage(code::CodeState::default());
     app.manage(agent::TaskAnswers::default());
+    app.manage(agent::TaskNotes::default());
     app.manage(voice::VoiceState::default());
     app.manage(uia::UiaState::new(handle.clone()));
     let mcp = mcp::McpState::new(handle.clone());
     mcp.sync(current.mcp_enabled);
     app.manage(mcp);
-    app.manage(AppState::new(paths, settings, db, engine, speech.clone(), bubble, dictation.clone(), models, updates));
+    // What Flow knows from this Mac (D83); nothing is read until the user allows it.
+    let knowledge = knowledge::Knowledge::new(handle.clone(), db.clone(), settings.clone(), paths.cache.join("context"));
+    app.manage(knowledge.clone());
+    app.manage(AppState::new(paths, settings, db, engine, speech.clone(), bubble, dictation.clone(), models, updates, knowledge.clone()));
+    if current.context.allowed {
+        std::thread::spawn(|| {
+            knowledge::lexicon();
+        });
+    }
+    knowledge.start_background();
 
     if let Err(e) = ui::create_bubble(&handle) {
         log::warn!("the bubble window could not be created: {e}");
@@ -195,6 +218,11 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
 
     // Load the speech model and the language model now so the first dictation and polish are quick.
     speech.prewarm(&current.speech_engine, &current.language, current.polish_enabled());
+    // Flow's own model (D80) loads in its worker, so the first Medium cleanup is quick.
+    if current.polish_enabled() && current.cleanup == settings::CleanupLevel::Medium {
+        let models = app.state::<AppState>().paths.models();
+        tauri::async_runtime::spawn(async move { llm::warm(&models).await });
+    }
     updater::start_background(handle.clone());
     // Dev builds would register target/debug as the login item; only release builds sync it.
     if !cfg!(debug_assertions) {

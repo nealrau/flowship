@@ -8,13 +8,14 @@ use super::tools::describe;
 use super::types::{AgentPlan, Args, PlanStep, StepStatus};
 use crate::platform::AppInfo;
 use flowship_core::agent::{StepDraft, TOOLS, fallback_plan, validate};
+use flowship_core::known::{Known, KnownKind, squash};
 use serde_json::{Map, Value, json};
 
 /// The engine's deadline for a plan; the Rust side waits a little longer.
 pub const ENGINE_TIMEOUT_MS: u64 = 7500;
 pub const ENGINE_WAIT_MS: u64 = 8000;
 const MAX_STEPS: usize = 8;
-const ON_DEVICE: &str = "Apple on-device language model";
+const ON_DEVICE: &str = "Flow's on-device model";
 
 #[derive(Clone, Debug, Default)]
 pub struct Context {
@@ -23,6 +24,8 @@ pub struct Context {
     /// Approved folders as the user wrote them (for example `~/Downloads`).
     pub approved_folders: Vec<String>,
     pub windows: bool,
+    /// What this Mac knows about the names in the request (D83), one line each.
+    pub known: Vec<String>,
 }
 
 /// A plan ready to store: what the UI sees plus each step's arguments.
@@ -53,6 +56,9 @@ pub fn engine_params(request: &str, ctx: &Context) -> Value {
         context.insert("frontmostApp".into(), json!(a.name));
     }
     context.insert("approvedFolders".into(), json!(ctx.approved_folders));
+    if !ctx.known.is_empty() {
+        context.insert("known".into(), json!(ctx.known));
+    }
     let system = if ctx.windows { "Windows" } else { "macOS" };
     context.insert(
         "extra".into(),
@@ -200,8 +206,191 @@ pub fn build_remote(request: &str, answer: &Value, model: &str, windows: bool, i
     Ok(assemble(request, &drafts, details, summary, answer.reasoning, model.into(), windows, id, created_at))
 }
 
-/// A screen task (D79): one step that works on screen with Claude until the request is done.
-pub fn screen_task_plan(request: &str, id: String, created_at: String) -> BuiltPlan {
+/// Smart Detection (D81): what a request needs, so the user never has to say
+/// which model or key to use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    /// Flow's own tools on this Mac can do it (open an app, a folder, a page or
+    /// a setting; tidy files), so Flow's on-device model plans it.
+    Local,
+    /// Work inside apps and pages (answering, filling in, writing, replying,
+    /// clicking through): a screen task on the user's own key.
+    Screen,
+    /// Work inside an app the user named (D83): a screen task when a key is
+    /// saved; without one, Flow's own tools try (AppleScript may do it).
+    ScreenIfKey,
+}
+
+/// Verbs for reaching a person.
+const PEOPLE_VERBS: &[&str] = &[
+    "text", "message", "msg", "email", "mail", "call", "facetime", "tell", "ask", "remind", "invite", "dm", "ping", "send", "reply", "write", "thank",
+    "congratulate", "wish",
+];
+/// File chores Flow's own file tools do.
+const FILE_VERBS: &[&str] = &["move", "rename", "tidy", "clean", "sort", "organize", "organise", "zip", "trash", "delete", "list", "copy"];
+const FILE_WORDS: &[&str] = &["file", "files", "folder", "folders", "screenshot", "screenshots", "download", "downloads", "desktop", "documents", "pdf", "pdfs"];
+/// Verbs that only open, show, or close something, which Flow's own tools do.
+const OPEN_VERBS: &[&str] = &["open", "launch", "start", "show", "go", "visit", "pull", "bring", "switch", "quit", "close", "hide", "take"];
+/// Words that start a request politely and say nothing about it.
+const POLITE: &[&str] = &["hey flow,", "hey flow", "flow,", "please", "can you", "could you", "would you", "will you", "go ahead and", "just", "and"];
+/// How "open X" is said.
+const OPEN_PHRASES: &[&str] = &["open up", "open", "launch", "go to", "take me to", "pull up", "bring up", "show me", "switch to", "start", "visit"];
+
+/// "open DeltaMath in Safari" gives ("deltamath", Some("safari")): what a
+/// request only opens, and the app it names to open it in.
+fn open_target(request: &str) -> Option<(String, Option<String>)> {
+    let lower = request.trim().to_lowercase().replace('\u{2019}', "'");
+    let mut rest = lower.trim_end_matches(['.', '!', '?']).trim();
+    loop {
+        let before = rest;
+        for lead in POLITE {
+            if let Some(r) = rest.strip_prefix(lead) {
+                rest = r.trim_start_matches(',').trim();
+            }
+        }
+        if rest == before {
+            break;
+        }
+    }
+    let verb = OPEN_PHRASES.iter().find(|v| rest.starts_with(&format!("{v} ")))?;
+    let mut target = rest[verb.len()..].trim();
+    for lead in ["up ", "my ", "the "] {
+        target = target.strip_prefix(lead).unwrap_or(target).trim();
+    }
+    for tail in [" please", " for me", " now"] {
+        target = target.strip_suffix(tail).unwrap_or(target).trim();
+    }
+    let (target, within) = match target.rsplit_once(" in ") {
+        Some((t, app)) if !t.is_empty() && app.split_whitespace().count() <= 3 => (t.trim(), Some(app.trim().to_string())),
+        _ => (target, None),
+    };
+    let mut target = target;
+    for tail in [" website", " site", " page", " app", " folder"] {
+        target = target.strip_suffix(tail).unwrap_or(target).trim();
+    }
+    (!target.is_empty() && target.split_whitespace().count() <= 5).then(|| (target.to_string(), within))
+}
+
+/// "open DeltaMath" when DeltaMath is a site this Mac knows (D83): its
+/// address, in the browser it is used in, without asking any model. Also
+/// apps by their exact name. None when the request is anything else.
+pub fn known_plan(request: &str, known: &[Known], windows: bool, id: String, created_at: String) -> Option<BuiltPlan> {
+    let (target, within) = open_target(request)?;
+    let key = squash(&target);
+    let k = known.iter().find(|k| matches!(k.kind, KnownKind::Site | KnownKind::App) && squash(&k.name) == key)?;
+    let draft = match k.kind {
+        KnownKind::Site => {
+            let url = k.detail.clone().filter(|d| d.starts_with("https://") || d.starts_with("http://"))?;
+            let named = within.as_deref().and_then(|w| known.iter().find(|a| a.kind == KnownKind::App && a.name.eq_ignore_ascii_case(w)).map(|a| a.name.clone()));
+            let browser = named.or_else(|| within.as_ref().map(|w| title_case(w))).or_else(|| k.app.clone());
+            match browser {
+                Some(browser) => StepDraft { title: format!("Open {} in {browser}", k.name), tool: "browser.open_tab".into(), args: vec![("browser".into(), browser), ("url".into(), url)] },
+                None => StepDraft { title: format!("Open {}", k.name), tool: "open.url".into(), args: vec![("url".into(), url)] },
+            }
+        }
+        _ => StepDraft { title: format!("Open {}", k.name), tool: "open.app".into(), args: vec![("name".into(), k.name.clone())] },
+    };
+    let drafts = vec![draft];
+    validate(&drafts, windows).ok()?;
+    let (summary, reasoning, reply) = builtin_summary(&drafts);
+    let mut built = assemble(request, &drafts, vec![None], summary, reasoning, format!("{} built-in plan", crate::brand::app_name()), windows, id, created_at);
+    built.plan.reply = Some(reply);
+    Some(built)
+}
+
+fn title_case(s: &str) -> String {
+    s.split_whitespace().map(flowship_core::token::capitalize).collect::<Vec<_>>().join(" ")
+}
+
+/// Verbs for work inside apps and pages.
+const SCREEN_VERBS: &[&str] = &[
+    "complete", "finish", "solve", "answer", "fill", "write", "draft", "reply", "respond", "summarize", "summarise", "review", "edit", "proofread", "translate",
+    "research", "compare", "book", "schedule", "practice", "practise", "study", "grade", "submit", "type", "click", "scroll", "watch", "listen", "transcribe",
+    "comment", "post", "rsvp", "unsubscribe", "checkout",
+];
+/// Things that live inside apps and pages.
+const SCREEN_THINGS: &[&str] = &[
+    "homework", "assignment", "assignments", "worksheet", "quiz", "quizzes", "test", "exam", "lesson", "problems", "questions", "essay", "form", "email",
+    "emails", "inbox", "message", "messages", "document", "doc", "spreadsheet", "slides", "presentation", "article", "cart", "flight", "flights", "hotel",
+    "reservation", "meeting", "deltamath", "canvas", "classroom", "khan", "quizlet", "schoology", "ixl",
+];
+/// Ways of pointing at what is on screen now.
+const ON_SCREEN: &[&str] = &["this page", "this tab", "the tab", "my tabs", "on screen", "on my screen", "what's on", "what is on", "this window", "this site", "this video", "this email"];
+/// A request this long is several things at once.
+const LONG_REQUEST_WORDS: usize = 18;
+
+/// Smart Detection: whether a request fits Flow's own tools or needs work on
+/// screen. `known` is what this Mac knows about the names in it (D83):
+/// "DeltaMath" is a site, so "check my grades on deltamath" is work inside a
+/// site; "Ashlee" is a person, so "text Ashlee" means reaching someone.
+pub fn fit(request: &str, known: &[Known]) -> Fit {
+    let lower = request.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
+    let has = |list: &[&str]| words.iter().any(|w| list.contains(w));
+    let doing = words.contains(&"do") || lower.contains("for me");
+    // Work inside apps wins even when a built-in plan matches part of it ("open DeltaMath and do the assignment").
+    if has(SCREEN_VERBS) || (doing && has(SCREEN_THINGS)) || ON_SCREEN.iter().any(|p| lower.contains(p)) {
+        return Fit::Screen;
+    }
+    let only_opens = open_target(request).is_some();
+    let named = |kind: KnownKind| known.iter().any(|k| k.kind == kind);
+    // Tidying files stays with Flow's file tools, whatever the files are about.
+    let file_chore = has(FILE_VERBS) && (named(KnownKind::Place) || has(FILE_WORDS));
+    if named(KnownKind::Person) && has(PEOPLE_VERBS) && !file_chore {
+        return Fit::Screen;
+    }
+    if file_chore {
+        return Fit::Local;
+    }
+    if !only_opens && named(KnownKind::Site) {
+        return Fit::Screen;
+    }
+    if !only_opens && named(KnownKind::App) && words.iter().any(|w| w.len() > 2 && !OPEN_VERBS.contains(w) && is_verb_like(w)) {
+        return Fit::ScreenIfKey;
+    }
+    if fallback_plan(request).is_some() {
+        return Fit::Local;
+    }
+    if words.len() > LONG_REQUEST_WORDS { Fit::Screen } else { Fit::Local }
+}
+
+/// Verbs that ask for work inside an app: "play", "make", "add", "find".
+fn is_verb_like(word: &str) -> bool {
+    const WORK: &[&str] = &[
+        "play", "pause", "skip", "make", "create", "add", "new", "find", "search", "look", "change", "set", "turn", "move", "copy", "paste", "save", "export",
+        "share", "rename", "delete", "remove", "start", "record", "join", "mute", "unmute", "sort", "filter", "print", "download", "upload", "sign",
+        "log", "check", "update", "install", "buy", "order", "pay", "cancel",
+    ];
+    WORK.contains(&word)
+}
+
+/// What a screen task runs on, for the plan's model line.
+pub fn screen_model_label(provider: &str, provider_name: &str, model: &str) -> String {
+    if provider == "anthropic" { "Claude, with your Anthropic key".into() } else { format!("{model}, with your {provider_name} key") }
+}
+
+/// A request too big for Flow's on-device model when no saved key can take
+/// it: no steps, and a plain line on what would let Flow do it.
+pub fn needs_key_plan(request: &str, why: &str, id: String, created_at: String) -> BuiltPlan {
+    BuiltPlan {
+        plan: AgentPlan {
+            id,
+            request: request.into(),
+            summary: why.into(),
+            reasoning: None,
+            reply: Some(why.into()),
+            steps: Vec::new(),
+            model: ON_DEVICE.into(),
+            created_at,
+        },
+        args: Vec::new(),
+    }
+}
+
+/// A screen task (D79): one step that works on screen with the model on the
+/// user's key (`model`, from `screen_model_label`) until the request is done.
+/// `goal` is what the task is told: the request, and any context with it.
+pub fn screen_task_plan(request: &str, goal: &str, model: &str, id: String, created_at: String) -> BuiltPlan {
     let step = PlanStep {
         id: "s1".into(),
         title: "Work on it on screen".into(),
@@ -223,10 +412,10 @@ pub fn screen_task_plan(request: &str, id: String, created_at: String) -> BuiltP
             reasoning: Some("Flow reads your open apps and tabs as text, acts one step at a time, and checks each result. Each action asks for your OK where your permission mode says so.".into()),
             reply: Some("On it. I'll work in your open apps and show each step.".into()),
             steps: vec![step],
-            model: "Claude, with your Anthropic key".into(),
+            model: model.into(),
             created_at,
         },
-        args: vec![vec![("goal".to_string(), request.to_string())]],
+        args: vec![vec![("goal".to_string(), goal.to_string())]],
     }
 }
 
@@ -303,6 +492,7 @@ mod tests {
             frontmost_app: None,
             approved_folders: vec!["~/Downloads".into()],
             windows: false,
+            known: Vec::new(),
         };
         let p = engine_params("install an ad blocker", &ctx);
         assert_eq!(p["request"], "install an ad blocker");
@@ -400,5 +590,93 @@ mod tests {
         assert!(none.plan.steps.is_empty());
         assert_eq!(none.plan.summary, "Flow cannot order food.");
         assert!(remote(json!({ "summary": "no list" }), "x").is_err());
+    }
+
+    #[test]
+    fn smart_detection_sends_work_inside_apps_to_the_screen() {
+        for big in [
+            "use my computer and complete the deltamath assignment in safari",
+            "Do the AP Music Theory assignment for me in safari. Find the tab and work in ninja mode while I do something else",
+            "reply to Ashlee's email and say Tuesday works",
+            "summarize this page",
+            "fill out the field trip form",
+            "what's on my screen right now",
+            "Open DeltaMath in Safari and do the assignment",
+        ] {
+            assert_eq!(fit(big, &[]), Fit::Screen, "{big}");
+        }
+        for small in ["Open my Downloads folder", "Open Display settings", "open Safari", "turn on do not disturb", "tidy my screenshots", "Use my settings and install an extension that is the best ad blocker"] {
+            assert_eq!(fit(small, &[]), Fit::Local, "{small}");
+        }
+        assert_eq!(screen_model_label("anthropic", "Anthropic", "claude-opus-5-5"), "Claude, with your Anthropic key");
+        assert_eq!(screen_model_label("openai", "OpenAI", "gpt-6"), "gpt-6, with your OpenAI key");
+        let asked = needs_key_plan("do my homework", "Add a key.", "p".into(), "t".into());
+        assert!(asked.plan.steps.is_empty() && asked.plan.summary == "Add a key.");
+    }
+
+    fn mac() -> Vec<Known> {
+        vec![
+            Known::new(KnownKind::Site, "DeltaMath").detail("https://www.deltamath.com").app("Safari").uses(40),
+            Known::new(KnownKind::Site, "GitHub").detail("https://github.com"),
+            Known::new(KnownKind::Person, "Ashlee Smith"),
+            Known::new(KnownKind::App, "Spotify"),
+            Known::new(KnownKind::App, "Safari"),
+            Known::new(KnownKind::Place, "Flowship").detail("~/Desktop/Projects/Flowship"),
+        ]
+    }
+
+    #[test]
+    fn what_the_mac_knows_makes_detection_sharper() {
+        let k = mac();
+        let pick = |names: &[&str]| k.iter().filter(|x| names.contains(&x.name.as_str())).cloned().collect::<Vec<_>>();
+        // Before (D81) these looked like small requests; the names say what they are.
+        assert_eq!(fit("check my grades on deltamath", &[]), Fit::Local);
+        assert_eq!(fit("check my grades on deltamath", &pick(&["DeltaMath"])), Fit::Screen);
+        assert_eq!(fit("text Ashlee that I'm running late", &pick(&["Ashlee Smith"])), Fit::Screen);
+        assert_eq!(fit("play my liked songs in spotify", &pick(&["Spotify"])), Fit::ScreenIfKey);
+        // Opening stays on this Mac, and so do folders and quitting apps.
+        assert_eq!(fit("open DeltaMath", &pick(&["DeltaMath"])), Fit::Local);
+        assert_eq!(fit("please go to github", &pick(&["GitHub"])), Fit::Local);
+        assert_eq!(fit("quit Spotify", &pick(&["Spotify"])), Fit::Local);
+        assert_eq!(fit("open the Flowship folder", &pick(&["Flowship"])), Fit::Local);
+        // A person named without a way of reaching them is not a screen task by itself.
+        assert_eq!(fit("open the Ashlee folder", &pick(&["Ashlee Smith"])), Fit::Local);
+        // File chores stay with Flow's file tools, even when a site or app is named.
+        assert_eq!(fit("move my deltamath screenshots to the Flowship folder", &pick(&["DeltaMath", "Flowship"])), Fit::Local);
+    }
+
+    #[test]
+    fn known_sites_and_apps_open_without_a_model() {
+        let k = mac();
+        let plan = |request: &str| known_plan(request, &k, false, "p".into(), "t".into());
+        let built = plan("open DeltaMath").unwrap();
+        let step = &built.plan.steps[0];
+        assert_eq!(step.tool, "browser.open_tab");
+        assert_eq!(step.title, "Open DeltaMath in Safari");
+        let mut args = built.args[0].clone();
+        args.sort();
+        assert_eq!(args, vec![("browser".to_string(), "Safari".to_string()), ("url".to_string(), "https://www.deltamath.com".to_string())]);
+        assert!(built.plan.model.contains("built-in"));
+        assert_eq!(built.plan.reply.as_deref(), Some("I'll open DeltaMath in Safari."));
+        // Said with "delta math", politely, or naming the browser.
+        assert_eq!(plan("Can you open delta math please?").unwrap().args[0].iter().find(|(k, _)| k == "url").unwrap().1, "https://www.deltamath.com");
+        let in_chrome = plan("go to deltamath in google chrome").unwrap();
+        assert!(in_chrome.args[0].contains(&("browser".to_string(), "Google Chrome".to_string())), "{:?}", in_chrome.args);
+        // A site with no browser of its own opens in the default browser.
+        assert_eq!(plan("open github").unwrap().plan.steps[0].tool, "open.url");
+        assert_eq!(plan("launch spotify").unwrap().args[0], vec![("name".to_string(), "Spotify".to_string())]);
+        // Anything else is for the planner.
+        assert!(plan("open DeltaMath and do the assignment").is_none());
+        assert!(plan("open the Flowship folder").is_none(), "folders are planned with their path");
+        assert!(plan("open zoom").is_none());
+        assert!(plan("check deltamath").is_none());
+    }
+
+    #[test]
+    fn plans_hear_what_the_mac_knows() {
+        let ctx = Context { known: vec!["DeltaMath is a website the user visits at https://www.deltamath.com, usually in Safari.".into()], ..Context::default() };
+        let p = engine_params("open deltamath", &ctx);
+        assert_eq!(p["context"]["known"][0], "DeltaMath is a website the user visits at https://www.deltamath.com, usually in Safari.");
+        assert!(engine_params("x", &Context::default())["context"].get("known").is_none());
     }
 }

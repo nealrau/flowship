@@ -8,6 +8,8 @@
   <string>FlowShip listens only while you hold the dictation key or use hands-free mode, and turns your speech into text on this Mac.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>FlowShip uses on-device speech recognition to turn what you say into text. Audio stays on this Mac.</string>
+  <key>NSContactsUsageDescription</key>
+  <string>Only after you allow it in What Flow knows: Flow reads the names in your contacts, so dictation spells them right and Flow knows who you mean. Only names are read, and they stay on this Mac.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>Flow, the assistant, can control apps you ask it to, such as opening a page in your browser. It always shows its plan and asks before changing anything.</string>
 </dict>
