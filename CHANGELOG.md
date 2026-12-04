@@ -8,6 +8,24 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-03
+
+### Added
+
+- Any AI provider's API key works for Flow and Code: Google Gemini (including Google's new `AQ.` keys), Groq, OpenRouter, Cloudflare Workers AI, NVIDIA, Cerebras, Hugging Face, Together AI, and any OpenAI-compatible service, including Ollama or LM Studio on your Mac.
+- Show models picks the model from the provider's own list, and picks one that can see the screen when the provider has one. Change model switches a saved key's model.
+- Use this key chooses which saved key Flow and Code use.
+- [Free keys](docs/free-keys.md): where to get a free key, the limits, and what each provider does with what you send.
+
+### Changed
+
+- Flow sees the screen with any model that takes pictures, not only Claude. A model that reads text only gets the screen as text.
+- Flow and Code use the newest key you saved or picked, instead of always Anthropic first.
+
+### Removed
+
+- GitHub tokens are turned away with the reason: GitHub Models closed on July 30, 2026.
+
 ## [0.1.0] - 2026-12-03
 
 The first preview, for Apple silicon Macs on macOS 26 or later.
@@ -28,5 +46,6 @@ The first preview, for Apple silicon Macs on macOS 26 or later.
 - Not notarized by Apple yet, so the first launch needs Open Anyway in System Settings, Privacy & Security.
 - No Windows build yet.
 
-[Unreleased]: https://github.com/nealrau/flowship/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/nealrau/flowship/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/nealrau/flowship/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/nealrau/flowship/releases/tag/v0.1.0
