@@ -67,7 +67,6 @@ const TOP: Top[] = [
     items: [
       { label: 'Mac (stable)', href: links.macDmg, external: true },
       { label: 'Dev builds', href: links.devReleases, external: true },
-      { label: 'Windows (experimental)', href: links.windowsSetup, external: true },
       { label: 'All releases', href: links.releases, external: true },
       { label: 'Install notes', href: '#download' },
     ],

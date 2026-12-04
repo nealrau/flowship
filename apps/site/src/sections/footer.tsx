@@ -39,7 +39,6 @@ const GROUPS: { title: string; items: Item[] }[] = [
       { label: 'Download for Mac', note: 'Stable, for Apple Silicon', href: links.macDmg, external: true, icon: <Icon name="download" /> },
       { label: 'All releases', note: 'Every version, with notes', href: links.releases, external: true, icon: <Icon name="package" /> },
       { label: 'Dev builds', note: 'Prereleases from the dev branch', href: links.devReleases, external: true, icon: <Icon name="branch" /> },
-      { label: 'Windows (experimental)', note: 'x64 installer', href: links.windowsSetup, external: true, icon: <Icon name="download" /> },
     ],
   },
   {
