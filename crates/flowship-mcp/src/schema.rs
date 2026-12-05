@@ -6,27 +6,10 @@
 
 use serde_json::{Map, Value};
 
-const KEYWORDS: &[&str] = &[
-    "type",
-    "properties",
-    "required",
-    "additionalProperties",
-    "items",
-    "enum",
-    "minimum",
-    "maximum",
-    "minLength",
-    "maxLength",
-    "minItems",
-    "maxItems",
-    "title",
-    "description",
-    "default",
-];
+const KEYWORDS: &[&str] =
+    &["type", "properties", "required", "additionalProperties", "items", "enum", "minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems", "title", "description", "default"];
 
-const TYPES: &[&str] = &[
-    "object", "array", "string", "number", "integer", "boolean", "null",
-];
+const TYPES: &[&str] = &["object", "array", "string", "number", "integer", "boolean", "null"];
 
 /// Checks that a schema is well formed and uses only supported keywords.
 pub fn check(schema: &Value) -> Result<(), String> {
@@ -34,17 +17,14 @@ pub fn check(schema: &Value) -> Result<(), String> {
 }
 
 fn check_at(schema: &Value, path: &str) -> Result<(), String> {
-    let obj = schema
-        .as_object()
-        .ok_or_else(|| format!("{path} is not an object"))?;
+    let obj = schema.as_object().ok_or_else(|| format!("{path} is not an object"))?;
     for k in obj.keys() {
         if !KEYWORDS.contains(&k.as_str()) {
             return Err(format!("{path} uses the unsupported keyword {k}"));
         }
     }
     if let Some(t) = obj.get("type") {
-        let types = types_of(t)
-            .ok_or_else(|| format!("{path}.type is not a type name or a list of them"))?;
+        let types = types_of(t).ok_or_else(|| format!("{path}.type is not a type name or a list of them"))?;
         if types.is_empty() || types.iter().any(|t| !TYPES.contains(t)) {
             return Err(format!("{path}.type names an unknown type"));
         }
@@ -58,17 +38,11 @@ fn check_at(schema: &Value, path: &str) -> Result<(), String> {
         check_at(sub, &format!("{path}.properties.{name}"))?;
     }
     if let Some(req) = obj.get("required") {
-        let req = req
-            .as_array()
-            .ok_or_else(|| format!("{path}.required is not an array"))?;
+        let req = req.as_array().ok_or_else(|| format!("{path}.required is not an array"))?;
         for r in req {
-            let r = r
-                .as_str()
-                .ok_or_else(|| format!("{path}.required holds a non-string"))?;
+            let r = r.as_str().ok_or_else(|| format!("{path}.required holds a non-string"))?;
             if !props.is_some_and(|p| p.contains_key(r)) {
-                return Err(format!(
-                    "{path}.required names {r}, which is not a property"
-                ));
+                return Err(format!("{path}.required names {r}, which is not a property"));
             }
         }
     }
@@ -76,9 +50,7 @@ fn check_at(schema: &Value, path: &str) -> Result<(), String> {
         None | Some(Value::Bool(_)) => {}
         Some(sub @ Value::Object(_)) => check_at(sub, &format!("{path}.additionalProperties"))?,
         Some(_) => {
-            return Err(format!(
-                "{path}.additionalProperties is not a boolean or a schema"
-            ));
+            return Err(format!("{path}.additionalProperties is not a boolean or a schema"));
         }
     }
     if let Some(items) = obj.get("items") {
@@ -112,11 +84,7 @@ fn validate_at(schema: &Value, value: &Value, path: &str) -> Result<(), String> 
     let Some(obj) = schema.as_object() else {
         return Ok(());
     };
-    let name = if path.is_empty() {
-        "The arguments".to_string()
-    } else {
-        format!("\"{path}\"")
-    };
+    let name = if path.is_empty() { "The arguments".to_string() } else { format!("\"{path}\"") };
     if let Some(types) = obj.get("type").and_then(types_of)
         && !types.iter().any(|t| matches_type(t, value))
     {
@@ -125,11 +93,7 @@ fn validate_at(schema: &Value, value: &Value, path: &str) -> Result<(), String> 
     if let Some(choices) = obj.get("enum").and_then(Value::as_array)
         && !choices.contains(value)
     {
-        let list = choices
-            .iter()
-            .map(|c| c.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
+        let list = choices.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
         return Err(format!("{name} must be one of {list}."));
     }
     let num = |k: &str| obj.get(k).and_then(Value::as_f64);
@@ -140,11 +104,7 @@ fn validate_at(schema: &Value, value: &Value, path: &str) -> Result<(), String> 
             if let Some(min) = count("minLength")
                 && n < min
             {
-                return Err(if min == 1 {
-                    format!("{name} must not be empty.")
-                } else {
-                    format!("{name} must have at least {min} characters.")
-                });
+                return Err(if min == 1 { format!("{name} must not be empty.") } else { format!("{name} must have at least {min} characters.") });
             }
             if let Some(max) = count("maxLength")
                 && n > max
@@ -189,11 +149,7 @@ fn validate_at(schema: &Value, value: &Value, path: &str) -> Result<(), String> 
     Ok(())
 }
 
-fn validate_object(
-    schema: &Map<String, Value>,
-    map: &Map<String, Value>,
-    path: &str,
-) -> Result<(), String> {
+fn validate_object(schema: &Map<String, Value>, map: &Map<String, Value>, path: &str) -> Result<(), String> {
     let props = schema.get("properties").and_then(Value::as_object);
     if let Some(required) = schema.get("required").and_then(Value::as_array) {
         for r in required.iter().filter_map(Value::as_str) {
@@ -207,15 +163,9 @@ fn validate_object(
             Some(sub) => validate_at(sub, v, &join(path, k))?,
             None => match schema.get("additionalProperties") {
                 Some(Value::Bool(false)) => {
-                    let known = props
-                        .map(|p| p.keys().cloned().collect::<Vec<_>>().join(", "))
-                        .unwrap_or_default();
+                    let known = props.map(|p| p.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default();
                     return Err(if path.is_empty() {
-                        if known.is_empty() {
-                            format!("\"{k}\" is not a known argument; this tool takes none.")
-                        } else {
-                            format!("\"{k}\" is not a known argument. Known arguments: {known}.")
-                        }
+                        if known.is_empty() { format!("\"{k}\" is not a known argument; this tool takes none.") } else { format!("\"{k}\" is not a known argument. Known arguments: {known}.") }
                     } else {
                         format!("\"{}\" is not a known field.", join(path, k))
                     });
@@ -229,11 +179,7 @@ fn validate_object(
 }
 
 fn join(path: &str, key: &str) -> String {
-    if path.is_empty() {
-        key.to_string()
-    } else {
-        format!("{path}.{key}")
-    }
+    if path.is_empty() { key.to_string() } else { format!("{path}.{key}") }
 }
 
 fn types_of(t: &Value) -> Option<Vec<&str>> {
@@ -253,12 +199,7 @@ fn matches_type(t: &str, v: &Value) -> bool {
         "null" => v.is_null(),
         "number" => v.is_number(),
         // 2020-12: an integer is any number with a zero fractional part.
-        "integer" => {
-            v.is_i64()
-                || v.is_u64()
-                || v.as_f64()
-                    .is_some_and(|x| x.is_finite() && x.fract() == 0.0)
-        }
+        "integer" => v.is_i64() || v.is_u64() || v.as_f64().is_some_and(|x| x.is_finite() && x.fract() == 0.0),
         _ => false,
     }
 }
@@ -281,11 +222,7 @@ fn describe(types: &[&str]) -> String {
 }
 
 fn show(x: f64) -> String {
-    if x.fract() == 0.0 && x.abs() < 1e15 {
-        format!("{}", x as i64)
-    } else {
-        format!("{x}")
-    }
+    if x.fract() == 0.0 && x.abs() < 1e15 { format!("{}", x as i64) } else { format!("{x}") }
 }
 
 #[cfg(test)]
@@ -310,38 +247,13 @@ mod tests {
         assert!(validate(&s, &json!({"n": 3})).is_ok());
         assert!(validate(&s, &json!({"n": 3.0})).is_ok());
         assert_eq!(validate(&s, &json!({})).unwrap_err(), "\"n\" is required.");
-        assert_eq!(
-            validate(&s, &json!({"n": 11})).unwrap_err(),
-            "\"n\" must be at most 10."
-        );
-        assert_eq!(
-            validate(&s, &json!({"n": 1.5})).unwrap_err(),
-            "\"n\" must be a whole number."
-        );
-        assert_eq!(
-            validate(&s, &json!({"n": 1, "s": ""})).unwrap_err(),
-            "\"s\" must not be empty."
-        );
-        assert!(
-            validate(&s, &json!({"n": 1, "e": "c"}))
-                .unwrap_err()
-                .contains("one of")
-        );
-        assert!(
-            validate(&s, &json!({"n": 1, "l": [1]}))
-                .unwrap_err()
-                .contains("l[0]")
-        );
-        assert!(
-            validate(&s, &json!({"n": 1, "x": 1}))
-                .unwrap_err()
-                .contains("not a known argument")
-        );
-        assert!(
-            validate(&s, &json!([]))
-                .unwrap_err()
-                .contains("must be an object")
-        );
+        assert_eq!(validate(&s, &json!({"n": 11})).unwrap_err(), "\"n\" must be at most 10.");
+        assert_eq!(validate(&s, &json!({"n": 1.5})).unwrap_err(), "\"n\" must be a whole number.");
+        assert_eq!(validate(&s, &json!({"n": 1, "s": ""})).unwrap_err(), "\"s\" must not be empty.");
+        assert!(validate(&s, &json!({"n": 1, "e": "c"})).unwrap_err().contains("one of"));
+        assert!(validate(&s, &json!({"n": 1, "l": [1]})).unwrap_err().contains("l[0]"));
+        assert!(validate(&s, &json!({"n": 1, "x": 1})).unwrap_err().contains("not a known argument"));
+        assert!(validate(&s, &json!([])).unwrap_err().contains("must be an object"));
         assert!(check(&json!({"type": "object", "oneOf": []})).is_err());
         assert!(check(&json!({"type": "object", "required": ["x"]})).is_err());
         assert!(check(&json!({"type": "thing"})).is_err());

@@ -31,7 +31,7 @@ pub fn check_base_url(url: &str) -> Result<(), String> {
     Err("Use an https address for this provider. Plain http is only allowed for services on this computer.".into())
 }
 
-fn backoff(attempt: u32, retry_after: Option<u64>) -> Duration {
+pub(crate) fn backoff(attempt: u32, retry_after: Option<u64>) -> Duration {
     match retry_after {
         Some(seconds) => Duration::from_secs(seconds.clamp(1, 20)),
         None => Duration::from_secs(2 * 3u64.pow(attempt.saturating_sub(1))),
@@ -40,14 +40,7 @@ fn backoff(attempt: u32, retry_after: Option<u64>) -> Duration {
 
 /// POSTs JSON and returns the successful response, retrying 408, 409, 429,
 /// and 5xx answers (and failed connections) twice unless the provider says not to.
-pub async fn post_json(
-    http: &reqwest::Client,
-    url: &str,
-    headers: HeaderMap,
-    body: &Value,
-    provider: &str,
-    timeout: Option<Duration>,
-) -> Result<reqwest::Response, String> {
+pub async fn post_json(http: &reqwest::Client, url: &str, headers: HeaderMap, body: &Value, provider: &str, timeout: Option<Duration>) -> Result<reqwest::Response, String> {
     let mut attempt = 0;
     loop {
         let mut request = http.post(url).headers(headers.clone()).json(body);
@@ -94,6 +87,7 @@ pub fn http_error(provider: &str, status: u16, body: &str) -> String {
     let more = detail(body).map(|d| format!(" ({d})")).unwrap_or_default();
     match status {
         401 => format!("{provider} did not accept the API key. Check the key in Code settings."),
+        402 => format!("{provider} {PAYMENT} to use this model{more}."),
         403 => format!("{provider} says this key may not do that{more}."),
         404 => format!("{provider} could not find the model or address{more}."),
         413 => format!("The request was too large for {provider}. Start a new session with a smaller task."),
@@ -102,6 +96,14 @@ pub fn http_error(provider: &str, status: u16, body: &str) -> String {
         500..=599 => format!("{provider} had a problem answering. Try again in a moment."),
         _ => format!("{provider} did not accept the request{more}."),
     }
+}
+
+/// The words of a payment error (HTTP 402): the key cannot pay for the model.
+const PAYMENT: &str = "asks for payment";
+
+/// Whether an error from `http_error` was a payment error.
+pub fn is_payment_error(error: &str) -> bool {
+    error.contains(PAYMENT)
 }
 
 pub fn network_error(provider: &str, e: &reqwest::Error) -> String {
@@ -125,6 +127,9 @@ mod tests {
         assert_eq!(http_error("OpenAI", 401, r#"{"error":{"message":"Incorrect API key provided: sk-proj-abc"}}"#), "OpenAI did not accept the API key. Check the key in Code settings.");
         assert!(http_error("Groq", 529, "").contains("busy"));
         assert!(http_error("Groq", 400, "not json").ends_with("did not accept the request."));
+        let paid = http_error("OpenRouter", 402, r#"{"error":{"message":"Insufficient credits","code":402}}"#);
+        assert_eq!(paid, "OpenRouter asks for payment to use this model (Insufficient credits).");
+        assert!(is_payment_error(&paid) && !is_payment_error(&http_error("OpenRouter", 403, "")));
         let header = secret_header("sk-ant-api03-SECRET").unwrap();
         assert!(header.is_sensitive());
         assert!(!format!("{header:?}").contains("SECRET"));

@@ -17,10 +17,24 @@ use super::plan::BuiltPlan;
 use super::tools::{self, ExecEnv, Host, StepOutcome, Vars};
 use super::types::{ActionLogEntry, AgentPlan, AgentVisual, Args, Cursor, CursorAction, Mode, Outcome, PlanStep, Rect, StepStatus, VerdictKind};
 use flowship_core::agent::ValidStep;
+pub use flowship_core::listen::Origin;
 use flowship_core::permissions::{CustomRules, PermissionMode, Verdict, decide};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+
+/// The app a step works in, when it names one: the app it opens, the
+/// browser a page or tab opens in, or System Settings.
+pub fn step_app(tool: &str, args: &Args, vars: &Vars) -> Option<String> {
+    let arg = |k: &str| args.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone()).filter(|v| !v.is_empty() && !v.contains("{{"));
+    match tool {
+        "open.app" => arg("name"),
+        "browser.open_tab" => arg("browser").or_else(|| vars.get("default_browser").cloned()),
+        "open.url" | "handoff.install" => vars.get("default_browser").cloned(),
+        "open.settings" => Some(if cfg!(target_os = "windows") { "Settings" } else { "System Settings" }.to_string()),
+        _ => arg("app"),
+    }
+}
 
 /// The permission mode and custom rules a run follows (from settings).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,11 +49,28 @@ impl Default for Policy {
     }
 }
 
-/// What a run follows: Watch or Ninja, and the permission policy.
+impl Policy {
+    /// The policy a run of this origin follows (L13 a): the person's own for
+    /// their own request, Auto at most for one the always-on listener heard.
+    /// The runtime calls this once per run and hands the result down to
+    /// every step, screen task and Buddy; nothing below reads Settings.
+    pub fn for_origin(&self, origin: Origin) -> Policy {
+        let (mode, rules) = origin.policy(self.mode, &self.rules);
+        Policy { mode, rules }
+    }
+}
+
+/// What a run follows: Watch or Ghost, and the permission policy.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunPrefs {
     pub mode: Mode,
     pub policy: Policy,
+}
+
+impl RunPrefs {
+    fn for_origin(&self, origin: Origin) -> RunPrefs {
+        RunPrefs { mode: self.mode, policy: self.policy.for_origin(origin) }
+    }
 }
 
 /// The permission decision for a step with these arguments. Risk always comes
@@ -84,9 +115,17 @@ pub struct TaskRequest {
     pub plan_id: String,
     pub goal: String,
     pub mode: Mode,
+    /// Where the plan's request came from; the task and its Buddies carry it on.
+    pub origin: Origin,
+    /// The run's policy, already capped for its origin. The task follows
+    /// this and never reads the permission mode from Settings.
+    pub policy: Policy,
     /// Set by Stop and Esc; the task ends between actions.
     pub stop: Arc<AtomicBool>,
 }
+
+/// Whether the person is at the computer (`platform::user_present`).
+pub type Present = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Runs a screen task to its end.
 pub type TaskHook = Arc<dyn Fn(TaskRequest) -> futures_util::future::BoxFuture<'static, StepOutcome> + Send + Sync>;
@@ -102,12 +141,19 @@ pub struct Hooks {
     pub front_wait: Duration,
     /// Runs `screen.task` steps; None in tests that do not need it.
     pub task: Option<TaskHook>,
+    /// A heard run does nothing while the person is away (L13 d).
+    pub present: Present,
 }
+
+/// Why a heard request did not go on.
+pub const AWAY: &str = "Not run: the screen was locked or nobody was at the computer.";
 
 /// Replies are kept to about one breath.
 const REPLY_CHARS: usize = 220;
 
 struct Entry {
+    /// Where the request came from. Set when the plan is stored, never changed.
+    origin: Origin,
     plan: AgentPlan,
     args: Vec<Args>,
     /// Arguments with placeholders filled, set when a step is about to run or wait.
@@ -117,6 +163,8 @@ struct Entry {
 
 struct Slot {
     id: String,
+    /// The same as its entry's, readable while the plan runs.
+    origin: Origin,
     /// Set by `stop`; checked between steps, so the current step finishes first.
     stop: Arc<AtomicBool>,
     entry: Arc<tokio::sync::Mutex<Entry>>,
@@ -172,7 +220,10 @@ impl Runtime {
         }
         entry.plan.reply = Some(reply.clone());
         (self.hooks.emit)(&entry.plan);
-        (self.hooks.say)(&entry.plan.id, &reply);
+        // Flow does not speak to an empty room for a request it heard (L13 d).
+        if entry.origin.may_act((self.hooks.present)()) {
+            (self.hooks.say)(&entry.plan.id, &reply);
+        }
     }
 
     /// The run is over: the overlay goes away and Flow says how it went.
@@ -181,11 +232,7 @@ impl Runtime {
         self.hide(mode);
         let steps = &entry.plan.steps;
         let reply = match failed {
-            Some(i) => format!(
-                "I could not {}. {}",
-                flowship_core::spoken::lower_first(&steps[i].title),
-                steps[i].result.as_deref().unwrap_or("")
-            ),
+            Some(i) => format!("I could not {}. {}", flowship_core::spoken::lower_first(&steps[i].title), steps[i].result.as_deref().unwrap_or("")),
             None => {
                 const NOTE: &str = "I skipped a step I'm never allowed to do.";
                 let blocked = steps.iter().any(|s| s.verdict == Some(VerdictKind::Block));
@@ -205,9 +252,16 @@ impl Runtime {
     /// Stores a new plan, decides each step under the policy, and announces
     /// it. `vars` are values already known from the planning context, such as
     /// the default browser.
+    #[cfg(test)]
     pub fn insert(&self, built: BuiltPlan, vars: Vars, policy: &Policy) -> AgentPlan {
-        let mut entry = Entry { resolved: vec![None; built.plan.steps.len()], plan: built.plan, args: built.args, vars };
-        self.redecide(&mut entry, policy);
+        self.insert_from(built, vars, policy, Origin::Person)
+    }
+
+    /// `insert` for a request of this origin. The plan keeps the origin for
+    /// its whole life: every later run and approval is capped by it.
+    pub fn insert_from(&self, built: BuiltPlan, vars: Vars, policy: &Policy, origin: Origin) -> AgentPlan {
+        let mut entry = Entry { origin, resolved: vec![None; built.plan.steps.len()], plan: built.plan, args: built.args, vars };
+        self.redecide(&mut entry, &policy.for_origin(origin));
         // The plan in one breath: its own reply when it has one, else its summary.
         let said = entry.plan.reply.take().unwrap_or_else(|| entry.plan.summary.clone());
         let reply = flowship_core::spoken::one_breath(&said, REPLY_CHARS);
@@ -215,15 +269,22 @@ impl Runtime {
         let plan = entry.plan.clone();
         {
             let mut plans = self.plans();
-            plans.push(Arc::new(Slot { id: plan.id.clone(), stop: Arc::default(), entry: Arc::new(tokio::sync::Mutex::new(entry)) }));
+            plans.push(Arc::new(Slot { id: plan.id.clone(), origin, stop: Arc::default(), entry: Arc::new(tokio::sync::Mutex::new(entry)) }));
             let extra = plans.len().saturating_sub(KEEP_PLANS);
             plans.drain(..extra);
         }
         (self.hooks.emit)(&plan);
-        if let Some(reply) = &plan.reply {
+        if let Some(reply) = &plan.reply
+            && origin.may_act((self.hooks.present)())
+        {
             (self.hooks.say)(&plan.id, reply);
         }
         plan
+    }
+
+    /// Where a stored plan's request came from.
+    pub fn origin(&self, plan_id: &str) -> Option<Origin> {
+        self.slot(plan_id).ok().map(|slot| slot.origin)
     }
 
     /// Decides every step that has not run yet under the current policy, so a
@@ -255,20 +316,19 @@ impl Runtime {
     }
 
     fn slot(&self, plan_id: &str) -> Result<Arc<Slot>, String> {
-        self.plans()
-            .iter()
-            .find(|s| s.id == plan_id)
-            .cloned()
-            .ok_or_else(|| "That plan is no longer available. Ask again to make a new one.".to_string())
+        self.plans().iter().find(|s| s.id == plan_id).cloned().ok_or_else(|| "That plan is no longer available. Ask again to make a new one.".to_string())
     }
 
     fn index(entry: &Entry, step_id: &str) -> Result<usize, String> {
         entry.plan.steps.iter().position(|s| s.id == step_id).ok_or_else(|| "That step is not part of this plan.".to_string())
     }
 
+    /// Runs a plan. `prefs` are the person's settings; the plan's origin
+    /// caps them here, once, for everything the run leads to.
     pub async fn run(&self, plan_id: &str, prefs: &RunPrefs) -> Result<AgentPlan, String> {
         let slot = self.slot(plan_id)?;
         let mut entry = slot.entry.lock().await;
+        let prefs = &prefs.for_origin(entry.origin);
         if !slot.stop.load(Ordering::SeqCst) {
             self.redecide(&mut entry, &prefs.policy);
             (self.hooks.emit)(&entry.plan);
@@ -287,9 +347,15 @@ impl Runtime {
             return Err("That step is not waiting for your OK.".into());
         }
         log::info!("agent: step {step_id} ({}) approved", entry.plan.steps[i].tool);
+        // One OK runs one step; what follows it keeps the cap of the plan's origin.
+        let prefs = &prefs.for_origin(entry.origin);
         let mode = prefs.mode;
+        if !entry.origin.may_act((self.hooks.present)()) {
+            self.apply_away(&mut entry, mode);
+            return Ok(entry.plan.steps[i].clone());
+        }
         self.set_active(Some(plan_id));
-        let ok = self.execute(&slot, &mut entry, i, mode).await;
+        let ok = self.execute(&slot, &mut entry, i, prefs).await;
         let step = entry.plan.steps[i].clone();
         if slot.stop.load(Ordering::SeqCst) {
             self.apply_stop(&mut entry, mode);
@@ -357,12 +423,17 @@ impl Runtime {
     }
 
     fn show(&self, mode: Mode, label: &str, at: (f64, f64), action: CursorAction, target: Option<Rect>) {
-        (self.hooks.visual)(&AgentVisual { active: true, mode, label: Some(label.to_string()), cursor: Some(Cursor { x: at.0, y: at.1, action }), target, client: None });
+        self.show_in(mode, label, at, action, target, None);
+    }
+
+    /// The same, naming the app the step works in (Ghost mode's indicator shows it).
+    fn show_in(&self, mode: Mode, label: &str, at: (f64, f64), action: CursorAction, target: Option<Rect>, app: Option<String>) {
+        (self.hooks.visual)(&AgentVisual { active: true, mode, label: Some(label.to_string()), cursor: Some(Cursor { x: at.0, y: at.1, action }), target, app, ..AgentVisual::off(mode) });
     }
 
     fn hide(&self, mode: Mode) {
         self.set_active(None);
-        (self.hooks.visual)(&AgentVisual { active: false, mode, label: None, cursor: None, target: None, client: None });
+        (self.hooks.visual)(&AgentVisual::off(mode));
     }
 
     /* ----------------------------------------------------------- the loop */
@@ -385,6 +456,10 @@ impl Runtime {
                 }
                 StepStatus::Running => return,
                 StepStatus::Pending => {}
+            }
+            if !entry.origin.may_act((self.hooks.present)()) {
+                self.apply_away(entry, mode);
+                return;
             }
             let resolved = match tools::fill_args(&entry.args[i], &entry.vars) {
                 Ok(resolved) => resolved,
@@ -419,7 +494,7 @@ impl Runtime {
                 }
                 Verdict::Run(_) => {}
             }
-            if !self.execute(slot, entry, i, mode).await {
+            if !self.execute(slot, entry, i, prefs).await {
                 if slot.stop.load(Ordering::SeqCst) {
                     self.apply_stop(entry, mode);
                 } else {
@@ -436,10 +511,12 @@ impl Runtime {
     }
 
     /// Runs one step off the async workers, records the outcome, and shows it.
-    async fn execute(&self, slot: &Slot, entry: &mut Entry, i: usize, mode: Mode) -> bool {
+    async fn execute(&self, slot: &Slot, entry: &mut Entry, i: usize, prefs: &RunPrefs) -> bool {
+        let mode = prefs.mode;
         let title = entry.plan.steps[i].title.clone();
         let parked = self.park();
-        self.show(mode, &title, parked, CursorAction::Think, None);
+        let app = step_app(&entry.plan.steps[i].tool, entry.resolved[i].as_ref().unwrap_or(&entry.args[i]), &entry.vars);
+        self.show_in(mode, &title, parked, CursorAction::Think, None, app.clone());
         entry.plan.steps[i].status = StepStatus::Running;
         entry.plan.steps[i].result = None;
         (self.hooks.emit)(&entry.plan);
@@ -450,7 +527,7 @@ impl Runtime {
             && let Some(task) = self.hooks.task.clone()
         {
             let goal = args.iter().find(|(k, _)| k == "goal").map(|(_, v)| v.clone()).unwrap_or_else(|| entry.plan.request.clone());
-            let outcome = task(TaskRequest { plan_id: entry.plan.id.clone(), goal, mode, stop: slot.stop.clone() }).await;
+            let outcome = task(TaskRequest { plan_id: entry.plan.id.clone(), goal, mode, origin: entry.origin, policy: prefs.policy.clone(), stop: slot.stop.clone() }).await;
             let ok = outcome.ok;
             self.finish(entry, i, outcome);
             return ok;
@@ -480,12 +557,12 @@ impl Runtime {
         if !slot.stop.load(Ordering::SeqCst) {
             let at = match frame {
                 Some(f) => {
-                    self.show(mode, &title, f.center(), CursorAction::Point, Some(f));
+                    self.show_in(mode, &title, f.center(), CursorAction::Point, Some(f), app.clone());
                     f.center()
                 }
                 None => parked,
             };
-            self.show(mode, &title, at, CursorAction::Click, frame);
+            self.show_in(mode, &title, at, CursorAction::Click, frame, app);
         }
         ok
     }
@@ -500,6 +577,25 @@ impl Runtime {
         let kind = if outcome.ok { Outcome::Done } else { Outcome::Failed };
         self.log.record(&entry.plan.id, &step.id, &description, kind, outcome.undo);
         (self.hooks.emit)(&entry.plan);
+    }
+
+    /// A heard request and nobody at the computer (L13 d): every step that
+    /// has not run is skipped, with the reason, and the overlay goes away.
+    fn apply_away(&self, entry: &mut Entry, mode: Mode) {
+        let mut skipped: Vec<String> = Vec::new();
+        for step in entry.plan.steps.iter_mut().filter(|s| matches!(s.status, StepStatus::Pending | StepStatus::WaitingApproval)) {
+            step.status = StepStatus::Skipped;
+            step.result = Some(AWAY.into());
+            skipped.push(step.id.clone());
+        }
+        if let Some(first) = skipped.first() {
+            let n = skipped.len();
+            let description = format!("{AWAY} {n} step{} did not run.", if n == 1 { "" } else { "s" });
+            self.log.record(&entry.plan.id, first, &description, Outcome::Denied, None);
+            (self.hooks.emit)(&entry.plan);
+        }
+        log::info!("agent: a heard request stopped; nobody was at the computer");
+        self.hide(mode);
     }
 
     /// Skips every step that has not run, records the stop, and hides the overlay.
@@ -521,7 +617,7 @@ impl Runtime {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::super::files::tests::Sandbox;
     use super::super::plan::build_plan;
     use super::super::tools::tests::FakeHost;
@@ -531,16 +627,21 @@ mod tests {
 
     const SCREEN: Rect = Rect { x: 0.0, y: 0.0, width: 1000.0, height: 800.0 };
 
-    struct Harness {
-        rt: Arc<Runtime>,
-        host: Arc<FakeHost>,
+    pub struct Harness {
+        pub rt: Arc<Runtime>,
+        pub host: Arc<FakeHost>,
         events: Arc<Mutex<Vec<AgentPlan>>>,
-        visuals: Arc<Mutex<Vec<AgentVisual>>>,
+        pub visuals: Arc<Mutex<Vec<AgentVisual>>>,
         said: Arc<Mutex<Vec<String>>>,
         sandbox: Sandbox,
     }
 
     fn harness_with(host: FakeHost) -> Harness {
+        harness_full(host, None, Arc::new(|| true))
+    }
+
+    /// A harness with a screen-task runner and with the person there or not.
+    fn harness_full(host: FakeHost, task: Option<TaskHook>, present: Present) -> Harness {
         let host = Arc::new(host);
         let events: Arc<Mutex<Vec<AgentPlan>>> = Arc::default();
         let visuals: Arc<Mutex<Vec<AgentVisual>>> = Arc::default();
@@ -552,7 +653,8 @@ mod tests {
             screen: Arc::new(|| SCREEN),
             say: Arc::new(move |_plan: &str, text: &str| said_sink.lock().unwrap().push(text.to_string())),
             front_wait: Duration::ZERO,
-            task: None,
+            task,
+            present,
         };
         let sandbox = Sandbox::new();
         let env = sandbox.env.clone();
@@ -566,11 +668,11 @@ mod tests {
         h.said.lock().unwrap().clone()
     }
 
-    fn harness() -> Harness {
+    pub fn harness() -> Harness {
         harness_with(FakeHost::with_browser("Safari", "com.apple.Safari"))
     }
 
-    fn plan_with(h: &Harness, request: &str, engine: Result<serde_json::Value, String>, policy: &Policy) -> AgentPlan {
+    pub fn plan_with(h: &Harness, request: &str, engine: Result<serde_json::Value, String>, policy: &Policy) -> AgentPlan {
         let built = build_plan(request, engine, false, crate::db::new_id(), crate::db::now_iso()).unwrap();
         h.rt.insert(built, Vars::new(), policy)
     }
@@ -658,10 +760,7 @@ mod tests {
             let ran = h.rt.run(&p.id, &watch()).await.unwrap();
             assert_eq!(ran.steps[2].status, StepStatus::WaitingApproval);
             use CursorAction::*;
-            assert_eq!(
-                actions(&h),
-                vec![(true, Some(Think)), (true, Some(Point)), (true, Some(Click)), (true, Some(Think)), (true, Some(Click)), (true, Some(Think))]
-            );
+            assert_eq!(actions(&h), vec![(true, Some(Think)), (true, Some(Point)), (true, Some(Click)), (true, Some(Think)), (true, Some(Click)), (true, Some(Think))]);
             let visuals = h.visuals.lock().unwrap().clone();
             assert!(visuals.iter().all(|v| v.mode == Mode::Watch));
             assert_eq!(visuals[0].label.as_deref(), Some("Open the docs"));
@@ -678,7 +777,7 @@ mod tests {
     }
 
     #[test]
-    fn ninja_mode_opens_in_the_background_and_never_points() {
+    fn ghost_mode_opens_in_the_background_and_never_points() {
         let frame = Rect { x: 100.0, y: 50.0, width: 800.0, height: 600.0 };
         let h = harness_with(FakeHost { frame: Some(frame), ..FakeHost::with_browser("Safari", "com.apple.Safari") });
         tauri::async_runtime::block_on(async {
@@ -687,12 +786,12 @@ mod tests {
                 {"title": "Open Notes", "tool": "open.app", "args": {"name": "Notes"}}
             ]});
             let p = plan(&h, "open the docs and notes", Ok(answer));
-            let ran = h.rt.run(&p.id, &prefs(Mode::Ninja, PermissionMode::Auto)).await.unwrap();
+            let ran = h.rt.run(&p.id, &prefs(Mode::Ghost, PermissionMode::Auto)).await.unwrap();
             assert!(ran.steps.iter().all(|s| s.status == StepStatus::Done));
             assert_eq!(h.host.opened(), vec!["https://example.com/docs [background]".to_string(), "app Notes [background]".to_string()]);
             use CursorAction::*;
             assert_eq!(actions(&h), vec![(true, Some(Think)), (true, Some(Click)), (true, Some(Think)), (true, Some(Click)), (false, None)]);
-            assert!(h.visuals.lock().unwrap().iter().all(|v| v.mode == Mode::Ninja && v.target.is_none()));
+            assert!(h.visuals.lock().unwrap().iter().all(|v| v.mode == Mode::Ghost && v.target.is_none()));
         });
     }
 
@@ -941,6 +1040,183 @@ mod tests {
             let last = h.events.lock().unwrap().last().cloned().unwrap();
             assert_eq!(last.steps[2].status, StepStatus::Skipped);
             assert!(!h.rt.stop_active(Mode::Watch));
+        });
+    }
+
+    /* ------------------------------------------- a request the listener heard (L13) */
+
+    fn rogue() -> RunPrefs {
+        prefs(Mode::Watch, PermissionMode::Rogue)
+    }
+
+    /// A plan stored for a request of this origin, planned under the person's Rogue setting.
+    fn plan_from(h: &Harness, origin: Origin, engine: serde_json::Value) -> AgentPlan {
+        let built = build_plan("docs and files", Ok(engine), false, crate::db::new_id(), crate::db::now_iso()).unwrap();
+        h.rt.insert_from(built, Vars::new(), &rogue().policy, origin)
+    }
+
+    /// An open step, a read-only command, a delete, and a second delete.
+    fn heard_steps() -> serde_json::Value {
+        json!({"summary": "Docs and files", "steps": [
+            {"title": "Open the docs", "tool": "open.url", "args": {"url": "https://example.com/docs"}},
+            {"title": "List the folder", "tool": "shell.run", "args": {"command": "ls"}},
+            {"title": "Trash the old zip", "tool": "files.trash", "args": {"path": "~/Downloads/old.zip"}},
+            {"title": "Trash the other zip", "tool": "files.trash", "args": {"path": "~/Downloads/other.zip"}}
+        ]})
+    }
+
+    /// Rule (a) for a plan's own steps, and what `run_plan_heard` used to do
+    /// by hand: with the person's mode on Rogue, a heard plan runs what Auto
+    /// runs and pauses for the rest; the person's own plan runs everything.
+    #[test]
+    fn heard_plan_runs_in_auto_at_most_under_rogue_settings() {
+        let h = harness();
+        std::fs::write(h.sandbox.path("Downloads/old.zip"), "zip").unwrap();
+        std::fs::write(h.sandbox.path("Downloads/other.zip"), "zip").unwrap();
+        tauri::async_runtime::block_on(async {
+            let p = plan_from(&h, Origin::Heard, heard_steps());
+            assert_eq!(h.rt.origin(&p.id), Some(Origin::Heard));
+            // Decided as Auto when it is stored, although the settings say Rogue.
+            let verdicts: Vec<Option<VerdictKind>> = p.steps.iter().map(|s| s.verdict).collect();
+            assert_eq!(verdicts, vec![Some(VerdictKind::Run), Some(VerdictKind::Run), Some(VerdictKind::Pause), Some(VerdictKind::Pause)]);
+            assert!(!p.steps.iter().any(|s| s.reason.as_deref().is_some_and(|r| r.contains("Rogue"))), "no step of a heard plan is decided by Rogue");
+            let ran = h.rt.run(&p.id, &rogue()).await.unwrap();
+            assert_eq!(ran.steps[0].status, StepStatus::Done, "a look-up runs, as in Auto");
+            assert_eq!(ran.steps[1].status, StepStatus::Done, "a read-only command runs, as in Auto");
+            assert_eq!(ran.steps[2].status, StepStatus::WaitingApproval, "a delete waits for the person, although their own mode is Rogue");
+            assert!(h.sandbox.path("Downloads/old.zip").exists() && h.sandbox.path("Downloads/other.zip").exists(), "nothing was deleted");
+
+            // The same plan as the person's own request, in their Rogue mode, runs to the end.
+            let own = plan_from(&h, Origin::Person, heard_steps());
+            assert_eq!(h.rt.origin(&own.id), Some(Origin::Person));
+            let ran = h.rt.run(&own.id, &rogue()).await.unwrap();
+            assert!(ran.steps.iter().all(|s| s.verdict == Some(VerdictKind::Run) && s.status == StepStatus::Done), "Rogue runs every step of the person's own plan");
+            assert!(!h.sandbox.path("Downloads/old.zip").exists() && !h.sandbox.path("Downloads/other.zip").exists());
+        });
+    }
+
+    /// A command that is not on the read-only list never becomes a step,
+    /// heard or not; a script that sends waits for the person in a heard plan.
+    #[test]
+    fn heard_plan_commands_and_scripts_keep_their_limits() {
+        let h = harness();
+        tauri::async_runtime::block_on(async {
+            let unsafe_command = json!({"summary": "Clean up", "steps": [
+                {"title": "Remove everything", "tool": "shell.run", "args": {"command": "rm -rf ~/Documents"}}
+            ]});
+            let refused = super::super::plan::build_plan_from(Origin::Heard, "clean up", Ok(unsafe_command), false, crate::db::new_id(), crate::db::now_iso());
+            assert!(refused.is_err(), "a plan with a command that changes things is not a plan");
+            let steps = json!({"summary": "Mail", "steps": [
+                {"title": "List the folder", "tool": "shell.run", "args": {"command": "ls"}},
+                {"title": "Send the mail", "tool": "script.applescript", "args": {"source": "tell application \"Mail\" to send every outgoing message"}}
+            ]});
+            let p = plan_from(&h, Origin::Heard, steps.clone());
+            let ran = h.rt.run(&p.id, &rogue()).await.unwrap();
+            assert_eq!(ran.steps[0].status, StepStatus::Done, "a read-only command runs, as in Auto");
+            assert_eq!(ran.steps[1].status, StepStatus::WaitingApproval, "a script that sends waits for the person");
+            assert_eq!(ran.steps[1].verdict, Some(VerdictKind::Pause));
+            // The person's own plan in Rogue would have run the script.
+            let own = plan_from(&h, Origin::Person, steps);
+            assert_eq!(own.steps[1].verdict, Some(VerdictKind::Run));
+        });
+    }
+
+    /// The person's OK runs one step. What follows keeps the cap: the second
+    /// delete waits again, although Approve was pressed with Rogue in Settings.
+    #[test]
+    fn heard_plan_approval_runs_one_step_and_keeps_the_cap() {
+        let h = harness();
+        std::fs::write(h.sandbox.path("Downloads/old.zip"), "zip").unwrap();
+        std::fs::write(h.sandbox.path("Downloads/other.zip"), "zip").unwrap();
+        tauri::async_runtime::block_on(async {
+            let p = plan_from(&h, Origin::Heard, heard_steps());
+            h.rt.run(&p.id, &rogue()).await.unwrap();
+            let step = h.rt.approve(&p.id, "s3", &rogue()).await.unwrap();
+            assert_eq!(step.status, StepStatus::Done, "the approved step ran: {:?}", step.result);
+            assert!(h.sandbox.path("Downloads/other.zip").exists(), "the other delete did not");
+            let after = h.events.lock().unwrap().last().cloned().unwrap();
+            assert_eq!(after.steps[3].status, StepStatus::WaitingApproval, "the next delete asks again: one OK does not lift the cap");
+            assert_eq!(after.steps[3].verdict, Some(VerdictKind::Pause));
+            // Run pressed again by the person changes nothing about that.
+            let again = h.rt.run(&p.id, &rogue()).await.unwrap();
+            assert_eq!(again.steps[3].status, StepStatus::WaitingApproval);
+        });
+    }
+
+    /// The first finding of the third review: a screen task that comes from a
+    /// heard request gets the run's capped policy from the runtime, never the
+    /// person's own mode, and a Send inside it waits for the person.
+    #[test]
+    fn heard_screen_task_gets_the_capped_policy_not_the_persons_mode() {
+        use flowship_core::ui_risk::{UiAction, UiKind, decide_ui};
+        let seen: Arc<Mutex<Vec<(Origin, Policy, String)>>> = Arc::default();
+        let sink = seen.clone();
+        let task: TaskHook = Arc::new(move |request: TaskRequest| {
+            let sink = sink.clone();
+            Box::pin(async move {
+                // What the screen task starts with, exactly as the app builds it.
+                let start = super::super::task_start(request);
+                sink.lock().unwrap().push((start.origin, Policy { mode: start.permission, rules: start.rules }, start.goal));
+                StepOutcome::done("Done.")
+            })
+        });
+        let h = harness_full(FakeHost::with_browser("Safari", "com.apple.Safari"), Some(task), Arc::new(|| true));
+        let loose = CustomRules { send: flowship_core::permissions::Rule::Allow, ..CustomRules::default() };
+        tauri::async_runtime::block_on(async {
+            for (settings, origin) in
+                [(rogue(), Origin::Heard), (RunPrefs { mode: Mode::Ghost, policy: Policy { mode: PermissionMode::Custom, rules: loose.clone() } }, Origin::Heard), (rogue(), Origin::Person)]
+            {
+                let built = super::super::plan::screen_task_plan("reply yes to Sam's email", "reply yes to Sam's email", "Groq", crate::db::new_id(), crate::db::now_iso());
+                let p = h.rt.insert_from(built, Vars::new(), &settings.policy, origin);
+                let ran = h.rt.run(&p.id, &settings).await.unwrap();
+                assert_eq!(ran.steps[0].status, StepStatus::Done);
+            }
+        });
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 3);
+        let send = UiAction { kind: UiKind::Press, role: "AXButton", label: "Send", app: "Mail", bundle_id: "com.apple.mail", ..UiAction::default() };
+        // Heard, with Rogue in Settings: Auto, and Send waits.
+        assert_eq!((seen[0].0, &seen[0].1), (Origin::Heard, &Policy { mode: PermissionMode::Auto, rules: CustomRules::default() }));
+        assert!(decide_ui(&send, seen[0].1.mode, &seen[0].1.rules).pauses(), "every Send inside a heard screen task asks");
+        // Heard, with Custom rules that allow sends: Auto, and the loose rules are not handed down.
+        assert_eq!((seen[1].0, &seen[1].1), (Origin::Heard, &Policy { mode: PermissionMode::Auto, rules: CustomRules::default() }));
+        assert!(decide_ui(&send, seen[1].1.mode, &seen[1].1.rules).pauses());
+        // The person's own request keeps Rogue.
+        assert_eq!((seen[2].0, seen[2].1.mode), (Origin::Person, PermissionMode::Rogue));
+        assert!(!decide_ui(&send, seen[2].1.mode, &seen[2].1.rules).pauses());
+        assert_eq!(seen[0].2, "reply yes to Sam's email");
+    }
+
+    /// Rule (d) inside the run: a heard plan does nothing while the screen is
+    /// locked or the person is away, and Flow does not speak to an empty room.
+    #[test]
+    fn heard_plan_does_nothing_while_the_person_is_away() {
+        let there = Arc::new(AtomicBool::new(false));
+        let flag = there.clone();
+        let h = harness_full(FakeHost::with_browser("Safari", "com.apple.Safari"), None, Arc::new(move || flag.load(Ordering::SeqCst)));
+        tauri::async_runtime::block_on(async {
+            let p = plan_from(&h, Origin::Heard, heard_steps());
+            assert!(said(&h).is_empty(), "the plan is not spoken while nobody is there");
+            let ran = h.rt.run(&p.id, &rogue()).await.unwrap();
+            assert!(ran.steps.iter().all(|s| s.status == StepStatus::Skipped && s.result.as_deref() == Some(AWAY)), "{:?}", ran.steps.iter().map(|s| s.status).collect::<Vec<_>>());
+            assert!(h.host.opened().is_empty() && h.host.ran.lock().unwrap().is_empty(), "nothing ran");
+            assert!(said(&h).is_empty());
+            assert!(h.rt.log_entries().iter().any(|e| e.description.starts_with(AWAY)));
+
+            // The person comes back and approves a step, then leaves: the step does not run.
+            there.store(true, Ordering::SeqCst);
+            let p = plan_from(&h, Origin::Heard, heard_steps());
+            h.rt.run(&p.id, &rogue()).await.unwrap();
+            let opened = h.host.opened().len();
+            there.store(false, Ordering::SeqCst);
+            let step = h.rt.approve(&p.id, "s3", &rogue()).await.unwrap();
+            assert_eq!(step.status, StepStatus::Skipped);
+            assert_eq!(h.host.opened().len(), opened);
+
+            // The person's own plan does not depend on this check.
+            let own = plan_from(&h, Origin::Person, three_steps());
+            let ran = h.rt.run(&own.id, &watch()).await.unwrap();
+            assert_eq!(ran.steps[0].status, StepStatus::Done);
         });
     }
 }

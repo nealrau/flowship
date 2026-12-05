@@ -363,3 +363,177 @@ test('the cursor body stays light in both themes so it never looks like the macO
   assert.equal(flowCursorLegend.m.token, '--moss');
   assert.deepEqual([flowCursorLegend.m.light, flowCursorLegend.m.dark], ['#55703D', '#97B27D']);
 });
+
+// --- ghost and app icons (Ghost mode indicator) ---------------------------------------
+import { appIconFor, appIconNames } from '../src/icons/apps.ts';
+
+test('every app icon is a 16 x 16 grid in the allowed tones and is registered', () => {
+  assert.ok(appIconNames.length >= 40);
+  for (const name of appIconNames) {
+    assert.match(name, /^app-[a-z0-9]+(-[a-z0-9]+)*$/, `${name}: not named app-<slug>`);
+    assert.ok(iconNames.includes(name), `${name}: no grid`);
+    const grid = icons[name];
+    assert.equal(grid.length, 16, name);
+    grid.forEach((row, y) => assert.match(row, /^[.12]{16}$/, `${name} row ${y}`));
+    assert.ok(cells(grid).filter((c) => c.ch !== '.').length >= 20, `${name}: too sparse to read`);
+  }
+  assert.ok(iconNames.includes('mode-ghost'));
+});
+
+test('the ghost is a solid body with two eyes and a tail, not the old hood', () => {
+  const grid = icons['mode-ghost'];
+  const on = cells(grid).filter((c) => c.ch === '1').length;
+  assert.ok(on >= 90, `ghost has ${on} pixels`);
+  assert.equal(grid[6].slice(6, 8), '..', 'left eye');
+  assert.equal(grid[6].slice(10, 12), '..', 'right eye');
+  assert.notEqual(grid[13].slice(8, 12), '1111', 'the tail trails off to one side, no flat hem');
+});
+
+test('appIconFor maps macOS bundle ids, Windows executables and names', () => {
+  const table = [
+    ['com.apple.Safari', undefined, 'app-safari'],
+    ['com.apple.MobileSMS', undefined, 'app-messages'],
+    ['com.apple.mail', undefined, 'app-mail'],
+    ['com.apple.Music', undefined, 'app-music'],
+    ['com.apple.AppStore', undefined, 'app-app-store'],
+    ['com.apple.Terminal', undefined, 'app-terminal'],
+    ['com.google.Chrome', undefined, 'app-chrome'],
+    ['com.anthropic.claudefordesktop', undefined, 'app-claude'],
+    ['com.google.Chrome', 'Gmail', 'app-gmail'],
+    ['', 'Gmail', 'app-gmail'],
+    ['chrome.exe', undefined, 'app-chrome'],
+    ['msedge.exe', undefined, 'app-edge'],
+    ['explorer.exe', undefined, 'app-file-explorer'],
+    ['C:\\Program Files\\Google\\Chrome\\chrome.exe', undefined, 'app-chrome'],
+    ['com.apple.finder', undefined, 'app-finder'],
+    ['com.apple.Notes', undefined, 'app-notes'],
+    ['com.apple.iCal', undefined, 'app-calendar'],
+    ['com.apple.reminders', undefined, 'app-reminders'],
+    ['com.apple.systempreferences', undefined, 'app-system-settings'],
+    ['org.mozilla.firefox', undefined, 'app-firefox'],
+    ['company.thebrowser.Browser', undefined, 'app-arc'],
+    ['com.apple.Photos', undefined, 'app-photos'],
+    ['com.apple.Maps', undefined, 'app-maps'],
+    ['com.apple.FaceTime', undefined, 'app-facetime'],
+    ['com.apple.Preview', undefined, 'app-preview'],
+    ['com.apple.TextEdit', undefined, 'app-textedit'],
+    ['com.apple.iWork.Pages', undefined, 'app-pages'],
+    ['com.apple.iWork.Numbers', undefined, 'app-numbers'],
+    ['com.apple.iWork.Keynote', undefined, 'app-keynote'],
+    ['com.microsoft.Word', undefined, 'app-word'],
+    ['com.microsoft.Excel', undefined, 'app-excel'],
+    ['com.microsoft.Powerpoint', undefined, 'app-powerpoint'],
+    ['com.microsoft.Outlook', undefined, 'app-outlook'],
+    ['com.microsoft.teams2', undefined, 'app-teams'],
+    ['com.tinyspeck.slackmacgap', undefined, 'app-slack'],
+    ['com.hnc.Discord', undefined, 'app-discord'],
+    ['us.zoom.xos', undefined, 'app-zoom'],
+    ['net.whatsapp.WhatsApp', undefined, 'app-whatsapp'],
+    ['com.spotify.client', undefined, 'app-spotify'],
+    ['com.microsoft.VSCode', undefined, 'app-vs-code'],
+    ['com.apple.dt.Xcode', undefined, 'app-xcode'],
+    ['notion.id', undefined, 'app-notion'],
+    ['com.figma.Desktop', undefined, 'app-figma'],
+    ['com.openai.chat', undefined, 'app-chatgpt'],
+    ['com.openai.codex', undefined, 'app-codex'],
+    ['google', undefined, 'app-google'],
+    ['', 'Google', 'app-google'],
+    ['', ' google ', 'app-google'],
+    ['unknown.id', 'Google', 'app-google'],
+    ['unknown.id', 'Visual Studio Code', 'app-vs-code'],
+    ['unknown.id', 'Microsoft Word', 'app-word'],
+    ['unknown.id', 'Mail', 'app-mail'],
+    // A known id always wins over the name; a web app's name counts only under a browser id or no id.
+    ['com.microsoft.Outlook', 'Gmail', 'app-outlook'],
+    ['com.apple.mail', 'Inbox - Gmail', 'app-mail'],
+    ['com.apple.mail', 'Gmail', 'app-mail'],
+    ['com.apple.Safari', 'Gmail', 'app-gmail'],
+    ['msedge.exe', 'Gmail', 'app-gmail'],
+    ['unknown.id', 'Gmail', 'app-generic'],
+    // Whole-name matches only.
+    ['msedgewebview2.exe', 'Microsoft Edge WebView2', 'app-generic'],
+    ['', 'Cutting-Edge Editor', 'app-generic'],
+    ['', 'Release Notes', 'app-generic'],
+    ['', 'Word Count', 'app-generic'],
+    ['', 'The Word Finder', 'app-generic'],
+    ['', 'Cursor', 'app-generic'],
+    ['Cursor.exe', 'Cursor', 'app-generic'],
+    ['', 'Microsoft Edge', 'app-edge'],
+    ['', 'Google Chrome', 'app-chrome'],
+    ['', 'Microsoft Word', 'app-word'],
+    ['', 'MICROSOFT EXCEL', 'app-excel'],
+    ['com.microsoft.edgemac.Beta', undefined, 'app-edge'],
+    // Only the last path segment, and whole dot-separated parts of a bundle id.
+    ['C:\\Users\\Claude\\AppData\\Local\\Programs\\Obsidian\\Obsidian.exe', undefined, 'app-generic'],
+    ['C:\\Users\\safari\\bin\\tool.exe', undefined, 'app-generic'],
+    ['/home/teams/bin/foo', undefined, 'app-generic'],
+    ['com.example.monochrome', undefined, 'app-generic'],
+    ['com.example.chromeless', undefined, 'app-generic'],
+    // A macOS path is read on purpose through its outermost ".app" folder (this row once locked in the
+    // generic result, which was wrong: Safari's path is Safari). Other folder names still mean nothing.
+    ['/Applications/Safari.app/Contents/MacOS/Safari', undefined, 'app-safari'],
+    ['/Applications/Safari.app', undefined, 'app-safari'],
+    ['/Applications/Safari.app/', undefined, 'app-safari'],
+    ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', undefined, 'app-chrome'],
+    ['/Users/safari/Applications/Unknown Tool.app/Contents/MacOS/tool', undefined, 'app-generic'],
+    ['/Users/claude/bin/tool', undefined, 'app-generic'],
+    // Helper executables are never the app itself, whatever the name says.
+    ['msedgewebview2.exe', 'Microsoft Edge', 'app-generic'],
+    ['C:\\Program Files\\Microsoft\\EdgeWebView\\Application\\msedgewebview2.exe', 'Edge', 'app-generic'],
+    ['crashpad_handler.exe', 'Chrome', 'app-generic'],
+    ['com.microsoft.VSCodeInsiders', undefined, 'app-vs-code'],
+    ['Code - Insiders.exe', undefined, 'app-vs-code'],
+    ['C:\\Program Files\\Google\\Chrome\\Application\\CHROME.EXE', undefined, 'app-chrome'],
+    ['C:/Program Files/Google/Chrome/Application/chrome.exe', undefined, 'app-chrome'],
+    ['CHROME.EXE', undefined, 'app-chrome'],
+    // Built-in object keys are plain unknown ids.
+    ['constructor', undefined, 'app-generic'],
+    ['__proto__', undefined, 'app-generic'],
+    ['toString', 'hasOwnProperty', 'app-generic'],
+    ['C:\\x\\constructor', undefined, 'app-generic'],
+    ['/a/__proto__', undefined, 'app-generic'],
+    ['com.apple.mail', 'constructor', 'app-mail'],
+    // Not strings.
+    [42, undefined, 'app-generic'],
+    ['com.apple.mail', 42, 'app-mail'],
+    [null, null, 'app-generic'],
+    [undefined, undefined, 'app-generic'],
+    [{}, [], 'app-generic'],
+    [Symbol('x'), Symbol('y'), 'app-generic'],
+  ];
+  for (const [id, name, want] of table) assert.equal(appIconFor(id, name), want, `${String(id)} ${String(name ?? '')}`);
+  const covered = new Set(table.map((r) => r[2]));
+  const missed = appIconNames.filter((n) => n !== 'app-generic' && !covered.has(n));
+  assert.deepEqual(missed, [], 'every app icon has a row in the table');
+});
+
+test('an unknown app gets app-generic, and appIconFor always returns a real icon', () => {
+  assert.equal(appIconFor('com.example.NoSuchApp'), 'app-generic');
+  assert.equal(appIconFor('com.example.NoSuchApp', 'Totally Unknown'), 'app-generic');
+  assert.equal(appIconFor(''), 'app-generic');
+  assert.equal(appIconFor('weird.exe', ''), 'app-generic');
+  for (const [id, name] of [['x'], ['a.b.c', 'q'], ['safari.exe'], ['', ''], ['constructor'], ['__proto__', '__proto__'], [42], ['a', 42]]) {
+    assert.ok(appIconNames.includes(appIconFor(id, name)), `${String(id)} ${String(name)}`);
+  }
+  for (const [id, name] of [[Symbol('s'), undefined], [{ toString() { throw new Error('no'); } }, undefined]]) {
+    assert.equal(appIconFor(id, name), 'app-generic');
+  }
+});
+
+test('the Google icon is a chunky pixel G in one tone, with an open mouth and a bar', () => {
+  const grid = icons['app-google'];
+  assert.equal(grid.length, 16);
+  grid.forEach((row, y) => assert.match(row, /^[.1]{16}$/, `row ${y}`));
+  // One tone only: no color, nothing for a stylesheet to light up.
+  assert.ok(!grid.join('').includes('2'));
+  // Chunky: every run of ink is 2 px or wider.
+  for (const row of grid) for (const run of row.match(/1+/g) ?? []) assert.ok(run.length >= 2, row);
+  // The mouth is open on the right between the top arm and the bar, and the bar and right stem are there.
+  assert.equal(grid[5], '.111............');
+  assert.ok(grid[7].endsWith('111111..') && grid[9].endsWith('111..'));
+  assert.equal(appIconFor('google'), 'app-google');
+  assert.equal(appIconFor('', 'Google'), 'app-google');
+  // Google Chrome keeps its own icon.
+  assert.equal(appIconFor('', 'Google Chrome'), 'app-chrome');
+  assert.equal(appIconFor('com.google.Chrome'), 'app-chrome');
+});

@@ -1,0 +1,19 @@
+# The signing identity every FlowShip build for the Mac must carry, checked by
+# scripts/check-signing.sh --app. Public values only: a certificate's SHA-1
+# and an Apple team ID are printed by `codesign -dvv` for anyone.
+#
+# certificate-sha1: the self-signed "FlowShip Local Development" certificate
+#   (scripts/dev-cert.sh on the owner's Mac; also the identity release 0.1.x
+#   used, D92). With it macOS keeps permissions across builds, but the
+#   keychain asks once per new build, because it has no Apple team ID.
+# team-id: set when FlowShip is signed with a Developer ID. Then the keychain
+#   keeps "Always Allow" across updates, and the certificate hash may change
+#   when Apple renews the certificate.
+# dev-certificate-sha1: the "FlowShip Dev Channel" certificate that signs dev
+#   builds (`--channel dev`; secrets DEVCHANNEL_*). Empty until the owner makes
+#   it (docs/flow-upgrade/owner-steps-updates.md, step 5); until then every dev
+#   build fails its --app check. Print it with:
+#   openssl x509 -in cert.pem -noout -fingerprint -sha1 | tr -d ':' | sed 's/.*=//' | tr 'A-F' 'a-f'
+certificate-sha1=cc245ad6d6c002e93647076e463b19d30cc7f53f
+team-id=
+dev-certificate-sha1=

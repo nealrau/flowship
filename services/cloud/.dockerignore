@@ -1,0 +1,9 @@
+# Only src, pricing and three scripts go into the image (Dockerfile). Never a
+# database, a settings file or a test.
+data
+test
+*.sqlite
+*.sqlite-*
+.env
+.env.*
+README.md

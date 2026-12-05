@@ -2,7 +2,7 @@
 //!
 //! Words keep inner apostrophes, hyphens, digit punctuation, and dots with no
 //! space around them ("don't", "e-mail", "3:30", "1,000", "2.5",
-//! "youtube.com", "neal@veramast.com"). Sentence punctuation becomes its own
+//! "youtube.com", "ada@example.com"). Sentence punctuation becomes its own
 //! token so steps can reason about clauses. Newlines are explicit tokens.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,18 +70,10 @@ pub fn tokenize(input: &str) -> Vec<Tok> {
             if PUNCT.contains(&ch) {
                 let prev_digit = i > start && chars[i - 1].is_ascii_digit();
                 let next_digit = i + 1 < chars.len() && chars[i + 1].is_ascii_digit();
-                let inner_abbrev = ch == '.'
-                    && i + 1 < chars.len()
-                    && chars[i + 1].is_alphabetic()
-                    && i > start
-                    && chars[i - 1].is_alphabetic()
-                    && i - start == 1;
+                let inner_abbrev = ch == '.' && i + 1 < chars.len() && chars[i + 1].is_alphabetic() && i > start && chars[i - 1].is_alphabetic() && i - start == 1;
                 // A dot between letters or digits with no space is part of the word:
                 // web addresses, emails, file names, versions ("youtube.com", "a@b.io", "v1.2").
-                let inner_dot = ch == '.'
-                    && i > start
-                    && chars[i - 1].is_alphanumeric()
-                    && chars.get(i + 1).is_some_and(|c| c.is_alphanumeric());
+                let inner_dot = ch == '.' && i > start && chars[i - 1].is_alphanumeric() && chars.get(i + 1).is_some_and(|c| c.is_alphanumeric());
                 if !((prev_digit && next_digit && matches!(ch, ':' | ',' | '.')) || inner_abbrev || inner_dot) {
                     break;
                 }
@@ -194,10 +186,7 @@ pub fn tidy(toks: Vec<Tok>) -> Vec<Tok> {
             _ => out.push(t),
         }
     }
-    while matches!(
-        out.last(),
-        Some(Tok::Punct(',' | ';')) | Some(Tok::Newline(_))
-    ) {
+    while matches!(out.last(), Some(Tok::Punct(',' | ';')) | Some(Tok::Newline(_))) {
         out.pop();
     }
     out
@@ -219,10 +208,7 @@ mod tests {
     #[test]
     fn roundtrip_keeps_numbers_and_contractions() {
         let t = tokenize("Hey, it's 3:30 and 1,000 people don't care. Right?");
-        assert_eq!(
-            render(&t),
-            "Hey, it's 3:30 and 1,000 people don't care. Right?"
-        );
+        assert_eq!(render(&t), "Hey, it's 3:30 and 1,000 people don't care. Right?");
     }
 
     #[test]
@@ -234,13 +220,7 @@ mod tests {
 
     #[test]
     fn tidy_removes_orphan_punctuation() {
-        let t = tidy(vec![
-            Tok::Punct(','),
-            Tok::Word("so".into()),
-            Tok::Punct(','),
-            Tok::Punct('.'),
-            Tok::Punct(','),
-        ]);
+        let t = tidy(vec![Tok::Punct(','), Tok::Word("so".into()), Tok::Punct(','), Tok::Punct('.'), Tok::Punct(',')]);
         assert_eq!(render(&t), "so.");
     }
 }

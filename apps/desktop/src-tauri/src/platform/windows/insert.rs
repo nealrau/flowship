@@ -16,21 +16,23 @@
 //! Automation has no reliable way to write a selection). With no editable
 //! field the text is copied normally and `InsertMethod::Clipboard` returned.
 //! `SendInput` cannot reach elevated (administrator) windows from a normal
-//! process (UIPI); that failure is silent.
+//! process (UIPI) and fails silently there, so FlowShip checks the front
+//! process first and leaves the text on the clipboard instead. Win, Alt and
+//! Shift still held from the talk key are released before Ctrl+V.
 
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
-use ::windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+use ::windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL};
+use ::windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use ::windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
-use ::windows::Win32::System::Memory::{
-    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
-};
-use ::windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, SendInput};
+use ::windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
+use ::windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, INPUT, SendInput};
+use ::windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 use ::windows::core::w;
 
 use super::super::{FieldContext, InsertMethod, PlatformError};
@@ -41,10 +43,7 @@ const PRE_PASTE_DELAY: Duration = Duration::from_millis(30);
 const RESTORE_DELAY: Duration = Duration::from_millis(1000);
 const SNAPSHOT_CAP_BYTES: usize = 64 * 1024 * 1024;
 
-static PASTE: Mutex<PasteState> = Mutex::new(PasteState {
-    generation: 0,
-    pending: None,
-});
+static PASTE: Mutex<PasteState> = Mutex::new(PasteState { generation: 0, pending: None });
 
 type Snapshot = Vec<(u32, Vec<u8>)>;
 
@@ -59,9 +58,7 @@ struct PendingRestore {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /* ------------------------------------------------------------- public API */
@@ -84,10 +81,21 @@ pub(crate) fn insert_text(text: &str, ctx: &FieldContext) -> Result<InsertMethod
     }
 }
 
-pub(crate) fn replace_selection(
-    text: &str,
-    ctx: &FieldContext,
-) -> Result<InsertMethod, PlatformError> {
+/// Flow's own typing (`crate::uia`): pastes, and never leaves the text on
+/// the clipboard when the paste cannot be done (`paste` puts the saved
+/// clipboard back on its error paths). Formats the snapshot skips (bitmap
+/// handles, private formats) do not come back yet, as for dictation.
+pub(crate) fn insert_text_only(text: &str, ctx: &FieldContext) -> Result<InsertMethod, PlatformError> {
+    if !ctx.editable {
+        return Err(PlatformError::Other("nothing there takes text".into()));
+    }
+    if text.is_empty() {
+        return Ok(InsertMethod::Paste);
+    }
+    paste(text).map(|()| InsertMethod::Paste)
+}
+
+pub(crate) fn replace_selection(text: &str, ctx: &FieldContext) -> Result<InsertMethod, PlatformError> {
     insert_text(text, ctx)
 }
 
@@ -120,10 +128,7 @@ fn paste(text: &str) -> Result<(), PlatformError> {
     }
     // SAFETY: plain query.
     let our_sequence = unsafe { GetClipboardSequenceNumber() };
-    state.pending = Some(PendingRestore {
-        saved,
-        our_sequence,
-    });
+    state.pending = Some(PendingRestore { saved, our_sequence });
 
     thread::sleep(PRE_PASTE_DELAY);
     if let Err(error) = send_ctrl_v() {
@@ -138,18 +143,16 @@ fn paste(text: &str) -> Result<(), PlatformError> {
 }
 
 fn schedule_restore(generation: u64) {
-    let spawned = thread::Builder::new()
-        .name("flowship-clipboard-restore".into())
-        .spawn(move || {
-            thread::sleep(RESTORE_DELAY);
-            let mut state = lock(&PASTE);
-            if state.generation != generation {
-                return;
-            }
-            if let Some(pending) = state.pending.take() {
-                restore_if_unchanged(&pending);
-            }
-        });
+    let spawned = thread::Builder::new().name("flowship-clipboard-restore".into()).spawn(move || {
+        thread::sleep(RESTORE_DELAY);
+        let mut state = lock(&PASTE);
+        if state.generation != generation {
+            return;
+        }
+        if let Some(pending) = state.pending.take() {
+            restore_if_unchanged(&pending);
+        }
+    });
     if let Err(error) = spawned {
         log::warn!("could not schedule the clipboard restore: {error}");
     }
@@ -166,20 +169,75 @@ fn restore_if_unchanged(pending: &PendingRestore) {
 }
 
 fn send_ctrl_v() -> Result<(), PlatformError> {
-    let inputs: [INPUT; 4] = [
-        key_input(vk::CONTROL, false),
-        key_input(vk::V, false),
-        key_input(vk::V, true),
-        key_input(vk::CONTROL, true),
-    ];
+    if foreground_is_elevated_above_us() {
+        // UIPI drops the keystroke silently; say so, and the text stays on the clipboard.
+        return Err(PlatformError::Other("the app in front runs as administrator, so Windows blocks typing into it".into()));
+    }
+    let physical = |code: u32| {
+        // SAFETY: plain query; the high bit means "down right now".
+        unsafe { GetAsyncKeyState(code as i32) < 0 }
+    };
+    let held: Vec<u32> = RELEASE_BEFORE_PASTE.iter().copied().filter(|&c| physical(c)).collect();
+    let ctrl_held = physical(vk::LCONTROL) || physical(vk::RCONTROL);
+    let inputs: Vec<INPUT> = paste_keys(&held, ctrl_held).into_iter().map(|(code, up)| key_input(code, up)).collect();
     // SAFETY: a valid INPUT array and its element size.
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-    if sent as usize == inputs.len() {
-        Ok(())
-    } else {
-        Err(PlatformError::Other(
-            "the paste keystroke was blocked".into(),
-        ))
+    if sent as usize == inputs.len() { Ok(()) } else { Err(PlatformError::Other("the paste keystroke was blocked".into())) }
+}
+
+/// Keys still held from the talk key (Win, Alt) or by the user (Shift) would
+/// turn Ctrl+V into another shortcut (Win+Ctrl+V opens the sound output
+/// picker on Windows 11), so they are released first.
+const RELEASE_BEFORE_PASTE: [u32; 6] = [vk::LWIN, vk::RWIN, vk::LMENU, vk::RMENU, vk::LSHIFT, vk::RSHIFT];
+
+/// The paste keystrokes as (key, up): the mask key first when Win or Alt is
+/// released (so Start and the menu bar stay closed), the held keys up, then
+/// Ctrl+V. Ctrl is pressed and released only when the user is not holding it.
+pub(crate) fn paste_keys(held: &[u32], ctrl_held: bool) -> Vec<(u32, bool)> {
+    let mut keys = Vec::new();
+    if held.iter().any(|&c| matches!(c, vk::LWIN | vk::RWIN | vk::LMENU | vk::RMENU)) {
+        keys.extend([(vk::MASK_KEY, false), (vk::MASK_KEY, true)]);
+    }
+    keys.extend(held.iter().map(|&c| (c, true)));
+    if !ctrl_held {
+        keys.push((vk::CONTROL, false));
+    }
+    keys.extend([(vk::V, false), (vk::V, true)]);
+    if !ctrl_held {
+        keys.push((vk::CONTROL, true));
+    }
+    keys
+}
+
+/// True when the foreground window belongs to an elevated process and
+/// FlowShip is not elevated: Windows then ignores FlowShip's keystrokes.
+pub(crate) fn foreground_is_elevated_above_us() -> bool {
+    // SAFETY: plain queries; the handle is checked before use.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    // SAFETY: valid window handle and out pointer.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid != 0 && super::rights::blocked_by_elevation(process_elevated(pid), process_elevated(std::process::id()))
+}
+
+/// Whether a process runs elevated; None when it cannot be read.
+pub(crate) fn process_elevated(pid: u32) -> Option<bool> {
+    // SAFETY: open, query and close a process and its token; handles are closed below.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token);
+        let _ = CloseHandle(process);
+        opened.ok()?;
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut size = 0u32;
+        let read = GetTokenInformation(token, TokenElevation, Some((&mut elevation as *mut TOKEN_ELEVATION).cast()), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut size);
+        let _ = CloseHandle(token);
+        read.ok()?;
+        Some(elevation.TokenIsElevated != 0)
     }
 }
 
@@ -218,18 +276,7 @@ pub(crate) fn is_global_memory_format(format: u32) -> bool {
     const CF_DSPBITMAP: u32 = 0x0082;
     const CF_DSPMETAFILEPICT: u32 = 0x0083;
     const CF_DSPENHMETAFILE: u32 = 0x008E;
-    !matches!(
-        format,
-        0 | CF_BITMAP
-            | CF_METAFILEPICT
-            | CF_PALETTE
-            | CF_ENHMETAFILE
-            | CF_OWNERDISPLAY
-            | CF_DSPBITMAP
-            | CF_DSPMETAFILEPICT
-            | CF_DSPENHMETAFILE
-            | 0x0200..=0x03FF
-    )
+    !matches!(format, 0 | CF_BITMAP | CF_METAFILEPICT | CF_PALETTE | CF_ENHMETAFILE | CF_OWNERDISPLAY | CF_DSPBITMAP | CF_DSPMETAFILEPICT | CF_DSPENHMETAFILE | 0x0200..=0x03FF)
 }
 
 fn snapshot() -> Option<Snapshot> {
@@ -286,11 +333,9 @@ fn restore(saved: &Snapshot) {
 }
 
 fn write_text(text: &str, transient: bool) -> Result<(), PlatformError> {
-    let _open = OpenedClipboard::open()
-        .ok_or_else(|| PlatformError::Other("the clipboard is busy".into()))?;
+    let _open = OpenedClipboard::open().ok_or_else(|| PlatformError::Other("the clipboard is busy".into()))?;
     // SAFETY: the clipboard is open.
-    unsafe { EmptyClipboard() }
-        .map_err(|e| PlatformError::Other(format!("could not clear the clipboard: {e}")))?;
+    unsafe { EmptyClipboard() }.map_err(|e| PlatformError::Other(format!("could not clear the clipboard: {e}")))?;
     let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
     set_data(CF_UNICODETEXT, &bytes)?;
@@ -314,25 +359,20 @@ fn write_text(text: &str, transient: bool) -> Result<(), PlatformError> {
 /// Copies `bytes` into a new global block and hands it to the clipboard.
 fn set_data(format: u32, bytes: &[u8]) -> Result<(), PlatformError> {
     // SAFETY: allocation of at least one byte.
-    let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)) }
-        .map_err(|e| PlatformError::Other(format!("out of memory for the clipboard: {e}")))?;
+    let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)) }.map_err(|e| PlatformError::Other(format!("out of memory for the clipboard: {e}")))?;
     // SAFETY: the block holds at least `bytes.len()` bytes; on failure we free it,
     // on success the clipboard owns it.
     unsafe {
         let pointer = GlobalLock(memory);
         if pointer.is_null() {
             let _ = GlobalFree(Some(memory));
-            return Err(PlatformError::Other(
-                "could not lock clipboard memory".into(),
-            ));
+            return Err(PlatformError::Other("could not lock clipboard memory".into()));
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast::<u8>(), bytes.len());
         let _ = GlobalUnlock(memory);
         if let Err(error) = SetClipboardData(format, Some(HANDLE(memory.0))) {
             let _ = GlobalFree(Some(memory));
-            return Err(PlatformError::Other(format!(
-                "could not set clipboard data: {error}"
-            )));
+            return Err(PlatformError::Other(format!("could not set clipboard data: {error}")));
         }
     }
     Ok(())
@@ -341,6 +381,14 @@ fn set_data(format: u32, bytes: &[u8]) -> Result<(), PlatformError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paste_releases_held_keys_first() {
+        assert_eq!(paste_keys(&[], false), vec![(vk::CONTROL, false), (vk::V, false), (vk::V, true), (vk::CONTROL, true)]);
+        assert_eq!(paste_keys(&[], true), vec![(vk::V, false), (vk::V, true)]);
+        assert_eq!(paste_keys(&[vk::LWIN], true), vec![(vk::MASK_KEY, false), (vk::MASK_KEY, true), (vk::LWIN, true), (vk::V, false), (vk::V, true)]);
+        assert_eq!(paste_keys(&[vk::LSHIFT], false), vec![(vk::LSHIFT, true), (vk::CONTROL, false), (vk::V, false), (vk::V, true), (vk::CONTROL, true)]);
+    }
 
     #[test]
     fn global_memory_formats() {

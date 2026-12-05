@@ -24,8 +24,7 @@ pub(crate) type CGEventFlags = u64;
 pub(crate) type CGDirectDisplayID = u32;
 
 /// `CGEventTapCallBack`: returns the event to pass it on, or NULL to drop it.
-pub(crate) type CGEventTapCallBack =
-    unsafe extern "C" fn(CGEventTapProxy, u32, CGEventRef, *mut c_void) -> CGEventRef;
+pub(crate) type CGEventTapCallBack = unsafe extern "C" fn(CGEventTapProxy, u32, CGEventRef, *mut c_void) -> CGEventRef;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -91,14 +90,7 @@ pub(crate) const NX_DEVICERALTKEYMASK: u64 = 0x40;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
-    pub(crate) fn CGEventTapCreate(
-        tap: u32,
-        place: u32,
-        options: u32,
-        events_of_interest: CGEventMask,
-        callback: CGEventTapCallBack,
-        user_info: *mut c_void,
-    ) -> CFMachPortRef;
+    pub(crate) fn CGEventTapCreate(tap: u32, place: u32, options: u32, events_of_interest: CGEventMask, callback: CGEventTapCallBack, user_info: *mut c_void) -> CFMachPortRef;
     pub(crate) fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
     pub(crate) fn CGEventTapIsEnabled(tap: CFMachPortRef) -> bool;
     pub(crate) fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
@@ -107,30 +99,19 @@ unsafe extern "C" {
     pub(crate) fn CGEventSetFlags(event: CGEventRef, flags: CGEventFlags);
     pub(crate) fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
     pub(crate) fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
-    pub(crate) fn CGEventCreateKeyboardEvent(
-        source: CGEventSourceRef,
-        virtual_key: u16,
-        key_down: bool,
-    ) -> CGEventRef;
+    pub(crate) fn CGEventCreateKeyboardEvent(source: CGEventSourceRef, virtual_key: u16, key_down: bool) -> CGEventRef;
     pub(crate) fn CGEventPost(tap: u32, event: CGEventRef);
     pub(crate) fn CGEventSourceCreate(state_id: i32) -> CGEventSourceRef;
     pub(crate) fn CGEventSourceSetUserData(source: CGEventSourceRef, user_data: i64);
-    pub(crate) fn CGEventSourceSetLocalEventsFilterDuringSuppressionState(
-        source: CGEventSourceRef,
-        filter: u32,
-        state: u32,
-    );
+    pub(crate) fn CGEventSourceSetLocalEventsFilterDuringSuppressionState(source: CGEventSourceRef, filter: u32, state: u32);
     pub(crate) fn CGEventSourceFlagsState(state_id: i32) -> CGEventFlags;
     pub(crate) fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
     pub(crate) fn CGPreflightListenEventAccess() -> bool;
+    pub(crate) fn CGPreflightScreenCaptureAccess() -> bool;
+    pub(crate) fn CGRequestScreenCaptureAccess() -> bool;
     pub(crate) fn CGRequestListenEventAccess() -> bool;
     pub(crate) fn CGPreflightPostEventAccess() -> bool;
-    pub(crate) fn CGGetDisplaysWithPoint(
-        point: CGPoint,
-        max_displays: u32,
-        displays: *mut CGDirectDisplayID,
-        matching_display_count: *mut u32,
-    ) -> i32;
+    pub(crate) fn CGGetDisplaysWithPoint(point: CGPoint, max_displays: u32, displays: *mut CGDirectDisplayID, matching_display_count: *mut u32) -> i32;
     pub(crate) fn CGDisplayBounds(display: CGDirectDisplayID) -> CGRect;
     pub(crate) fn CGMainDisplayID() -> CGDirectDisplayID;
 }
@@ -176,19 +157,10 @@ unsafe extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     /// Copy rule: the caller releases the returned value (may be NULL).
-    pub(crate) fn CFPreferencesCopyAppValue(
-        key: CFStringRef,
-        application_id: CFStringRef,
-    ) -> CFTypeRef;
+    pub(crate) fn CFPreferencesCopyAppValue(key: CFStringRef, application_id: CFStringRef) -> CFTypeRef;
     pub(crate) fn CFPreferencesAppSynchronize(application_id: CFStringRef) -> u8;
     /// `CFPreferencesSetValue` for one user and host (NULL value removes the key).
-    pub(crate) fn CFPreferencesSetValue(
-        key: CFStringRef,
-        value: CFTypeRef,
-        application_id: CFStringRef,
-        user_name: CFStringRef,
-        host_name: CFStringRef,
-    );
+    pub(crate) fn CFPreferencesSetValue(key: CFStringRef, value: CFTypeRef, application_id: CFStringRef, user_name: CFStringRef, host_name: CFStringRef);
     pub(crate) fn CFPreferencesSynchronize(application_id: CFStringRef, user_name: CFStringRef, host_name: CFStringRef) -> u8;
     pub(crate) static kCFPreferencesCurrentUser: CFStringRef;
     pub(crate) static kCFPreferencesAnyHost: CFStringRef;
@@ -213,11 +185,7 @@ unsafe extern "C" {
     /// The main dispatch queue object. Only its address is ever used
     /// (`dispatch_get_main_queue()` is a macro for `&_dispatch_main_q`).
     static _dispatch_main_q: u8;
-    pub(crate) fn dispatch_async_f(
-        queue: *const c_void,
-        context: *mut c_void,
-        work: unsafe extern "C" fn(*mut c_void),
-    );
+    pub(crate) fn dispatch_async_f(queue: *const c_void, context: *mut c_void, work: unsafe extern "C" fn(*mut c_void));
     pub(crate) fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
     pub(crate) fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 }

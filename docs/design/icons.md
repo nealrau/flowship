@@ -6,7 +6,7 @@ FlowShip draws every icon itself, by hand, on a pixel grid. There is no icon fon
 
 | Path | What it is |
 |---|---|
-| `packages/ui/src/icons/icons.ts` | The 114 icon grids: a typed record of name to 16 strings of 16 characters. |
+| `packages/ui/src/icons/icons.ts` | The 167 icon grids: a typed record of name to 16 strings of 16 characters. |
 | `packages/ui/src/icons/PixelIcon.tsx` | `PixelIcon`, the React component. |
 | `packages/ui/src/icons/paths.ts` | Grid to SVG path data (pixel runs merged into rectangles). Shared by the component and the scripts. |
 | `packages/ui/src/icons/app-icon.ts` | The app icon: the white ship marks, the black plate, and each size's grid. |
@@ -37,7 +37,7 @@ mic: [
 - `.` is empty, `1` is tone 1, `2` is tone 2.
 - **Padding.** The outer ring of pixels stays empty, so the live area is the inner 14 x 14. The test suite fails if any pixel touches the edge.
 - **Stroke.** 1 px. 2 px only for emphasis: the glyphs inside `warning`, `info`, `error`, and `help`, and the `search` handle.
-- **Solid glyphs.** Media transport is solid so it reads at a glance inside a button: `play`, `pause`, and `stop` share an 8 x 8 box, and the `record` dot is a 10 px circle because a circle looks smaller than a square of the same width. The `mic-live` capsule is solid on purpose. `github` is solid because GitHub's mark is: a disc with the cat cut out, so the page color shows through in both themes. The `mode-ninja` hood is solid so it reads as a mask, not a no-entry sign. The `ship` mark is dense too, because it follows the logo's 16 px drawing pixel for pixel.
+- **Solid glyphs.** Media transport is solid so it reads at a glance inside a button: `play`, `pause`, and `stop` share an 8 x 8 box, and the `record` dot is a 10 px circle because a circle looks smaller than a square of the same width. The `mic-live` capsule is solid on purpose. `github` is solid because GitHub's mark is: a disc with the cat cut out, so the page color shows through in both themes. The `mode-ghost` glyph is a solid ghost with two eyes knocked out, so it reads as a figure and not a no-entry sign. The `ship` mark is dense too, because it follows the logo's 16 px drawing pixel for pixel.
 - **Stepped corners.** Boxes drop their corner pixel (a 1 px stepped radius), matching the stepped focus ring in `color.md`. Square corners are kept only where the object is square in life: `stop`, the `chip` body, the `shortcut` keys.
 - **Circles** use symmetric step patterns, read as runs from the top edge toward the side: 14 px is 6, 2, 2, 6; 12 px is 4, 2, 2, 4; 10 px is 4, 1, 1, 4; 11 px (odd, for a center pixel) is 5, 2, 1, 5.
 - **Diagonals** are either clean 45 degree single-pixel steps or a constant run length along the whole edge (2:1 on `play`, the `warning` triangle, `send`, and the bottom edge of the `agent` cursor). Never mixed runs on a straight edge. Parallel 45 degree lines sit at least three diagonals apart, or their corners touch and the pair reads as a smear.
@@ -109,7 +109,7 @@ Agent mode has four permission modes and two execution modes, one icon each:
 - `mode-rogue`: a pirate flag on a pole, its crossed bones in tone 2. Rogue mode: never pauses, like bypassing permissions.
 - `mode-custom`: a rule list with two switch toggles, one on and one off. Custom mode. It reads as toggles, unlike the knobs on lines in `sliders`.
 - `mode-watch`: an eye inside a square screen ring, with the ring in tone 2 so it can take the Watch mode yellow. Watch execution: Flow works on screen while you watch.
-- `mode-ninja`: a ninja hood with an open eye band and two slits. Ninja execution: Flow works in the background. It is solid by design: at 16 px an outlined head with a band read as a no-entry sign.
+- `mode-ghost`: a ghost, a domed head, two tall eyes knocked out, and a hem with three notches. Ghost execution: Flow works in the background. It is solid by design: at 16 px an outlined head read as a no-entry sign.
 
 ## Connection marks
 
@@ -154,7 +154,7 @@ Give each marker a `title` (or an `aria-label` on its trigger), because no visib
 | Playback | `play` `pause` `stop` |
 | Status | `check` `cancel` `warning` `info` `error` `help` `spinner` |
 | Mode marks | `scribe` `agent` `code` |
-| Agent modes | `mode-manual` `mode-auto` `mode-rogue` `mode-custom` `mode-watch` `mode-ninja` |
+| Agent modes | `mode-manual` `mode-auto` `mode-rogue` `mode-custom` `mode-watch` `mode-ghost` |
 | Connections | `client-claude` `client-openai` `client-other` |
 | Where it runs | `runs-local` `runs-cloud` |
 | Brand | `ship` (the FlowShip mark: the logo's two-masted ship, from its 16 px drawing) |
@@ -169,6 +169,65 @@ Give each marker a `title` (or an `aria-label` on its trigger), because no visib
 | System | `settings` `sliders` `power` `chip` (local processing) `bolt` `wifi` `offline` `globe` `lock` `unlock` `shield` `key` `eye` `eye-off` `user` `accessibility` `mail` `shopping-bag` (app store) |
 
 `cancel` is a cross in a circle (abandon this dictation). `close` is a bare cross (dismiss a window or sheet). `spinner` is three quarters of a ring: rotate it in 90 degree steps (`steps(4)`) so it stays on the pixel grid.
+
+## The ghost and the app icons
+
+In Ghost mode the screen shows one small indicator: the ghost, and the app Flow is using. `appIconFor(id, name?)` in `packages/ui/src/icons/apps.ts` maps a macOS bundle id, a Windows executable name (or path) or a display name to one of these icons, and always returns one: `app-generic` when the app has no icon of its own. A web app used inside a browser (Gmail) is found by name before the browser's id. `appIconNames` lists them for tests. **Callers must use `appIconFor` and `appIconNames`, never pick app icons by the `app-` prefix**: `app-window` is a general icon, not an app icon.
+
+`app-google` is a chunky pixel letter G in one tone (2 to 3 px strokes, open on the right above a short bar), found by the id or the name `google`. It is not Google's logo and has no brand colors. It sits before the words on the two Sign in with Google buttons (the site's pricing section and the app's Account section), decorative and hidden from screen readers because the words already say Google.
+
+How ids and names are matched: `id` is a macOS bundle id or a Windows executable name or path, and a known id always wins. Only the last segment of a path counts, except that a macOS path is read through its outermost `.app` folder (`/Applications/Safari.app/Contents/MacOS/Safari` is Safari), helper executables such as `msedgewebview2.exe` always give `app-generic`, and bundle ids match on whole dot-separated parts, so a folder called `Claude` or an id ending in `monochrome` means nothing. `name` is the app's display name, never a window title, matched whole (also without a `Microsoft`, `Apple`, `Google` or `Mozilla` prefix), so `Release Notes` and `Word Count` get `app-generic`. A web app's name (Gmail) counts only when the id is a browser's id or empty. The function never throws and never returns a name outside `appIconNames`. `node packages/ui/scripts/preview-icons.mjs` writes `packages/ui/preview/apps.png` with all of them, light and dark, at 4x, 2x and 1x.
+
+**Every icon is original.** Each one draws the idea of the app, never its official logo. Where two apps share an idea they are told apart by a simple honest mark. Where an idea could only be recognized by imitating a trademarked shape, a different idea was chosen (listed after the table). One line per icon, the idea it is drawn from:
+
+| Icon | Idea |
+|---|---|
+| `mode-ghost` | A drifting sheet: a round head with two round eyes set low, and a body that trails off to the lower left in a wavy tail. |
+| `app-safari` | A compass: a ring with a diagonal needle. |
+| `app-chrome` | A lens: a ring around a square with a dot in it. |
+| `app-firefox` | A flame inside a ring. |
+| `app-edge` | Two waves inside a ring. |
+| `app-arc` | An arch inside an arch, on a ground line. |
+| `app-mail` | An envelope with an unread badge. |
+| `app-gmail` | An envelope with a bold solid flap, found by name when a browser is the app. |
+| `app-outlook` | An envelope with a solid block in its lower corner, the calendar reduced to one mark so it reads at 1x. |
+| `app-messages` | A solid speech bubble with three dots. |
+| `app-whatsapp` | A plain chat bubble with one bold check mark (delivered). |
+| `app-teams` | Two people, one in front of the other. |
+| `app-slack` | A hash mark, the channel sign. |
+| `app-discord` | A headset with a microphone boom, for voice chat. |
+| `app-zoom` | A solid video camera. |
+| `app-facetime` | An outlined video camera with a smiling face. |
+| `app-music` | A pair of beamed notes. |
+| `app-spotify` | A solid disc with sound level bars cut out. |
+| `app-photos` | A picture frame with a sun and hills. |
+| `app-app-store` | A solid shopping bag with a download arrow cut out. |
+| `app-claude` | A solid speech bubble with a letter C cut out. |
+| `app-chatgpt` | A speech bubble with lines of text. |
+| `app-codex` | A window with code brackets and a slash. |
+| `app-terminal` | A solid screen with a prompt and cursor cut out. |
+| `app-vs-code` | A pair of curly braces with a dot between them. |
+| `app-xcode` | A hammer, the build tool. |
+| `app-finder` | A window with a sidebar. |
+| `app-file-explorer` | A folder with a solid front. |
+| `app-system-settings` | A solid gear with its hub cut out. |
+| `app-notes` | A note page with a colored top band and lines. |
+| `app-calendar` | A month page with a header and a grid of days, today marked. |
+| `app-reminders` | A to-do list with round check boxes. |
+| `app-maps` | A folded map with a pin. |
+| `app-textedit` | A text page with a cursor on its last line. |
+| `app-preview` | A page showing a small picture. |
+| `app-pages` | A text page with a pen across it. |
+| `app-numbers` | A frame holding a bar chart. |
+| `app-keynote` | A slide screen on a stand. |
+| `app-word` | A plain text page: a bold heading bar and lines of text. |
+| `app-excel` | A spreadsheet: a header row, two columns and rows, one block of cells marked. |
+| `app-powerpoint` | A slide frame beside a column of thumbnails, with a title bar. |
+| `app-notion` | A page built from blocks. |
+| `app-figma` | A design frame with handles on its four corners. |
+| `app-generic` | A grid of four tiles, one an outline: any app. |
+
+Logo-like shapes avoided: Spotify (the logo is three curved arcs) is a disc with sound bars; Claude and ChatGPT are speech bubbles with a letter C or lines of text, not a starburst or a knot; Gmail is a flap, not the M envelope; Figma is a design frame with handles, not five rounded shapes; Chrome is a lens, not three colored segments; Finder is a window with a sidebar, not a split face; Notion is a page of blocks, not a boxed letter N; App Store is a bag with an arrow, not the three-tool A; WhatsApp is a bubble with a check mark, not a bubble with a handset; Outlook is an envelope with a calendar block, not an O tile; Word is a text page and PowerPoint a slide frame, not a W or a pie; the ghost is a drifting sheet with a tail, not a domed body with a notched hem. Cursor has no icon of its own and gets `app-generic`.
 
 ## Brand artwork
 
@@ -215,7 +274,7 @@ The site favicon belongs to `@flowship/art`. `packages/art/scripts/logo.mjs` wri
 
 ## Flow's pixel mouse
 
-While Agent mode works on the computer, Flow shows its own cursor. In Watch mode it moves inside the yellow ring drawn around the screen. In Ninja mode it moves on its own while the user keeps working with their own pointer. So it must never be mistaken for the macOS pointer:
+While Agent mode works on the computer, Flow shows its own cursor. In Watch mode it moves inside the yellow ring drawn around the screen. In Ghost mode it moves on its own while the user keeps working with their own pointer. So it must never be mistaken for the macOS pointer:
 
 - **A light body in both themes.** The macOS pointer is a black arrow with a white outline. Flow's is paper with an ink outline, and the outline and body do not flip in the dark theme, because a dark arrow with a light outline would be the macOS pointer.
 - **No stem.** The arrowhead's tail carries Flow's four-point star, the Agent mark, in moss, and a moss bevel runs inside the right edge.

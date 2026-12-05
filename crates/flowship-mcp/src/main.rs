@@ -20,12 +20,18 @@ Options:
   --version   Print the version.
   --help      Print this help.
 
+{setup}
 Environment:
   FLOWSHIP_SOCKET    Socket path. Default: flow.sock in {{app}}'s data folder,
                      ~/Library/Application Support/{{app}} on macOS.
   FLOWSHIP_MCP_LOG   error, warn, info (default), or debug. Logs go to stderr.
+
+Chrome starts this program too, with the extension's address (chrome-extension://...) as
+its only argument, to connect {{flow}} to the {{app}} extension. It then relays Chrome's
+messages to {{app}} on chrome.sock (FLOWSHIP_CHROME_SOCKET) and back. Nobody starts it by hand.
 ",
-        version = flowship_mcp::VERSION
+        version = flowship_mcp::VERSION,
+        setup = flowship_mcp::cli::help_text()
     ))
 }
 
@@ -39,6 +45,28 @@ fn main() -> ExitCode {
             "--help" | "-h" => {
                 print!("{}", help());
                 ExitCode::SUCCESS
+            }
+            // Chrome starts a native messaging host with the calling extension's origin as its argument.
+            origin if flowship_mcp::chrome::is_origin(origin) => {
+                flowship_mcp::init_logging();
+                match flowship_mcp::chrome::run_stdio(origin) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("flowship-mcp: the Chrome connection ended: {e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            word if flowship_mcp::cli::is_command(word) => {
+                let args: Vec<String> = std::env::args().skip(1).collect();
+                let (text, code) = flowship_mcp::cli::run(&args);
+                // Output that is not an error goes to stdout: done, or an entry of the person's left as it is.
+                if code == 0 || code == flowship_mcp::cli::EXIT_LEFT_ALONE {
+                    print!("{text}");
+                } else {
+                    eprint!("{text}");
+                }
+                ExitCode::from(code as u8)
             }
             other => {
                 eprintln!("flowship-mcp: unknown argument {other:?}; run flowship-mcp --help");

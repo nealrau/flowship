@@ -3,8 +3,18 @@
  * moving the repository stays a one-commit change.
  */
 import brandJson from '../../../brand.json';
+import { premiumRouteSentence } from '@ui/lib/premium-route';
 
 export const brand = brandJson;
+
+/** FlowShip's names for the models it runs (L42), each with the real model it runs on. */
+export const models = brandJson.models;
+
+/**
+ * Said wherever Premium is offered (L51): the real models, their maker, and every company a
+ * task's request passes through on the way, from brand.json.
+ */
+export const premiumRoute = premiumRouteSentence(brandJson.models);
 
 const repoUrl = `https://github.com/${brand.repo}`;
 

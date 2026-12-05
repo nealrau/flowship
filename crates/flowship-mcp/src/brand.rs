@@ -17,10 +17,7 @@ pub struct Brand {
 
 impl Brand {
     fn fallback() -> Brand {
-        Brand {
-            name: "FlowShip".into(),
-            assistant_name: "Flow".into(),
-        }
+        Brand { name: "FlowShip".into(), assistant_name: "Flow".into() }
     }
 }
 
@@ -47,9 +44,7 @@ pub fn server_name() -> &'static str {
 
 /// Fills `{app}` and `{flow}` in a template with the brand's names.
 pub fn fill(template: &str) -> String {
-    template
-        .replace("{app}", app_name())
-        .replace("{flow}", assistant_name())
+    template.replace("{app}", app_name()).replace("{flow}", assistant_name())
 }
 
 #[cfg(test)]
@@ -61,9 +56,6 @@ mod tests {
         let b: Brand = serde_json::from_str(BRAND_JSON).expect("brand.json must parse");
         assert!(!b.name.is_empty() && !b.assistant_name.is_empty());
         assert_eq!(server_name(), b.assistant_name.to_lowercase());
-        assert_eq!(
-            fill("{flow} in {app}"),
-            format!("{} in {}", b.assistant_name, b.name)
-        );
+        assert_eq!(fill("{flow} in {app}"), format!("{} in {}", b.assistant_name, b.name));
     }
 }

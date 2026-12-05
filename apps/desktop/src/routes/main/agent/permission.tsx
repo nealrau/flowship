@@ -16,6 +16,7 @@ import { SegmentedControl } from '@ui/components/segmented-control';
 import { PixelIcon, type IconName } from '@ui/icons/PixelIcon';
 import { MainContext } from '../context';
 import { FLOW } from './flow';
+import { GhostRogueWarning, useAgentExecution } from './execution';
 
 /* ------------------------------------------------------------- the modes */
 
@@ -159,7 +160,9 @@ export function PermissionPicker({ permission, subject = 'flow', label, disabled
 /** The selected mode's one line, for under the picker. */
 export function PermissionLine({ mode, subject = 'flow', id, className }: { mode: AgentPermission; subject?: 'flow' | 'clients'; id?: string; className?: string }) {
   const info = PERMISSION_INFO[mode];
+  const [execution] = useAgentExecution();
   return (
+    <>
     <p id={id} className={cn('flex items-start gap-2 text-[13px] leading-5 text-ink-muted', className)}>
       <PixelIcon name={info.icon} className="mt-[2px] shrink-0 text-ink" />
       <span>
@@ -168,10 +171,31 @@ export function PermissionLine({ mode, subject = 'flow', id, className }: { mode
         {subject === 'clients' ? ' Payments other agents ask for always wait for your OK, in every mode.' : ''}
       </span>
     </p>
+    <GhostRogueWarning execution={execution} permission={mode} subject={subject} />
+    </>
   );
 }
 
 /* ---------------------------------------------------------- Rogue dialog */
+
+/**
+ * What Rogue does, in the words of its dialog. They must say only what the permission rule does
+ * (`decide_ui` in crates/flowship-core/src/ui_risk.rs): Rogue runs deleting, sending, and changing settings
+ * without asking, and installs and spending still wait in every mode (`Class::always_asks`). A test checks
+ * these words against that rule.
+ */
+export const ROGUE_WORDS = {
+  flow: {
+    acts: `${FLOW} will delete, send, and change settings without asking you first. Every step of a plan runs as soon as you press Run.`,
+    waits: 'Installs and spending money still wait for your OK.',
+    pages: `A web page ${FLOW} reads can try to steer it, and in Rogue nothing stops ${FLOW} from sending what it read.`,
+  },
+  clients: {
+    acts: `Apps you allowed, like Claude Code, will press, type, delete, send, and change settings through ${FLOW} without asking you first.`,
+    waits: 'Installs and payments still wait for your OK.',
+    pages: '',
+  },
+} as const;
 
 function RogueDialog({
   open,
@@ -210,14 +234,10 @@ function RogueDialog({
           Turn on Rogue mode?
         </h2>
         <div id={bodyId} className="flex flex-col gap-3 text-[14px] leading-5 text-ink">
-          {subject === 'clients' ? (
-            <p>
-              Apps you allowed, like Claude Code, will press, type, install, delete, send, and change settings through {FLOW} without asking you first.
-              Payments still wait for your OK.
-            </p>
-          ) : (
-            <p>{FLOW} will install, delete, send, spend, and change settings without asking you first. Every step of a plan runs as soon as you press Run.</p>
-          )}
+          <p>
+            {ROGUE_WORDS[subject].acts} {ROGUE_WORDS[subject].waits}
+          </p>
+          {ROGUE_WORDS[subject].pages && <p>{ROGUE_WORDS[subject].pages}</p>}
           <p className="text-ink-muted">
             {FLOW} still never types, reads, or changes passwords and never asks for administrator rights.
             {subject === 'clients' ? ' Esc still stops them.' : ' Installs stay a hand-off where you click Install.'}

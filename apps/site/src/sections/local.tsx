@@ -10,7 +10,7 @@
  * connector, four steps that stack on phones, no kicker label above the
  * heading, no call-to-action button, and token colors only.
  */
-import { brand } from '@site/brand';
+import { brand, models } from '@site/brand';
 import { FramedScene } from '@site/components/framed-scene';
 import { WifiTickDown } from '@site/components/wifi-tick-down';
 import { Deco } from '@site/components/deco';
@@ -22,7 +22,7 @@ const STEPS = [
   },
   {
     title: 'Speech becomes text on the device',
-    body: 'Apple’s on-device speech, already on your Mac, or the open Parakeet model (about 480 MB) if you choose to download it.',
+    body: `${models.sounder.name}, which runs on ${models.sounder.runsOn}, an open model (about 480 MB), downloaded once during setup. Other languages use ${models.sounderEurope.name} or ${models.sounderWorld.name}.`,
   },
   {
     title: 'Cleanup runs locally',
@@ -35,7 +35,7 @@ const STEPS = [
 ];
 
 const NETWORK = [
-  { what: 'Model downloads', why: 'Only when you pick a model to download, such as Parakeet.' },
+  { what: 'Model downloads', why: `Only during setup or when you pick a model to download, such as ${models.sounder.name}.` },
   { what: 'Update checks', why: `So ${brand.name} can offer a new version.` },
   { what: 'Code mode', why: 'It talks to the provider your API key belongs to.' },
 ];

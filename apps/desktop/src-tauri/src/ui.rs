@@ -36,8 +36,21 @@ pub fn create_bubble(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     Ok(window)
 }
 
+thread_local! {
+    /// Times code on this thread asked for the main window to come forward.
+    /// Approvals never do (idea 4); a test checks its own thread, so tests
+    /// running at the same time do not count each other's calls.
+    static MAIN_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn main_window_requests() -> usize {
+    MAIN_REQUESTS.with(std::cell::Cell::get)
+}
+
 /// Shows the main window, creating it if needed. Safe from any thread.
 pub fn show_main(app: &AppHandle) {
+    MAIN_REQUESTS.with(|n| n.set(n.get() + 1));
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = show_main_now(&app) {
@@ -106,4 +119,188 @@ fn focus(window: &WebviewWindow) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// The value of `const NAME: &str = "..."` in a file.
+    fn const_in(file: &Path, name: &str) -> Option<String> {
+        let text = std::fs::read_to_string(file).ok()?;
+        let at = text.find(&format!("const {name}: &str = \""))?;
+        let rest = &text[at..];
+        let start = rest.find('"')? + 1;
+        let end = rest[start..].find('"')? + start;
+        Some(rest[start..end].to_string())
+    }
+
+    /// A label expression: a string, a const in this file, or `crate::a::b::NAME`.
+    fn resolve(src: &Path, file: &Path, expr: &str) -> String {
+        let expr = expr.trim();
+        if let Some(text) = expr.strip_prefix('"') {
+            return text.trim_end_matches('"').to_string();
+        }
+        let parts: Vec<&str> = expr.split("::").collect();
+        let (name, path) = parts.split_last().unwrap();
+        let file = if path.first() == Some(&"crate") {
+            let rel = path[1..].join("/");
+            [src.join(format!("{rel}.rs")), src.join(&rel).join("mod.rs")].into_iter().find(|p| p.is_file()).unwrap_or_else(|| panic!("no file for {expr}"))
+        } else {
+            file.to_path_buf()
+        };
+        if let Some(label) = const_in(&file, name) {
+            return label;
+        }
+        // A label made of a const and a number (one window per extra monitor on Windows): `format!("{NAME}{index}")`.
+        // The capabilities file names such windows with a pattern, the const's value and a star.
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let made = text.find(&format!("let {name} = format!(\"{{")).map(|at| &text[at..]).and_then(|rest| rest.split('{').nth(1)).and_then(|rest| rest.split('}').next());
+        match made.and_then(|prefix| const_in(&file, prefix)) {
+            Some(prefix) => format!("{prefix}*"),
+            None => panic!("{expr} in {} is not a string const", file.display()),
+        }
+    }
+
+    /// Every capability file: its name, the windows it is for, and its permissions.
+    fn capabilities(root: &Path) -> Vec<(String, Vec<String>, Vec<String>)> {
+        let mut out = Vec::new();
+        let mut files: Vec<_> = std::fs::read_dir(root.join("capabilities")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+        files.sort();
+        for file in files {
+            let caps: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            let list = |key: &str| caps[key].as_array().unwrap_or_else(|| panic!("{} has no {key}", file.display())).iter().filter_map(|w| w.as_str().map(str::to_string)).collect::<Vec<_>>();
+            out.push((file.file_name().unwrap().to_string_lossy().into_owned(), list("windows"), list("permissions")));
+        }
+        out
+    }
+
+    /// The text of every page file under `path` (a file or a folder), tests left out.
+    fn page_text(path: &Path, out: &mut String) {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap().flatten() {
+                page_text(&entry.path(), out);
+            }
+        } else if path.extension().is_some_and(|e| e == "ts" || e == "tsx") && !path.to_string_lossy().contains(".test.") {
+            out.push_str(&std::fs::read_to_string(path).unwrap_or_default());
+        }
+    }
+
+    /// A capability gates what a window's page may call (Rust's own calls are
+    /// not gated). A window holds only the permissions its page really uses:
+    /// a page that can be made to run someone else's script should find
+    /// nothing to call. The queue and the overlays never get a window
+    /// permission: `show` and `set-focus` there would let a page take the
+    /// keyboard from the app the person is in.
+    #[test]
+    fn no_window_holds_a_permission_its_page_does_not_use() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let pages = root.join("../src");
+        // Each window's page: what only it loads. Every page also loads the bridge.
+        let page_of = |window: &str| -> Vec<&'static str> {
+            match window {
+                "main" => vec!["routes/main"],
+                "onboarding" => vec!["routes/onboarding"],
+                "bubble" => vec!["routes/bubble.tsx"],
+                "agent-overlay" | "agent-overlay-m*" => vec!["components/agent-overlay.tsx"],
+                "approval-queue" => vec!["routes/approvals.tsx"],
+                other => panic!("the window \"{other}\" has no page listed in this test"),
+            }
+        };
+        // What a page must contain to use a permission: the import of that part of Tauri's API.
+        let used_by = |permission: &str| -> Option<Vec<&'static str>> {
+            Some(match permission {
+                p if p.starts_with("core:event:") => vec!["@tauri-apps/api/event"],
+                p if p.starts_with("core:window:") => vec!["@tauri-apps/api/window", "@tauri-apps/api/webviewWindow", "data-tauri-drag-region"],
+                p if p.starts_with("core:webview:") => vec!["@tauri-apps/api/webview"],
+                p if p.starts_with("core:app:") => vec!["@tauri-apps/api/app"],
+                p if p.starts_with("core:path:") => vec!["@tauri-apps/api/path"],
+                p if p.starts_with("opener:") => vec!["@tauri-apps/plugin-opener"],
+                p if p.starts_with("dialog:") => vec!["@tauri-apps/plugin-dialog"],
+                p if p.starts_with("updater:") => vec!["@tauri-apps/plugin-updater"],
+                p if p.starts_with("autostart:") => vec!["@tauri-apps/plugin-autostart"],
+                _ => return None,
+            })
+        };
+        let caps = capabilities(root);
+        assert!(!caps.is_empty());
+        let mut seen = Vec::new();
+        for (file, windows, permissions) in &caps {
+            for window in windows {
+                assert!(!seen.contains(window), "the window \"{window}\" is in two capability files");
+                seen.push(window.clone());
+                let mut text = String::new();
+                page_text(&pages.join("bridge"), &mut text);
+                for part in page_of(window) {
+                    let path = pages.join(part);
+                    assert!(path.exists(), "{} is gone; update this test with the page of \"{window}\"", path.display());
+                    page_text(&path, &mut text);
+                }
+                for permission in permissions {
+                    let Some(marks) = used_by(permission) else {
+                        panic!(
+                            "{file}: \"{permission}\" for the window \"{window}\" is a set this test cannot check against the page. Name the single permissions the page uses (core:default holds many it does not)."
+                        );
+                    };
+                    assert!(
+                        marks.iter().any(|m| text.contains(m)),
+                        "{file}: the window \"{window}\" holds \"{permission}\", and its page uses nothing of it ({marks:?} is not in its sources). Take it out."
+                    );
+                }
+            }
+            // The panels that must never take the keyboard hold no window permission at all.
+            if windows.iter().any(|w| w == "approval-queue" || w.starts_with("agent-overlay") || w == "bubble") {
+                assert_eq!(permissions, &vec!["core:event:default".to_string()], "{file}: the queue, the overlays and the bubble hear events and nothing else");
+            }
+            for never in ["core:window:allow-show", "core:window:allow-set-focus"] {
+                assert!(!permissions.iter().any(|p| p == never), "{file}: no page calls {never}; a page that could would take the keyboard from the person's app");
+            }
+        }
+        for window in ["main", "onboarding", "bubble", "agent-overlay", "approval-queue"] {
+            assert!(seen.iter().any(|w| w == window), "\"{window}\" has no capability, so its page could not hear events");
+        }
+    }
+
+    /// Every window the app creates is in the capabilities file. In Tauri 2 a
+    /// window missing there cannot even listen to events, and fails silently
+    /// (the approval queue did, until this test).
+    #[test]
+    fn every_window_the_app_creates_has_its_capabilities() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let src = root.join("src");
+        let allowed: Vec<String> = capabilities(root).into_iter().flat_map(|(_, windows, _)| windows).collect();
+        let mut files = Vec::new();
+        sources(&src, &mut files);
+        let mut created = Vec::new();
+        for file in &files {
+            let whole = std::fs::read_to_string(file).unwrap();
+            // The app's own code, not its tests (this test names the builder too).
+            let text = whole.split("#[cfg(test)]\nmod tests {").next().unwrap_or_default();
+            for (at, _) in text.match_indices("WebviewWindowBuilder::new(") {
+                let args = &text[at + "WebviewWindowBuilder::new(".len()..];
+                let label = args.split(',').nth(1).unwrap();
+                created.push((resolve(&src, file, label), file.clone()));
+            }
+            if text.contains("WebviewWindowBuilder::from_config(") {
+                // A window built from a config takes its label from the file's LABEL.
+                created.push((const_in(file, "LABEL").unwrap_or_else(|| panic!("{} builds a window from a config without a LABEL", file.display())), file.clone()));
+            }
+        }
+        assert!(created.len() >= 5, "found the windows: {created:?}");
+        for (label, file) in &created {
+            assert!(allowed.contains(label), "the window \"{label}\" ({}) is missing from the files in capabilities/", file.display());
+        }
+        assert!(allowed.iter().any(|w| w == crate::approvals::LABEL));
+    }
 }

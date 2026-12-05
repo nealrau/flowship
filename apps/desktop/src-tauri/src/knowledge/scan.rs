@@ -30,6 +30,13 @@ pub fn app_roots(home: &Path) -> Vec<PathBuf> {
 /// Installed apps by name, with their bundle ids. Folders of apps one level
 /// down count too ("/Applications/Adobe Photoshop 2026/").
 pub fn apps(roots: &[PathBuf]) -> Vec<KnownInput> {
+    #[cfg(windows)]
+    {
+        // Windows: the Start menu's shortcuts (idea 9, `platform::windows::known`).
+        let _ = roots;
+        return crate::platform::windows::known::apps().into_iter().map(|(name, detail)| KnownInput { kind: "app".into(), name, detail, app: None, uses: 0 }).collect();
+    }
+    #[allow(unreachable_code)]
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
     let mut add = |bundle: &Path| {
@@ -87,11 +94,78 @@ const MAX_PLACES: usize = 600;
 /// Folder names that say nothing about the user: build output, code layout,
 /// caches. They are not kept, and nothing inside them is read.
 const GENERIC: &[&str] = &[
-    "node_modules", "target", "build", "builds", "dist", "out", "vendor", "pods", "deriveddata", "venv", "env", "__pycache__", "coverage", "tmp", "temp",
-    "cache", "caches", "logs", "log", "library", "applications", "bin", "obj", "packages", "site-packages", "bower_components", "public", "static", "assets",
-    "images", "img", "icons", "fonts", "src", "lib", "libs", "test", "tests", "spec", "specs", "docs", "doc", "scripts", "config", "configs", "components",
-    "pages", "styles", "css", "js", "utils", "helpers", "types", "models", "views", "controllers", "migrations", "fixtures", "examples", "samples",
-    "new folder", "untitled folder", "resources", "res", "data", "gen", "generated", "include", "includes", "internal", "vendor_modules", "artifacts",
+    "node_modules",
+    "target",
+    "build",
+    "builds",
+    "dist",
+    "out",
+    "vendor",
+    "pods",
+    "deriveddata",
+    "venv",
+    "env",
+    "__pycache__",
+    "coverage",
+    "tmp",
+    "temp",
+    "cache",
+    "caches",
+    "logs",
+    "log",
+    "library",
+    "applications",
+    "bin",
+    "obj",
+    "packages",
+    "site-packages",
+    "bower_components",
+    "public",
+    "static",
+    "assets",
+    "images",
+    "img",
+    "icons",
+    "fonts",
+    "src",
+    "lib",
+    "libs",
+    "test",
+    "tests",
+    "spec",
+    "specs",
+    "docs",
+    "doc",
+    "scripts",
+    "config",
+    "configs",
+    "components",
+    "pages",
+    "styles",
+    "css",
+    "js",
+    "utils",
+    "helpers",
+    "types",
+    "models",
+    "views",
+    "controllers",
+    "migrations",
+    "fixtures",
+    "examples",
+    "samples",
+    "new folder",
+    "untitled folder",
+    "resources",
+    "res",
+    "data",
+    "gen",
+    "generated",
+    "include",
+    "includes",
+    "internal",
+    "vendor_modules",
+    "artifacts",
 ];
 
 /// Files that mark a code project: its folder is kept, its insides are not read.
@@ -153,11 +227,7 @@ pub fn folders(roots: &[PathBuf], home: &Path) -> Vec<KnownInput> {
             break;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        let mut children: Vec<PathBuf> = entries
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .map(|e| e.path())
-            .collect();
+        let mut children: Vec<PathBuf> = entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect();
         children.sort();
         for child in children {
             let Some(name) = child.file_name().and_then(|n| n.to_str()) else { continue };
@@ -186,10 +256,8 @@ const MAX_SITES: usize = 200;
 const HISTORY_ROWS: u32 = 4000;
 
 /// Suffixes with two parts, so "bbc.co.uk" gives "bbc".
-const TWO_PART: &[&str] = &[
-    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "edu.au", "co.nz", "co.jp", "co.in", "com.br", "com.mx", "co.za", "com.sg", "com.tr",
-    "com.cn", "com.hk", "co.kr", "com.ar",
-];
+const TWO_PART: &[&str] =
+    &["co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "edu.au", "co.nz", "co.jp", "co.in", "com.br", "com.mx", "co.za", "com.sg", "com.tr", "com.cn", "com.hk", "co.kr", "com.ar"];
 
 /// The host of an http or https address, lowercase, without "www.".
 pub fn host_of(url: &str) -> Option<String> {
@@ -290,6 +358,13 @@ pub fn sites_from(visits: &[Visit], browser: &str) -> Vec<KnownInput> {
 
 /// Browser history files: (browser, kind, file).
 fn history_files(home: &Path) -> Vec<(&'static str, HistoryKind, PathBuf)> {
+    #[cfg(windows)]
+    {
+        // Windows: profiles under %LOCALAPPDATA% and %APPDATA% (idea 9, `platform::windows::known`).
+        let _ = home;
+        return crate::platform::windows::known::history_files().into_iter().map(|(b, chromium, f)| (b, if chromium { HistoryKind::Chromium } else { HistoryKind::Firefox }, f)).collect();
+    }
+    #[allow(unreachable_code)]
     let support = home.join("Library/Application Support");
     let mut out = vec![("Safari", HistoryKind::Safari, home.join("Library/Safari/History.db"))];
     for (browser, dir) in [
@@ -340,6 +415,13 @@ fn read_history(kind: HistoryKind, file: &Path, scratch: &Path) -> Result<Vec<Vi
     let side = |suffix: &str| PathBuf::from(format!("{}{suffix}", file.display()));
     let copied_side = |suffix: &str| PathBuf::from(format!("{}{suffix}", copy.display()));
     if let Err(e) = std::fs::copy(file, &copy) {
+        // Windows: a running browser keeps its history locked (sharing or lock
+        // violation, or access denied). That is not a privacy setting to send
+        // the user to; the next scan tries again (idea 9).
+        #[cfg(windows)]
+        if matches!(e.raw_os_error(), Some(5) | Some(32) | Some(33)) {
+            return Err(ReadError::Other("the browser is open and keeps its history locked; the next scan tries again".into()));
+        }
         return Err(match e.kind() {
             std::io::ErrorKind::PermissionDenied => ReadError::Private,
             std::io::ErrorKind::NotFound => ReadError::Missing,
@@ -372,9 +454,7 @@ fn query_history(kind: HistoryKind, file: &Path) -> rusqlite::Result<Vec<Visit>>
         HistoryKind::Firefox => "SELECT url, COALESCE(title, ''), visit_count FROM moz_places WHERE visit_count > 0 ORDER BY visit_count DESC LIMIT ?1",
     };
     let mut stmt = conn.prepare(sql)?;
-    let rows = stmt.query_map([HISTORY_ROWS], |r| {
-        Ok(Visit { url: r.get(0)?, title: r.get(1)?, visits: u32::try_from(r.get::<_, i64>(2)?.max(0)).unwrap_or(u32::MAX) })
-    })?;
+    let rows = stmt.query_map([HISTORY_ROWS], |r| Ok(Visit { url: r.get(0)?, title: r.get(1)?, visits: u32::try_from(r.get::<_, i64>(2)?.max(0)).unwrap_or(u32::MAX) }))?;
     rows.collect()
 }
 
@@ -404,11 +484,9 @@ pub fn browsers(home: &Path, scratch: &Path) -> (Vec<KnownInput>, Vec<Note>) {
                     }
                 }
             }
-            Err(ReadError::Private) => notes.push(Note {
-                source: Source::Browser,
-                text: format!("{browser}'s history is private to apps with Full Disk Access, so its sites were not read."),
-                fix: Some("full-disk".into()),
-            }),
+            Err(ReadError::Private) => {
+                notes.push(Note { source: Source::Browser, text: format!("{browser}'s history is private to apps with Full Disk Access, so its sites were not read."), fix: Some("full-disk".into()) })
+            }
             Err(ReadError::Missing) => {}
             Err(ReadError::Other(e)) => log::info!("context: {browser}'s history could not be read ({e})"),
         }

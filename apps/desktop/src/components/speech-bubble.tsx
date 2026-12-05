@@ -22,7 +22,31 @@ export interface SpeechBubbleProps {
   onCopy?: () => void;
   /** The error's fix (snapshot.action): Download or Retry. */
   onAction?: () => void;
+  /**
+   * The live transcript box (components/transcript-box.tsx), given the fixed
+   * text it shows instead of the words when there is one (the heard request).
+   * Used only when the snapshot says the live transcript is on.
+   */
+  renderTranscript?: (text?: string) => ReactNode;
   className?: string;
+}
+
+/** The paste shortcut in this system's own words: Ctrl+V on Windows, the Command key and V on macOS. */
+export function pasteKeys(platform: string = typeof navigator === 'undefined' ? '' : navigator.userAgent): string {
+  return /Windows/i.test(platform) ? 'Ctrl+V' : '\u2318V';
+}
+
+/** The popup's layout with the live transcript, in CSS px (the window is 440 by 200 while it is on, bubble.rs). */
+export const LIVE_LAYOUT = { width: 400, header: 48, boxPad: 8, footer: 32, frame: 2, tail: 4, shadow: 2, windowPad: 12 } as const;
+
+/** The states that show the live transcript box; the others stay compact. */
+export function showsTranscript(snapshot: BubbleSnapshot): boolean {
+  const { state } = snapshot;
+  if (!snapshot.live) return false;
+  if (state === 'error') return snapshot.action?.kind === 'stop-heard';
+  // A password field: the box says so at once, and never shows a word.
+  if (snapshot.secure) return state === 'listening' || state === 'handsfree' || state === 'command' || state === 'processing';
+  return state === 'listening' || state === 'handsfree' || state === 'command' || state === 'processing' || state === 'inserted' || state === 'copied';
 }
 
 const ORB_STATE: Partial<Record<BubbleState, VoiceOrbState>> = {
@@ -78,7 +102,7 @@ function KeyButton({ children, onClick, label }: { children: ReactNode; onClick?
   );
 }
 
-export function SpeechBubble({ snapshot, getLevel, showPartial, onStop, onCancel, onUndo, onCopy, onAction, className }: SpeechBubbleProps) {
+export function SpeechBubble({ snapshot, getLevel, showPartial, onStop, onCancel, onUndo, onCopy, onAction, renderTranscript, className }: SpeechBubbleProps) {
   const { state } = snapshot;
   const [undoLeft, setUndoLeft] = useState(3);
 
@@ -121,9 +145,9 @@ export function SpeechBubble({ snapshot, getLevel, showPartial, onStop, onCancel
     );
   } else if (state === 'inserted') {
     body = (
-      <div className="flex h-12 items-center gap-2 px-3">
-        <span aria-hidden className="block size-2 bg-moss" />
-        <span className="font-pixel text-px-1 text-ink">{snapshot.message ?? 'Inserted'}</span>
+      <div className="flex min-h-12 items-center gap-2 px-3 py-1.5">
+        <span aria-hidden className="block size-2 shrink-0 bg-moss" />
+        <span className="max-w-[300px] font-pixel text-px-1 text-ink">{snapshot.message ?? 'Inserted'}</span>
       </div>
     );
   } else if (state === 'copied') {
@@ -132,7 +156,7 @@ export function SpeechBubble({ snapshot, getLevel, showPartial, onStop, onCancel
         <p className="font-pixel text-px-1 text-ink">No text field here, so it is on your clipboard.</p>
         {snapshot.message && <p className="line-clamp-2 text-[13px] leading-5 text-ink-muted">{snapshot.message}</p>}
         <div className="flex items-center justify-between">
-          <span className="font-pixel text-px-1 text-ink-faint">Paste with {'⌘'}V</span>
+          <span className="font-pixel text-px-1 text-ink-faint">Paste with {pasteKeys()}</span>
           <KeyButton label="Copy again" onClick={onCopy}>copy</KeyButton>
         </div>
       </div>
@@ -160,6 +184,41 @@ export function SpeechBubble({ snapshot, getLevel, showPartial, onStop, onCancel
             </KeyButton>
           </span>
         )}
+      </div>
+    );
+  }
+
+  if (renderTranscript && showsTranscript(snapshot)) {
+    const heard = state === 'error';
+    let header: ReactNode = null;
+    let footer: ReactNode = null;
+    if (recording || state === 'processing' || state === 'inserted') header = body;
+    else if (state === 'copied') {
+      header = <p className="px-3 pt-3 pb-1 font-pixel text-px-1 text-ink">No text field here, so it is on your clipboard.</p>;
+      footer = (
+        <>
+          <span className="font-pixel text-px-1 text-ink-faint">Paste with {pasteKeys()}</span>
+          <KeyButton label="Copy again" onClick={onCopy}>
+            copy
+          </KeyButton>
+        </>
+      );
+    }
+    if (heard && snapshot.action) {
+      footer = (
+        <KeyButton label={snapshot.action.label} onClick={onAction}>
+          {snapshot.action.label.toLowerCase()}
+        </KeyButton>
+      );
+    }
+    return (
+      <div className={cn('px-shadow relative inline-block', className)} role="status" aria-live="polite" aria-label={SPOKEN[state]}>
+        <div className="px-frame-lg relative flex w-[400px] flex-col">
+          {header}
+          <div className={cn('px-3', header ? 'pb-2' : 'pt-2 pb-2')}>{renderTranscript(heard || snapshot.secure ? (snapshot.message ?? '') : undefined)}</div>
+          {footer && <div className="flex items-center justify-end gap-2 px-3 pb-2">{footer}</div>}
+        </div>
+        {!heard && <Tail />}
       </div>
     );
   }

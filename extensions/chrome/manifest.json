@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "FlowShip for Chrome",
+  "version": "0.1.2",
+  "description": "Lets Flow, the assistant in the FlowShip app on your Mac, work in Chrome. It talks only to FlowShip on this computer.",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAiEIPDaUxmZ/FRQ8akOdVRFCCAA+Xin0snJHz1viY/eQokZ/cTAYMn8V8x+8iUD5Sj33LvOJIVcDUjeDc/WJd5G/+ceWgHghnkrqGizZsglmdkGpkCzl8aE50OT+5tC4OGMAE6W4wCSsaE2xFW9MrRNXOyLbWfhROwzzTqMHKxDOCS04pbGg2llpIpQuz6kHlKasAm5YAEFFcvhRewRCZB4O1eCGa2NjvpN4CBTqAu0ZpMxtvb3olQmZMPqM4mAKGakAow3VQhHDoVU3K8w3aucM5a2rOBxJvBoej/eGtzTQnPItYyaa08e2L7SjbJquelQgzrFwvkbqCwSVRBJA+jQIDAQAB",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "FlowShip",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": ["nativeMessaging", "scripting", "alarms"],
+  "optional_host_permissions": ["<all_urls>"]
+}

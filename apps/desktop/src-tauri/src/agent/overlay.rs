@@ -5,7 +5,7 @@
 //!
 //! While Flow works on a task the ring stays up from start to finish (user
 //! request: "ALL while Flow is working, the borders should be there"), in
-//! Watch and Ninja mode, and turns rainbow after five minutes; on a display
+//! Watch and Ghost mode, and turns rainbow after five minutes; on a display
 //! with a notch it bends around the notch. Clicks pass through to the apps
 //! below everywhere except over the banner's buttons: the page reports where
 //! those are, and a pointer watcher lets the window take clicks only there.
@@ -34,6 +34,16 @@ pub struct AgentWorking {
     pub mode: Mode,
     /// When the work started, in milliseconds since 1970; the page counts the five minutes from it.
     pub since: u64,
+    /// The run never pauses (Rogue): with Ghost, the indicator shows the warning as the run starts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rogue: bool,
+}
+
+impl AgentWorking {
+    /// Flow starts working on a task in `mode`; `rogue` when it never pauses.
+    pub fn start(plan_id: &str, mode: Mode, rogue: bool) -> AgentWorking {
+        AgentWorking { active: true, plan_id: Some(plan_id.to_string()), mode, since: now_ms(), rogue }
+    }
 }
 
 pub struct Overlay {
@@ -73,15 +83,7 @@ pub fn main_screen(app: &AppHandle) -> Rect {
 
 impl Overlay {
     pub fn new(app: AppHandle) -> Overlay {
-        Overlay {
-            app,
-            shown: AtomicBool::new(false),
-            last: Arc::default(),
-            acting: AtomicBool::new(false),
-            working: Arc::default(),
-            hits: Arc::default(),
-            watching: Arc::default(),
-        }
+        Overlay { app, shown: AtomicBool::new(false), last: Arc::default(), acting: AtomicBool::new(false), working: Arc::default(), hits: Arc::default(), watching: Arc::default() }
     }
 
     /// Sends the visual to the overlay page and shows or hides the window.
@@ -89,7 +91,12 @@ impl Overlay {
     pub fn apply(&self, visual: &AgentVisual) {
         *lock(&self.last) = Some(visual.clone());
         self.acting.store(visual.active, Ordering::SeqCst);
-        if let Err(e) = self.app.emit("agent-visual", visual) {
+        // Windows: every monitor has an overlay, each given the picture in its own pixels (builder-windows, W39).
+        #[cfg(target_os = "windows")]
+        let sent = crate::platform::windows::emit_visual(&self.app, visual);
+        #[cfg(not(target_os = "windows"))]
+        let sent = self.app.emit("agent-visual", visual);
+        if let Err(e) = sent {
             log::warn!("agent: could not send the overlay update: {e}");
         }
         if visual.active {
@@ -103,8 +110,8 @@ impl Overlay {
 
     /// Flow started working on a task: the ring goes up and stays until `end_work`.
     /// In Watch mode Esc stops the task the whole time, not only during an action.
-    pub fn begin_work(&self, plan_id: &str, mode: Mode) {
-        let working = AgentWorking { active: true, plan_id: Some(plan_id.to_string()), mode, since: now_ms() };
+    pub fn begin_work(&self, plan_id: &str, mode: Mode, rogue: bool) {
+        let working = AgentWorking::start(plan_id, mode, rogue);
         *lock(&self.working) = Some(working.clone());
         if let Err(e) = self.app.emit("agent-working", &working) {
             log::warn!("agent: could not send the working state: {e}");
@@ -156,6 +163,8 @@ impl Overlay {
         {
             log::warn!("agent: could not hide the overlay: {e}");
         }
+        #[cfg(target_os = "windows")]
+        crate::platform::windows::hide_other_overlays(&self.app);
     }
 
     /// While the overlay is up, lets it take clicks only while the pointer is over a button.
@@ -177,8 +186,7 @@ impl Overlay {
             };
             while watching.load(Ordering::SeqCst) {
                 std::thread::sleep(POINTER_POLL);
-                let over = crate::platform::pointer_location()
-                    .is_some_and(|(x, y)| lock(&hits).iter().any(|r| x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height));
+                let over = crate::platform::pointer_location().is_some_and(|(x, y)| lock(&hits).iter().any(|r| x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height));
                 if over != inside {
                     inside = over;
                     set(over);
@@ -210,6 +218,12 @@ impl Overlay {
         let _ = window.set_size(LogicalSize::new(screen.width, screen.height));
         if let Err(e) = crate::platform::show_overlay(&window) {
             log::warn!("agent: could not show the overlay: {e}");
+        }
+        // Windows: an overlay over every other monitor too, so a target there gets Flow's cursor (builder-windows, W39).
+        #[cfg(target_os = "windows")]
+        {
+            let working = self.working.clone();
+            crate::platform::windows::show_other_overlays(&self.app, Box::new(move || lock(&working).clone().and_then(|w| serde_json::to_value(w).ok())));
         }
         self.watch_pointer();
     }

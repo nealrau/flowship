@@ -1,0 +1,6 @@
+data/
+# Made by `vercel link` (scripts/go-live.sh, scripts/cloud-setup.sh): the project link, never committed.
+.vercel/
+.env*
+# The repository's brand.json, copied in only while scripts/cloud-deploy.sh deploys (src/models.mjs reads it there).
+brand.json

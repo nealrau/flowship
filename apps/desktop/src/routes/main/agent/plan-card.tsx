@@ -20,7 +20,7 @@ import { FLOW } from './flow';
 import { Panel, Tag } from './panel';
 import { RISK_ICON, RISK_MEANING, RISK_WORD, needsOk } from './risk';
 import { planStage, unguardedStep, type AgentController, type Answer, type PlanStage } from './use-agent';
-import { EXECUTION_SHORT, ExecutionPicker, useAgentExecution } from './execution';
+import { EXECUTION_SHORT, ExecutionPicker, GhostRogueWarning, useAgentExecution } from './execution';
 import { CustomRulesDialog } from './custom-rules';
 import { PERMISSION_INFO, PermissionPicker, useAgentPermission } from './permission';
 import { ReplyBubble } from './reply';
@@ -435,6 +435,7 @@ export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNe
                 {EXECUTION_SHORT[execution]} {PERMISSION_INFO[permission.mode].label}: {PERMISSION_INFO[permission.mode].line.charAt(0).toLowerCase()}
                 {PERMISSION_INFO[permission.mode].line.slice(1)}
               </p>
+              <GhostRogueWarning execution={execution} permission={permission.mode} />
             </>
           ) : (
             <div role="status" className="flex items-center gap-3">

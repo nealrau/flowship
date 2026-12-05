@@ -22,7 +22,9 @@ pub enum Trash {
     /// A folder items move into: ~/.Trash on macOS, a temporary folder in tests.
     Folder(PathBuf),
     /// The Recycle Bin on the item's drive for this Windows user (their SID).
-    RecycleBin { sid: String },
+    RecycleBin {
+        sid: String,
+    },
     Unavailable,
 }
 
@@ -106,12 +108,7 @@ fn name_of(path: &Path) -> String {
 
 impl FileEnv {
     pub fn new(folders: &[String], home: Option<PathBuf>, trash: Trash) -> FileEnv {
-        let roots = folders
-            .iter()
-            .filter_map(|f| expand(f, home.as_deref()).ok())
-            .filter_map(|p| std::fs::canonicalize(p).ok())
-            .filter(|p| p.is_dir())
-            .collect();
+        let roots = folders.iter().filter_map(|f| expand(f, home.as_deref()).ok()).filter_map(|p| std::fs::canonicalize(p).ok()).filter(|p| p.is_dir()).collect();
         FileEnv { roots, home, trash }
     }
 
@@ -297,10 +294,7 @@ fn unique_in(dir: &Path, src: &Path) -> PathBuf {
         (Some(stem), Some(ext)) if !src.is_dir() => (stem.to_string_lossy().into_owned(), format!(".{}", ext.to_string_lossy())),
         _ => (name.clone(), String::new()),
     };
-    (2..10_000)
-        .map(|i| dir.join(format!("{stem} {i}{ext}")))
-        .find(|p| std::fs::symlink_metadata(p).is_err())
-        .unwrap_or_else(|| dir.join(format!("{stem} {}{ext}", crate::db::new_id())))
+    (2..10_000).map(|i| dir.join(format!("{stem} {i}{ext}"))).find(|p| std::fs::symlink_metadata(p).is_err()).unwrap_or_else(|| dir.join(format!("{stem} {}{ext}", crate::db::new_id())))
 }
 
 /// Windows: moves the item into `<drive>\$Recycle.Bin\<SID>` as `$R...` with
@@ -322,10 +316,7 @@ fn recycle(src: &Path, sid: &str) -> Result<(String, UndoAction), String> {
         let _ = std::fs::remove_file(&info);
         return Err(format!("Could not move {} to the Recycle Bin: {e}.", name_of(src)));
     }
-    Ok((
-        format!("Moved {} to the Recycle Bin.", show(src)),
-        UndoAction::Untrash { trashed: data, original: src.to_path_buf(), info: Some(info) },
-    ))
+    Ok((format!("Moved {} to the Recycle Bin.", show(src)), UndoAction::Untrash { trashed: data, original: src.to_path_buf(), info: Some(info) }))
 }
 
 /// The `$I` record (version 2): version, size, deletion time as a FILETIME,
@@ -348,17 +339,15 @@ pub fn recycle_info(original: &str, size: u64, deleted_unix_secs: u64) -> Vec<u8
 fn windows_sid() -> Option<String> {
     static SID: OnceLock<Option<String>> = OnceLock::new();
     SID.get_or_init(|| {
-        let out = std::process::Command::new("whoami").args(["/user", "/fo", "csv", "/nh"]).output().ok()?;
+        // No console window (`flowship_mcp::process`): whoami is a console program.
+        let out = flowship_mcp::process::command("whoami").args(["/user", "/fo", "csv", "/nh"]).output().ok()?;
         parse_sid(&String::from_utf8_lossy(&out.stdout))
     })
     .clone()
 }
 
 pub fn parse_sid(csv: &str) -> Option<String> {
-    csv.split(',')
-        .map(|field| field.trim().trim_matches('"'))
-        .find(|field| field.starts_with("S-1-") && field.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
-        .map(str::to_string)
+    csv.split(',').map(|field| field.trim().trim_matches('"')).find(|field| field.starts_with("S-1-") && field.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).map(str::to_string)
 }
 
 /// Reverses a recorded action if the files are still where it left them.

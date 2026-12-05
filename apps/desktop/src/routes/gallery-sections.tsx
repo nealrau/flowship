@@ -29,6 +29,7 @@ import { UpdateButton, type UpdateState } from '@ui/components/update-button';
 import { Tooltip } from '@ui/components/tooltip';
 import { PixelWindow, PixelWindowStack } from '@ui/components/pixel-window';
 import { Section, Specimen } from './gallery-kit';
+import { MODELS as NAMES } from '@/lib/model-names';
 
 function SoundSection() {
   const sound = useSoundPreference(true);
@@ -364,11 +365,11 @@ function SegmentedSection() {
 /* ------------------------------------------------------------------ input */
 
 const MODELS: SelectOption[] = [
-  { value: 'tiny', label: 'Whisper tiny', hint: '75 MB' },
-  { value: 'base', label: 'Whisper base', hint: '142 MB' },
-  { value: 'turbo', label: 'Whisper large v3 turbo', hint: '1.6 GB' },
-  { value: 'large', label: 'Whisper large v3', hint: '3.1 GB', disabled: true },
-  { value: 'parakeet', label: 'Parakeet TDT 0.6B', hint: '640 MB' },
+  { value: 'sounder', label: NAMES.sounder.name, hint: '477 MB' },
+  { value: 'europe', label: NAMES.sounderEurope.name, hint: '487 MB' },
+  { value: 'world', label: NAMES.sounderWorld.name, hint: '537 MB' },
+  { value: 'helm', label: NAMES.helm.name, hint: '2.5 GB', disabled: true },
+  { value: 'tiller', label: NAMES.tiller.name, hint: '1.1 GB' },
 ];
 
 function AutoGrowDemo() {
@@ -536,8 +537,8 @@ function LiveDownload() {
   }, [paused, done]);
   return (
     <DownloadProgress
-      name="Whisper large v3 turbo"
-      detail="English and 98 more languages"
+      name={NAMES.sounderWorld.name}
+      detail={`Runs on ${NAMES.sounderWorld.runsOn}. About 100 languages`}
       state={done ? 'complete' : paused ? 'paused' : 'downloading'}
       received={received}
       total={TOTAL}
@@ -568,23 +569,23 @@ function ProgressSection() {
         <LiveDownload />
       </Wide>
       <Wide label="queued" className="w-96">
-        <DownloadProgress name="Parakeet TDT 0.6B" state="queued" received={0} total={640_000_000} actions={<Button size="sm" variant="ghost">Cancel</Button>} />
+        <DownloadProgress name={NAMES.sounder.name} state="queued" received={0} total={477_000_000} actions={<Button size="sm" variant="ghost">Cancel</Button>} />
       </Wide>
       <Wide label="paused" className="w-96">
-        <DownloadProgress name="Whisper base" state="paused" received={58_000_000} total={142_000_000} actions={<Button size="sm" variant="ghost" icon={<PixelIcon name="play" />}>Resume</Button>} />
+        <DownloadProgress name={NAMES.hailer.name} state="paused" received={28_000_000} total={66_000_000} actions={<Button size="sm" variant="ghost" icon={<PixelIcon name="play" />}>Resume</Button>} />
       </Wide>
       <Wide label="checking" className="w-96">
-        <DownloadProgress name="Whisper large v3 turbo" state="verifying" received={TOTAL} total={TOTAL} />
+        <DownloadProgress name={NAMES.sounderWorld.name} state="verifying" received={TOTAL} total={TOTAL} />
       </Wide>
       <Wide label="complete" className="w-96">
-        <DownloadProgress name="Whisper tiny" detail="English" state="complete" received={75_000_000} total={75_000_000} />
+        <DownloadProgress name={NAMES.tiller.name} detail={`Runs on ${NAMES.tiller.runsOn}`} state="complete" received={1_107_000_000} total={1_107_000_000} />
       </Wide>
       <Wide label="failed" className="w-96">
         <DownloadProgress
-          name="Whisper large v3"
+          name={NAMES.helm.name}
           state="failed"
           received={1_210_000_000}
-          total={3_100_000_000}
+          total={2_497_000_000}
           error="The connection dropped. FlowShip keeps what it has and resumes from there."
           actions={<Button size="sm">Try again</Button>}
         />
@@ -629,7 +630,7 @@ const COMMANDS: CommandItem[] = [
   { group: 'Modes', label: 'Switch to Code', shortcut: ['cmd', '3'] },
   { group: 'Go to', label: 'History', shortcut: ['cmd', 'y'] },
   { group: 'Go to', label: 'Settings', shortcut: ['cmd', ','] },
-  { group: 'Go to', label: 'Models', keywords: 'download whisper speech' },
+  { group: 'Go to', label: 'Models', keywords: 'download sounder speech' },
   { group: 'Help', label: 'Practice the fn key' },
   { group: 'Help', label: 'Report a problem' },
 ];
@@ -668,7 +669,7 @@ function PaletteSection() {
 
 const SAMPLE_TOASTS: ToastItem[] = [
   { id: 'a', kind: 'success', title: 'Inserted in Notes', message: '42 words, cleaned up.', createdAt: minutesAgo(0) },
-  { id: 'b', kind: 'info', title: 'Model ready', message: 'Whisper large v3 turbo is on this Mac.', createdAt: minutesAgo(4) },
+  { id: 'b', kind: 'info', title: 'Model ready', message: `${NAMES.sounderWorld.name} is on this Mac.`, createdAt: minutesAgo(4) },
   { id: 'c', kind: 'warning', title: 'Microphone busy', message: 'Zoom is using it. FlowShip will wait.', createdAt: minutesAgo(12) },
 ];
 

@@ -33,7 +33,10 @@ pub const APPLE_VOICE: &str = "apple-system";
 /// True when this build ships the Phonon voice worker.
 pub const PHONON_RUNTIME: bool = cfg!(feature = "phonon-tts");
 /// Why the five voices are not ready in a build without the runtime, for the models list.
-pub const PHONON_NOTE: &str = "This build of FlowShip does not include the Phonon voices, so Flow speaks with the Mac voice.";
+pub fn phonon_note() -> String {
+    let voices = crate::brand::shown(VOICE_MODEL_ID, "Phonon 31M voices");
+    format!("This build of {} does not include {voices}, {}'s voices, so {} speaks with the Mac voice.", crate::brand::app_name(), crate::brand::assistant_name(), crate::brand::assistant_name())
+}
 pub const SAMPLE_LINE: &str = "Hi, I'm Flow. I'll tell you what I'm doing as I go, and you can stop me any time with Escape.";
 
 /// `VoiceInfo` in bridge/types.ts.
@@ -119,9 +122,7 @@ async fn refresh_natural_mac_voice(app: &AppHandle) {
 
 impl Backend for AppleBackend {
     fn ready(&self, app: &AppHandle, _voice_id: &str) -> bool {
-        cfg!(target_os = "macos")
-            && NATURAL_MAC_VOICE.load(Ordering::SeqCst)
-            && app.try_state::<AppState>().is_some_and(|s| s.engine.is_available())
+        cfg!(target_os = "macos") && NATURAL_MAC_VOICE.load(Ordering::SeqCst) && app.try_state::<AppState>().is_some_and(|s| s.engine.is_available())
     }
 
     fn speak<'a>(&'a self, app: &'a AppHandle, request: &'a SpeakRequest) -> BoxFuture<'a, Result<(), String>> {
@@ -167,6 +168,11 @@ impl Backend for PhononBackend {
 /// worker (which loaded the old files) closes and a failed start is forgotten.
 pub fn model_changed() {
     phonon::forget();
+}
+
+/// How long the voice worker stays open after the last reply (the device setup, idea 10).
+pub fn set_worker_idle(idle: Duration) {
+    phonon::set_idle(idle);
 }
 
 /// FlowShip is quitting: the voice worker goes with it.
@@ -222,9 +228,7 @@ pub fn list(app: &AppHandle) -> Vec<VoiceInfo> {
 /// The voice that will actually speak: the chosen one when it is ready,
 /// otherwise the Mac voice. None when nothing can speak here.
 pub fn effective_voice(chosen: &str, phonon_ready: bool, apple_ready: bool) -> Option<&'static str> {
-    if phonon_ready
-        && let Some((id, ..)) = PHONON_VOICES.iter().find(|(id, ..)| *id == chosen)
-    {
+    if phonon_ready && let Some((id, ..)) = PHONON_VOICES.iter().find(|(id, ..)| *id == chosen) {
         return Some(id);
     }
     apple_ready.then_some(APPLE_VOICE)
@@ -322,7 +326,7 @@ pub async fn speak(app: &AppHandle, id: String, raw: &str, voice: Option<String>
         Ok(()) => Ok(()),
         // Phonon could not start this reply (it played nothing): the Mac voice says it.
         Err(e) if voice_id != APPLE_VOICE && apple_ready && is_speaking(app, &request.token) => {
-            log::info!("voice: Phonon did not speak ({e}); using the Mac voice");
+            log::info!("voice: {} did not speak ({e}); using the Mac voice", crate::brand::with_real(VOICE_MODEL_ID, "Phonon"));
             let retry = start(app, &id, &text, APPLE_VOICE, settings.voice_pace);
             AppleBackend.speak(app, &retry).await.inspect_err(|_| finish(app, Some(&retry.token), SpeechStatus::Stopped))
         }

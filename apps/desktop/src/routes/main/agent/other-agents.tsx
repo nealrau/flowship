@@ -22,6 +22,7 @@ import { CopyButton, LinkButton, MarkNote, Panel, RadioCards, copyText } from '.
 import { PagePanel, PageTabs, Pager, SettingsPage, useFitCount, usePaging } from '../pages';
 import { sectionPages } from '../routes';
 import { RunsWhere } from '../runs-where';
+import { ChromePanel, ConnectClientsPanel } from './connect-clients';
 import { FLOW, APP } from './flow';
 import { answerClient, forgetClient, useMcpClients, useMcpPermission, whenText } from './mcp';
 import { PERMISSION_INFO, PermissionLine, PermissionPicker } from './permission';
@@ -232,7 +233,7 @@ function ConnectPage() {
       live = false;
     };
   }, []);
-  if (!path) return null;
+  if (!path) return <ConnectClientsPanel />;
   const groups = setupGroups(path);
   const group = groups.find((g) => g.id === groupId) ?? groups[0];
   if (!group) return null;
@@ -240,6 +241,9 @@ function ConnectPage() {
   const ids = (id: string) => ({ tab: `${base}-tab-${id}`, panel: `${base}-panel-${id}` });
   return (
     <div className="flex flex-col gap-3">
+      <ConnectClientsPanel />
+      <ChromePanel />
+      <p className="text-[13px] leading-5 text-ink-muted">Or set up an app by hand, or connect one that is not above.</p>
       <span id={cardsId} className="sr-only">
         Which app
       </span>

@@ -1,11 +1,14 @@
 /*
  * Getting to know you (decision D77). Right after the speech model is in place, Flow talks
  * with the user: the orb on the left, a pixel comic speech bubble with Flow's line, and the
- * user's reply in a bubble of their own. Six short questions, one at a time, answered by
- * holding the talk key or by typing, each one skippable. Every answer turns into something
- * real at once (the name Flow greets you by, dictionary words, app tones, a sign-off snippet,
- * cleanup that fits how you talk), Flow says back what it took from it, and the summary at the
- * end lists everything with a Remove button. Nothing here leaves the Mac.
+ * user's reply in a bubble of their own. A few short questions, one at a time, answered by
+ * holding the talk key or by typing, each one skippable, and last the wake word choice.
+ * The questions come from the interview engine in Rust (flowship_core::interview), the same
+ * one Flow MCP asks from, so an interview left halfway can be finished in either place. Every
+ * answer turns into something real at once (the name Flow greets you by, dictionary words,
+ * app tones, a sign-off snippet, cleanup that fits how you talk, the wake word), Flow says
+ * back what it took from it, and the summary at the end lists everything with a Remove
+ * button. Nothing here leaves the Mac.
  *
  * Flow's lines appear at speaking pace (the FlowSays reveal) and are spoken aloud when spoken
  * replies are on and a natural voice is available (D75); otherwise they are read on screen.
@@ -18,129 +21,15 @@ import { FrameLayer } from '@ui/components/pixel';
 import { cn } from '@ui/components/cn';
 import { bridge } from '@/bridge';
 import type { Settings } from '@/bridge/types';
+import { CONVERSATION, type InterviewQuestion, type InterviewReply, type LearnedItem } from '@/bridge/areas/privacy';
 import { useOnboarding } from './context';
 import { textKey, toUnits, useReveal, type SpeechPart } from './flow-says';
 import { PushKeycaps } from './kit';
 import { TalkControls } from './talk-controls';
 import { FLOW, effectivePushKey, pushKeyWords } from './steps';
-import { appTones, firstName, names, sayList, speechTraits, terms, type LearnedItem } from './chat-learn';
 
-type QuestionId = 'name' | 'people' | 'words' | 'apps' | 'signoff' | 'talk';
-
-const QUESTIONS: readonly { id: QuestionId; ask: (name: string) => string; example: string }[] = [
-  { id: 'name', ask: () => 'First things first: what should I call you?', example: 'Sam' },
-  { id: 'people', ask: () => "Who do you write to most? Say a few names and I'll spell them your way.", example: 'Ashlee, Priya, and my manager Siobhan' },
-  {
-    id: 'words',
-    ask: (n) => `What do you work on${n ? `, ${n}` : ''}? Toss me any words I might trip on: products, places, jargon.`,
-    example: "I'm a nurse. Words like metoprolol and telemetry",
-  },
-  { id: 'apps', ask: () => 'Where will you talk to me most? Email, work chat, texts, notes, or AI apps?', example: 'Mostly Slack and email' },
-  { id: 'signoff', ask: () => 'How do you usually sign off a message?', example: 'Thanks so much, Sam' },
-  {
-    id: 'talk',
-    ask: () => "Last one. Tell me about your day for ten seconds, any way you like. I'm listening to how you talk, not what you say.",
-    example: 'Hold the key and just talk',
-  },
-];
-
-/** What Flow says back after a skip, a little different each time. */
-const SKIPS = ["No problem, let's keep going.", 'Fair enough.', 'All good, skipping that one.'];
-
-interface Outcome {
-  reaction: string;
-  learned: LearnedItem[];
-}
-
-const key = (kind: string, value: string) => `${kind}:${value.toLowerCase()}`;
-
-/** Turns one answer into real settings, dictionary words, or snippets, and Flow's reply. */
-async function apply(
-  id: QuestionId,
-  answer: string,
-  heard: { raw: string; durationMs: number } | null,
-  settings: Settings | null,
-  updateSettings: (patch: Partial<Settings>) => Promise<void>,
-  accountName: string | null,
-): Promise<Outcome> {
-  switch (id) {
-    case 'name': {
-      const name = firstName(answer, accountName);
-      if (!name) return { reaction: SKIPS[0] ?? '', learned: [] };
-      await updateSettings({ displayName: name });
-      return {
-        reaction: `Nice to meet you, ${name}.`,
-        learned: [{ key: key('name', name), kind: 'name', label: 'Your name', detail: name, previous: settings?.displayName ?? '' }],
-      };
-    }
-    case 'people':
-    case 'words': {
-      const found = id === 'people' ? names(answer).map((term) => ({ term, heardAs: undefined as string | undefined })) : terms(answer);
-      const learned: LearnedItem[] = [];
-      for (const { term, heardAs } of found) {
-        const entry = await bridge.dictionary.upsert(heardAs ? { term, heardAs, source: 'manual' } : { term, source: 'manual' });
-        const detail = heardAs ? `${term} (heard as ${heardAs})` : term;
-        learned.push({ key: key('dictionary', term), kind: 'dictionary', label: id === 'people' ? 'A name' : 'A word', detail, id: entry.id });
-      }
-      const said = found.map((f) => f.term);
-      if (found.length === 0) return { reaction: 'Noted.', learned };
-      return {
-        reaction: id === 'people' ? `Got it. I'll spell ${sayList(said)} just like that.` : `${sayList(said)}. They're in your dictionary now.`,
-        learned,
-      };
-    }
-    case 'apps': {
-      const tones = appTones(answer);
-      const styleKeys = Object.keys(tones.styles);
-      if (styleKeys.length === 0 && !tones.aiChat) return { reaction: "I'll match the tone to each app as you go.", learned: [] };
-      const previous: Record<string, unknown> = { styles: settings?.styles };
-      const patch: Partial<Settings> = {};
-      if (settings && styleKeys.length > 0) patch.styles = { ...settings.styles, ...tones.styles };
-      if (tones.aiChat) {
-        previous.smartMode = settings?.smartMode;
-        previous.promptMode = settings?.promptMode;
-        patch.smartMode = true;
-        patch.promptMode = true;
-      }
-      await updateSettings(patch);
-      return {
-        reaction: `Then I'll keep ${sayList(tones.summary)}.`,
-        learned: [{ key: 'settings:apps', kind: 'settings', label: 'Tone by app', detail: tones.summary.join(', '), previous }],
-      };
-    }
-    case 'signoff': {
-      const expansion = answer.trim().replace(/^["']|["']$/g, '');
-      if (!expansion) return { reaction: SKIPS[1] ?? '', learned: [] };
-      const snippet = await bridge.snippets.upsert({ trigger: 'sign off', expansion });
-      return {
-        reaction: `Say "sign off" anytime and I'll write that out.`,
-        learned: [{ key: 'snippet:sign off', kind: 'snippet', label: 'Snippet "sign off"', detail: expansion, id: snippet.id }],
-      };
-    }
-    case 'talk': {
-      if (!heard) return { reaction: "Thanks. Next time, say it out loud and I'll learn your pace.", learned: [] };
-      const traits = speechTraits(heard);
-      // Medium for everyone (D80): Flow's own model fixes grammar and punctuation; the ums only change what Flow says.
-      const cleanup = 'medium';
-      const ums = traits.fillersPer100 >= 3;
-      const previous: Record<string, unknown> = { cleanup: settings?.cleanup, spokenFormatting: settings?.spokenFormatting };
-      await updateSettings({ cleanup, ...(traits.spokenPunctuation ? { spokenFormatting: true } : {}) });
-      const pace = traits.wordsPerMinute > 0 ? `About ${traits.wordsPerMinute} words a minute` : 'Got your pace';
-      return {
-        reaction: `${pace}${ums ? ', with a few ums in there' : ''}. I'll ${ums ? 'tidy those up and fix the punctuation for you' : 'keep your wording and fix the punctuation'}.`,
-        learned: [
-          {
-            key: 'settings:talk',
-            kind: 'settings',
-            label: 'How you talk',
-            detail: `${traits.wordsPerMinute} words a minute, cleanup ${cleanup}${traits.spokenPunctuation ? ', spoken punctuation on' : ''}`,
-            previous,
-          },
-        ],
-      };
-    }
-  }
-}
+/** The conversation's questions, for the progress dots (permission questions have none). */
+const CONVERSATION_IDS: readonly string[] = CONVERSATION;
 
 /** Undoes one learned item. */
 async function forget(item: LearnedItem, updateSettings: (patch: Partial<Settings>) => Promise<void>) {
@@ -202,7 +91,7 @@ function plain(say: readonly SpeechPart[], keyWords: string): string {
 }
 
 export function ChatStep() {
-  const { memory, remember, settings, updateSettings, platform, practice, reduced, goTo, headingRef, announce, info } = useOnboarding();
+  const { memory, remember, settings, updateSettings, reloadSettings, platform, practice, reduced, goTo, headingRef, announce } = useOnboarding();
   const chat = memory.chat;
   const pushKey = effectivePushKey(settings, platform);
   const keyWords = pushKeyWords(pushKey);
@@ -210,21 +99,22 @@ export function ChatStep() {
   const [revealed, setRevealed] = useState(false);
   const answerRef = useRef<HTMLTextAreaElement | null>(null);
   const name = settings?.displayName ?? '';
-  const question = QUESTIONS[chat.index];
+  const question = chat.question;
+  const dot = question ? CONVERSATION_IDS.indexOf(question.id) : -1;
 
   const say: SpeechPart[] = (() => {
     if (chat.phase === 'intro')
       return [
-        `Hi, I'm ${FLOW}. Before you start, can I learn a little about how you talk? Six quick questions, about two minutes. Hold `,
+        `Hi, I'm ${FLOW}. Before you start, can I learn a little about how you talk? A few quick questions, about two minutes. Hold `,
         <PushKeycaps key="k" pushKey={pushKey} size="sm" /> as ReactElement,
         ' to answer, or just type.',
       ];
     if (chat.phase === 'react') return [chat.reaction];
     if (chat.phase === 'summary')
       return [chat.learned.length > 0 ? `Here's what I picked up${name ? `, ${name}` : ''}. Remove anything that's off.` : `All set${name ? `, ${name}` : ''}. You can teach me more anytime in Settings.`];
-    return [question?.ask(name) ?? ''];
+    return [question?.prompt ?? ''];
   })();
-  const lineId = `${chat.phase}-${chat.index}`;
+  const lineId = `${chat.phase}-${question?.id ?? ''}`;
 
   // Speak each new line when spoken replies are on; the app picks a natural voice or stays silent (D75).
   const spoken = plain(say, keyWords);
@@ -247,33 +137,50 @@ export function ChatStep() {
     if (chat.phase !== 'react' || !revealed || !voiceDone) return;
     const id = window.setTimeout(
       () => {
-        const next = chat.index + 1;
-        remember('chat', next < QUESTIONS.length ? { phase: 'ask', index: next, answer: '', heard: null } : { phase: 'summary', answer: '', heard: null });
+        remember('chat', chat.pending ? { phase: 'ask', question: chat.pending, pending: null, answer: '', heard: null } : { phase: 'summary', question: null, answer: '', heard: null });
       },
       reduced ? 500 : 600,
     );
     return () => window.clearTimeout(id);
-  }, [chat.phase, chat.index, revealed, voiceDone, reduced, remember]);
+  }, [chat.phase, chat.pending, revealed, voiceDone, reduced, remember]);
 
   // Keep the reply box ready for the talk key: dictation types into the focused field.
   useEffect(() => {
-    if (chat.phase === 'ask') answerRef.current?.focus();
-  }, [chat.phase, chat.index]);
+    if (chat.phase === 'ask' && question?.kind === 'text') answerRef.current?.focus();
+  }, [chat.phase, question]);
 
-  const submit = async (skip = false) => {
-    if (!question || busy) return;
-    const answer = skip ? '' : chat.answer.trim();
+  /** Asks the engine where to start (an interview left halfway picks up there). */
+  const begin = async () => {
     setBusy(true);
     try {
-      const outcome = answer
-        ? await apply(question.id, answer, chat.heard, settings, updateSettings, info?.fullName ?? null)
-        : { reaction: SKIPS[chat.index % SKIPS.length] ?? 'Okay.', learned: [] };
-      const learned = [...chat.learned.filter((l) => !outcome.learned.some((n) => n.key === l.key)), ...outcome.learned];
-      const reaction = outcome.reaction.charAt(0).toUpperCase() + outcome.reaction.slice(1);
-      remember('chat', { phase: 'react', reaction, learned });
+      const first = await bridge.privacy.interview.next();
+      remember('chat', first ? { phase: 'ask', question: first, pending: null, answer: '', heard: null } : { phase: 'summary', question: null });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startOver = async () => {
+    await bridge.privacy.interview.reset();
+    await begin();
+  };
+
+  /** Sends the typed or spoken answer, a choice, or a skip (empty). */
+  const submit = async (given?: string) => {
+    if (!question || busy) return;
+    const answer = (given ?? chat.answer).trim();
+    setBusy(true);
+    try {
+      const heard = chat.heard ? { raw: chat.heard.raw, durationMs: chat.heard.durationMs } : null;
+      const reply: InterviewReply =
+        answer || (question.id === 'talk' && heard) ? await bridge.privacy.interview.answer(question.id, answer, heard) : await bridge.privacy.interview.skip(question.id);
+      const learned = [...chat.learned.filter((l) => !reply.learned.some((n) => n.key === l.key)), ...reply.learned];
+      const reaction = reply.saidBack.charAt(0).toUpperCase() + reply.saidBack.slice(1);
+      remember('chat', { phase: 'react', reaction, learned, pending: reply.next });
       announce(reaction);
+      await reloadSettings();
     } catch {
-      remember('chat', { phase: 'react', reaction: "Hmm, I couldn't save that one. Let's keep going.", learned: chat.learned });
+      remember('chat', { phase: 'react', reaction: "Hmm, I couldn't save that one. Let's keep going.", pending: null });
     } finally {
       setBusy(false);
     }
@@ -312,10 +219,10 @@ export function ChatStep() {
         <ComicBubble id={lineId} say={say} srText={spoken} onDone={() => setRevealed(true)} />
       </div>
 
-      {chat.phase !== 'intro' && chat.phase !== 'summary' && (
-        <div className="flex items-center gap-1.5 self-end" role="img" aria-label={`Question ${Math.min(chat.index + 1, QUESTIONS.length)} of ${QUESTIONS.length}`}>
-          {QUESTIONS.map((q, i) => (
-            <span key={q.id} className={cn('block size-2.5', i < chat.index || (i === chat.index && chat.phase === 'react') ? 'bg-ink' : '[box-shadow:inset_0_0_0_2px_var(--rule)]')} />
+      {chat.phase !== 'intro' && chat.phase !== 'summary' && dot >= 0 && (
+        <div className="flex items-center gap-1.5 self-end" role="img" aria-label={`Question ${dot + 1} of ${CONVERSATION_IDS.length}`}>
+          {CONVERSATION_IDS.map((id, i) => (
+            <span key={id} className={cn('block size-2.5', i < dot || (i === dot && chat.phase === 'react') ? 'bg-ink' : '[box-shadow:inset_0_0_0_2px_var(--rule)]')} />
           ))}
         </div>
       )}
@@ -325,13 +232,15 @@ export function ChatStep() {
           <Button variant="ghost" onClick={() => goTo('modes')}>
             Maybe later
           </Button>
-          <Button variant="primary" onClick={() => remember('chat', { phase: 'ask', index: 0 })}>
+          <Button variant="primary" loading={busy} onClick={() => void begin()}>
             Sure, ask away
           </Button>
         </div>
       )}
 
-      {chat.phase === 'ask' && question && (
+      {chat.phase === 'ask' && question && question.kind !== 'text' && <ChoiceRow question={question} busy={busy} onPick={(choice) => void submit(choice)} />}
+
+      {chat.phase === 'ask' && question && question.kind === 'text' && (
         <div className="flex flex-col gap-3">
           <div className="relative isolate ml-auto w-full max-w-[36rem] px-4 py-3">
             <FrameLayer className="[--frame-color:var(--rule)] [--frame-fill:var(--paper)]" />
@@ -340,7 +249,7 @@ export function ChatStep() {
               value={chat.answer}
               rows={2}
               aria-label="Your answer"
-              placeholder={`Hold ${keyWords} and talk, or type. For example: ${question.example}`}
+              placeholder={`Hold ${keyWords} and talk, or type. For example: ${question.hint}`}
               onChange={(event) => remember('chat', { answer: event.target.value })}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.shiftKey) {
@@ -377,7 +286,7 @@ export function ChatStep() {
             </ul>
           )}
           <div className="flex flex-wrap items-center justify-end gap-3">
-            <Button variant="ghost" onClick={() => remember('chat', { phase: 'ask', index: 0, answer: '', heard: null })}>
+            <Button variant="ghost" onClick={() => void startOver()}>
               Start over
             </Button>
             <Button variant="primary" onClick={() => goTo('modes')}>
@@ -386,6 +295,23 @@ export function ChatStep() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** A choice question (the wake word) or a permission question: one button per answer. "Not now" skips. */
+function ChoiceRow({ question, busy, onPick }: { question: InterviewQuestion; busy: boolean; onPick: (choice: string) => void }) {
+  const last = question.choices.length - 1;
+  return (
+    <div className="flex flex-col items-end gap-2">
+      <p className="text-[13px] leading-5 text-ink-muted">{question.hint}</p>
+      <div className="flex flex-wrap items-center justify-end gap-3">
+        {question.choices.map((choice, i) => (
+          <Button key={choice} variant={i === 0 ? 'primary' : 'secondary'} disabled={busy} onClick={() => onPick(question.kind === 'permission' && i === last ? '' : choice)}>
+            {choice}
+          </Button>
+        ))}
+      </div>
     </div>
   );
 }

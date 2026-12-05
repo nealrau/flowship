@@ -25,6 +25,8 @@ import {
 } from './settings-sections';
 import { OtherAgentsSection } from './agent/other-agents';
 import { AgentSection } from './agent/agent-settings';
+import { PerformanceSection } from './performance-settings';
+import { AccountSection } from './account/account-section';
 
 export interface SettingsScreenProps {
   /** The section in the address. */
@@ -63,6 +65,9 @@ export function SettingsScreen({ section, page }: SettingsScreenProps) {
     case 'polish':
       body = <PolishSection />;
       break;
+    case 'performance':
+      body = <PerformanceSection />;
+      break;
     case 'history':
       body = <HistorySection />;
       break;
@@ -80,6 +85,9 @@ export function SettingsScreen({ section, page }: SettingsScreenProps) {
       break;
     case 'other-agents':
       body = <OtherAgentsSection page={page} />;
+      break;
+    case 'account':
+      body = <AccountSection />;
       break;
     case 'about':
       body = <AboutSection />;

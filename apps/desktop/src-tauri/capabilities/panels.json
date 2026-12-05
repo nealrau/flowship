@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "panels",
+  "description": "The panels that never take the keyboard: the dictation bubble, the Agent overlay (one per extra monitor on Windows) and the approval queue. Their pages listen to events and call FlowShip's own commands. They hold no window permission: a page that could show or focus its window could take the keyboard from the app the person is in.",
+  "windows": ["bubble", "agent-overlay", "agent-overlay-m*", "approval-queue"],
+  "permissions": ["core:event:default"]
+}

@@ -4,14 +4,25 @@
 //! crate wraps these types for the UI boundary.
 
 pub mod agent;
+pub mod approvals;
+pub mod bindings;
+pub mod buddies;
+pub mod device;
 pub mod dictation;
 pub mod diff;
+pub mod disclosure;
 pub mod edits;
+pub mod interview;
 pub mod known;
 pub mod learn;
+pub mod listen;
+pub mod live;
+pub mod model_pick;
 pub mod permissions;
 pub mod pipeline;
+pub mod plan;
 pub mod providers;
+pub mod refusal;
 pub mod smart;
 pub mod spoken;
 pub mod streak;
@@ -20,9 +31,10 @@ pub mod text;
 pub mod token;
 pub mod ui_risk;
 pub mod update;
+pub mod updates;
 pub mod wake;
 
 pub use known::{Known, KnownKind, Lexicon};
-pub use pipeline::{Cleanup, Context, Options, Output, process};
+pub use pipeline::{Cleanup, Context, Options, Output, Stage, process};
 pub use smart::{AppKind, StyleCategory, classify, prompt_mode};
 pub use text::{DictEntry, Snippet, Tone};

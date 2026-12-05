@@ -6,7 +6,11 @@
 //!   effort set explicitly because its default is only `medium`.
 //! - Streaming with `max_tokens` 64000 and `eager_input_streaming` on every
 //!   tool; tool input is parsed strictly and handed back when it is broken.
-//! - Top-level `cache_control` so the growing transcript is cached.
+//! - Prompt caching: a breakpoint on the last tool, one on the system rules
+//!   (both fixed for the whole task, so Buddies and later turns read them),
+//!   and top-level automatic caching for the growing conversation. Lines that
+//!   change come in the messages, after this prefix. Old results are trimmed
+//!   in one batch when the history grows large (`super::tokens`).
 //! - `fallbacks: "default"` (beta `server-side-fallback-2026-07-01`) so a
 //!   safety decline is retried on Anthropic's recommended model.
 //! - Assistant turns, thinking blocks included, are sent back unchanged; the
@@ -27,7 +31,7 @@ use std::time::Duration;
 
 pub const API_VERSION: &str = "2026-10-21";
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
-const MAX_TOKENS: u64 = 64_000;
+const MAX_TOKENS: u64 = super::rules::OUTPUT_LIMIT_STREAMED;
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 /// How long a stream may go quiet (the API sends pings while it works).
@@ -44,19 +48,9 @@ pub struct Caps {
 
 pub fn caps(model: &str) -> Caps {
     let m = model.trim();
-    let adaptive = [
-        "claude-fable-5",
-        "claude-mythos-5",
-        "claude-opus-5",
-        "claude-opus-4-8",
-        "claude-opus-4-7",
-        "claude-opus-4-6",
-        "claude-sonnet-5",
-        "claude-sonnet-4-6",
-        "claude-haiku-5",
-    ]
-    .iter()
-    .any(|p| m.starts_with(p));
+    let adaptive = ["claude-fable-5", "claude-mythos-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-5"]
+        .iter()
+        .any(|p| m.starts_with(p));
     // Fable and Mythos start at high; the Opus, Sonnet, and Haiku lines at medium for agentic coding.
     let effort = if !adaptive {
         None
@@ -66,8 +60,7 @@ pub fn caps(model: &str) -> Caps {
         Some("medium")
     };
     let fallback = ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"].contains(&m);
-    let binding = adaptive
-        && ["claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].contains(&m);
+    let binding = adaptive && ["claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].contains(&m);
     Caps { adaptive, effort, fallback, binding }
 }
 
@@ -91,17 +84,20 @@ pub fn betas(model: &str) -> Option<String> {
 
 pub fn request_body(model: &str, system: &str, tools: &[ToolSpec], messages: &[Value]) -> Value {
     let caps = caps(model);
-    let tools: Vec<Value> = tools
-        .iter()
-        .map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.schema, "eager_input_streaming": true }))
-        .collect();
+    let mut tools: Vec<Value> = tools.iter().map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.schema, "eager_input_streaming": true })).collect();
+    // Breakpoint 1: the tools, which never change during a task.
+    if let Some(last) = tools.last_mut() {
+        last["cache_control"] = json!({ "type": "ephemeral" });
+    }
     let mut body = json!({
         "model": model,
         "max_tokens": MAX_TOKENS,
         "stream": true,
-        "system": system,
+        // Breakpoint 2: the system rules, fixed for the task (no dates or modes in it).
+        "system": [{ "type": "text", "text": system, "cache_control": { "type": "ephemeral" } }],
         "tools": tools,
         "messages": messages,
+        // Breakpoint 3: automatic, on the newest block of the growing conversation.
         "cache_control": { "type": "ephemeral" },
     });
     if caps.adaptive {
@@ -178,6 +174,14 @@ pub struct Accumulator {
     category: Option<String>,
     tokens: [u64; 4],
     done: bool,
+    /// The model `message_start` named (after a fallback before any output, or a sticky turn, the fallback model).
+    started_by: Option<String>,
+    /// The model a mid-stream `fallback` block handed over to.
+    handed_to: Option<String>,
+    /// The reply says a fallback model ran: a `fallback` block, or a
+    /// `fallback_message` entry in `usage.iterations` (sticky turns carry no
+    /// block, only the entry).
+    fell_back: bool,
 }
 
 #[derive(Debug)]
@@ -186,6 +190,10 @@ pub struct Finished {
     pub calls: Vec<ToolCall>,
     pub stop: Stop,
     pub usage: Usage,
+    /// The model that produced the answer, as the stream says.
+    pub model: Option<String>,
+    /// The stream says the provider's fallback model answered.
+    pub fell_back: bool,
 }
 
 fn append(block: &mut Value, field: &str, text: &str) {
@@ -214,6 +222,10 @@ impl Accumulator {
                 *slot = n;
             }
         }
+        // The served-by signal (claude-api reference, refusal fallbacks): a fallback model ran.
+        if u.get("iterations").and_then(Value::as_array).is_some_and(|list| list.iter().any(|entry| kind(entry) == "fallback_message")) {
+            self.fell_back = true;
+        }
     }
 
     pub fn apply(&mut self, data: &Value) -> Result<Option<Signal>, String> {
@@ -223,6 +235,7 @@ impl Accumulator {
                 if let Some(u) = data.pointer("/message/usage") {
                     self.read_usage(u);
                 }
+                self.started_by = data.pointer("/message/model").and_then(Value::as_str).map(str::to_string);
             }
             "content_block_start" => {
                 let Some(i) = index() else { return Ok(None) };
@@ -232,6 +245,12 @@ impl Accumulator {
                 }
                 if kind(&block) == "tool_use" {
                     self.partial.insert(i, String::new());
+                }
+                if kind(&block) == "fallback" {
+                    self.fell_back = true;
+                    if let Some(to) = block.pointer("/to/model").and_then(Value::as_str) {
+                        self.handed_to = Some(to.to_string());
+                    }
                 }
                 self.blocks[i] = block;
             }
@@ -296,9 +315,15 @@ impl Accumulator {
         Ok(None)
     }
 
-    pub fn finish(self) -> Result<Finished, String> {
+    pub fn finish(mut self) -> Result<Finished, String> {
         if !self.done && self.stop_reason.is_none() {
             return Err("The reply from Anthropic stopped before it finished. Try again.".into());
+        }
+        // A tool call whose block never closed was cut off: it is never used (Agent speed acts on whole calls only).
+        for (i, raw) in std::mem::take(&mut self.partial) {
+            if let Some(id) = self.blocks.get(i).and_then(|b| b.get("id")).and_then(Value::as_str) {
+                self.invalid.insert(id.to_string(), raw);
+            }
         }
         let content = echo_content(self.blocks.into_iter().filter(|b| !b.is_null()).collect());
         let calls = content
@@ -323,7 +348,9 @@ impl Accumulator {
             _ => Stop::EndTurn,
         };
         let [input, created, read, output] = self.tokens;
-        Ok(Finished { content, calls, stop, usage: Usage { input_tokens: input + created + read, output_tokens: output } })
+        let model = self.handed_to.or(self.started_by);
+        let usage = Usage { input_tokens: input + created + read, output_tokens: output, cache_read_tokens: read, cache_write_tokens: created };
+        Ok(Finished { content, calls, stop, usage, model, fell_back: self.fell_back })
     }
 }
 
@@ -337,6 +364,10 @@ pub struct AnthropicConversation {
     messages: Vec<Value>,
     /// Effort instead of the model's default (screen tasks reason harder than Code's edits).
     effort: Option<&'static str>,
+    /// Batches of old results trimmed so far (`tidy`).
+    trims: usize,
+    /// An output limit for this turn instead of the streamed default (small for quick steps).
+    limit: Option<u64>,
 }
 
 impl AnthropicConversation {
@@ -350,6 +381,8 @@ impl AnthropicConversation {
             tools,
             messages: vec![json!({ "role": "user", "content": prompt })],
             effort: None,
+            trims: 0,
+            limit: None,
         }
     }
 
@@ -357,6 +390,16 @@ impl AnthropicConversation {
     pub fn with_effort(mut self, effort: &'static str) -> AnthropicConversation {
         self.effort = Some(effort);
         self
+    }
+
+    /// The next turns run on `model`, with `effort` and an output limit (Agent
+    /// speed: quick steps on the fast model at low effort). The history goes
+    /// back unchanged; thinking blocks another model cannot read are dropped
+    /// by the API (`drop_block`).
+    pub fn set_turn(&mut self, model: &str, effort: Option<&'static str>, limit: Option<u64>) {
+        self.model = model.to_string();
+        self.effort = effort;
+        self.limit = limit;
     }
 
     /// Adds tool results whose content may hold pictures as well as text
@@ -376,23 +419,53 @@ impl AnthropicConversation {
         Ok(headers)
     }
 
-    async fn turn(&mut self, on_text: &TextSink<'_>) -> Result<ModelTurn, String> {
+    /// The request body the next turn sends, for tests that compare providers.
+    #[cfg(test)]
+    pub fn body(&self) -> Value {
+        self.request()
+    }
+
+    /// The next turn's request: the cached prefix, the history, and this turn's model, effort, and limit.
+    fn request(&self) -> Value {
         let mut body = request_body(&self.model, &self.system, &self.tools, &self.messages);
         if let Some(effort) = self.effort
             && caps(&self.model).effort.is_some()
         {
             body["output_config"] = json!({ "effort": effort });
         }
+        if let Some(limit) = self.limit {
+            body["max_tokens"] = json!(limit);
+        }
+        body
+    }
+
+    /// How many times old results were trimmed from the history; a reading
+    /// sent before a trim is no longer there for the model.
+    pub fn trims(&self) -> usize {
+        self.trims
+    }
+
+    /// Trims old results in one batch, only when the history is large.
+    pub fn tidy(&mut self) {
+        if super::tokens::tidy(&mut self.messages) {
+            self.trims += 1;
+        }
+    }
+
+    async fn turn(&mut self, on_text: &TextSink<'_>) -> Result<ModelTurn, String> {
+        self.tidy();
+        let body = self.request();
+        let started = std::time::Instant::now();
+        let mut first_byte = None;
         let mut response = net::post_json(&self.http, &self.url, self.headers()?, &body, "Anthropic", None).await?;
         let mut parser = SseParser::default();
         let mut acc = Accumulator::default();
         let mut text = Paragraphs::default();
         loop {
-            let chunk = tokio::time::timeout(IDLE, response.chunk())
-                .await
-                .map_err(|_| "Anthropic stopped sending the reply. Try again.".to_string())?
-                .map_err(|e| net::network_error("Anthropic", &e))?;
+            let chunk =
+                tokio::time::timeout(IDLE, response.chunk()).await.map_err(|_| "Anthropic stopped sending the reply. Try again.".to_string())?.map_err(|e| net::network_error("Anthropic", &e))?;
             let Some(bytes) = chunk else { break };
+            first_byte.get_or_insert_with(|| started.elapsed());
             for event in parser.push(&bytes) {
                 if event.data.trim().is_empty() {
                     continue;
@@ -410,7 +483,9 @@ impl AnthropicConversation {
         if !finished.content.is_empty() {
             self.messages.push(json!({ "role": "assistant", "content": finished.content }));
         }
-        Ok(ModelTurn { tool_calls: finished.calls, stop: finished.stop, usage: finished.usage })
+        // The model that answered this turn, and whether the reply says Anthropic's fallback ran.
+        let timing = super::timing::TurnTiming { first_byte: first_byte.unwrap_or_else(|| started.elapsed()), total: started.elapsed(), paced: std::time::Duration::ZERO };
+        Ok(ModelTurn { tool_calls: finished.calls, stop: finished.stop, usage: finished.usage, model: finished.model, fell_back: finished.fell_back, timing })
     }
 }
 
@@ -437,7 +512,7 @@ mod tests {
         assert_eq!(body["model"], "claude-opus-5-5");
         assert_eq!(body["max_tokens"], 64000);
         assert_eq!(body["stream"], true);
-        assert_eq!(body["system"], "system text");
+        assert_eq!(body["system"], json!([{"type": "text", "text": "system text", "cache_control": {"type": "ephemeral"}}]));
         assert_eq!(body["thinking"], json!({"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}));
         assert_eq!(body["output_config"], json!({"effort": "medium"}));
         assert_eq!(body["fallbacks"], "default");
@@ -449,6 +524,8 @@ mod tests {
         let tools = body["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 7);
         assert!(tools.iter().all(|t| t["eager_input_streaming"] == true && t["input_schema"]["type"] == "object"));
+        assert_eq!(tools[6]["cache_control"], json!({"type": "ephemeral"}), "the last tool carries the tools breakpoint");
+        assert!(tools[..6].iter().all(|t| t.get("cache_control").is_none()));
         assert_eq!(betas(DEFAULT_MODEL).as_deref(), Some("server-side-fallback-2026-07-01,thinking-binding-controls-2026-08-01"));
         assert_eq!(messages_url("https://api.anthropic.com"), "https://api.anthropic.com/v1/messages");
         assert_eq!(messages_url("https://proxy.example.com/v1/"), "https://proxy.example.com/v1/messages");
@@ -524,7 +601,7 @@ mod tests {
         let finished = finished.unwrap();
         assert_eq!(said, vec!["I will read the file."]);
         assert_eq!(finished.stop, Stop::ToolUse);
-        assert_eq!(finished.usage, Usage { input_tokens: 2000, output_tokens: 87 });
+        assert_eq!(finished.usage, Usage { input_tokens: 2000, output_tokens: 87, cache_read_tokens: 500, cache_write_tokens: 300 });
         assert_eq!(
             finished.content,
             vec![
@@ -563,13 +640,71 @@ mod tests {
         assert_eq!(finished.stop, Stop::Refusal(Some("cyber".into())));
         assert!(finished.content.is_empty());
 
-        let overloaded = sse(&[
-            json!({"type": "message_start", "message": {"usage": {}}}),
-            json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
-        ]);
+        let overloaded = sse(&[json!({"type": "message_start", "message": {"usage": {}}}), json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}})]);
         assert!(run_stream(&overloaded).0.unwrap_err().contains("busy"));
         let cut = sse(&[json!({"type": "message_start", "message": {"usage": {}}})]);
         assert!(run_stream(&cut).0.unwrap_err().contains("stopped before it finished"));
+    }
+
+    /// Idea 5, item 7: when Anthropic's own fallback answers, the model that
+    /// answered is known, so Flow can name it truthfully.
+    #[test]
+    fn declined_then_answered_by_the_fallback_model_is_named() {
+        // A decline before any output: message_start already names the fallback model.
+        let before = sse(&[
+            json!({"type": "message_start", "message": {"model": "claude-opus-5", "usage": {"input_tokens": 10, "output_tokens": 1}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "fallback", "from": {"model": "claude-opus-5-5"}, "to": {"model": "claude-opus-5"}}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Done."}}),
+            json!({"type": "content_block_stop", "index": 1}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
+            json!({"type": "message_stop"}),
+        ]);
+        let finished = run_stream(&before).0.unwrap();
+        assert_eq!((finished.model.as_deref(), finished.fell_back), (Some("claude-opus-5"), true));
+        // Mid-stream: the fallback block names the model that took over.
+        let mid = sse(&[
+            json!({"type": "message_start", "message": {"model": "claude-opus-5-5", "usage": {"input_tokens": 10, "output_tokens": 1}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "fallback", "from": {"model": "claude-opus-5-5"}, "to": {"model": "claude-opus-4-8"}}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
+            json!({"type": "message_stop"}),
+        ]);
+        let finished = run_stream(&mid).0.unwrap();
+        assert_eq!((finished.model.as_deref(), finished.fell_back), (Some("claude-opus-4-8"), true));
+        // A sticky turn: no block, only a fallback_message entry in usage.iterations.
+        let sticky = sse(&[
+            json!({"type": "message_start", "message": {"model": "claude-opus-5", "usage": {"input_tokens": 10, "output_tokens": 1}}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5, "iterations": [{"type": "fallback_message", "model": "claude-opus-5", "input_tokens": 10, "output_tokens": 5}]}}),
+            json!({"type": "message_stop"}),
+        ]);
+        let finished = run_stream(&sticky).0.unwrap();
+        assert_eq!((finished.model.as_deref(), finished.fell_back), (Some("claude-opus-5"), true));
+        // An alias answered under its full id, with no fallback in the reply: not a fallback.
+        let alias = sse(&[
+            json!({"type": "message_start", "message": {"model": "claude-sonnet-4-5-20250929", "usage": {"input_tokens": 10, "output_tokens": 1}}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5, "iterations": [{"type": "message", "input_tokens": 10, "output_tokens": 5}]}}),
+            json!({"type": "message_stop"}),
+        ]);
+        let finished = run_stream(&alias).0.unwrap();
+        assert_eq!((finished.model.as_deref(), finished.fell_back), (Some("claude-sonnet-4-5-20250929"), false));
+    }
+
+    /// Agent speed, 3c: a tool call whose block never closed (the reply was
+    /// cut) is never used, even when what arrived of it parses.
+    #[test]
+    fn speed_streaming_a_cut_call_is_never_used() {
+        let cut = sse(&[
+            json!({"type": "message_start", "message": {"model": "claude-haiku-5-5", "usage": {"input_tokens": 10, "output_tokens": 1}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "click", "input": {}}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"id\": \"e3-1\"}"}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 8192}}),
+            json!({"type": "message_stop"}),
+        ]);
+        let finished = run_stream(&cut).0.unwrap();
+        assert_eq!(finished.stop, Stop::MaxTokens);
+        assert!(finished.calls[0].input.is_err(), "a call that never closed is not whole: {:?}", finished.calls[0].input);
     }
 
     #[test]

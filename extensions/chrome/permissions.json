@@ -1,0 +1,13 @@
+{
+  "singlePurpose": "Lets Flow, the assistant in the FlowShip app on the same computer, read and use web pages in Chrome when the user asks it to.",
+  "remoteCode": "No. The extension has no remote code: every script it runs is in the package, and it makes no network requests at all.",
+  "permissions": {
+    "nativeMessaging": "The extension talks to the FlowShip app on the same computer through Chrome's native messaging, the only way an extension can reach a local app without opening a network port. Chrome allows only the extension ids named in FlowShip's connection file.",
+    "scripting": "Reads a page's text and presses, types, and chooses on it when Flow's task needs that, by running the package's own functions in the tab with chrome.scripting.executeScript.",
+    "alarms": "Wakes the extension once a minute so it can reconnect to the FlowShip app after Chrome or the app restarts."
+  },
+  "optional_host_permissions": {
+    "<all_urls>": "Asked for when the user clicks Allow on all sites in the extension's popup. Flow works on whatever page the user's task is about, so it cannot be limited to a list of sites; until the user allows it, the extension can read and use no page."
+  },
+  "dataUsage": "The extension itself collects nothing and sends nothing to its developer, and makes no network requests. When the user asks Flow to work on a page, the text of that page (and what Flow types into it) goes to the FlowShip app on the same computer, and FlowShip sends it on to the AI model the user chose there: the provider of the user's own key, or FlowShip's service on a Premium plan. Password fields and other secret fields are never read."
+}

@@ -34,6 +34,8 @@ import { SmartModeScreen } from './smart-mode-screen';
 import { SettingsScreen } from './settings-screen';
 import { MODE_ID_PREFIX, Sidebar } from './sidebar';
 import { UpdateDialog } from './update-dialog';
+import { InstallOffer } from './install-pass';
+import { RELOAD_LABEL, readyNotice, rolledBackNotice } from './update-view';
 import { useMainSettings } from './use-main-settings';
 import {
   SCRIBE_VIEWS,
@@ -59,12 +61,14 @@ const SECTION_COMMAND_LABEL: Record<SettingsSection, string> = {
   language: 'Language settings',
   speech: 'Speech engine and models',
   polish: 'Polish model',
+  performance: 'Performance: quality, balanced, or battery',
   history: 'History retention',
   appearance: 'Theme and launch at login',
   updates: 'Updates and channel',
   privacy: 'Privacy and network',
   agent: 'Agent settings: permissions',
   'other-agents': 'Other agents: Claude Code, Codex, MCP',
+  account: 'Account and plan: Free or Premium',
   about: `About ${brand.name}`,
 };
 
@@ -274,12 +278,13 @@ export function MainWindow() {
     if (updates.state === 'ready' && updates.version && announcedVersion.current !== updates.version) {
       announcedVersion.current = updates.version;
       userChecked.current = false;
+      const notice = readyNotice(updates, brand.name);
       notify({
         id: 'update-ready',
         kind: 'info',
-        title: 'Update ready',
-        message: `${brand.name} ${updates.version}. Relaunch whenever it suits you.`,
-        action: { label: 'Update', onAction: () => openUpdate() },
+        title: notice.title,
+        message: notice.message,
+        action: { label: notice.actionLabel, onAction: () => openUpdate() },
       });
     } else if (userChecked.current && updates.state === 'up-to-date') {
       userChecked.current = false;
@@ -288,7 +293,20 @@ export function MainWindow() {
       userChecked.current = false;
       notify({ id: 'update-error', kind: 'warning', title: 'Update check failed', message: updates.message ?? 'Check your connection and try again.' });
     }
+    // A new version that did not start was replaced by the one before it: say so once.
+    if (updates.rolledBack) {
+      const notice = rolledBackNotice(updates.rolledBack, brand.name);
+      notify({ id: 'update-undone', kind: 'warning', title: notice.title, message: notice.message });
+      void bridge.updates.dismissNotice();
+    }
   }, [updates, notify]);
+
+  // The network came back: look for an update at once if the last look did not work. Quiet.
+  useEffect(() => {
+    const online = () => void bridge.updates.networkBack();
+    window.addEventListener('online', online);
+    return () => window.removeEventListener('online', online);
+  }, []);
 
   const checkForUpdates = useCallback(() => {
     userChecked.current = true;
@@ -303,6 +321,9 @@ export function MainWindow() {
       dismiss('update-ready');
       setUpdateOpen(false);
       if (!isNative) notify({ kind: 'success', title: 'Update installed', message: 'In the browser preview nothing relaunches.' });
+    } catch (error) {
+      // The update stays ready; the dialog shows the reason and the person can try again.
+      notify({ id: 'update-install-failed', kind: 'warning', title: 'Not updated', message: typeof error === 'string' ? error : 'The update could not be installed. Nothing was changed.' });
     } finally {
       setRelaunching(false);
     }
@@ -368,7 +389,7 @@ export function MainWindow() {
       { item: { label: 'Check for updates', group: 'Actions', keywords: 'upgrade version' }, run: checkForUpdates },
     );
     if (updates?.state === 'ready') {
-      list.push({ item: { label: `Relaunch to update to ${updates.version ?? 'the new version'}`, group: 'Actions', keywords: 'install update' }, run: () => openUpdate() });
+      list.push({ item: { label: `${RELOAD_LABEL}${updates.version ? ` (${updates.version})` : ''}`, group: 'Actions', keywords: 'install update' }, run: () => openUpdate() });
     }
     list.push(
       { item: { label: 'Add a word to the dictionary', group: 'Actions', keywords: 'name spelling vocabulary' }, run: () => go('dictionary', { action: 'add-word' }) },
@@ -464,7 +485,7 @@ export function MainWindow() {
               <UpdateButton
                 state={relaunching ? 'installing' : 'ready'}
                 version={updates?.version}
-                label={`Update ${brand.name}`}
+                label={RELOAD_LABEL}
                 onClick={(event) => openUpdate(event.currentTarget)}
               />
             )}
@@ -489,6 +510,8 @@ export function MainWindow() {
       <McpRequests />
       {/* An action another agent asked for, waiting for your OK: asked one at a time, from any screen. */}
       <McpAsks />
+      {/* After an update: the setup's one pass, offered once when something this computer needs is missing. */}
+      <InstallOffer device={`this ${deviceWord(system?.platform)}`} />
       {/* Browser preview: Flow's ring and cursor over any screen (Agent draws its own with its plan). Natively a separate window does this. */}
       {!isNative && view !== 'agent' && <AgentOverlay />}
 

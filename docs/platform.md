@@ -36,6 +36,7 @@ Every function can be called from any thread and never panics. Failures come bac
 | `make_overlay` | Converts the window into an `NSPanel` subclass with tauri-nspanel 2.1: cannot become key or main, floating, does not hide on deactivate, works when modal. Adds the non-activating style mask; collection behavior canJoinAllSpaces, fullScreenAuxiliary, stationary, ignoresCycle; level `NSStatusWindowLevel` (25). Ignores mouse events unless `interactive`. Runs on the main thread and waits up to 2 s. | Sets tao's own flags (not focusable, always on top, skip taskbar, ignore cursor events unless `interactive`), then `WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW` and `WS_EX_TOPMOST`, plus `WS_EX_TRANSPARENT` and `WS_EX_LAYERED` when not interactive. |
 | `show_overlay`, `hide_overlay` | `orderFrontRegardless` (never `makeKeyAndOrderFront`) and `orderOut:`, on the main thread. | `ShowWindow(SW_SHOWNOACTIVATE)` plus the top of the topmost band (styles re-applied first), and `ShowWindow(SW_HIDE)`. |
 | `bubble_position` | Picks the screen under `NSEvent.mouseLocation` and takes the bottom centre of its `visibleFrame`, 8 pt above the Dock. Returns logical points with the origin at the top-left of the primary screen: `y = primary_height - cocoa_top_edge`, the same flip tao uses. If the main thread does not answer within 300 ms, it falls back to CoreGraphics display bounds minus a 72 pt Dock allowance. | Takes the bottom centre of the work area of the monitor under the cursor, 8 px above the taskbar. Physical pixels are divided by that monitor's scale (`GetDpiForMonitor` / 96). |
+| `pointer_location` | `CGEventGetLocation`: points from the main display's top-left. | `GetCursorPos` (physical pixels), minus the main monitor's origin and divided by its scale: the logical space Flow's cursor overlay draws in and reports its click areas in (`to_overlay_space`). The see-and-act layer's frames and the front window frame go through the same conversion before they reach the overlay. |
 
 ### Paste path
 
@@ -142,6 +143,7 @@ Windows, all of it. In particular:
 - clipboard owners with delayed rendering, which can stall a snapshot;
 - the interplay with tao's style rewriting;
 - `bubble_position` with mixed DPI monitors. Tauri converts a `LogicalPosition` with the scale of the monitor the window is currently on.
+- Flow's cursor and the banner's click area at 125 %, 150 % and 200 % scaling. The overlay covers the main monitor only, so a target on another monitor shows no cursor (not yet).
 
 ## Verification done
 
@@ -172,7 +174,7 @@ Flow's native see-and-act layer (D72) lives beside the platform layer, in `src/u
 | Typing | Into the front app through dictation's insertion (paste with clipboard restore, or AX); into a background app with `AXSelectedText`, then keystrokes carrying the text posted to the process. |
 | Keys and scrolling | `CGEventPostToPid` to the target process only, tagged with FlowShip's synthetic-event value so its own key tap ignores them. Scroll wheel events carry the target's location; the pointer never moves. Letter shortcuts use ANSI key positions. |
 | Web content | Chrome-family browsers get `AXEnhancedUserInterface` for ten seconds at a time (it upsets window managers if left on; it is left alone when VoiceOver set it); Electron apps (an `Electron Framework.framework` in the bundle) get `AXManualAccessibility` once. |
-| Watch and Ninja | Watch brings the target app forward (`AXFrontmost`, then `NSRunningApplication.activate`). Ninja acts in the background and shows Flow's cursor only where a hit test at the target finds the target app. |
+| Watch and Ghost | Watch brings the target app forward (`AXFrontmost`, then `NSRunningApplication.activate`). Ghost acts in the background and shows Flow's cursor only where a hit test at the target finds the target app. |
 | Look | The Swift helper captures one window with ScreenCaptureKit (`desktopIndependentWindow`, so the overlay is never in it), runs Vision text recognition at the fast level, and returns a JPEG at most 1,568 pixels on the long side (docs/engine-protocol.md). It needs Screen Recording, which is asked for once, the first time `look` is used. |
 
 Verified live on the development Mac (macOS 27.2.1, Accessibility granted to the session; `src/uia/tests.rs`):

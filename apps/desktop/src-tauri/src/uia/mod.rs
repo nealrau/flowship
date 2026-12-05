@@ -8,7 +8,8 @@
 //! | `registry` | element ids, their generation, and when they expire |
 //! | `keys` | shortcuts such as "cmd+shift+t" as macOS key codes |
 //! | `macos` | the [`Platform`] on macOS: Accessibility, CGEventPostToPid |
-//! | `unsupported` | every other system (Windows UI Automation comes later) |
+//! | `windows` (module `win`) | the [`Platform`] on Windows: UI Automation, SendInput, window messages (idea 9) |
+//! | `unsupported` | every other system |
 //!
 //! Rules that hold for every caller:
 //!
@@ -20,8 +21,24 @@
 //! - Every acting call takes a [`Permit`] from the caller: the verdict of
 //!   `flowship_core::ui_risk::decide_ui` (built from [`Uia::describe`]) and,
 //!   after a pause, the user's answer. It shows Flow's cursor in Watch or
-//!   Ninja mode, honors Esc and [`Uia::stop`], and appends to the action log
+//!   Ghost mode, honors Esc and [`Uia::stop`], and appends to the action log
 //!   with the client's name.
+//! - Ghost mode (the run's own mode, `Uia::in_mode`, else the setting) never
+//!   brings an app or a window forward, and every action goes to a target
+//!   the run named (decision L25). An action on an element goes to that
+//!   element by an accessibility message. Keys, a menu command, and text
+//!   without an element go only to the element this run made its own in that
+//!   app: one it focused with a Focus step or typed into by naming it
+//!   (`Uia::own`). With none, Flow presses, types, and chooses nothing and
+//!   says what to do next; it never falls back on what has the focus or on
+//!   what is in front, and it does not wait for that to change.
+//! - When an action would take the keyboard in the app the user is using
+//!   (typing, keys, moving the focus, opening a menu), Flow waits for them
+//!   (`ghost_gate`): it goes on when they switch apps, stop typing and
+//!   clicking for a few seconds, or press "Use it now"; after
+//!   `GhostTiming::give_up` it says so plainly. "Use it now" ends that wait
+//!   and nothing else. Flow's keys stop the moment the user types in that app
+//!   again, so their typing is never mixed with Flow's.
 //! - Ids expire when the window they came from stops being the front window
 //!   of its app (or, for a front-app outline, when another app comes forward).
 //!
@@ -34,22 +51,29 @@ pub mod sight;
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod unsupported;
+/// Windows: UI Automation (idea 9). Named `win` so it never shadows the `windows` crate.
+#[cfg(target_os = "windows")]
+#[path = "windows.rs"]
+mod win;
 
 use crate::agent::{AgentVisual, Cursor, CursorAction, Mode, Outcome, Rect};
 use flowship_core::permissions::Verdict;
 pub use keys::Chord;
 use registry::{Registry, Scope};
 use serde::Serialize;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 #[cfg(target_os = "macos")]
 pub type Native = macos::Mac;
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub type Native = win::Win;
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub type Native = unsupported::Unsupported;
 
 /// Labels and values are cut to this many characters.
@@ -202,12 +226,41 @@ pub trait Platform: Send + Sync + 'static {
     fn raise_window_of(&self, _element: &Self::Handle) -> bool {
         false
     }
+    /// How long since the user last pressed a key and last clicked (hardware
+    /// input only; pointer moves and scrolling do not count). None when the
+    /// system cannot tell.
+    fn input_idle(&self) -> Option<InputIdle> {
+        None
+    }
+    /// The window an element is in, when the system can tell.
+    /// Every window the app has open now, or None when this system cannot
+    /// list them. Ghost mode uses it to tell a window the run opened from one
+    /// that was already there (decision L36): with None nothing is claimed.
+    fn windows(&self, _app: &AppRef) -> Option<Vec<Self::Handle>> {
+        None
+    }
+    fn window_of(&self, _element: &Self::Handle) -> Option<Self::Handle> {
+        None
+    }
+    /// A menu item's keyboard shortcut, as "cmd+v" or "cmd+shift+z", when it
+    /// has one and the system can tell. It says what a command is in every
+    /// language (`menu_edits`).
+    fn menu_shortcut(&self, _item: &Self::Handle) -> Option<String> {
+        None
+    }
+    /// The element directly above this one, when the system can tell. Only
+    /// used to see a combo box's or a search field's own text box as the
+    /// field itself (`Uia::is_on`), never to accept a focus somewhere inside
+    /// a container.
+    fn parent(&self, _element: &Self::Handle) -> Option<Self::Handle> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum UiaError {
     /// Systems without the layer yet (see `unsupported`).
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
     #[error("{0}")]
     Unsupported(String),
     #[error("FlowShip needs the Accessibility permission to read and act on other apps. Turn on FlowShip in System Settings, Privacy & Security, Accessibility.")]
@@ -230,8 +283,26 @@ pub enum UiaError {
     NeedsApproval(String),
     #[error("Flow was stopped.")]
     Stopped,
-    /// Ninja mode: the user is working in this app, so keys would land in their work.
-    #[error("You are using {0} right now. In Ninja mode Flow does not press keys or type in the app you are using; it waits until you switch to another app.")]
+    /// Typing or keys stopped part way (the user came back, or Stop), or
+    /// Flow cannot tell what went in. The first text is for the model and may
+    /// say what the field says now; the second is for the action log, which
+    /// is saved and shown in the app, and never holds the field's text.
+    #[error("{0}")]
+    Interrupted(String, String),
+    /// The text did not all go in, or Flow cannot tell, and the user did
+    /// nothing: the same two texts as `Interrupted`.
+    #[error("{0}")]
+    Unclear(String, String),
+    /// Ghost mode pressed, typed, and chose nothing, because the run has no
+    /// element of its own to send it to, or that element is gone (decision
+    /// L25). The first text is for the model and says what to do next; the
+    /// second is for the action log.
+    #[error("{0}")]
+    NoTarget(String, String),
+    /// Ghost mode: the user kept working in this app while Flow waited, so keys would land in their work.
+    #[error(
+        "You were using {0} the whole time Flow waited, so Flow did not type there. In Ghost mode Flow never types into the app you are using. Switch to another app, or press Use it now on Flow's sign at the top of the screen."
+    )]
     UserBusy(String),
     #[error("{0}")]
     NotPossible(String),
@@ -245,13 +316,26 @@ impl UiaError {
         match self {
             UiaError::Unsupported(_) | UiaError::NotPossible(_) => "unsupported",
             UiaError::NoAccessibility | UiaError::NoScreenRecording => "permission_missing",
-            UiaError::NoApp(_) | UiaError::UnknownId(_) | UiaError::NotFound(_) => "not_found",
+            UiaError::NoApp(_) | UiaError::UnknownId(_) | UiaError::NotFound(_) | UiaError::NoTarget(..) => "not_found",
             UiaError::Stale => "stale_element",
             UiaError::Refused(_) | UiaError::Blocked(_) => "blocked",
             UiaError::NeedsApproval(_) => "denied",
             UiaError::Stopped => "stopped",
-            UiaError::UserBusy(_) => "user_busy",
-            UiaError::Failed(_) => "internal_error",
+            UiaError::UserBusy(_) | UiaError::Interrupted(..) => "user_busy",
+            UiaError::Failed(_) | UiaError::Unclear(..) => "internal_error",
+        }
+    }
+
+    /// Interrupted, with the same text for the model and the action log (it holds no field text).
+    fn interrupted(text: String) -> UiaError {
+        UiaError::Interrupted(text.clone(), text)
+    }
+
+    /// What the action log keeps: never what a field says.
+    pub fn logged(&self) -> String {
+        match self {
+            UiaError::Interrupted(_, logged) | UiaError::Unclear(_, logged) | UiaError::NoTarget(_, logged) => logged.clone(),
+            other => other.to_string(),
         }
     }
 }
@@ -304,17 +388,44 @@ impl Direction {
 /// One action on the interface.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
-    /// `action`: press, show_menu, increment, decrement, confirm, cancel, pick, raise.
-    Press { element: String, action: String },
-    SetValue { element: String, value: String },
-    /// Not a Flow MCP tool (typing focuses first); for Agent and later callers.
+    /// `action`: press, show_menu, increment, decrement, confirm, cancel, pick,
+    /// raise, or focus (the same as a Focus step). A plain press on a field
+    /// that takes text focuses it, as a click does.
+    Press {
+        element: String,
+        action: String,
+    },
+    SetValue {
+        element: String,
+        value: String,
+    },
+    /// Moves the keyboard focus to an element and makes it the run's own in
+    /// its app. Callers reach it as a press with the action "focus".
     #[allow(dead_code)]
-    Focus { element: String },
-    /// Into `element` after focusing it, or into the focused element of the front app.
-    Type { text: String, element: Option<String> },
-    Key { keys: String, repeat: u32, app: Option<String> },
-    Menu { path: Vec<String>, app: Option<String> },
-    Scroll { direction: Direction, element: Option<String>, amount: u32 },
+    Focus {
+        element: String,
+    },
+    /// Into `element` after focusing it. Without one: into the focused element
+    /// of the front app in Watch mode, and into the run's own element in the
+    /// front app in Ghost mode.
+    Type {
+        text: String,
+        element: Option<String>,
+    },
+    Key {
+        keys: String,
+        repeat: u32,
+        app: Option<String>,
+    },
+    Menu {
+        path: Vec<String>,
+        app: Option<String>,
+    },
+    Scroll {
+        direction: Direction,
+        element: Option<String>,
+        amount: u32,
+    },
 }
 
 impl Act {
@@ -351,6 +462,131 @@ pub struct UiTarget {
     pub action: String,
     /// The target is a secure or password-like field, or Secure Event Input is on.
     pub secure: bool,
+    /// For a menu command that acts on a window: the title of the window it
+    /// will act on (the app's main window), so the question can name it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub window: String,
+    /// Ghost mode (decision L37): the field this action would write to holds
+    /// text Flow did not put there, so the person is asked first. The caller
+    /// asks through the approval queue and, on Allow, calls
+    /// `Uia::person_allowed` before `Uia::act`.
+    #[serde(skip)]
+    pub person: Option<FieldQuestion>,
+}
+
+/// " in the window \"Reply to Ada\"", for the question about a menu command
+/// that acts on a window (decision L36); empty for every other action.
+pub fn in_window(target: &UiTarget) -> String {
+    if target.window.trim().is_empty() { String::new() } else { format!(" in the window \"{}\"", truncate(&target.window, 80)) }
+}
+
+/// What Flow would do to a field that holds text it did not write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Would {
+    Type,
+    Replace,
+    Keys,
+    Focus,
+    Edit,
+}
+
+/// Decision L37: a named field that holds text Flow did not put there is the
+/// person's until the person says otherwise. This is the question for them.
+/// `holds` is what the field says. It is for the person's card: Flow's
+/// question and its refusals never quote it to a model. (This is not a
+/// promise that a model never sees the text. Reading the screen sends the
+/// text of every field that is not secret to the model, in every mode: that
+/// is how Flow reads. What L37 protects is the text being changed.)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldQuestion {
+    pub app: String,
+    /// The title of the window the field is in.
+    pub window: String,
+    /// The field's label, as "\"Message\"" or "the text area".
+    pub field: String,
+    /// What the field says, when it can be read.
+    pub holds: Option<String>,
+    pub would: Would,
+}
+
+impl FieldQuestion {
+    /// Why the person is asked, with nothing of the field's text: for a model,
+    /// a log, or any place that is not the person's own card.
+    pub const REASON: &'static str = "This field already holds text that Flow did not write, so only you can allow this.";
+
+    /// What a model hears when the person allowed it, before the action's own result.
+    pub const ALLOWED: &'static str = "The person was asked, because the field already held text Flow did not write, and allowed it.";
+
+    /// The card's title: "Let Flow type into \"Message\" in Slack?"
+    pub fn title(&self) -> String {
+        let what = match self.would {
+            Would::Type => "type into",
+            Would::Replace => "replace the text of",
+            Would::Keys => "press keys in",
+            Would::Focus => "put the keyboard in",
+            Would::Edit => "run an editing command in",
+        };
+        format!("Let Flow {what} {} in {}?", self.field, self.app)
+    }
+
+    /// How much of the field's text the card shows.
+    pub const SHOWN: usize = 80;
+
+    /// What stands on the card for text that looks like a credential
+    /// (`ui_risk::holds_credential`: a key someone pasted into a chat box).
+    pub const HIDDEN: &'static str = "[not shown: it looks like a key or a password]";
+
+    /// The card's detail, for the person only, in a task of Flow's own.
+    pub fn detail(&self) -> String {
+        self.detail_for("Flow's model")
+    }
+
+    /// The card's detail, for the person only: the window, that the field
+    /// already holds text, the start of the text (never a credential), what
+    /// Flow would do to it, and who will read the text after an Allow
+    /// (`reader`: Flow's model, or the other agent by its name).
+    pub fn detail_for(&self, reader: &str) -> String {
+        let place = if self.window.trim().is_empty() { "This field".to_string() } else { format!("This field, in the window \"{}\",", truncate(&self.window, 80)) };
+        let holds = match &self.holds {
+            // It held text when the run first saw it and is empty at the moment.
+            Some(text) if text.trim().is_empty() => "held text that Flow did not write when Flow first saw it in this task. It is empty now.".to_string(),
+            Some(text) if flowship_core::ui_risk::holds_credential(text) => format!("already holds text that Flow did not write: {}.", Self::HIDDEN),
+            Some(text) => format!("already holds text that Flow did not write: \"{}\".", truncate(text, Self::SHOWN)),
+            None => "already holds something that Flow did not write and cannot read.".to_string(),
+        };
+        let then = match self.would {
+            Would::Type => "Flow's text would be added to it.",
+            Would::Replace => "Flow's text would replace it.",
+            Would::Keys => "Flow's keys would act on it.",
+            Would::Focus => "Flow would put the keyboard there and press keys in it.",
+            Would::Edit => "The command would change it.",
+        };
+        // After an Allow the run works in the field and reads it back like any field it types into.
+        let reads = if self.holds.as_deref().is_some_and(|t| !t.trim().is_empty()) { format!(" If you allow, {reader} will read this text.") } else { String::new() };
+        format!("{place} {holds} {then}{reads}")
+    }
+
+    /// What a model hears when the person said no or did not answer.
+    pub fn not_allowed(&self) -> String {
+        format!(
+            "{} in {} already holds text that Flow did not write. The person was asked and did not allow Flow to use it, so Flow did nothing. Do not try it again; use another field or stop.",
+            capital(&self.field),
+            self.app
+        )
+    }
+
+    /// The same for a place a person reads.
+    pub fn not_allowed_logged(&self) -> String {
+        format!("Did nothing with {} in {}: it already holds text Flow did not write, and you did not allow it.", self.field, self.app)
+    }
+
+    /// The action was run without asking the person first.
+    fn unasked(&self) -> UiaError {
+        UiaError::NoTarget(
+            format!("{} in {} already holds text that Flow did not write. The person has to allow this first, and they were not asked, so Flow did nothing.", capital(&self.field), self.app),
+            format!("Did nothing with {} in {}: it already holds text Flow did not write, and you were not asked.", self.field, self.app),
+        )
+    }
 }
 
 /// What an action did.
@@ -370,26 +606,23 @@ pub type LogHook = Arc<dyn Fn(Option<&str>, &str, &str, Outcome) + Send + Sync>;
 pub struct Hooks {
     /// Shows or hides Flow's cursor.
     pub visual: Arc<dyn Fn(&AgentVisual) + Send + Sync>,
-    /// Watch or Ninja, as set now.
+    /// Watch or Ghost, as set now.
     pub mode: Arc<dyn Fn() -> Mode + Send + Sync>,
     pub log: LogHook,
     /// Says a caption when spoken replies are on; true when it will be spoken.
     pub say: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     /// Esc belongs to these actions while true.
     pub escape: Arc<dyn Fn(bool) + Send + Sync>,
+    /// Ghost mode waits for the user to leave this app (Some), or stopped
+    /// waiting (None), for the run with this key, giving up after the duration.
+    pub wait: Arc<dyn Fn(Option<&AppRef>, &str, Duration) + Send + Sync>,
 }
 
 impl Hooks {
     /// Hooks that do nothing, for tests and tools.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn quiet(mode: Mode) -> Hooks {
-        Hooks {
-            visual: Arc::new(|_| {}),
-            mode: Arc::new(move || mode),
-            log: Arc::new(|_, _, _, _| {}),
-            say: Arc::new(|_| false),
-            escape: Arc::new(|_| {}),
-        }
+        Hooks { visual: Arc::new(|_| {}), mode: Arc::new(move || mode), log: Arc::new(|_, _, _, _| {}), say: Arc::new(|_| false), escape: Arc::new(|_| {}), wait: Arc::new(|_, _, _| {}) }
     }
 }
 
@@ -402,10 +635,506 @@ pub struct Uia<P: Platform> {
     /// Moves on with every visual, so an older one's delayed hide does nothing.
     visuals: Arc<AtomicU64>,
     hooks: Hooks,
+    /// "Use it now": the run (by key) may use this app (by pid) while the user is in it, until then.
+    granted: Mutex<Vec<(String, i32, Instant)>>,
+    /// What Ghost mode waits for right now: (wait, run key, app pid). Several runs may wait at once.
+    waits: Mutex<Vec<(u64, String, i32)>>,
+    next_wait: AtomicU64,
+    timing: Mutex<GhostTiming>,
+    /// The last typing that landed only in part, so a retry types only the rest.
+    partial: Mutex<Option<Partial>>,
+    /// Ghost mode: the element each run made its own in each app (decision
+    /// L25): the one it focused with a Focus step or typed into by naming it.
+    /// Keys, menu commands, and text without an element go there and nowhere else.
+    own: Mutex<Vec<Own<P::Handle>>>,
+    /// Ghost mode (decision L37): fields that held text Flow did not write
+    /// and that the person allowed this run to use, by run and app.
+    allowed: Mutex<Vec<Own<P::Handle>>>,
+    /// Ghost mode: what each run wrote into each field, so a field that
+    /// holds only that needs no question.
+    wrote: Mutex<Vec<Wrote<P::Handle>>>,
+    /// Ghost mode: windows a run opened itself (File > New Window), by run
+    /// and app. A menu command that acts on a window runs only in one of
+    /// these, or in the window that holds the run's own element (decision L36).
+    opened: Mutex<Vec<Own<P::Handle>>>,
+    /// Ghost mode: text fields that held text the first time a run saw them
+    /// (in a reading of the window, or when an action was described), by run
+    /// and app. Such a field is the person's for that run's whole task, also
+    /// while it is empty for a moment (decision L37, as the ninth review
+    /// corrected it). The newest `FIRST_SIGHT_MOST` are kept.
+    held_first: Mutex<Vec<Own<P::Handle>>>,
+    /// The fields a run has seen at all, by the same key: what a run sees
+    /// after that is not a first sight.
+    seen_fields: Mutex<Vec<Own<P::Handle>>>,
+    /// The run keys calls came in under, so a test can follow a caller from
+    /// its connection to this layer.
+    #[cfg(test)]
+    seen_runs: Mutex<Vec<String>>,
+}
+
+/// What one run wrote into one field.
+struct Wrote<H> {
+    run: String,
+    pid: i32,
+    handle: H,
+    /// Every text the run typed or set there, in order, letters and digits only.
+    written: String,
+    /// What the field said after the run's last action in it.
+    last: String,
+    at: Instant,
+}
+
+/// Letters and digits in lower case: a field may change case, spacing, and
+/// punctuation as text is typed (a phone mask, smart quotes).
+fn letters(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// One run's own element in one app.
+struct Own<H> {
+    /// The run's key: a task's plan id, or an MCP client's session.
+    run: String,
+    pid: i32,
+    handle: H,
+    /// When the run last used it.
+    at: Instant,
+}
+
+/// A retry types only the rest of a part this long after it landed.
+const PARTIAL_FOR: Duration = Duration::from_secs(120);
+/// A run's own element is forgotten this long after the run last used it
+/// (longer than an approval may wait, so a step that paused still finds it).
+const OWN_FOR: Duration = Duration::from_secs(600);
+/// A combo box or a search field holds its own text box at most this many
+/// levels down; the app reports the focus on that box.
+const INNER_BOX_LEVELS: usize = 2;
+/// After a command that opens a window, Flow looks this long for the new one.
+const NEW_WINDOW: Duration = Duration::from_millis(1_000);
+
+/// How many first sights of text fields are kept per kind (the newest).
+const FIRST_SIGHT_MOST: usize = 1_000;
+/// After Flow moves the keyboard focus it looks for up to this long that the
+/// focus is really there, before any key or text goes out (a web page moves
+/// its focus a moment after it is asked to).
+const FOCUS_LANDING: Duration = Duration::from_millis(400);
+
+/// Typing that landed only in part: the field (by hash), the texts,
+/// what the field said after, and the rest still to type. In memory only.
+#[derive(Clone, Debug)]
+struct Partial {
+    field: u64,
+    /// The texts a retry may repeat: the whole text, and what that try typed.
+    texts: Vec<String>,
+    after: String,
+    rest: String,
+    at: Instant,
+}
+
+/// How Ghost mode waits for the user (`Uia::ghost_gate`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GhostTiming {
+    /// No typing or clicking this long: the user has stopped, Flow goes on.
+    pub idle: Duration,
+    /// The user typed this recently in a text field of that app: they are
+    /// writing, so a pause is not a reason to go on (only an app switch or Use it now).
+    pub writing: Duration,
+    /// How often Flow looks again while it waits.
+    pub poll: Duration,
+    /// Flow stops waiting and says so after this long.
+    pub give_up: Duration,
+    /// "Use it now" lasts this long for its app and run.
+    pub granted_for: Duration,
+    /// After Flow pastes, it reads the field again for up to this long
+    /// before it says what went in: the paste returns before the app takes it.
+    pub landing: Duration,
+}
+
+impl Default for GhostTiming {
+    fn default() -> GhostTiming {
+        GhostTiming {
+            idle: Duration::from_secs(4),
+            writing: Duration::from_secs(30),
+            poll: Duration::from_millis(200),
+            give_up: Duration::from_secs(120),
+            granted_for: Duration::from_secs(120),
+            landing: LANDING,
+        }
+    }
+}
+
+/// Ghost mode: what the model hears when it asks to raise a window.
+const GHOST_NO_RAISE: &str = "In Ghost mode Flow does not bring a window forward. Use Watch mode for this step.";
+/// Ghost mode: what the model hears when a scroll names no element.
+const SCROLL_UNNAMED: &str = "Flow did not scroll: in Ghost mode it never scrolls the window in front, because you are using it. Scroll again with the id of the element to scroll.";
+
+/// How long Flow reads a field again after it pasted, before it says what went in.
+pub const LANDING: Duration = Duration::from_millis(300);
+/// How often it reads the field in that time.
+const LANDING_POLL: Duration = Duration::from_millis(20);
+
+/// How long since the user last pressed a key, and last clicked (hardware input only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputIdle {
+    pub keys: Duration,
+    pub clicks: Duration,
+    /// FlowShip's own posted events (its paste, its keys) are left out. When
+    /// false the times may include them, so input after Flow acted does not
+    /// prove the user came back.
+    pub flow_excluded: bool,
+}
+
+impl InputIdle {
+    /// Since the last key or click, whichever came later.
+    pub fn any(self) -> Duration {
+        self.keys.min(self.clicks)
+    }
+}
+
+/// The run an action belongs to: the mode it started in, its own stop (the
+/// task's Stop), and a key that ties "Use it now" to it.
+#[derive(Clone, Debug, Default)]
+pub struct RunCtx {
+    pub mode: Option<Mode>,
+    pub key: String,
+    pub stop: Option<Arc<AtomicBool>>,
+}
+
+impl RunCtx {
+    pub fn new(mode: Mode, key: &str, stop: Arc<AtomicBool>) -> RunCtx {
+        RunCtx { mode: Some(mode), key: key.to_string(), stop: Some(stop) }
+    }
+
+    /// A caller outside any task (an MCP client's session): the mode follows
+    /// the setting, and `key` keeps its own elements and its "Use it now"
+    /// apart from every other caller's.
+    pub fn caller(key: &str) -> RunCtx {
+        RunCtx { mode: None, key: key.to_string(), stop: None }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst))
+    }
+}
+
+/// Why the keyboard focus is not on an element Flow asked it onto.
+enum NoFocus {
+    /// The system or the app would not move it, and says why.
+    Refused(UiaError),
+    /// It said yes, and the focus was not seen there afterwards.
+    NotSeen,
+}
+
+/// What Ghost mode sends to the run's own element (decision L25).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Directed {
+    Keys,
+    Text,
+    Menu,
+}
+
+impl Directed {
+    /// "Flow pressed no keys", for the model.
+    fn nothing(self) -> &'static str {
+        match self {
+            Directed::Keys => "Flow pressed no keys",
+            Directed::Text => "Flow typed nothing",
+            Directed::Menu => "Flow chose nothing from the menu",
+        }
+    }
+
+    /// "Pressed no keys", for the action log.
+    fn logged(self) -> &'static str {
+        match self {
+            Directed::Keys => "Pressed no keys",
+            Directed::Text => "Typed nothing",
+            Directed::Menu => "Chose nothing from the menu",
+        }
+    }
+
+    /// The run has no element of its own in the app. Nothing is pressed,
+    /// typed, or chosen, and nothing waits: the last sentence says what the
+    /// model does next.
+    fn no_own(self, app: &str) -> UiaError {
+        let (said, logged) = match self {
+            Directed::Keys => (
+                format!(
+                    "Flow pressed no keys in {app}: this run has not focused or typed into a text field there by its id, and in Ghost mode keys never go to whatever has the focus. For a shortcut such as cmd+s, choose the command from the menu by its name; to press keys in a text field, focus it first (press it by its id with the action \"focus\"); or use Watch mode for this step."
+                ),
+                format!("Pressed no keys in {app}: Flow has not chosen a field there."),
+            ),
+            Directed::Text => (
+                format!(
+                    "Flow typed nothing in {app}: no field was named, and in Ghost mode text never goes to whatever has the focus. Type again with the id of the text field, or set its value by id, or use Watch mode for this step."
+                ),
+                format!("Typed nothing in {app}: no field was named."),
+            ),
+            Directed::Menu => (
+                format!(
+                    "Flow chose nothing from the menu in {app}: this command edits what has the keyboard focus, and in Ghost mode it goes only to a text field this run focused or typed into by its id. Focus the text field first (press it by its id with the action \"focus\"), or set the field's value by id, or use Watch mode for this step."
+                ),
+                format!("Chose nothing from the menu in {app}: Flow has not chosen a field there."),
+            ),
+        };
+        UiaError::NoTarget(said, logged)
+    }
+
+    /// The run's own element is gone, or would not take the keyboard focus:
+    /// nothing is pressed, typed, or chosen, and the element is forgotten.
+    fn gone(self, app: &str) -> UiaError {
+        UiaError::NoTarget(
+            format!("The field Flow chose in {app} is no longer there, so {}. Read the window again, then focus the field you want, or use Watch mode for this step.", self.nothing()),
+            format!("{} in {app}: the field Flow chose is no longer there.", self.logged()),
+        )
+    }
+}
+
+/// Watches, while Flow types in Ghost mode, for the user typing or clicking
+/// in that same app again; Flow's keys stop at once so the two never mix.
+struct GhostWatch {
+    /// The app, while Ghost mode watches it.
+    app: Option<AppRef>,
+    since: Instant,
+}
+
+/// Whether the user came back while Flow worked in their app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CameBack {
+    No,
+    /// The user typed or clicked there (Flow's own events are left out).
+    User,
+    /// Something typed or clicked, but it may have been Flow's own paste.
+    Unsure,
+}
+
+impl GhostWatch {
+    fn came_back<P: Platform>(&self, uia: &Uia<P>) -> CameBack {
+        let Some(app) = &self.app else { return CameBack::No };
+        if !uia.platform.is_front(app) {
+            return CameBack::No;
+        }
+        match uia.platform.input_idle() {
+            Some(idle) if idle.any() < self.since.elapsed() => {
+                if idle.flow_excluded {
+                    CameBack::User
+                } else {
+                    CameBack::Unsure
+                }
+            }
+            _ => CameBack::No,
+        }
+    }
+
+    /// Flow's keys stop at any input there, even input that may be its own:
+    /// the two must never mix.
+    fn user_came_back<P: Platform>(&self, uia: &Uia<P>) -> bool {
+        self.came_back(uia) != CameBack::No
+    }
+}
+
+thread_local! {
+    /// The run this thread acts for (`Uia::in_run`).
+    static RUN: RefCell<RunCtx> = RefCell::new(RunCtx::default());
+}
+
+/// Puts the thread's run back when an `in_run` call ends.
+struct RunReset(RunCtx);
+
+impl Drop for RunReset {
+    fn drop(&mut self) {
+        let previous = std::mem::take(&mut self.0);
+        RUN.with(|r| *r.borrow_mut() = previous);
+    }
+}
+
+fn run() -> RunCtx {
+    RUN.with(|r| r.borrow().clone())
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn mode_word(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Watch => "watch",
+        Mode::Ghost => "ghost",
+    }
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Watch => "Watch",
+        Mode::Ghost => "Ghost",
+    }
+}
+
+fn outcome_word(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Done => "done",
+        Outcome::Denied => "not done",
+        _ => "failed",
+    }
+}
+
+/// What a field shows after Flow typed `text` into it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Typed {
+    /// The whole text is there (once more than before).
+    All,
+    /// Something changed, but not the whole text: what the field says now.
+    Part(String),
+    /// The field did not change.
+    Nothing,
+    /// The field cannot be read.
+    Unknown,
+}
+
+/// Compares a field before and after typing, by the whole text (a field that
+/// shows only its start, or only its end, is a part).
+pub(crate) fn typed_state(before: Option<&str>, after: Option<&str>, text: &str) -> Typed {
+    let Some(after) = after else { return Typed::Unknown };
+    let before = before.unwrap_or_default();
+    let wanted = text.trim();
+    if wanted.is_empty() {
+        return Typed::All;
+    }
+    if after.matches(wanted).count() > before.matches(wanted).count() {
+        return Typed::All;
+    }
+    if after == before {
+        return Typed::Nothing;
+    }
+    Typed::Part(truncate(after, 200))
+}
+
+/// What is left of `text` after part of it went into a field: the field
+/// only gained characters (nothing removed or replaced) and they are the
+/// start of `text`. None when that is not plainly so.
+pub(crate) fn rest_after_part(before: &str, after: &str, text: &str) -> Option<String> {
+    let (b, a): (Vec<char>, Vec<char>) = (before.chars().collect(), after.chars().collect());
+    let prefix = b.iter().zip(&a).take_while(|(x, y)| x == y).count();
+    let room = b.len().min(a.len()) - prefix;
+    let suffix = b.iter().rev().zip(a.iter().rev()).take(room).take_while(|(x, y)| x == y).count();
+    if prefix + suffix != b.len() {
+        return None;
+    }
+    let added: String = a[prefix..a.len() - suffix].iter().collect();
+    if added.is_empty() {
+        return None;
+    }
+    let rest = text.strip_prefix(added.as_str())?;
+    (!rest.is_empty()).then(|| rest.to_string())
+}
+
+/// An element the user can type text into.
+fn takes_text(info: &Info) -> bool {
+    matches!(info.role.as_str(), "AXTextField" | "AXTextArea" | "AXComboBox" | "AXSearchField") || info.subrole == "AXSearchField"
+}
+
+/// The Edit menu's name in the languages macOS and Windows ship in most.
+const EDIT_MENUS: &[&str] = &[
+    "edit",
+    "bearbeiten",
+    "\u{e9}dition",
+    "edici\u{f3}n",
+    "modifica",
+    "editar",
+    "bewerken",
+    "redigera",
+    "rediger",
+    "muokkaa",
+    "\u{7de8}\u{96c6}",
+    "\u{7f16}\u{8f91}",
+    "\u{7de8}\u{8f2f}",
+    "\u{d3b8}\u{c9d1}",
+    "\u{43f}\u{440}\u{430}\u{432}\u{43a}\u{430}",
+];
+/// The menu whose commands format the selection.
+const FORMAT_MENUS: &[&str] = &["format", "formato", "formaat"];
+/// Commands that act on the selection or the caret, wherever they are in the menus.
+const EDITING_COMMANDS: &[&str] =
+    &["cut", "copy", "paste", "delete", "clear", "select all", "deselect all", "undo", "redo", "find", "replace", "find and replace", "bold", "italic", "underline", "strikethrough"];
+
+/// Decision L30: a menu command that edits what has the keyboard focus (the
+/// Edit menu, the Format menu, and any command that cuts, copies, pastes,
+/// deletes, selects all, undoes, redoes, finds and replaces, or formats the
+/// selection) follows Ghost mode's own-element rule. It is known by the name
+/// of its menu, by its own name, and, in any language, by the shortcut every
+/// app gives it (Cmd+X, C, V, A, Z). Every other command (File, View, Window,
+/// the app's own menus) is not one.
+pub(crate) fn menu_edits(path: &[String], shortcut: &str) -> bool {
+    let plain = plain_title;
+    let top = path.first().map(|t| plain(t)).unwrap_or_default();
+    if EDIT_MENUS.contains(&top.as_str()) || FORMAT_MENUS.contains(&top.as_str()) {
+        return true;
+    }
+    let command = path.last().map(|t| plain(t)).unwrap_or_default();
+    if EDITING_COMMANDS.iter().any(|w| command == *w || command.starts_with(&format!("{w} "))) {
+        return true;
+    }
+    let keys: Vec<&str> = shortcut.split('+').map(str::trim).collect();
+    keys.contains(&"cmd") && !keys.contains(&"ctrl") && keys.last().is_some_and(|k| matches!(*k, "x" | "c" | "v" | "a" | "z"))
+}
+
+/// The File menu's name in the languages macOS and Windows ship in most.
+const FILE_MENUS: &[&str] = &["file", "datei", "ablage", "fichier", "archivo", "arquivo", "ficheiro", "archief", "arkiv"];
+/// The Help menu's name.
+const HELP_MENUS: &[&str] = &["help", "hilfe", "aide", "ayuda", "aiuto", "ajuda"];
+/// The File menu's commands that open something new and touch no window that is already there.
+const FILE_APP_WIDE: &[&str] = &["new window", "new document", "new"];
+/// Of those, the ones whose job is to open a window: the window they open is the run's.
+const FILE_OPENS: &[&str] = &["new window", "new document", "new"];
+
+/// "Export..." as "export".
+fn plain_title(title: &str) -> String {
+    title.trim().trim_end_matches("...").trim_end_matches('\u{2026}').trim().to_lowercase()
+}
+
+/// A menu command that brings something forward and takes the keyboard, also
+/// in an app that is not in front: every item of the Help menu (it opens the
+/// Help app, or puts the caret in the menu's search box) and File > Open (the
+/// panel to pick a file). Ghost mode refuses these, whatever window is in
+/// front; Watch mode is the way out.
+pub(crate) fn menu_comes_forward(path: &[String]) -> bool {
+    let Some(top) = path.first().map(|t| plain_title(t)) else { return false };
+    if HELP_MENUS.contains(&top.as_str()) {
+        return path.len() >= 2;
+    }
+    path.len() == 2 && FILE_MENUS.contains(&top.as_str()) && path.last().is_some_and(|t| plain_title(t) == "open")
+}
+
+/// Decision L36: the menu commands that act on the app as a whole and on no
+/// window, document or selection of the user's. A short list, by menu
+/// position and standard name; anything not on it is taken to act on the
+/// app's main window:
+/// - the application menu (the one named like the app): About, and Settings or Preferences;
+/// - the File menu: New Window, New Document, and New.
+///
+/// Quit, Hide, Close, Save, Print, Export, the View menu, and the whole
+/// Window menu (its standard items act on a window or bring windows forward)
+/// are not on it. The Help menu and File > Open were on it until round 10:
+/// they bring the Help app or a file panel forward (`menu_comes_forward`).
+pub(crate) fn menu_app_wide(app: &str, path: &[String]) -> bool {
+    let Some(top) = path.first().map(|t| plain_title(t)) else { return false };
+    let command = path.last().map(|t| plain_title(t)).unwrap_or_default();
+    if path.len() != 2 {
+        return false;
+    }
+    if top == app.trim().to_lowercase() {
+        return command.starts_with("about ") || matches!(command.as_str(), "settings" | "preferences");
+    }
+    FILE_MENUS.contains(&top.as_str()) && FILE_APP_WIDE.contains(&command.as_str())
+}
+
+/// The command opens a window of its own (File > New Window, New Document, New).
+fn menu_opens_window(path: &[String]) -> bool {
+    path.len() == 2 && path.first().is_some_and(|t| FILE_MENUS.contains(&plain_title(t).as_str())) && path.last().is_some_and(|t| FILE_OPENS.contains(&plain_title(t).as_str()))
+}
+
+/// A combo box or a search field: its own text box, a level or two down,
+/// takes the keyboard focus for it.
+fn has_inner_box(info: &Info) -> bool {
+    matches!(info.role.as_str(), "AXComboBox" | "AXSearchField") || info.subrole == "AXSearchField"
 }
 
 /// Cuts text to `max` characters on a character boundary, with an ellipsis.
@@ -421,8 +1150,27 @@ pub fn truncate(text: &str, max: usize) -> String {
 
 /// Words that mark a field as a password or another secret, in every mode.
 const SECRET_WORDS: &[&str] = &[
-    "password", "passwort", "mot de passe", "contrase\u{f1}a", "senha", "wachtwoord", "passcode", "passphrase", "pin", "one-time code", "one time code",
-    "verification code", "security code", "cvv", "cvc", "card number", "recovery key", "api key", "token", "secret", "seed phrase",
+    "password",
+    "passwort",
+    "mot de passe",
+    "contrase\u{f1}a",
+    "senha",
+    "wachtwoord",
+    "passcode",
+    "passphrase",
+    "pin",
+    "one-time code",
+    "one time code",
+    "verification code",
+    "security code",
+    "cvv",
+    "cvc",
+    "card number",
+    "recovery key",
+    "api key",
+    "token",
+    "secret",
+    "seed phrase",
 ];
 
 /// A secure text field, or a text entry labeled like a password or another secret.
@@ -617,6 +1365,12 @@ fn quoted(label: &str, role: &str) -> String {
     if label.is_empty() { format!("the {role}") } else { format!("\"{label}\"") }
 }
 
+/// "the text area" as "The text area", to start a sentence.
+pub(crate) fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|first| first.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
+}
+
 /// Menu titles match ignoring case and spacing, and three dots match the ellipsis.
 pub fn menu_title_matches(want: &str, have: &str) -> bool {
     let norm = |s: &str| s.trim().replace("...", "\u{2026}").to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
@@ -625,11 +1379,841 @@ pub fn menu_title_matches(want: &str, have: &str) -> bool {
 
 impl<P: Platform> Uia<P> {
     pub fn new(platform: P, hooks: Hooks) -> Uia<P> {
-        Uia { platform, registry: Mutex::new(Registry::default()), stops: AtomicU64::new(0), visuals: Arc::new(AtomicU64::new(0)), hooks }
+        Uia {
+            platform,
+            registry: Mutex::new(Registry::default()),
+            stops: AtomicU64::new(0),
+            visuals: Arc::new(AtomicU64::new(0)),
+            hooks,
+            granted: Mutex::new(Vec::new()),
+            waits: Mutex::new(Vec::new()),
+            next_wait: AtomicU64::new(1),
+            timing: Mutex::new(GhostTiming::default()),
+            partial: Mutex::new(None),
+            own: Mutex::new(Vec::new()),
+            allowed: Mutex::new(Vec::new()),
+            wrote: Mutex::new(Vec::new()),
+            held_first: Mutex::new(Vec::new()),
+            seen_fields: Mutex::new(Vec::new()),
+            opened: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            seen_runs: Mutex::new(Vec::new()),
+        }
     }
 
     pub fn platform(&self) -> &P {
         &self.platform
+    }
+
+    /// The mode this action follows: the run's own (`in_run`), else the setting.
+    pub fn mode(&self) -> Mode {
+        run().mode.unwrap_or_else(|| (self.hooks.mode)())
+    }
+
+    /// Runs `f` on this thread for one run: in the mode it started with (not
+    /// the setting at the moment), ended by its own Stop as well as by Esc.
+    pub fn in_run<T>(&self, ctx: RunCtx, f: impl FnOnce() -> T) -> T {
+        #[cfg(test)]
+        lock(&self.seen_runs).push(ctx.key.clone());
+        let _reset = RunReset(RUN.with(|r| std::mem::replace(&mut *r.borrow_mut(), ctx)));
+        f()
+    }
+
+    /// `in_run` with only a mode.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn in_mode<T>(&self, mode: Mode, f: impl FnOnce() -> T) -> T {
+        self.in_run(RunCtx { mode: Some(mode), ..RunCtx::default() }, f)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_ghost_timing(&self, timing: GhostTiming) {
+        *lock(&self.timing) = timing;
+    }
+
+    /// "Use it now" on the indicator: the run with this key may use the app it
+    /// waits for, although the user is in it, for a little while. Other runs
+    /// and other agents still wait. False when that run waits for nothing.
+    pub fn use_app_now(&self, run_key: &str) -> bool {
+        let pids: Vec<i32> = lock(&self.waits).iter().filter(|(_, key, _)| key == run_key).map(|(_, _, pid)| *pid).collect();
+        if pids.is_empty() {
+            return false;
+        }
+        let mut granted = lock(&self.granted);
+        granted.retain(|(key, pid, _)| !(key == run_key && pids.contains(pid)));
+        granted.extend(pids.into_iter().map(|pid| (run_key.to_string(), pid, Instant::now())));
+        true
+    }
+
+    /// Ghost mode waits for the user right now (for the updater: do not relaunch).
+    pub fn is_waiting(&self) -> bool {
+        !lock(&self.waits).is_empty()
+    }
+
+    /// The name and bundle id of the app with this pid, for Ghost mode's indicator.
+    fn app_tag(&self, pid: i32) -> (Option<String>, Option<String>) {
+        if pid <= 0 {
+            return (None, None);
+        }
+        match self.platform.find_app(&format!("pid:{pid}")) {
+            Ok(a) => (Some(a.name).filter(|n| !n.is_empty()), Some(a.bundle_id).filter(|b| !b.is_empty())),
+            Err(_) => (None, None),
+        }
+    }
+
+    /// This thread's run may use the app now ("Use it now").
+    fn granted(&self, pid: i32) -> bool {
+        let timing = *lock(&self.timing);
+        let key = run().key;
+        lock(&self.granted).iter().any(|(k, p, at)| *k == key && *p == pid && at.elapsed() < timing.granted_for)
+    }
+
+    /// The user is writing in the app: they typed in the last `writing`
+    /// seconds and the app's focused element takes text.
+    fn writing_in(&self, app: &AppRef, idle: InputIdle, timing: &GhostTiming) -> bool {
+        idle.keys < timing.writing && self.platform.focused(app).and_then(|h| self.platform.read(&h)).is_some_and(|i| takes_text(&i))
+    }
+
+    /// Ghost mode: before Flow takes the keyboard in the app the user is
+    /// using (typing, keys, moving the focus, opening a menu), wait until they
+    /// switch apps, press "Use it now", or stop typing and clicking for
+    /// `GhostTiming::idle` (only while they are reading, never while they are
+    /// writing there). Nothing comes forward while Flow waits, and the
+    /// indicator says what it waits for. Every stop (Esc, the run's own Stop,
+    /// mcp stop) ends the wait at once; after `give_up` the action fails with
+    /// a plain `UserBusy`. Returns a watcher that sees the user start typing
+    /// or clicking in that app again.
+    ///
+    /// The wait only decides when Flow may take the keyboard. Where keys and
+    /// text go is decided before it (decision L25): to the element the action
+    /// names or to the run's own element, never to what has the focus. An
+    /// action with neither is refused before it gets here, so nothing waits
+    /// for a moment at which it would land in the user's own field.
+    fn ghost_gate(&self, app: &AppRef, stopped: &dyn Fn() -> bool) -> Result<GhostWatch, UiaError> {
+        if self.mode() != Mode::Ghost {
+            return Ok(GhostWatch { app: None, since: Instant::now() });
+        }
+        let watch = |since| GhostWatch { app: Some(app.clone()), since };
+        if !self.platform.is_front(app) || self.granted(app.pid) {
+            return Ok(watch(Instant::now()));
+        }
+        let timing = *lock(&self.timing);
+        let run_key = run().key;
+        let ctx = run();
+        let wait_id = self.next_wait.fetch_add(1, Ordering::SeqCst);
+        log::info!("uia: ghost mode waits for the user to leave {}", app.name);
+        lock(&self.waits).push((wait_id, run_key.clone(), app.pid));
+        (self.hooks.wait)(Some(app), &run_key, timing.give_up);
+        // The indicator shows while Flow waits, naming the app (no cursor, nothing comes forward).
+        (self.hooks.visual)(&AgentVisual {
+            active: true,
+            mode: Mode::Ghost,
+            label: Some(format!("Waiting for you to leave {}", app.name)),
+            app: Some(app.name.clone()),
+            app_id: Some(app.bundle_id.clone()).filter(|b| !b.is_empty()),
+            ..AgentVisual::off(Mode::Ghost)
+        });
+        let started = Instant::now();
+        let result = loop {
+            if stopped() || ctx.stopped() {
+                break Err(UiaError::Stopped);
+            }
+            if !self.platform.is_front(app) {
+                break Ok("the user switched apps");
+            }
+            if self.granted(app.pid) {
+                break Ok("the user said to use it now");
+            }
+            if let Some(idle) = self.platform.input_idle()
+                && idle.any() >= timing.idle
+                && !self.writing_in(app, idle, &timing)
+            {
+                break Ok("the user stopped typing and clicking");
+            }
+            if started.elapsed() >= timing.give_up {
+                break Err(UiaError::UserBusy(app.name.clone()));
+            }
+            std::thread::sleep(timing.poll);
+        };
+        lock(&self.waits).retain(|(id, _, _)| *id != wait_id);
+        (self.hooks.wait)(None, &run_key, Duration::ZERO);
+        match result {
+            Ok(why) => {
+                log::info!("uia: ghost mode goes on in {} ({why}, after {} ms)", app.name, started.elapsed().as_millis());
+                // The watcher stays on even after "Use it now": the user's keys and Flow's never mix.
+                Ok(watch(Instant::now()))
+            }
+            Err(e) => {
+                if e == UiaError::Stopped {
+                    (self.hooks.visual)(&AgentVisual::off(Mode::Ghost));
+                }
+                log::info!("uia: ghost mode stopped waiting for {} ({})", app.name, e.code());
+                Err(e)
+            }
+        }
+    }
+
+    /// Types `text` into the field that has the focus, then says what really
+    /// went in. In Ghost mode in the user's front window the field is read
+    /// back every time, for up to `GhostTiming::landing`: Flow's paste returns
+    /// before the app takes it. "Nothing" is said only when a field that can
+    /// be read did not change in that time; when it cannot be read, Flow says
+    /// it cannot tell. Only input that is surely the user's is blamed on them.
+    #[allow(clippy::too_many_arguments)]
+    fn type_into(
+        &self,
+        handle: &P::Handle,
+        info: &Info,
+        app: &AppRef,
+        text: &str,
+        ghost_front: bool,
+        watcher: &GhostWatch,
+        stopped: &dyn Fn() -> bool,
+        client: Option<&str>,
+    ) -> Result<Acted, UiaError> {
+        self.bring_forward(app);
+        self.point_at(info, &format!("Typing into {}", quoted(&label_of(info), "field")), CursorAction::Click, client, app.pid);
+        if stopped() {
+            return Err(UiaError::Stopped);
+        }
+        let before = self.platform.read(handle).and_then(|i| i.value).or(info.value.clone());
+        let field = quoted(&label_of(info), &plain_role(&info.role, &info.subrole));
+        // A retry after part of the same text landed types only the rest.
+        let rest = self.rest_to_type(handle, text, before.as_deref());
+        let typing = rest.as_deref().unwrap_or(text);
+        let front = self.platform.is_front(app);
+        let interrupted = || stopped() || watcher.user_came_back(self);
+        let method = self.platform.insert(app, handle, typing, front, &interrupted);
+        let count = typing.chars().count();
+        let plural = if count == 1 { "" } else { "s" };
+        let typed = match rest {
+            Some(_) => format!("Typed the rest of the text ({count} character{plural}) into {field} in {}; the first part was already there.", app.name),
+            None => format!("Typed {count} character{plural} into {field} in {}.", app.name),
+        };
+        let was_stopped = stopped();
+        if !(ghost_front || was_stopped || method.is_err() || watcher.came_back(self) != CameBack::No) {
+            return Ok(self.done(typed, method.ok()));
+        }
+        let (state, after) = self.landed(handle, before.as_deref(), typing);
+        let came_back = watcher.came_back(self);
+        let cut = was_stopped || came_back == CameBack::User;
+        let lead = if was_stopped {
+            "Flow was stopped while it typed. ".to_string()
+        } else if came_back == CameBack::User {
+            format!("You started using {} while Flow typed, so Flow stopped typing. ", app.name)
+        } else if method.is_err() {
+            "Typing did not finish. ".to_string()
+        } else {
+            String::new()
+        };
+        let fail = |said: String, logged: String| if cut { UiaError::Interrupted(said, logged) } else { UiaError::Unclear(said, logged) };
+        match state {
+            Typed::All if !was_stopped => Ok(self.done(typed, method.ok())),
+            Typed::All => Err(UiaError::interrupted(format!("Flow was stopped while it typed, but all of the text was already in {field}."))),
+            Typed::Part(now) => {
+                if let Some(after) = &after {
+                    self.remember_part(handle, &[text, typing], typing, before.as_deref(), after);
+                }
+                // "Part" only when the field plainly gained the start of the text
+                // (the rule a retry uses). A field that changed the text as it was
+                // typed (an input mask, forced capitals) reads differently: Flow
+                // says what it sees and never guesses what is missing.
+                let part = after.as_deref().is_some_and(|after| rest_after_part(before.as_deref().unwrap_or_default(), after, typing).is_some());
+                // What the field says goes to the model only, never to the action log.
+                if part {
+                    Err(fail(format!("{lead}Part of the text is in {field}; it now says \"{now}\". Read it before typing more."), format!("{lead}Part of the text is in {field}.")))
+                } else {
+                    let differs = format!("{lead}The text in {field} now reads differently from what Flow typed.");
+                    Err(fail(format!("{differs} It says \"{now}\". Read it before typing again."), differs))
+                }
+            }
+            Typed::Nothing => match method {
+                Err(e) if was_stopped || came_back != CameBack::User => Err(e),
+                _ if cut => Err(UiaError::interrupted(format!("{lead}Nothing was typed into {field}."))),
+                _ => Err(UiaError::Unclear(format!("Nothing was typed into {field}: it did not change after Flow typed. Read it before typing again."), format!("Nothing was typed into {field}."))),
+            },
+            Typed::Unknown if !cut && method.is_ok() => {
+                Ok(self.done(format!("{typed} Flow cannot read {field}, so it cannot tell whether the text went in; read it before typing again."), method.ok()))
+            }
+            Typed::Unknown => {
+                let said = format!("{lead}Flow cannot read {field}, so it cannot tell whether the text went in. Read it before typing again.");
+                Err(fail(said.clone(), said))
+            }
+        }
+    }
+
+    /// Presses keys in the app, stopping at once on a stop or when the user comes back.
+    ///
+    /// `own` (Ghost mode): the run's own element, which has the focus when
+    /// this starts. Every key goes there and nowhere else, so the keys stop
+    /// when one of them moved the focus on: after Tab, whose job that is, and
+    /// whenever the app says another element has the focus now.
+    #[allow(clippy::too_many_arguments)]
+    fn press_keys(
+        &self,
+        app_ref: &AppRef,
+        keys: &str,
+        chords: &[Chord],
+        repeat: u32,
+        focused: Option<&Info>,
+        own: Option<&(P::Handle, Info)>,
+        watcher: &GhostWatch,
+        stopped: &dyn Fn() -> bool,
+        client: Option<&str>,
+    ) -> Result<Acted, UiaError> {
+        self.bring_forward(app_ref);
+        let at = focused.and_then(|i| i.frame).map(center);
+        self.show(&format!("Pressing {keys}"), at, focused.and_then(|i| i.frame), CursorAction::Click, client, app_ref.pid, LINGER);
+        let total = repeat.clamp(1, 50) as usize * chords.len();
+        let mut sent = 0;
+        // The last key pressed was Tab: the next one would go to another field.
+        let mut left_field = false;
+        let cut_short = |why: &str, sent: usize| {
+            if sent == 0 {
+                UiaError::interrupted(format!("{why}, so Flow pressed no keys."))
+            } else {
+                UiaError::interrupted(format!("{why}, so Flow stopped after {sent} of {total} key presses. Read the screen before going on."))
+            }
+        };
+        for _ in 0..repeat.clamp(1, 50) {
+            for chord in chords {
+                if stopped() {
+                    // A stopped run ends; nothing more is pressed.
+                    return Err(UiaError::Stopped);
+                }
+                match watcher.came_back(self) {
+                    CameBack::No => {}
+                    CameBack::User => return Err(cut_short(&format!("You started using {} while Flow pressed keys", app_ref.name), sent)),
+                    CameBack::Unsure => return Err(cut_short(&format!("Something typed or clicked in {} while Flow pressed keys", app_ref.name), sent)),
+                }
+                if let Some(own) = own
+                    && sent > 0
+                    && (left_field || self.platform.focused(app_ref).is_some_and(|f| !self.is_on(&f, &own.0, &own.1)))
+                {
+                    log::info!("uia: the focus left the run's own element in {} after {sent} of {total} keys; no more keys", app_ref.name);
+                    return Err(UiaError::NoTarget(
+                        format!(
+                            "Flow pressed {sent} of {total} keys in {} and then stopped: the keyboard focus left the field this run chose, and in Ghost mode keys never go to whatever has the focus. Focus the text field you want next by its id and press the rest there, or use Watch mode for this step.",
+                            app_ref.name
+                        ),
+                        format!("Pressed {sent} of {total} keys in {}, then stopped: the focus left the field Flow chose.", app_ref.name),
+                    ));
+                }
+                self.platform.key(app_ref.pid, chord)?;
+                sent += 1;
+                left_field = chord.leaves_field();
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+        let times = if repeat > 1 { format!(" {repeat} times") } else { String::new() };
+        Ok(self.done(format!("Pressed {keys}{times} in {}.", app_ref.name), None))
+    }
+
+    /// Reads the field until the text is there, for up to `GhostTiming::landing`.
+    fn landed(&self, handle: &P::Handle, before: Option<&str>, text: &str) -> (Typed, Option<String>) {
+        let landing = lock(&self.timing).landing;
+        let started = Instant::now();
+        loop {
+            let now = self.platform.read(handle).and_then(|i| i.value);
+            let state = typed_state(before, now.as_deref(), text);
+            if state == Typed::All || started.elapsed() >= landing {
+                return (state, now);
+            }
+            std::thread::sleep(LANDING_POLL.min(landing));
+        }
+    }
+
+    /// Part of a typing landed: a retry of the same text into the same field,
+    /// while it still says the same, types only the rest.
+    fn remember_part(&self, handle: &P::Handle, texts: &[&str], typing: &str, before: Option<&str>, after: &str) {
+        let rest = rest_after_part(before.unwrap_or_default(), after, typing);
+        *lock(&self.partial) = rest.map(|rest| Partial { field: self.platform.hash(handle), texts: texts.iter().map(|t| t.to_string()).collect(), after: after.to_string(), rest, at: Instant::now() });
+    }
+
+    /// The rest to type when this is a retry after part of `text` landed (once).
+    fn rest_to_type(&self, handle: &P::Handle, text: &str, before: Option<&str>) -> Option<String> {
+        let part = lock(&self.partial).take()?;
+        let same = part.field == self.platform.hash(handle) && part.texts.iter().any(|t| t == text) && before == Some(part.after.as_str()) && part.at.elapsed() < PARTIAL_FOR;
+        same.then_some(part.rest)
+    }
+
+    /// Ghost mode: Flow moved the focus in the user's front window to type or
+    /// press keys; it puts the focus back where the user had it, unless they
+    /// moved it since.
+    fn give_focus_back(&self, app: &AppRef, flows: &P::Handle, info: &Info, users: &P::Handle) {
+        let still_flows = self.platform.focused(app).is_some_and(|h| self.is_on(&h, flows, info));
+        if !still_flows {
+            return;
+        }
+        if let Err(e) = self.platform.focus(users) {
+            log::info!("uia: could not give the focus back in {} ({})", app.name, e.code());
+        }
+    }
+
+    /// Makes `handle` this run's own element in the app (decision L25): the
+    /// run focused it with a Focus step or typed into it by naming it. It
+    /// takes the place of the one the run had there before.
+    fn make_own(&self, app: &AppRef, handle: &P::Handle) {
+        let run = run().key;
+        let mut own = lock(&self.own);
+        own.retain(|o| !(o.run == run && o.pid == app.pid) && o.at.elapsed() < OWN_FOR);
+        own.push(Own { run, pid: app.pid, handle: handle.clone(), at: Instant::now() });
+    }
+
+    /// This run's own element in the app, if it has one. Kept per run and per
+    /// app: another run, another MCP client, and another session of the same
+    /// client have their own or none.
+    fn own(&self, app: &AppRef) -> Option<P::Handle> {
+        let run = run().key;
+        let mut own = lock(&self.own);
+        own.retain(|o| o.at.elapsed() < OWN_FOR);
+        let found = own.iter_mut().find(|o| o.run == run && o.pid == app.pid)?;
+        found.at = Instant::now();
+        Some(found.handle.clone())
+    }
+
+    /// Forgets this run's own element in the app: it is gone, or it would not
+    /// take the keyboard focus.
+    fn forget_own(&self, app: &AppRef) {
+        let run = run().key;
+        lock(&self.own).retain(|o| !(o.run == run && o.pid == app.pid));
+    }
+
+    /// Forgets everything kept for the runs whose key starts with `prefix`:
+    /// their own elements and their "Use it now". For an MCP client's session
+    /// when it disconnects.
+    pub fn forget_runs(&self, prefix: &str) {
+        lock(&self.own).retain(|o| !o.run.starts_with(prefix));
+        lock(&self.allowed).retain(|t| !t.run.starts_with(prefix));
+        lock(&self.wrote).retain(|t| !t.run.starts_with(prefix));
+        lock(&self.opened).retain(|w| !w.run.starts_with(prefix));
+        lock(&self.held_first).retain(|w| !w.run.starts_with(prefix));
+        lock(&self.seen_fields).retain(|w| !w.run.starts_with(prefix));
+        lock(&self.granted).retain(|(key, _, _)| !key.starts_with(prefix));
+    }
+
+    /// Forgets what is kept for the run with exactly this key: a task's screen work ended.
+    pub fn forget_run(&self, key: &str) {
+        lock(&self.own).retain(|o| o.run != key);
+        lock(&self.allowed).retain(|t| t.run != key);
+        lock(&self.wrote).retain(|t| t.run != key);
+        lock(&self.opened).retain(|w| w.run != key);
+        lock(&self.held_first).retain(|w| w.run != key);
+        lock(&self.seen_fields).retain(|w| w.run != key);
+        lock(&self.granted).retain(|(k, _, _)| k != key);
+    }
+
+    /// A Ghost run holds an element of its own in some app right now: it is
+    /// in the middle of typing or pressing keys there. For the updater: an
+    /// install by itself waits.
+    pub fn holds_elements(&self) -> bool {
+        let mut own = lock(&self.own);
+        own.retain(|o| o.at.elapsed() < OWN_FOR);
+        !own.is_empty()
+    }
+
+    /// Something is kept for a run whose key starts with `prefix`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn remembers_runs(&self, prefix: &str) -> bool {
+        lock(&self.own).iter().any(|o| o.run.starts_with(prefix)) || lock(&self.granted).iter().any(|(key, _, _)| key.starts_with(prefix))
+    }
+
+    /// The run keys calls came in under, in order.
+    #[cfg(test)]
+    pub fn runs_seen(&self) -> Vec<String> {
+        lock(&self.seen_runs).clone()
+    }
+
+    /// Lets a test stand in for "Use it now" pressed for a run that waited.
+    #[cfg(test)]
+    pub fn grant_for_test(&self, run_key: &str, pid: i32) {
+        lock(&self.granted).push((run_key.to_string(), pid, Instant::now()));
+    }
+
+    /// `focused` is `handle` itself. Only for a combo box or a search field
+    /// it may also be the field's own text box, at most `INNER_BOX_LEVELS`
+    /// down. Never "somewhere inside": a window, a web area, and a scroll
+    /// area hold the user's own field too, and their focus there says
+    /// nothing about Flow's (the sixth review's finding).
+    fn is_on(&self, focused: &P::Handle, handle: &P::Handle, info: &Info) -> bool {
+        if self.platform.same(focused, handle) {
+            return true;
+        }
+        if !has_inner_box(info) {
+            return false;
+        }
+        let mut current = focused.clone();
+        for _ in 0..INNER_BOX_LEVELS {
+            match self.platform.parent(&current) {
+                Some(parent) if self.platform.same(&parent, handle) => return true,
+                Some(parent) => current = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// The app's keyboard focus is seen on `handle`: the app says its focused
+    /// element is this one (`is_on`), or, when the app names none, the
+    /// element itself says it has the focus. Anything else, an app that says
+    /// nothing included, is not seen, and Flow sends nothing.
+    fn holds_focus(&self, app: &AppRef, handle: &P::Handle, info: &Info) -> bool {
+        match self.platform.focused(app) {
+            Some(focused) => self.is_on(&focused, handle, info),
+            None => self.platform.read(handle).is_some_and(|i| i.focused),
+        }
+    }
+
+    /// Ghost mode: only a field that takes text may become the run's own,
+    /// from a Focus step or from typing by id. A window, a web area, a list,
+    /// or a button is refused at once, with the way out.
+    fn ghost_text_field(&self, info: &Info, app: &AppRef) -> Result<(), UiaError> {
+        if self.mode() != Mode::Ghost || takes_text(info) {
+            return Ok(());
+        }
+        let what = quoted(&label_of(info), &plain_role(&info.role, &info.subrole));
+        log::info!("uia: ghost mode refused to make a {} the run's own in {}", plain_role(&info.role, &info.subrole), app.name);
+        Err(UiaError::NoTarget(
+            format!(
+                "In Ghost mode Flow sends keys and text only into a field that takes text, and {what} in {} is not one, so Flow did nothing. Name the text field itself by its id; for a command, choose it from the menu by its name; or use Watch mode for this step.",
+                app.name
+            ),
+            format!("Did nothing with {what} in {}: it is not a field that takes text.", app.name),
+        ))
+    }
+
+    /// Decision L37, Ghost mode: a field that holds text Flow did not put
+    /// there is the person's until the person says otherwise. Typing into
+    /// it, setting its value, focusing it, or sending keys or an editing
+    /// command into it needs their own Allow first, in every permission mode;
+    /// nothing a model does or repeats stands in for it. Returns the question
+    /// for the person, or None when there is nothing of theirs to protect:
+    /// the field is empty, it holds only what this run wrote, or the person
+    /// already allowed this run to use it. Whether the field has the focus
+    /// does not matter.
+    fn persons_field(&self, app: &AppRef, handle: &P::Handle, info: &Info, would: Would) -> Option<FieldQuestion> {
+        if self.mode() != Mode::Ghost || !takes_text(info) {
+            return None;
+        }
+        let run = run().key;
+        if lock(&self.allowed).iter().any(|a| a.run == run && a.pid == app.pid && self.platform.same(&a.handle, handle)) {
+            return None;
+        }
+        // Where the field is does not decide: a window the run opened itself can show a draft the app
+        // restored (the ninth review). What decides is what the field held when the run first saw it,
+        // and what it holds now.
+        let holds = self.platform.read(handle).and_then(|i| i.value);
+        let held_first = self.first_sight(app.pid, handle, holds.as_deref());
+        if let Some(value) = &holds {
+            if value.trim().is_empty() && !held_first {
+                // Empty the first time this run saw it, and empty now: nothing of the person's is there.
+                return None;
+            }
+            let ours = lock(&self.wrote).iter().any(|w| w.run == run && w.pid == app.pid && self.platform.same(&w.handle, handle) && (w.last == *value || w.written.contains(&letters(value))));
+            if ours {
+                return None;
+            }
+        }
+        let window = self.platform.window_of(handle).and_then(|w| self.platform.read(&w)).map(|w| w.title).filter(|t| !t.trim().is_empty());
+        let window = window.or_else(|| self.platform.front_window(app).map(|(_, w)| w.title)).unwrap_or_default();
+        Some(FieldQuestion { app: app.name.clone(), window, field: quoted(&label_of(info), &plain_role(&info.role, &info.subrole)), holds, would })
+    }
+
+    /// Records what a text field held the first time this run sees it, and
+    /// says whether it held text then. `value` is what it holds now; None
+    /// (it cannot be read) counts as holding something.
+    fn first_sight(&self, pid: i32, handle: &P::Handle, value: Option<&str>) -> bool {
+        let run = run().key;
+        let same = |o: &Own<P::Handle>| o.run == run && o.pid == pid && self.platform.same(&o.handle, handle);
+        let mut held = lock(&self.held_first);
+        if held.iter().any(same) {
+            return true;
+        }
+        let mut seen = lock(&self.seen_fields);
+        if seen.iter().any(same) {
+            return false;
+        }
+        let entry = || Own { run: run.clone(), pid, handle: handle.clone(), at: Instant::now() };
+        seen.push(entry());
+        let extra = seen.len().saturating_sub(FIRST_SIGHT_MOST);
+        seen.drain(..extra);
+        let holds = value.is_none_or(|v| !v.trim().is_empty());
+        if holds {
+            held.push(entry());
+            let extra = held.len().saturating_sub(FIRST_SIGHT_MOST);
+            held.drain(..extra);
+        }
+        holds
+    }
+
+    /// A reading of a window is a first sight of its text fields (Ghost mode).
+    fn saw_in_reading(&self, pid: i32, handle: &P::Handle, info: &Info) {
+        if self.mode() == Mode::Ghost && takes_text(info) && !password_like(info) {
+            self.first_sight(pid, handle, info.value.as_deref());
+        }
+    }
+
+    /// The window is one this run opened itself (`claim_opened`).
+    fn opened_by_run(&self, app: &AppRef, window: &P::Handle) -> bool {
+        let run = run().key;
+        let mut opened = lock(&self.opened);
+        opened.retain(|w| w.at.elapsed() < OWN_FOR);
+        opened.iter().any(|w| w.run == run && w.pid == app.pid && self.platform.same(&w.handle, window))
+    }
+
+    /// `persons_field` for an action that is about to run: without the
+    /// person's Allow on record it does nothing.
+    fn person_first(&self, app: &AppRef, handle: &P::Handle, info: &Info, would: Would) -> Result<(), UiaError> {
+        match self.persons_field(app, handle, info, would) {
+            Some(question) => {
+                log::info!("uia: a field in {} holds text Flow did not write and the person was not asked; nothing done", app.name);
+                Err(question.unasked())
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// The person allowed the action `describe` asked about (`UiTarget.person`):
+    /// its field is this run's to use for the rest of the task.
+    pub fn person_allowed(&self, act: &Act) -> Result<(), UiaError> {
+        self.ready()?;
+        let (handle, app) = match act {
+            Act::Type { element: Some(id), .. } | Act::Focus { element: id } | Act::SetValue { element: id, .. } | Act::Press { element: id, .. } => {
+                let (handle, _, app) = self.resolve(id)?;
+                (handle, app)
+            }
+            Act::Type { element: None, .. } => {
+                let app = self.platform.front_app()?;
+                (self.own(&app).ok_or_else(|| Directed::Text.no_own(&app.name))?, app)
+            }
+            Act::Key { app, .. } | Act::Menu { app, .. } => {
+                let app = self.app(app.as_deref())?;
+                (self.own(&app).ok_or_else(|| Directed::Keys.no_own(&app.name))?, app)
+            }
+            Act::Scroll { .. } => return Ok(()),
+        };
+        let run = run().key;
+        let mut allowed = lock(&self.allowed);
+        allowed.retain(|a| a.at.elapsed() < OWN_FOR && !(a.run == run && a.pid == app.pid && self.platform.same(&a.handle, &handle)));
+        allowed.push(Own { run, pid: app.pid, handle, at: Instant::now() });
+        Ok(())
+    }
+
+    /// The run writes `text` into the field (typing, or a value that replaces what it said).
+    fn writes(&self, app: &AppRef, handle: &P::Handle, text: &str, replaces: bool) {
+        let run = run().key;
+        let mut wrote = lock(&self.wrote);
+        wrote.retain(|w| w.at.elapsed() < OWN_FOR);
+        match wrote.iter_mut().find(|w| w.run == run && w.pid == app.pid && self.platform.same(&w.handle, handle)) {
+            Some(w) => {
+                if replaces {
+                    w.written.clear();
+                }
+                w.written.push_str(&letters(text));
+                w.at = Instant::now();
+            }
+            None => wrote.push(Wrote { run, pid: app.pid, handle: handle.clone(), written: letters(text), last: String::new(), at: Instant::now() }),
+        }
+    }
+
+    /// After the run's action in a field: what the field says now is the run's doing.
+    fn wrote_there(&self, app: &AppRef, handle: &P::Handle) {
+        let Some(value) = self.platform.read(handle).and_then(|i| i.value) else { return };
+        let run = run().key;
+        let mut wrote = lock(&self.wrote);
+        match wrote.iter_mut().find(|w| w.run == run && w.pid == app.pid && self.platform.same(&w.handle, handle)) {
+            Some(w) => {
+                w.last = value;
+                w.at = Instant::now();
+            }
+            None => wrote.push(Wrote { run, pid: app.pid, handle: handle.clone(), written: String::new(), last: value, at: Instant::now() }),
+        }
+    }
+
+    /// Ghost mode: puts the app's keyboard focus on `handle` and checks that
+    /// it is really there before any key or text goes out. An app may say yes
+    /// to the focus and leave it where it was; Flow's keys and paste would
+    /// then land in the field that kept it, which may be the user's own.
+    fn take_focus(&self, app: &AppRef, handle: &P::Handle, info: &Info) -> Result<(), NoFocus> {
+        if self.holds_focus(app, handle, info) {
+            return Ok(());
+        }
+        self.platform.focus(handle).map_err(NoFocus::Refused)?;
+        let started = Instant::now();
+        loop {
+            if self.holds_focus(app, handle, info) {
+                return Ok(());
+            }
+            if started.elapsed() >= FOCUS_LANDING {
+                return Err(NoFocus::NotSeen);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// `take_focus` for an element a step names (typing by id, a Focus step):
+    /// the system's own reason, or that the focus was not seen there.
+    fn take_named_focus(&self, app: &AppRef, handle: &P::Handle, info: &Info) -> Result<(), UiaError> {
+        self.take_focus(app, handle, info).map_err(|e| match e {
+            NoFocus::Refused(e) => e,
+            NoFocus::NotSeen => {
+                let field = quoted(&label_of(info), &plain_role(&info.role, &info.subrole));
+                UiaError::NotPossible(format!(
+                    "{} in {} did not take the keyboard focus, so Flow typed and pressed nothing. Set its value by id instead, or use Watch mode for this step.",
+                    capital(&field),
+                    app.name
+                ))
+            }
+        })
+    }
+
+    /// `take_focus` for the run's own element: when it fails, nothing is
+    /// sent, the element is forgotten, and this one step fails. The system's
+    /// own plain reason is kept (Windows will not focus in an app that is not
+    /// in front); otherwise the model hears that the field is gone.
+    fn take_own_focus(&self, app: &AppRef, handle: &P::Handle, info: &Info, what: Directed) -> Result<(), UiaError> {
+        self.take_focus(app, handle, info).map_err(|e| {
+            self.forget_own(app);
+            match e {
+                NoFocus::Refused(e @ UiaError::NotPossible(_)) => e,
+                NoFocus::Refused(e) => {
+                    log::info!("uia: the run's own element in {} is gone, code {}; nothing sent", app.name, e.code());
+                    what.gone(&app.name)
+                }
+                NoFocus::NotSeen => {
+                    log::info!("uia: the run's own element in {} did not take the focus; nothing sent", app.name);
+                    what.gone(&app.name)
+                }
+            }
+        })
+    }
+
+    /// Ghost mode (decision L25): the run's own element in the app, for keys,
+    /// a menu command, or text without an element. With none the action is
+    /// refused at once, with what to do next. Watch mode: None, the action
+    /// goes where the focus is, with the user watching.
+    fn own_target(&self, app: &AppRef, what: Directed) -> Result<Option<(P::Handle, Info)>, UiaError> {
+        if self.mode() != Mode::Ghost {
+            return Ok(None);
+        }
+        let Some(handle) = self.own(app) else {
+            log::info!("uia: ghost mode refused {what:?} in {}: no element of the run's own", app.name);
+            return Err(what.no_own(&app.name));
+        };
+        match self.platform.read(&handle) {
+            Some(info) => Ok(Some((handle, info))),
+            None => {
+                log::info!("uia: the run's own element in {} is gone; nothing sent", app.name);
+                self.forget_own(app);
+                Err(what.gone(&app.name))
+            }
+        }
+    }
+
+    /// Decision L36: a menu command that is neither an editing command nor
+    /// app-wide acts on the app's main window, or on what is selected in it
+    /// (Send, Close, Move to Trash). In Ghost mode it runs only when that
+    /// window holds the run's own element or is a window the run opened
+    /// itself. Returns the window's title for the question; otherwise the
+    /// refusal, in every permission mode.
+    fn own_window(&self, app: &AppRef, path: &[String]) -> Result<String, UiaError> {
+        let shown = path.join(" > ");
+        let refuse = |title: &str| {
+            log::info!("uia: ghost mode refused a menu command in {}: its main window is not the run's own", app.name);
+            let named = if title.trim().is_empty() { String::new() } else { format!(" (\"{}\")", truncate(title, 80)) };
+            UiaError::NoTarget(
+                format!(
+                    "Flow chose nothing from the menu in {}: {shown} acts on the window in front there{named}, and this run did not open that window or type into it. In Ghost mode such a command runs only in a window of the run's own. Press the window's own button by its id instead, or use Watch mode for this step.",
+                    app.name
+                ),
+                format!("Chose nothing from the menu in {}: the window in front there is not one Flow opened or typed into.", app.name),
+            )
+        };
+        let Some((front, window)) = self.platform.front_window(app) else { return Err(refuse("")) };
+        let opened = self.opened_by_run(app, &front);
+        let holds_own = self.own(app).and_then(|own| self.platform.window_of(&own)).is_some_and(|w| self.platform.same(&w, &front));
+        if opened || holds_own { Ok(window.title) } else { Err(refuse(&window.title)) }
+    }
+
+    /// Ghost mode's refusal of a menu command that brings something forward
+    /// (`menu_comes_forward`), in every permission mode.
+    fn comes_forward(app: &AppRef, path: &[String]) -> UiaError {
+        let shown = path.join(" > ");
+        log::info!("uia: ghost mode refused a menu command in {}: it would bring a window or a panel forward", app.name);
+        UiaError::NoTarget(
+            format!(
+                "Flow chose nothing from the menu in {}: {shown} opens a window or a panel that comes forward and takes the keyboard. In Ghost mode nothing comes forward. Use Watch mode for this step.",
+                app.name
+            ),
+            format!("Chose nothing from the menu in {}: {shown} would bring a window or a panel forward.", app.name),
+        )
+    }
+
+    /// After a command that opens a window (File > New Window): a window
+    /// that was not in the app's window list before the command (`before`)
+    /// and is in it after is the run's own. A window that was already open is
+    /// never claimed, also when it is in front now: the person may have
+    /// clicked it in that moment. When the list could not be read before the
+    /// command, nothing is claimed.
+    fn claim_opened(&self, app: &AppRef, before: Option<&[P::Handle]>) {
+        let Some(before) = before else { return };
+        let started = Instant::now();
+        loop {
+            let new: Vec<P::Handle> = self.platform.windows(app).unwrap_or_default().into_iter().filter(|w| !before.iter().any(|b| self.platform.same(b, w))).collect();
+            if !new.is_empty() {
+                let run = run().key;
+                let mut opened = lock(&self.opened);
+                opened.retain(|w| w.at.elapsed() < OWN_FOR);
+                opened.extend(new.into_iter().map(|handle| Own { run: run.clone(), pid: app.pid, handle, at: Instant::now() }));
+                return;
+            }
+            if started.elapsed() >= NEW_WINDOW {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Ghost mode: runs `send` with the app's keyboard focus on the run's own
+    /// element. In the app the user is using it waits for them first, and
+    /// gives the caret back after. When the element will not take the focus,
+    /// nothing is sent, it is forgotten, and this one step fails.
+    fn with_own_focus<T>(&self, app: &AppRef, own: &(P::Handle, Info), what: Directed, stopped: &dyn Fn() -> bool, send: impl FnOnce(&GhostWatch) -> Result<T, UiaError>) -> Result<T, UiaError> {
+        let (handle, info) = own;
+        // The run's own field may hold text Flow did not write by now (the
+        // person wrote in it since): only with their Allow (L37).
+        let would = if what == Directed::Menu { Would::Edit } else { Would::Keys };
+        self.person_first(app, handle, info, would)?;
+        let watcher = self.ghost_gate(app, stopped)?;
+        // Read again after the wait: the person had the app meanwhile and may have written in this field.
+        self.person_first(app, handle, info, would)?;
+        self.ghost_same_window(app, handle)?;
+        if stopped() {
+            return Err(UiaError::Stopped);
+        }
+        // Where the user's caret is, to give it back (only in the app they are in).
+        let users = if self.platform.is_front(app) { self.platform.focused(app).filter(|h| !self.is_on(h, handle, info)) } else { None };
+        self.take_own_focus(app, handle, info, what)?;
+        let sent = send(&watcher);
+        // What the field says after the run's keys or command is the run's doing.
+        self.wrote_there(app, handle);
+        if let Some(users) = users {
+            self.give_focus_back(app, handle, info, &users);
+        }
+        sent
+    }
+
+    /// Ghost mode never brings a window forward: in the app the user is in,
+    /// Flow only touches its front window (focusing another window could raise it).
+    fn ghost_same_window(&self, app: &AppRef, handle: &P::Handle) -> Result<(), UiaError> {
+        if self.mode() != Mode::Ghost || !self.platform.is_front(app) {
+            return Ok(());
+        }
+        let (Some(window), Some((front, _))) = (self.platform.window_of(handle), self.platform.front_window(app)) else { return Ok(()) };
+        if self.platform.same(&window, &front) {
+            Ok(())
+        } else {
+            Err(UiaError::NotPossible(format!("That field is in a {} window you are not looking at. In Ghost mode Flow does not bring a window forward; use Watch mode for this step.", app.name)))
+        }
     }
 
     /// FlowShip has Accessibility, so it can read and act.
@@ -682,6 +2266,7 @@ impl<P: Platform> Uia<P> {
                 continue;
             }
             let hash = self.platform.hash(&node.handle);
+            self.saw_in_reading(app_ref.pid, &node.handle, &node.info);
             let Some(id) = registry.add(node.handle, node.info.clone(), hash, |a, b| self.platform.same(a, b)) else { continue };
             if node.info.focused {
                 focused = Some(id.clone());
@@ -728,6 +2313,7 @@ impl<P: Platform> Uia<P> {
                 break;
             }
             let hash = self.platform.hash(&node.handle);
+            self.saw_in_reading(app_ref.pid, &node.handle, &node.info);
             if let Some(id) = registry.add(node.handle, node.info.clone(), hash, |a, b| self.platform.same(a, b)) {
                 matches.push(element(id, &node.info, node.depth));
             }
@@ -802,34 +2388,95 @@ impl<P: Platform> Uia<P> {
         Ok(match act {
             Act::Press { element, action } => {
                 let (handle, info, app) = self.resolve(element)?;
-                UiTarget { action: if action == "press" { String::new() } else { action.clone() }, ..from(&handle, &info, &app) }
+                if !password_like(&info) && (action == "focus" || (matches!(action.as_str(), "press" | "") && takes_text(&info))) {
+                    // A Focus step: Ghost mode's refusals come here, before anyone is asked.
+                    self.ghost_text_field(&info, &app)?;
+                    return Ok(UiTarget {
+                        action: if action == "press" { String::new() } else { action.clone() },
+                        person: self.persons_field(&app, &handle, &info, Would::Focus),
+                        ..from(&handle, &info, &app)
+                    });
+                }
+                let person = if takes_text(&info) && matches!(action.as_str(), "confirm" | "cancel") { self.persons_field(&app, &handle, &info, Would::Keys) } else { None };
+                UiTarget { action: if action == "press" { String::new() } else { action.clone() }, person, ..from(&handle, &info, &app) }
             }
             Act::SetValue { element, value } => {
                 let (handle, info, app) = self.resolve(element)?;
-                UiTarget { text: value.clone(), ..from(&handle, &info, &app) }
+                let person = if password_like(&info) { None } else { self.persons_field(&app, &handle, &info, Would::Replace) };
+                UiTarget { text: value.clone(), person, ..from(&handle, &info, &app) }
             }
-            Act::Focus { element } | Act::Scroll { element: Some(element), .. } => {
+            Act::Focus { element } => {
+                let (handle, info, app) = self.resolve(element)?;
+                let mut person = None;
+                if !password_like(&info) {
+                    self.ghost_text_field(&info, &app)?;
+                    person = self.persons_field(&app, &handle, &info, Would::Focus);
+                }
+                UiTarget { person, ..from(&handle, &info, &app) }
+            }
+            Act::Scroll { element: Some(element), .. } => {
                 let (handle, info, app) = self.resolve(element)?;
                 from(&handle, &info, &app)
             }
             Act::Type { text, element } => {
                 let (handle, info, app) = match element {
-                    Some(id) => self.resolve(id)?,
+                    Some(id) => {
+                        let (handle, info, app) = self.resolve(id)?;
+                        if !password_like(&info) {
+                            self.ghost_text_field(&info, &app)?;
+                        }
+                        (handle, info, app)
+                    }
+                    // Ghost mode: the text would go to the run's own element, so
+                    // that is what is judged; with none it is refused here,
+                    // before anyone is asked.
+                    None if self.mode() == Mode::Ghost => {
+                        let app = self.platform.front_app()?;
+                        let (handle, info) = self.own_target(&app, Directed::Text)?.ok_or_else(|| Directed::Text.no_own(&app.name))?;
+                        (handle, info, app)
+                    }
                     None => self.focused_target(None)?,
                 };
-                UiTarget { text: text.clone(), ..from(&handle, &info, &app) }
+                let person = if password_like(&info) { None } else { self.persons_field(&app, &handle, &info, Would::Type) };
+                UiTarget { text: text.clone(), person, ..from(&handle, &info, &app) }
             }
             Act::Key { keys, app, .. } => {
                 let app_ref = self.app(app.as_deref())?;
-                let mut target = match self.platform.focused(&app_ref).and_then(|h| self.platform.read(&h).map(|i| (h, i))) {
+                // Ghost mode: the keys would go to the run's own element (see `Act::Type`).
+                let own = self.own_target(&app_ref, Directed::Keys)?;
+                let person = own.as_ref().and_then(|(handle, info)| self.persons_field(&app_ref, handle, info, Would::Keys));
+                let goes_to = match own {
+                    Some(own) => Some(own),
+                    None => self.platform.focused(&app_ref).and_then(|h| self.platform.read(&h).map(|i| (h, i))),
+                };
+                let mut target = match goes_to {
                     Some((handle, info)) => from(&handle, &info, &app_ref),
                     None => UiTarget { kind, app: app_ref.name.clone(), bundle_id: app_ref.bundle_id.clone(), secure: self.platform.secure_input(), ..UiTarget::default() },
                 };
                 target.keys = keys.clone();
+                target.person = person;
                 target
             }
             Act::Menu { path, app } => {
                 let app_ref = self.app(app.as_deref())?;
+                // Ghost mode's refusals come here, before anyone is asked: an
+                // editing command needs the run's own element (L25, L30), and a
+                // command that acts on a window needs a window of the run's own
+                // (L36). The question then names that window.
+                let mut window = String::new();
+                let mut person = None;
+                if self.mode() == Mode::Ghost {
+                    if menu_comes_forward(path) {
+                        return Err(Self::comes_forward(&app_ref, path));
+                    }
+                    if menu_edits(path, "") || self.platform.menu_item(&app_ref, path).ok().and_then(|(item, _)| self.platform.menu_shortcut(&item)).is_some_and(|keys| menu_edits(path, &keys)) {
+                        if let Some((handle, info)) = self.own_target(&app_ref, Directed::Menu)? {
+                            person = self.persons_field(&app_ref, &handle, &info, Would::Edit);
+                        }
+                    } else if !menu_app_wide(&app_ref.name, path) {
+                        window = self.own_window(&app_ref, path)?;
+                    }
+                }
                 let (title, parents) = path.split_last().ok_or_else(|| UiaError::NotFound("The menu path is empty.".into()))?;
                 UiTarget {
                     kind,
@@ -838,10 +2485,15 @@ impl<P: Platform> Uia<P> {
                     context: parents.join(" > "),
                     app: app_ref.name.clone(),
                     bundle_id: app_ref.bundle_id.clone(),
+                    window,
+                    person,
                     ..UiTarget::default()
                 }
             }
             Act::Scroll { element: None, .. } => {
+                if self.mode() == Mode::Ghost {
+                    return Err(UiaError::NotFound(SCROLL_UNNAMED.into()));
+                }
                 let app_ref = self.platform.front_app()?;
                 UiTarget { kind, app: app_ref.name.clone(), bundle_id: app_ref.bundle_id.clone(), ..UiTarget::default() }
             }
@@ -860,16 +2512,17 @@ impl<P: Platform> Uia<P> {
     pub fn stop(&self) {
         self.stops.fetch_add(1, Ordering::SeqCst);
         self.visuals.fetch_add(1, Ordering::SeqCst);
-        (self.hooks.visual)(&AgentVisual { active: false, mode: (self.hooks.mode)(), label: None, cursor: None, target: None, client: None });
+        (self.hooks.visual)(&AgentVisual::off(self.mode()));
         (self.hooks.escape)(false);
     }
 
     /// Shows Flow's cursor at `at` for a moment, labeled for the client. In
-    /// Ninja mode it shows only where the target app can be seen.
+    /// Ghost mode it shows only where the target app can be seen.
     #[allow(clippy::too_many_arguments)]
     fn show(&self, label: &str, at: Option<(f64, f64)>, target: Option<Frame>, action: CursorAction, client: Option<&str>, pid: i32, linger: Duration) {
-        let mode = (self.hooks.mode)();
+        let mode = self.mode();
         let visible = at.is_none_or(|(x, y)| mode == Mode::Watch || self.platform.visible_at(x, y, pid));
+        let (app_name, app_id) = self.app_tag(pid);
         let generation = self.visuals.fetch_add(1, Ordering::SeqCst) + 1;
         let label = match client {
             Some(c) => format!("{c} is using Flow: {label}"),
@@ -883,12 +2536,15 @@ impl<P: Platform> Uia<P> {
             cursor: at.filter(|_| visible).map(|(x, y)| Cursor { x, y, action }),
             target: target.filter(|_| visible).map(|f| Rect { x: f[0], y: f[1], width: f[2], height: f[3] }),
             client: client.map(str::to_string),
+            app: app_name.clone(),
+            app_id: app_id.clone(),
         });
-        let (visual, escape, mode_hook, visuals) = (self.hooks.visual.clone(), self.hooks.escape.clone(), self.hooks.mode.clone(), self.visuals.clone());
+        // The hide follows the run's mode, not the setting at that moment.
+        let (visual, escape, mode, visuals) = (self.hooks.visual.clone(), self.hooks.escape.clone(), self.mode(), self.visuals.clone());
         std::thread::spawn(move || {
             std::thread::sleep(linger);
             if visuals.load(Ordering::SeqCst) == generation {
-                visual(&AgentVisual { active: false, mode: mode_hook(), label: None, cursor: None, target: None, client: None });
+                visual(&AgentVisual::off(mode));
                 escape(false);
             }
         });
@@ -903,23 +2559,41 @@ impl<P: Platform> Uia<P> {
             Err(e @ (UiaError::Refused(_) | UiaError::Blocked(_))) => (Outcome::Denied, format!("Blocked: {e}")),
             Err(UiaError::NeedsApproval(reason)) => (Outcome::Denied, format!("Not done without your OK: {reason}")),
             Err(UiaError::Stopped) => (Outcome::Denied, "Stopped before it finished.".to_string()),
-            Err(e) => (Outcome::Failed, format!("Did not work: {e}")),
+            Err(e) => (Outcome::Failed, format!("Did not work: {}", e.logged())),
         };
-        (self.hooks.log)(client, &tool, &description, outcome);
+        // Which mode the action ran in, so a report can be diagnosed.
+        let mode = self.mode();
+        log::info!("uia: {tool} in {} mode: {}", mode_word(mode), outcome_word(outcome));
+        (self.hooks.log)(client, &tool, &format!("{description} ({} mode)", mode_name(mode)), outcome);
         result
     }
 
     fn act_inner(&self, act: &Act, permit: &Permit, client: Option<&str>) -> Result<Acted, UiaError> {
         let stop = self.stops.load(Ordering::SeqCst);
-        let stopped = || self.stops.load(Ordering::SeqCst) != stop;
+        // Esc and mcp stop (`stops`), and the run's own Stop (the indicator's, the Agent screen's).
+        let ctx = run();
+        let stopped = || self.stops.load(Ordering::SeqCst) != stop || ctx.stopped();
+        if stopped() {
+            return Err(UiaError::Stopped);
+        }
         match act {
             Act::Press { element, action } => {
                 let (handle, info, app) = self.resolve(element)?;
                 refuse_secret(&info, "press")?;
+                // The action "focus" is a Focus step. So is a plain press on a
+                // field that takes text: a click there puts the caret in it. It
+                // is never the field's AXConfirm, which is the Return key by
+                // another name and would send what is in the field.
+                if action == "focus" || (matches!(action.as_str(), "press" | "") && takes_text(&info)) {
+                    return self.focus_step(&handle, &info, &app, permit, &stopped, client);
+                }
                 permit.check()?;
                 let ax = self.press_action(&info, action)?;
                 if !info.enabled {
                     return Err(UiaError::NotPossible(format!("{} is turned off right now.", quoted(&label_of(&info), &plain_role(&info.role, &info.subrole)))));
+                }
+                if self.mode() == Mode::Ghost {
+                    self.ghost_press(&handle, &info, &app, ax, &stopped)?;
                 }
                 self.bring_forward(&app);
                 self.point_at(&info, &format!("Pressing {}", quoted(&label_of(&info), "control")), CursorAction::Click, client, app.pid);
@@ -934,7 +2608,19 @@ impl<P: Platform> Uia<P> {
             Act::SetValue { element, value } => {
                 let (handle, info, app) = self.resolve(element)?;
                 refuse_secret(&info, "set a value in")?;
+                // Setting the value replaces what the field says: when it holds
+                // text Flow did not write, only with the person's Allow (L37).
+                self.person_first(&app, &handle, &info, Would::Replace)?;
                 permit.check()?;
+                let picks = info.role == "AXPopUpButton" && !info.value_settable;
+                if info.focused || picks {
+                    // The field the user may be typing in right now; and a pop-up
+                    // opens its menu to pick, which takes the keyboard while it is open.
+                    self.ghost_gate(&app, &stopped)?;
+                    // Read again after the wait: what the field holds now.
+                    self.person_first(&app, &handle, &info, Would::Replace)?;
+                }
+                self.ghost_same_window(&app, &handle)?;
                 if !info.enabled {
                     return Err(UiaError::NotPossible("That control is turned off right now.".into()));
                 }
@@ -943,10 +2629,14 @@ impl<P: Platform> Uia<P> {
                 if stopped() {
                     return Err(UiaError::Stopped);
                 }
-                if info.role == "AXPopUpButton" && !info.value_settable {
+                if picks {
                     self.platform.pick(&handle, value)?;
                 } else if info.value_settable {
                     self.platform.set_value(&handle, &info, value)?;
+                    if self.mode() == Mode::Ghost && takes_text(&info) {
+                        self.writes(&app, &handle, value, true);
+                        self.wrote_there(&app, &handle);
+                    }
                 } else {
                     return Err(UiaError::NotPossible(format!("{} does not take a value.", quoted(&label_of(&info), &plain_role(&info.role, &info.subrole)))));
                 }
@@ -955,84 +2645,158 @@ impl<P: Platform> Uia<P> {
             Act::Focus { element } => {
                 let (handle, info, app) = self.resolve(element)?;
                 refuse_secret(&info, "focus")?;
-                permit.check()?;
-                self.bring_forward(&app);
-                self.point_at(&info, &format!("Focusing {}", quoted(&label_of(&info), "control")), CursorAction::Click, client, app.pid);
-                self.platform.focus(&handle)?;
-                Ok(self.done(format!("Focused {} in {}.", quoted(&label_of(&info), &plain_role(&info.role, &info.subrole)), app.name), None))
+                self.focus_step(&handle, &info, &app, permit, &stopped, client)
             }
             Act::Type { text, element } => {
+                let ghost = self.mode() == Mode::Ghost;
                 let (handle, info, app) = match element {
                     Some(id) => self.resolve(id)?,
+                    // Ghost mode: text without an element goes to the run's own
+                    // element in the front app, never to what has the focus there.
+                    None if ghost => {
+                        let app = self.platform.front_app()?;
+                        let (handle, info) = self.own_target(&app, Directed::Text)?.ok_or_else(|| Directed::Text.no_own(&app.name))?;
+                        (handle, info, app)
+                    }
                     None => self.focused_target(None)?,
                 };
                 refuse_secret(&info, "type into")?;
                 if self.platform.secure_input() {
                     return Err(UiaError::Refused("A password field has the keyboard right now, so Flow will not type.".into()));
                 }
-                permit.check()?;
-                if (self.hooks.mode)() == Mode::Ninja && self.platform.is_front(&app) {
-                    return Err(UiaError::UserBusy(app.name.clone()));
-                }
                 if element.is_some() {
+                    // Only a field that takes text may become the run's own.
+                    self.ghost_text_field(&info, &app)?;
+                }
+                // A field that holds text Flow did not write: only with the person's Allow (L37).
+                self.person_first(&app, &handle, &info, Would::Type)?;
+                permit.check()?;
+                // In the app the user is using, taking the caret waits for them.
+                let watcher = self.ghost_gate(&app, &stopped)?;
+                // Read again after the wait: what the field holds now.
+                self.person_first(&app, &handle, &info, Would::Type)?;
+                self.ghost_same_window(&app, &handle)?;
+                if stopped() {
+                    return Err(UiaError::Stopped);
+                }
+                // Ghost mode in the user's front window: where their caret was, to give it back.
+                let ghost_front = ghost && self.platform.is_front(&app);
+                let users = if ghost_front { self.platform.focused(&app).filter(|h| !self.is_on(h, &handle, &info)) } else { None };
+                // Watch mode brings the app forward first: on Windows a field can
+                // take the focus only in the app in front (idea 9).
+                self.bring_forward(&app);
+                if ghost {
+                    // The text goes out only once the focus is really on this
+                    // element; a paste or a key would otherwise land in the field
+                    // that kept the focus.
+                    match element {
+                        Some(_) => self.take_named_focus(&app, &handle, &info)?,
+                        None => self.take_own_focus(&app, &handle, &info, Directed::Text)?,
+                    }
+                    // The run typed into it by naming it: it is the run's own in this app.
+                    self.make_own(&app, &handle);
+                    self.writes(&app, &handle, text, false);
+                } else if element.is_some() {
                     self.platform.focus(&handle)?;
                 }
-                self.bring_forward(&app);
-                self.point_at(&info, &format!("Typing into {}", quoted(&label_of(&info), "field")), CursorAction::Click, client, app.pid);
-                if stopped() {
-                    return Err(UiaError::Stopped);
+                let typed = self.type_into(&handle, &info, &app, text, ghost_front, &watcher, &stopped, client);
+                if ghost {
+                    self.wrote_there(&app, &handle);
                 }
-                let front = self.platform.is_front(&app);
-                let method = self.platform.insert(&app, &handle, text, front, &stopped)?;
-                if stopped() {
-                    return Err(UiaError::Stopped);
+                if let Some(users) = users {
+                    self.give_focus_back(&app, &handle, &info, &users);
                 }
-                let count = text.chars().count();
-                let message = format!("Typed {count} character{} into {} in {}.", if count == 1 { "" } else { "s" }, quoted(&label_of(&info), &plain_role(&info.role, &info.subrole)), app.name);
-                Ok(self.done(message, Some(method)))
+                typed
             }
             Act::Key { keys, repeat, app } => {
                 let chords = keys::parse_all(keys).map_err(UiaError::NotPossible)?;
                 let app_ref = self.app(app.as_deref())?;
-                let focused = self.platform.focused(&app_ref).and_then(|h| self.platform.read(&h));
+                // Ghost mode: the keys go to the run's own element in that app
+                // and nowhere else. With none, nothing is pressed and nothing
+                // waits: a wait is what once let a late Return send the user's draft.
+                let own = self.own_target(&app_ref, Directed::Keys)?;
+                let focused = match &own {
+                    Some((_, info)) => Some(info.clone()),
+                    None => self.platform.focused(&app_ref).and_then(|h| self.platform.read(&h)),
+                };
                 let into_secret = focused.as_ref().is_some_and(password_like) || self.platform.secure_input();
                 if into_secret && chords.iter().any(|c| !c.moves_focus()) {
                     return Err(UiaError::Refused("A password field has the keyboard, so Flow will not press keys there.".into()));
                 }
                 permit.check()?;
-                if (self.hooks.mode)() == Mode::Ninja && self.platform.is_front(&app_ref) {
-                    return Err(UiaError::UserBusy(app_ref.name.clone()));
-                }
-                self.bring_forward(&app_ref);
-                let at = focused.as_ref().and_then(|i| i.frame).map(center);
-                self.show(&format!("Pressing {keys}"), at, focused.as_ref().and_then(|i| i.frame), CursorAction::Click, client, app_ref.pid, LINGER);
-                for _ in 0..(*repeat).clamp(1, 50) {
-                    for chord in &chords {
-                        if stopped() {
-                            return Err(UiaError::Stopped);
-                        }
-                        self.platform.key(app_ref.pid, chord)?;
-                        std::thread::sleep(Duration::from_millis(15));
+                match &own {
+                    Some(own) => self
+                        .with_own_focus(&app_ref, own, Directed::Keys, &stopped, |watcher| self.press_keys(&app_ref, keys, &chords, *repeat, focused.as_ref(), Some(own), watcher, &stopped, client)),
+                    None => {
+                        let watcher = self.ghost_gate(&app_ref, &stopped)?;
+                        self.press_keys(&app_ref, keys, &chords, *repeat, focused.as_ref(), None, &watcher, &stopped, client)
                     }
                 }
-                let times = if *repeat > 1 { format!(" {repeat} times") } else { String::new() };
-                Ok(self.done(format!("Pressed {keys}{times} in {}.", app_ref.name), None))
             }
             Act::Menu { path, app } => {
                 let app_ref = self.app(app.as_deref())?;
+                let ghost = self.mode() == Mode::Ghost;
+                if ghost && menu_comes_forward(path) {
+                    return Err(Self::comes_forward(&app_ref, path));
+                }
+                // Ghost mode (decisions L25 and L30): a command that edits what
+                // has the keyboard focus in its app (the Edit menu, Paste, Delete,
+                // Select All) is chosen only with the focus on the run's own
+                // element, like a key. It is told by its names first, so it is
+                // refused before the menu bar is even read.
+                let mut edits = ghost && menu_edits(path, "");
+                let mut own = if edits { self.own_target(&app_ref, Directed::Menu)? } else { None };
                 let (handle, info) = self.platform.menu_item(&app_ref, path)?;
+                if ghost && !edits && menu_edits(path, &self.platform.menu_shortcut(&handle).unwrap_or_default()) {
+                    // Told by the shortcut every app gives it, in any language.
+                    edits = true;
+                    own = self.own_target(&app_ref, Directed::Menu)?;
+                }
+                // Any other command that is not app-wide acts on the app's main
+                // window (Send, Close, Move to Trash): only in a window of the
+                // run's own, in every permission mode (decision L36).
+                let app_wide = menu_app_wide(&app_ref.name, path);
+                if ghost && !edits && !app_wide {
+                    self.own_window(&app_ref, path)?;
+                }
                 permit.check()?;
                 let shown = path.join(" > ");
                 if !info.enabled {
                     return Err(UiaError::NotPossible(format!("{shown} is not available right now.")));
                 }
-                self.bring_forward(&app_ref);
-                self.show(&format!("Choosing {shown}"), None, None, CursorAction::Click, client, app_ref.pid, LINGER);
-                if stopped() {
-                    return Err(UiaError::Stopped);
+                let choose = || {
+                    self.bring_forward(&app_ref);
+                    self.show(&format!("Choosing {shown}"), None, None, CursorAction::Click, client, app_ref.pid, LINGER);
+                    if stopped() {
+                        return Err(UiaError::Stopped);
+                    }
+                    self.platform.perform(&handle, "AXPress")?;
+                    Ok(self.done(format!("Chose {shown} in {}.", app_ref.name), None))
+                };
+                match &own {
+                    Some(own) => self.with_own_focus(&app_ref, own, Directed::Menu, &stopped, |_| choose()),
+                    // An app-wide command, and a command in a window of the run's
+                    // own, run by their name, by a message to the menu item: no
+                    // focus is asked for and nothing comes forward. In the app the
+                    // user is using they wait for them, like taking the keyboard.
+                    None if ghost && !edits => {
+                        self.ghost_gate(&app_ref, &stopped)?;
+                        if !app_wide {
+                            // Read again after the wait, right before the command is chosen: the person
+                            // had the app meanwhile and may have brought their own window to its front.
+                            self.own_window(&app_ref, path)?;
+                        }
+                        let opens = app_wide && menu_opens_window(path);
+                        let before = if opens { self.platform.windows(&app_ref) } else { None };
+                        let chosen = choose()?;
+                        if opens {
+                            // A window that was not there before the command is the run's own.
+                            self.claim_opened(&app_ref, before.as_deref());
+                        }
+                        Ok(chosen)
+                    }
+                    None => choose(),
                 }
-                self.platform.perform(&handle, "AXPress")?;
-                Ok(self.done(format!("Chose {shown} in {}.", app_ref.name), None))
             }
             Act::Scroll { direction, element, amount } => {
                 let (at, frame, info, app) = match element {
@@ -1049,9 +2813,20 @@ impl<P: Platform> Uia<P> {
                         (center(frame), frame, Some(info), app)
                     }
                     None => {
+                        // Ghost mode never acts on what is in front: that is the
+                        // window the user is reading.
+                        if self.mode() == Mode::Ghost {
+                            return Err(UiaError::NotFound(SCROLL_UNNAMED.into()));
+                        }
                         let app = self.platform.front_app()?;
                         let (window, win) = self.platform.front_window(&app).ok_or_else(|| UiaError::NotFound(format!("{} has no open window.", app.name)))?;
-                        let area = self.platform.walk(&window, WALK_NODES).into_iter().filter(|n| n.info.role == "AXScrollArea").filter_map(|n| n.info.frame).max_by(|a, b| (a[2] * a[3]).total_cmp(&(b[2] * b[3])));
+                        let area = self
+                            .platform
+                            .walk(&window, WALK_NODES)
+                            .into_iter()
+                            .filter(|n| n.info.role == "AXScrollArea")
+                            .filter_map(|n| n.info.frame)
+                            .max_by(|a, b| (a[2] * a[3]).total_cmp(&(b[2] * b[3])));
                         let frame = area.unwrap_or(win.frame);
                         (center(frame), frame, None, app)
                     }
@@ -1081,6 +2856,74 @@ impl<P: Platform> Uia<P> {
         }
     }
 
+    /// A Focus step: moves the keyboard focus to the element and, in Ghost
+    /// mode, makes it the run's own in its app (decision L25). In the app the
+    /// user is using, taking the caret waits for them.
+    fn focus_step(&self, handle: &P::Handle, info: &Info, app: &AppRef, permit: &Permit, stopped: &dyn Fn() -> bool, client: Option<&str>) -> Result<Acted, UiaError> {
+        // Only a field that takes text may become the run's own; one that holds
+        // text Flow did not write, only with the person's Allow (L37).
+        self.ghost_text_field(info, app)?;
+        self.person_first(app, handle, info, Would::Focus)?;
+        permit.check()?;
+        // Moving the keyboard focus in the app the user is typing in would take their caret.
+        self.ghost_gate(app, stopped)?;
+        // Read again after the wait: what the field holds now.
+        self.person_first(app, handle, info, Would::Focus)?;
+        self.ghost_same_window(app, handle)?;
+        self.bring_forward(app);
+        self.point_at(info, &format!("Focusing {}", quoted(&label_of(info), "control")), CursorAction::Click, client, app.pid);
+        if stopped() {
+            return Err(UiaError::Stopped);
+        }
+        if self.mode() == Mode::Ghost {
+            // Only an element that really took the focus becomes the run's own.
+            self.take_named_focus(app, handle, info)?;
+            self.make_own(app, handle);
+        } else {
+            self.platform.focus(handle)?;
+        }
+        Ok(self.done(format!("Focused {} in {}.", quoted(&label_of(info), &plain_role(&info.role, &info.subrole)), app.name), None))
+    }
+
+    /// Ghost mode's rules for a press (decision L25). A press goes to the
+    /// element it names by an accessibility message and carries no keys.
+    /// Three kinds are more than that:
+    /// - raise would bring a window forward: never in Ghost mode;
+    /// - confirm and cancel on a field that takes text are the Return and Esc
+    ///   keys by another name: only into the run's own element;
+    /// - a press that opens a menu takes the keyboard while the menu is open:
+    ///   in the app the user is using it waits for them, like a Focus step.
+    fn ghost_press(&self, handle: &P::Handle, info: &Info, app: &AppRef, ax: &str, stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
+        if ax == "AXRaise" {
+            return Err(UiaError::NotPossible(GHOST_NO_RAISE.into()));
+        }
+        let field = takes_text(info);
+        if field && matches!(ax, "AXConfirm" | "AXCancel") && !self.own(app).is_some_and(|own| self.platform.same(&own, handle)) {
+            let what = quoted(&label_of(info), &plain_role(&info.role, &info.subrole));
+            let did = if ax == "AXConfirm" { "confirm" } else { "cancel" };
+            return Err(UiaError::NoTarget(
+                format!(
+                    "Flow did not {did} {what} in {}: that sends the Return or Esc key into the field, and in Ghost mode keys go only into a field this run focused or typed into by its id. Focus it first (press it by its id with the action \"focus\"), or use Watch mode for this step.",
+                    app.name
+                ),
+                format!("Did not {did} {what} in {}: Flow has not chosen that field.", app.name),
+            ));
+        }
+        if field && matches!(ax, "AXConfirm" | "AXCancel") {
+            // The run's own field, and Return or Esc into it: not when it holds text Flow did not write (L37).
+            self.person_first(app, handle, info, Would::Keys)?;
+        }
+        if field || ax == "AXShowMenu" || matches!(info.role.as_str(), "AXPopUpButton" | "AXMenuButton") {
+            self.ghost_gate(app, stopped)?;
+            if field && matches!(ax, "AXConfirm" | "AXCancel") {
+                // Read again after the wait: what the field holds now.
+                self.person_first(app, handle, info, Would::Keys)?;
+            }
+            self.ghost_same_window(app, handle)?;
+        }
+        Ok(())
+    }
+
     /// The accessibility action for a press: the one asked for, or AXPick or
     /// AXConfirm where that is how the element is pressed.
     fn press_action(&self, info: &Info, action: &str) -> Result<&'static str, UiaError> {
@@ -1108,7 +2951,7 @@ impl<P: Platform> Uia<P> {
 
     /// In Watch mode the app comes forward first, as Flow's own runs do (D66).
     fn bring_forward(&self, app: &AppRef) {
-        if (self.hooks.mode)() == Mode::Watch && !self.platform.is_front(app) {
+        if self.mode() == Mode::Watch && !self.platform.is_front(app) {
             self.platform.activate(app);
         }
     }
@@ -1143,12 +2986,13 @@ impl<P: Platform> Uia<P> {
         let label = if caption.is_empty() { what.clone() } else { caption.clone() };
         // A point names no app, so the cursor always shows there.
         let mode_pid = if pid == 0 { -1 } else { pid };
-        let spot_visible = mode_pid == -1 || (self.hooks.mode)() == Mode::Watch || self.platform.visible_at(spot.0, spot.1, pid);
+        let (app_name, app_id) = self.app_tag(pid);
+        let spot_visible = mode_pid == -1 || self.mode() == Mode::Watch || self.platform.visible_at(spot.0, spot.1, pid);
         let generation = self.visuals.fetch_add(1, Ordering::SeqCst) + 1;
         (self.hooks.escape)(true);
         (self.hooks.visual)(&AgentVisual {
             active: true,
-            mode: (self.hooks.mode)(),
+            mode: self.mode(),
             label: Some(match client {
                 Some(c) => format!("{c} is using Flow: {label}"),
                 None => label.clone(),
@@ -1156,12 +3000,15 @@ impl<P: Platform> Uia<P> {
             cursor: spot_visible.then_some(Cursor { x: spot.0, y: spot.1, action: CursorAction::Point }),
             target: frame.filter(|_| spot_visible).map(|f| Rect { x: f[0], y: f[1], width: f[2], height: f[3] }),
             client: client.map(str::to_string),
+            app: app_name.clone(),
+            app_id: app_id.clone(),
         });
-        let (visual, escape, mode_hook, visuals) = (self.hooks.visual.clone(), self.hooks.escape.clone(), self.hooks.mode.clone(), self.visuals.clone());
+        // The hide follows the run's mode, not the setting at that moment.
+        let (visual, escape, mode, visuals) = (self.hooks.visual.clone(), self.hooks.escape.clone(), self.mode(), self.visuals.clone());
         std::thread::spawn(move || {
             std::thread::sleep(linger);
             if visuals.load(Ordering::SeqCst) == generation {
-                visual(&AgentVisual { active: false, mode: mode_hook(), label: None, cursor: None, target: None, client: None });
+                visual(&AgentVisual::off(mode));
                 escape(false);
             }
         });
@@ -1289,6 +3136,7 @@ impl<P: Platform> Uia<P> {
             busy |= node.info.role == "AXWebArea" && node.info.busy;
             let id = if sight::wants_id(&node.info) {
                 let hash = self.platform.hash(&node.handle);
+                self.saw_in_reading(app_ref.pid, &node.handle, &node.info);
                 registry.add(node.handle, node.info.clone(), hash, |a, b| self.platform.same(a, b))
             } else {
                 None
@@ -1333,26 +3181,45 @@ impl<P: Platform> Uia<P> {
     }
 
     /// Shows the tab whose title matches `query` (exact, else containing it)
-    /// and makes its window the app's main window. In Ninja mode it will not
+    /// and makes its window the app's main window. In Ghost mode it will not
     /// switch the tab in front of the user while they are using the app.
     pub fn show_tab(&self, app: &str, query: &str, permit: &Permit, client: Option<&str>) -> Result<Acted, UiaError> {
         self.ready()?;
+        // Esc and mcp stop from here on, and the run's own Stop: a stopped run shows no tab.
+        let stop = self.stops.load(Ordering::SeqCst);
+        let ctx = run();
+        let stopped = || self.stops.load(Ordering::SeqCst) != stop || ctx.stopped();
+        if stopped() {
+            return Err(UiaError::Stopped);
+        }
         let app_ref = self.platform.find_app(app)?;
         let tabs = self.platform.tabs(&app_ref);
         let titles: Vec<String> = tabs.iter().map(|(_, info, _)| info.title.clone()).collect();
         let index = pick_tab(&titles, query).ok_or_else(|| UiaError::NotFound(format!("No tab in {} has \"{query}\" in its title.", app_ref.name)))?;
         let (handle, info, _) = &tabs[index];
         permit.check()?;
-        let ninja = (self.hooks.mode)() == Mode::Ninja;
+        let ghost = self.mode() == Mode::Ghost;
         let already = info.selected || info.value.as_deref() == Some("1");
-        if ninja && self.platform.is_front(&app_ref) && !already {
-            return Err(UiaError::UserBusy(app_ref.name.clone()));
+        if !already {
+            // Switching the tab in front of the user waits for them, like typing.
+            self.ghost_gate(&app_ref, &stopped)?;
+            // Read again after the wait: the tab is still there and still the one that was asked for.
+            let still = self.platform.tabs(&app_ref).iter().any(|(tab, now, _)| self.platform.same(tab, handle) && now.title == info.title);
+            if !still {
+                return Err(UiaError::NotFound(format!("The tabs of {} changed while Flow waited for you, so Flow switched nothing. List the tabs again.", app_ref.name)));
+            }
+        }
+        if stopped() {
+            return Err(UiaError::Stopped);
         }
         self.bring_forward(&app_ref);
         if !already {
             self.platform.perform(handle, "AXPress")?;
         }
-        self.platform.raise_window_of(handle);
+        // Ghost mode never brings a window forward.
+        if !ghost {
+            self.platform.raise_window_of(handle);
+        }
         let message = format!("Showing the tab \"{}\" in {}.", truncate(&info.title, 120), app_ref.name);
         (self.hooks.log)(client, "ui.tab", &message, Outcome::Done);
         Ok(self.done(message, None))
@@ -1361,20 +3228,33 @@ impl<P: Platform> Uia<P> {
 
 /* ------------------------------------------------------------ app wiring */
 
+/// Whether Screen Recording is granted, asking the helper through `request`.
+/// It is asked in the setup's permission pass (idea 2), never first in the
+/// middle of a task: this only checks, and a missing grant is reported with
+/// where to turn it on.
+pub async fn screen_ready<F, Fut>(request: F) -> bool
+where
+    F: Fn(&str) -> Fut,
+    Fut: std::future::Future<Output = Option<serde_json::Value>>,
+{
+    request("screen.permission").await.and_then(|v| v.get("granted").and_then(serde_json::Value::as_bool)).unwrap_or(false)
+}
+
 /// Managed state: the layer over this system, with FlowShip's cursor, log,
 /// voice, and Esc wired in.
 pub struct UiaState {
     uia: Arc<Uia<Native>>,
     app: AppHandle,
-    /// Screen Recording was requested once this session (look asks only the first time).
-    asked_screen: std::sync::atomic::AtomicBool,
 }
 
 impl UiaState {
     pub fn new(app: AppHandle) -> UiaState {
-        let (visual_app, mode_app, log_app, say_app) = (app.clone(), app.clone(), app.clone(), app.clone());
+        let (visual_app, mode_app, log_app, say_app, wait_app) = (app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
         let hooks = Hooks {
             visual: Arc::new(move |visual: &AgentVisual| {
+                // Windows: this layer's physical pixels into the overlay's own space (idea 9).
+                #[cfg(target_os = "windows")]
+                let visual = &win::overlay_visual(visual);
                 if let Some(agent) = visual_app.try_state::<crate::agent::AgentState>() {
                     agent.show_visual(visual);
                 }
@@ -1393,8 +3273,18 @@ impl UiaState {
                 on
             }),
             escape: Arc::new(crate::escape::set_ui),
+            wait: Arc::new(move |waiting: Option<&AppRef>, run_key: &str, give_up: Duration| {
+                // The Ghost indicator says Flow waits for this app, with "Use it now" (bridge/areas/ghost.ts GhostWait).
+                let until = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| (d + give_up).as_millis() as u64).unwrap_or(0);
+                let payload = match waiting {
+                    Some(a) => serde_json::json!({ "active": true, "planId": run_key, "app": a.name, "appId": a.bundle_id, "until": until }),
+                    None => serde_json::json!({ "active": false, "planId": run_key }),
+                };
+                use tauri::Emitter;
+                let _ = wait_app.emit("ghost-wait", payload);
+            }),
         };
-        UiaState { uia: Arc::new(Uia::new(Native::default(), hooks)), app, asked_screen: std::sync::atomic::AtomicBool::new(false) }
+        UiaState { uia: Arc::new(Uia::new(Native::default(), hooks)), app }
     }
 
     pub fn uia(&self) -> Arc<Uia<Native>> {
@@ -1411,26 +3301,37 @@ impl UiaState {
     pub async fn permissions(&self) -> (bool, bool) {
         let accessibility = self.uia.platform().trusted();
         let screen = match self.app.try_state::<crate::state::AppState>() {
-            Some(state) => state.engine.request("screen.permission", serde_json::json!({}), Duration::from_secs(3)).await.ok().and_then(|v| v.get("granted").and_then(serde_json::Value::as_bool)).unwrap_or(false),
+            Some(state) => {
+                state.engine.request("screen.permission", serde_json::json!({}), Duration::from_secs(3)).await.ok().and_then(|v| v.get("granted").and_then(serde_json::Value::as_bool)).unwrap_or(false)
+            }
             None => false,
         };
         (accessibility, screen)
     }
 
     /// A capture of the front window (or the named app's, or one element) with
-    /// on-device text recognition, through the Swift helper. Asks for Screen
-    /// Recording the first time it is missing; afterwards reports it missing.
+    /// on-device text recognition, through the Swift helper. Reports Screen
+    /// Recording missing instead of asking for it mid-task.
     pub async fn look(&self, app: Option<String>, element: Option<String>, ocr: bool) -> Result<serde_json::Value, UiaError> {
         let uia = self.uia.clone();
-        let (app_ref, window, region) = tauri::async_runtime::spawn_blocking(move || uia.capture_target(app.as_deref(), element.as_deref()))
-            .await
-            .map_err(|_| UiaError::Failed("Reading the window failed.".into()))??;
+        let (app_ref, window, region) =
+            tauri::async_runtime::spawn_blocking(move || uia.capture_target(app.as_deref(), element.as_deref())).await.map_err(|_| UiaError::Failed("Reading the window failed.".into()))??;
         let state = self.app.try_state::<crate::state::AppState>().ok_or_else(|| UiaError::Failed("The app is still starting.".into()))?;
-        let granted = |v: &serde_json::Value| v.get("granted").and_then(serde_json::Value::as_bool).unwrap_or(false);
-        let mut ok = state.engine.request("screen.permission", serde_json::json!({}), Duration::from_secs(3)).await.map(|v| granted(&v)).unwrap_or(false);
-        if !ok && !self.asked_screen.swap(true, Ordering::SeqCst) {
-            ok = state.engine.request("screen.requestPermission", serde_json::json!({}), Duration::from_secs(60)).await.map(|v| granted(&v)).unwrap_or(false);
+        // Windows asks nothing before an app captures a window, so FlowShip asks once itself (idea 9).
+        #[cfg(target_os = "windows")]
+        {
+            use crate::platform::windows::consent::{Consent, ask_once};
+            if !ask_once(&self.app, Consent::Screen).await {
+                return Err(UiaError::Refused(Consent::Screen.not_allowed().into()));
+            }
         }
+        let engine = state.engine.clone();
+        let ok = screen_ready(|method: &str| {
+            let engine = engine.clone();
+            let method = method.to_string();
+            async move { engine.request(&method, serde_json::json!({}), Duration::from_secs(3)).await.ok() }
+        })
+        .await;
         if !ok {
             return Err(UiaError::NoScreenRecording);
         }

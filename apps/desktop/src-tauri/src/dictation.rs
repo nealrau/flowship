@@ -12,21 +12,27 @@
 //!   never overtake the start it cancels. The worker reports back with
 //!   `finished` or `reset`.
 
-use crate::bubble::{ActionKind, BubbleAction, BubbleState};
+use crate::bubble::{ActionKind, BubbleAction, BubbleState, TranscriptStage};
 use crate::db::{AppRef, HistoryEntry};
 use crate::platform::{self, FieldContext, InsertMethod, KeyEvent, PlatformError};
 use crate::scribe;
 use crate::settings::CommandModifier;
-use crate::speech::{Backend, Recording, SpeechError, StartOptions, Transcript};
+use crate::speech::{Backend, LiveOptions, Recording, SpeechError, StartOptions, Transcript};
 use crate::state::AppState;
+use flowship_core::bindings::Function;
 use flowship_core::dictation::{Action, DEFAULT_MAX_MS, Dictation, Event, Mode, UNDO_WINDOW_MS};
-use flowship_core::{DictEntry, Snippet};
-use serde_json::json;
+use flowship_core::{DictEntry, Snippet, Stage};
+use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+/// The recording in Assistant mode is a coding task for Code (a chord bound to Code), not a request for Agent.
+static CODE_TASK: AtomicBool = AtomicBool::new(false);
 
 /// Characters read before and after the cursor.
 pub const CONTEXT_CHARS: usize = 800;
@@ -40,7 +46,10 @@ const LEARN_AFTER: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiCommand {
-    Start { hands_free: bool, command: bool },
+    Start {
+        hands_free: bool,
+        command: bool,
+    },
     Stop,
     Cancel,
     Undo,
@@ -100,6 +109,10 @@ pub fn spawn(app: AppHandle, rx: DictationReceiver, handle: DictationHandle) {
     tauri::async_runtime::spawn(async move { worker(worker_app, ops_rx).await });
 
     start_key_listener(app.clone(), handle);
+    // The always-on wake word listener, when the user turned it on (idea 1).
+    crate::listen::start_at_launch(&app);
+    // Saved keys are read now, not in the middle of the first task (idea 2).
+    crate::vault::open_at_launch(&app);
 
     let thread_app = app.clone();
     let spawned = std::thread::Builder::new().name("flowship-dictation".into()).spawn(move || {
@@ -122,10 +135,9 @@ fn start_key_listener(app: AppHandle, handle: DictationHandle) {
         'listen: loop {
             let mut tries = 0u32;
             loop {
-                let trigger = match app.try_state::<AppState>() {
-                    Some(state) => state.settings.get().push_key.trigger(),
-                    None => crate::settings::Settings::default().push_key.trigger(),
-                };
+                let settings = app.try_state::<AppState>().map(|state| state.settings.get()).unwrap_or_default();
+                let trigger = settings.push_key.trigger();
+                platform::set_bound_keys(&settings.triggers.bound_keys(settings.push_key));
                 match platform::start_key_listener(trigger, ktx.clone()) {
                     Ok(()) => {
                         log::info!("key listener started{}", if tries > 0 { format!(" after {} s", tries * 2) } else { String::new() });
@@ -133,9 +145,7 @@ fn start_key_listener(app: AppHandle, handle: DictationHandle) {
                     }
                     Err(e) => {
                         if tries.is_multiple_of(15) {
-                            let checks = platform::accessibility_checks()
-                                .map(|(trusted, tap)| format!(" (Accessibility reports {trusted}, a key tap can be made: {tap})"))
-                                .unwrap_or_default();
+                            let checks = platform::accessibility_checks().map(|(trusted, tap)| format!(" (Accessibility reports {trusted}, a key tap can be made: {tap})")).unwrap_or_default();
                             log::warn!("key listener not started yet: {e}{checks}");
                         }
                         tries = tries.saturating_add(1);
@@ -232,13 +242,29 @@ impl Runtime {
     }
 
     fn on_key(&mut self, key: KeyEvent, at: Instant) {
-        let Some((with_space, modifier)) =
-            self.app.try_state::<AppState>().map(|s| s.settings.get()).map(|s| (s.hands_free.with_space, s.command_modifier))
-        else {
+        let Some(settings) = self.app.try_state::<AppState>().map(|s| s.settings.get()) else {
             return;
         };
+        let (with_space, modifier) = (settings.hands_free.with_space, settings.command_modifier);
         let event = match key {
-            KeyEvent::TriggerDown => Event::TriggerDown,
+            KeyEvent::TriggerDown => {
+                // The trigger alone starts the function bound to it (idea 1); dictation by default.
+                let idle = self.machine.is_idle();
+                // Keys are read on the user's layout; a layout switch shows up by the next chord.
+                platform::refresh_key_layout();
+                self.feed(Event::TriggerDown, at);
+                if idle {
+                    self.start_function(settings.triggers.alone(settings.push_key), at);
+                }
+                return;
+            }
+            KeyEvent::BoundWithTrigger(key) => {
+                match settings.triggers.with_key(settings.push_key, key) {
+                    Some(function) => self.chord(function, at),
+                    None => self.feed(Event::OtherWithTrigger, at),
+                }
+                return;
+            }
             KeyEvent::TriggerUp => {
                 self.ui_hold = false;
                 Event::TriggerUp
@@ -265,6 +291,34 @@ impl Runtime {
             }
         };
         self.feed(event, at);
+    }
+
+    /// A function bound to the trigger alone, right after the trigger went down.
+    fn start_function(&mut self, function: Function, at: Instant) {
+        CODE_TASK.store(function == Function::Code, Ordering::SeqCst);
+        match function {
+            Function::VoiceEdit => self.feed(Event::CommandWithTrigger, at),
+            Function::Assistant | Function::Code => self.feed(Event::AssistantWithTrigger, at),
+            Function::Dictation | Function::HandsFree | Function::PasteLast => {}
+        }
+    }
+
+    /// A bound second key pressed while the trigger is held.
+    fn chord(&mut self, function: Function, at: Instant) {
+        match function {
+            Function::Dictation => {}
+            Function::HandsFree => self.feed(Event::SpaceWithTrigger, at),
+            Function::VoiceEdit => self.feed(Event::CommandWithTrigger, at),
+            Function::Assistant | Function::Code => {
+                CODE_TASK.store(function == Function::Code, Ordering::SeqCst);
+                self.feed(Event::AssistantWithTrigger, at);
+            }
+            Function::PasteLast => {
+                // The recording the trigger started is not speech: drop it, then paste.
+                self.feed(Event::OtherWithTrigger, at);
+                paste_last(self.app.clone());
+            }
+        }
     }
 
     fn on_ui(&mut self, command: UiCommand) {
@@ -326,17 +380,20 @@ impl Runtime {
                 crate::escape::barge_in();
                 self.recording = true;
                 self.start_sound_played = false;
-                crate::tray::set_listening(&app, true);
+                crate::listen::set_dictation_mic(&app, true);
                 state.bubble.begin(None, None);
                 let _ = self.ops.send(Op::Start);
             }
             Action::SetMode(mode) => {
                 let bubble_state = match mode {
-                    Mode::Hold => BubbleState::Listening,
+                    Mode::Hold | Mode::Assistant => BubbleState::Listening,
                     Mode::HandsFree => BubbleState::Handsfree,
                     Mode::Command => BubbleState::Command,
                 };
                 state.bubble.set_state(bubble_state);
+                if mode == Mode::Assistant {
+                    state.bubble.set_message(format!("{} is listening", crate::brand::assistant_name()));
+                }
                 if mode != Mode::Hold {
                     play(&state, "lock");
                 }
@@ -344,7 +401,7 @@ impl Runtime {
             Action::StopAndProcess(mode) => {
                 self.recording = false;
                 self.ui_hold = false;
-                crate::tray::set_listening(&app, false);
+                crate::listen::set_dictation_mic(&app, false);
                 let _ = app.emit("level", 0.0f32);
                 state.bubble.set_state(BubbleState::Processing);
                 if self.start_sound_played {
@@ -355,7 +412,7 @@ impl Runtime {
             Action::Cancel { undoable } => {
                 self.recording = false;
                 self.ui_hold = false;
-                crate::tray::set_listening(&app, false);
+                crate::listen::set_dictation_mic(&app, false);
                 let _ = app.emit("level", 0.0f32);
                 if undoable {
                     state.bubble.finish(BubbleState::Cancelled, None, Duration::from_millis(UNDO_WINDOW_MS));
@@ -393,12 +450,13 @@ impl Runtime {
         self.recording = false;
         self.ui_hold = false;
         crate::escape::set_dictation(false);
-        crate::tray::set_listening(&self.app, false);
+        crate::listen::set_dictation_mic(&self.app, false);
     }
 
     fn apply_settings(&mut self) {
         let Some(settings) = self.app.try_state::<AppState>().map(|s| s.settings.get()) else { return };
         platform::set_trigger(settings.push_key.trigger());
+        platform::set_bound_keys(&settings.triggers.bound_keys(settings.push_key));
         if settings.hands_free.double_tap != self.double_tap {
             self.double_tap = settings.hands_free.double_tap;
             if self.machine.is_idle() {
@@ -445,6 +503,16 @@ struct Kept {
     mode: Mode,
 }
 
+/// The bubble's words when a voice edit needs Flow's model `id` and it is not on the disk (its button runs the setup's pass).
+pub(crate) fn voice_edit_missing(id: &str) -> String {
+    format!("Voice edits need {}, Flow's on-device model, and it is not on this computer yet.", crate::brand::shown(id, "Flow's model"))
+}
+
+/// The bubble's words while a speech model's file is checked again ("Sounder is being checked ...").
+pub(crate) fn being_checked(name: &str) -> String {
+    format!("{name} is being checked on this computer. Try again in a moment.")
+}
+
 /// Shows a speech error, with the button that fixes it when there is one:
 /// Download for a speech model that is not here, Retry for one that did not
 /// load. Dictation never switches to another engine instead (D74).
@@ -452,14 +520,11 @@ fn report(state: &AppState, e: &SpeechError) {
     match e {
         SpeechError::ModelMissing { id, name } => match state.models.progress(id) {
             Some(p) => state.bubble.error(format!("{name} is still downloading ({:.0}%). Dictation works when it is done.", p * 100.0)),
-            None => state.bubble.error_with_action(
-                e.to_string(),
-                BubbleAction { kind: ActionKind::Download, label: "Download".into(), model_id: Some(id.to_string()) },
-            ),
+            // On the disk but changed since its hash matched (or from an older version): it is being checked, not missing.
+            None if crate::models::checking(&state.paths.models(), id) => state.bubble.error(being_checked(name)),
+            None => state.bubble.error_with_action(e.to_string(), BubbleAction { kind: ActionKind::Download, label: "Download".into(), model_id: Some(id.to_string()) }),
         },
-        SpeechError::ModelFailed { id, .. } => {
-            state.bubble.error_with_action(e.to_string(), BubbleAction { kind: ActionKind::Retry, label: "Retry".into(), model_id: Some(id.to_string()) })
-        }
+        SpeechError::ModelFailed { id, .. } => state.bubble.error_with_action(e.to_string(), BubbleAction { kind: ActionKind::Retry, label: "Retry".into(), model_id: Some(id.to_string()) }),
         _ => state.bubble.error(e.to_string()),
     }
     play(state, "error");
@@ -481,7 +546,7 @@ async fn worker(app: AppHandle, mut ops: UnboundedReceiver<Op>) {
                 for old in [kept.take(), waiting.take()].into_iter().flatten() {
                     let _ = std::fs::remove_file(&old.path);
                 }
-                match begin(&state).await {
+                match begin(&app, &state).await {
                     Ok(a) => active = Some(a),
                     Err(e) => {
                         report(&state, &e);
@@ -520,15 +585,7 @@ async fn worker(app: AppHandle, mut ops: UnboundedReceiver<Op>) {
                             if let Some(old) = kept.take() {
                                 let _ = std::fs::remove_file(&old.path);
                             }
-                            kept = Some(Kept {
-                                path,
-                                backend: a.rec.backend,
-                                locale: a.rec.locale.clone(),
-                                strings: a.rec.contextual_strings.clone(),
-                                ctx: a.ctx,
-                                names: a.names,
-                                mode: Mode::Hold,
-                            });
+                            kept = Some(Kept { path, backend: a.rec.backend, locale: a.rec.locale.clone(), strings: a.rec.contextual_strings.clone(), ctx: a.ctx, names: a.names, mode: Mode::Hold });
                         } else {
                             // Taps and accidental chords are never kept.
                             let _ = std::fs::remove_file(&path);
@@ -574,6 +631,50 @@ async fn worker(app: AppHandle, mut ops: UnboundedReceiver<Op>) {
     }
 }
 
+/// How long a voice edit may take: 20 seconds, and a second more for every hundred characters selected (the model
+/// writes the whole answer), up to two minutes. A page of text takes about half a minute on a small Mac.
+fn edit_wait(selection_chars: usize) -> Duration {
+    Duration::from_secs((20 + selection_chars as u64 / 100).min(120))
+}
+
+/// The bubble's words when a voice edit ran out of time. Requests to the model run one at a time, so the edit may have
+/// been long, or may only have waited behind a long dictation: the words are true in both cases.
+const EDIT_TOO_SLOW: &str = "That edit did not finish in time, so your text was not changed. Try again, or select less text.";
+
+/// What the bubble says when a voice edit did not come back: the reason when the person can do something about it.
+fn edit_failed(failure: Option<&str>) -> String {
+    match failure {
+        Some(e) if crate::llm::too_long_message(e).is_some() => crate::llm::too_long_message(e).unwrap_or_default().to_string(),
+        Some(e) if crate::llm::cut_off(e) => EDIT_CUT_OFF.to_string(),
+        Some(e) if crate::llm::timed_out(e) => EDIT_TOO_SLOW.to_string(),
+        _ => "The voice edit did not work this time.".to_string(),
+    }
+}
+
+/// The bubble's words when the model ran out of room before it finished the edited text: the part it wrote is never used.
+const EDIT_CUT_OFF: &str = "That edit was too long to finish, so your text was not changed. Select less text or ask for a shorter result.";
+
+/// What a voice edit does with the model's answer: put the text in place of the selection, or leave the selection
+/// exactly as it was and say why in the bubble.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum EditOutcome {
+    Use(String),
+    Leave(String),
+}
+
+fn edit_outcome(answer: Result<Value, String>) -> EditOutcome {
+    match answer {
+        Ok(v) => match v.get("text").and_then(Value::as_str) {
+            Some(t) if !t.trim().is_empty() => EditOutcome::Use(t.to_string()),
+            _ => EditOutcome::Leave(edit_failed(None)),
+        },
+        Err(e) => {
+            log::info!("voice edit failed ({e})");
+            EditOutcome::Leave(edit_failed(Some(&e)))
+        }
+    }
+}
+
 async fn capture(max_chars: usize) -> FieldContext {
     tauri::async_runtime::spawn_blocking(move || platform::capture_context(max_chars)).await.unwrap_or_default()
 }
@@ -595,7 +696,9 @@ pub fn snippet_entries(state: &AppState) -> Vec<Snippet> {
 }
 
 /// Reads the field, picks the recognizer, and starts recording.
-async fn begin(state: &AppState) -> Result<Active, SpeechError> {
+async fn begin(app: &AppHandle, state: &AppState) -> Result<Active, SpeechError> {
+    // The always-on listener gives the microphone up first (idea 1).
+    crate::listen::yield_mic(state).await;
     let settings = state.settings.get();
     let ctx = capture(CONTEXT_CHARS).await;
     let names = if settings.smart_mode { crate::context::extract_names(&ctx.nearby_text, &ctx.window_title) } else { Vec::new() };
@@ -613,10 +716,50 @@ async fn begin(state: &AppState) -> Result<Active, SpeechError> {
     }
     let kind = scribe::app_kind(&settings, &ctx.app.id, &ctx.window_title, ctx.url.as_deref());
     state.bubble.set_target(app_ref(&ctx), scribe::smart_label(&settings, kind));
+    // A password field: no word of it may reach the screen, live or at the end, and the popup says so at once.
+    if ctx.secure {
+        state.bubble.set_secure(PASSWORD_MESSAGE);
+    }
     let backend = state.speech.backend_for(&settings.speech_engine)?;
-    let options = StartOptions { locale: settings.language.clone(), contextual_strings: strings, partials: true, sounds: settings.sounds };
+    let live_transcript = settings.triggers.live_transcript;
+    let secure = Arc::new(AtomicBool::new(ctx.secure));
+    let every = flowship_core::live::pace_for(crate::device::live_words_every(&settings), live_transcript, ctx.secure);
+    let live = match backend {
+        Backend::Open(_) => every.map(|ms| LiveOptions { every: Duration::from_millis(ms), secure: secure.clone() }),
+        Backend::Apple => None,
+    };
+    // Apple's recognizer streams its words itself; the open model streams through live passes.
+    let words_live = live_transcript && !ctx.secure && (backend == Backend::Apple || live.is_some());
+    state.bubble.set_live_words(words_live);
+    let options = StartOptions { locale: settings.language.clone(), contextual_strings: strings, partials: live_transcript && !ctx.secure, sounds: settings.sounds, live };
     let rec = state.speech.start(backend, options).await?;
+    if words_live {
+        watch_for_password_field(app.clone(), secure);
+    }
     Ok(Active { rec, ctx, names })
+}
+
+/// How often the focused field is read again while live words show (the same reading `begin` does).
+const SECURE_CHECK: Duration = Duration::from_millis(500);
+
+/// While live words show, the focused field is read again every `SECURE_CHECK`: if the focus moved
+/// into a password field, no live word goes out after that (the live passes stop, and the bubble
+/// sends no word). Ends with the recording.
+fn watch_for_password_field(app: AppHandle, secure: Arc<AtomicBool>) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(SECURE_CHECK).await;
+            let Some(state) = app.try_state::<AppState>() else { return };
+            if !state.bubble.snapshot().state.is_recording() || secure.load(Ordering::SeqCst) {
+                return;
+            }
+            if capture(0).await.secure {
+                secure.store(true, Ordering::SeqCst);
+                state.bubble.set_secure(PASSWORD_MESSAGE);
+                return;
+            }
+        }
+    });
 }
 
 /// Processes a transcript and puts the result where the user is typing.
@@ -643,12 +786,26 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
         return;
     }
 
+    // A chord bound to the assistant (idea 1): everything said is the request.
+    if mode == Mode::Assistant {
+        discard_audio();
+        let code = CODE_TASK.swap(false, Ordering::SeqCst);
+        // The live transcript shows the request as heard.
+        let words = vec![TranscriptStage::new("heard", transcript.text.trim())];
+        state.bubble.finish_with_transcript(BubbleState::Inserted, Some(format!("{} is on it", crate::brand::assistant_name())), Duration::from_millis(1600), words);
+        play(state, "done");
+        crate::wake::hand_request(app, transcript.text.trim(), code.then_some(true), crate::wake::Dictated { app: ctx.app.name.clone(), title: ctx.window_title.clone(), text: String::new() });
+        return;
+    }
+
     // The wake word (D85): what follows "Hey Flow" goes to Flow; what came before is typed as usual.
     let wake = if mode != Mode::Command && settings.wake_enabled { flowship_core::wake::find_wake(&transcript.text, &settings.wake_word) } else { None };
     if let Some(w) = &wake
         && w.before.trim().is_empty()
     {
-        state.bubble.finish(BubbleState::Inserted, Some(format!("{} is on it", crate::brand::assistant_name())), Duration::from_millis(1600));
+        // The wake word struck, the request kept.
+        let words = transcript_stages(&transcript.text, Some(("", &w.request)), &[]);
+        state.bubble.finish_with_transcript(BubbleState::Inserted, Some(format!("{} is on it", crate::brand::assistant_name())), Duration::from_millis(1600), words);
         play(state, "done");
         crate::wake::hand_to_flow(app, w.clone(), crate::wake::Dictated { app: ctx.app.name.clone(), title: ctx.window_title.clone(), text: String::new() });
         return;
@@ -656,28 +813,33 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
     let heard = wake.as_ref().map_or_else(|| transcript.text.clone(), |w| w.before.clone());
 
     let mut on_screen: Vec<String> = Vec::new();
-    let (text, edits, kind, replace, history_mode) = if mode == Mode::Command {
-        let selection = ctx
-            .selection
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| start_ctx.selection.clone().filter(|s| !s.trim().is_empty()));
+    // Said in the bubble after the text is in: Medium cleanup was chosen and could not run, so Light was used.
+    let mut notice: Option<&'static str> = None;
+    let (text, edits, kind, replace, history_mode, steps) = if mode == Mode::Command {
+        let selection = ctx.selection.clone().filter(|s| !s.trim().is_empty()).or_else(|| start_ctx.selection.clone().filter(|s| !s.trim().is_empty()));
         if !crate::llm::ready(&state.paths.models()) {
-            state.bubble.error("Voice edits need Flow's on-device model. Download it in Settings, Speech.");
+            // Nothing is fetched by itself: the bubble says what is missing and offers the one button (the setup's pass).
+            if crate::llm::available() {
+                let id = crate::llm::active_model();
+                state.bubble.error_with_action(voice_edit_missing(id), BubbleAction { kind: ActionKind::Download, label: "Download".into(), model_id: Some(id.to_string()) });
+            } else {
+                state.bubble.error("Voice edits need Flow's on-device model, which this build of FlowShip cannot run.");
+            }
             play(state, "error");
             return;
         }
         let params = json!({ "instruction": transcript.text, "selection": selection.clone().unwrap_or_default(), "appName": ctx.app.name });
-        let edited = crate::llm::request(&state.paths.models(), "llm.edit", params, Duration::from_secs(20)).await;
-        let text = match edited.ok().and_then(|v| v.get("text").and_then(|t| t.as_str()).map(str::to_string)) {
-            Some(t) if !t.trim().is_empty() => t,
-            _ => {
-                state.bubble.error("The voice edit did not work this time.");
+        let wait = edit_wait(selection.as_deref().map_or(0, |s| s.chars().count()));
+        let text = match edit_outcome(crate::llm::request(&state.paths.models(), "llm.edit", params, wait).await) {
+            EditOutcome::Use(text) => text,
+            EditOutcome::Leave(words) => {
+                state.bubble.error(words);
                 play(state, "error");
                 return;
             }
         };
-        (text, vec!["voice edit".to_string()], None, selection.is_some(), "command")
+        // A voice edit's words are an instruction, not the text: no transcript.
+        (text, vec!["voice edit".to_string()], None, selection.is_some(), "command", Vec::new())
     } else {
         let names = if names.is_empty() && settings.smart_mode { crate::context::extract_names(&ctx.nearby_text, &ctx.window_title) } else { names };
         let names = crate::context::with_own_names(names, &settings.display_name);
@@ -698,7 +860,8 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
         };
         let plan = scribe::plan(&settings, dictionary_entries(state), snippet_entries(state), target, crate::llm::ready(&state.paths.models()));
         let out = scribe::run(&state.paths.models(), &heard, &plan).await;
-        (out.text, out.edits, plan.kind, false, "dictation")
+        notice = out.notice;
+        (out.text, out.edits, plan.kind, false, "dictation", out.stages)
     };
     if text.trim().is_empty() {
         state.bubble.error(NOTHING_HEARD);
@@ -726,10 +889,17 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
             }
         }
     };
-    match method {
-        InsertMethod::Clipboard => state.bubble.finish(BubbleState::Copied, Some(text.trim().to_string()), Duration::from_secs(6)),
-        _ if wake.is_some() => state.bubble.finish(BubbleState::Inserted, Some(format!("Inserted. {} is on it", crate::brand::assistant_name())), Duration::from_millis(1800)),
-        _ => state.bubble.finish(BubbleState::Inserted, None, Duration::from_millis(1200)),
+    let (end, message, hold) = match method {
+        InsertMethod::Clipboard => (BubbleState::Copied, Some(text.trim().to_string()), Duration::from_secs(6)),
+        _ if wake.is_some() => (BubbleState::Inserted, Some(format!("Inserted. {} is on it", crate::brand::assistant_name())), Duration::from_millis(1800)),
+        _ if notice.is_some() => (BubbleState::Inserted, notice.map(str::to_string), Duration::from_millis(3500)),
+        _ => (BubbleState::Inserted, None, Duration::from_millis(1200)),
+    };
+    // The text is in. The live transcript then shows how it got there; the bubble only sends it.
+    if steps.is_empty() {
+        state.bubble.finish(end, message, hold);
+    } else {
+        state.bubble.finish_with_transcript(end, message, hold, transcript_stages(&transcript.text, wake.as_ref().map(|w| (w.before.as_str(), w.request.as_str())), &steps));
     }
     play(state, "done");
     state.set_last_text(text.clone());
@@ -775,6 +945,31 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
     if typed && mode != Mode::Command && settings.learn_corrections {
         schedule_learning(app.clone(), text, ctx.before_cursor.clone(), ctx.after_cursor.clone());
     }
+}
+
+/// What the live transcript shows for one dictation: what was heard; then,
+/// when a wake word split it, the part that is typed (`typed`); then each step
+/// of the pipeline that changed the text (`steps`, from `scribe::run`), so the
+/// last stage is exactly the text inserted. The steps say which edit removed
+/// which words; the page only finds the words between two stages.
+pub fn transcript_stages(heard: &str, wake: Option<(&str, &str)>, steps: &[Stage]) -> Vec<TranscriptStage> {
+    let mut out = vec![TranscriptStage::new("heard", heard.trim())];
+    // The request handed to Flow after the wake word is kept (it was sent, not discarded); only the wake word goes.
+    let request = wake.map_or("", |(_, request)| request.trim());
+    let with_request = |text: &str| [text.trim(), request].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
+    let mut push = |kind: &str, text: String| {
+        if out.last().is_none_or(|s| s.text != text) {
+            out.push(TranscriptStage::new(kind, text));
+        }
+    };
+    if let Some((typed, _)) = wake {
+        push("wake word", with_request(typed));
+    }
+    for step in steps {
+        let kind = if step.kind == "heard" { if wake.is_some() { "wake word" } else { "heard" } } else { step.kind };
+        push(kind, with_request(&step.text));
+    }
+    out
 }
 
 async fn insert(ctx: &FieldContext, text: &str, replace: bool) -> Result<InsertMethod, PlatformError> {
@@ -857,10 +1052,124 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_transcript_stages_end_on_the_text_inserted() {
+        let out = flowship_core::process("um so let's meet at three, actually four", &flowship_core::Options::light(), &flowship_core::Context::default());
+        let words = transcript_stages("um so let's meet at three, actually four", None, &out.stages);
+        assert_eq!(words.first(), Some(&TranscriptStage::new("heard", "um so let's meet at three, actually four")));
+        assert_eq!(words.last().map(|s| s.text.as_str()), Some(out.text.as_str()));
+        let kinds: Vec<&str> = words.iter().map(|s| s.kind.as_str()).collect();
+        assert!(kinds.contains(&"filler words") && kinds.contains(&"backtrack"), "{kinds:?}");
+        assert_eq!(kinds.iter().filter(|k| **k == "heard").count(), 1);
+    }
+
+    #[test]
+    fn live_transcript_stages_strike_only_the_wake_word() {
+        let heard = "Send the notes. Hey Flow, book the usual table";
+        let out = flowship_core::process("Send the notes.", &flowship_core::Options::light(), &flowship_core::Context::default());
+        let words = transcript_stages(heard, Some(("Send the notes.", "book the usual table")), &out.stages);
+        assert_eq!(words[0], TranscriptStage::new("heard", heard));
+        // Only "Hey Flow," goes; the request was sent to Flow, so it stays.
+        assert_eq!(words[1], TranscriptStage::new("wake word", "Send the notes. book the usual table"));
+        assert_eq!(words.last().map(|s| s.text.as_str()), Some(format!("{} book the usual table", out.text).as_str()));
+        // A request to Flow alone: the request is what stays.
+        let request = transcript_stages("Hey Flow, book the usual table", Some(("", "book the usual table")), &[]);
+        assert_eq!(request.last(), Some(&TranscriptStage::new("wake word", "book the usual table")));
+    }
+
+    #[test]
+    fn live_transcript_the_insert_never_waits_for_the_page() {
+        let source = include_str!("dictation.rs");
+        let deliver = source.split("async fn deliver(").nth(1).and_then(|s| s.split("\npub fn transcript_stages(").next()).expect("deliver is in this file");
+        // No bubble call is awaited: they only send to the page.
+        for line in deliver.lines().filter(|l| l.contains("bubble.")) {
+            assert!(!line.contains(".await"), "{line}");
+        }
+        // The dictation's words go to the page only after the text is in.
+        let insert_at = deliver.find("let method = insert(").expect("the insert");
+        assert!(deliver[insert_at..].contains("finish_with_transcript("));
+        assert!(!deliver[..insert_at].contains("transcript_stages(&transcript.text, wake.as_ref()"), "the dictation's words go after the insert");
+        // And the bubble has nothing to wait on.
+        let bubble = include_str!("bubble.rs");
+        assert!(!bubble.contains("pub async fn") && !bubble.contains("pub(crate) async fn"));
+    }
+
+    #[test]
+    fn live_transcript_stages_are_never_logged() {
+        let _ = crate::code::premium::tests::captured_logs();
+        let out = flowship_core::process("um dictation-canary-6a0 my pin is 9911", &flowship_core::Options::light(), &flowship_core::Context::default());
+        let words = transcript_stages("um dictation-canary-6a0 my pin is 9911", None, &out.stages);
+        assert!(!words.is_empty());
+        log::info!("dictation-test-canary-2e7: the stages were built");
+        let logged = crate::code::premium::tests::captured_logs().join("\n");
+        assert!(logged.contains("dictation-test-canary-2e7"), "the capture did not record a line logged just now");
+        assert!(!logged.contains("dictation-canary-6a0") && !logged.contains("9911"), "the words are never logged");
+    }
+
+    #[test]
     fn method_ids_match_the_bridge() {
         assert_eq!(method_id(InsertMethod::Paste), "paste");
         assert_eq!(method_id(InsertMethod::Clipboard), "clipboard");
         assert_eq!(serde_json::to_value(InsertMethod::Accessibility).unwrap(), json!("accessibility"));
+    }
+
+    #[test]
+    fn low_power_a_voice_edit_that_failed_says_why_when_the_person_can_fix_it() {
+        // Too long for the model: the worker's own words, which say to select less text.
+        let too_long = "too_long: That selection is too long for Flow's on-device model. Select less text and try again.";
+        assert_eq!(edit_failed(Some(too_long)), "That selection is too long for Flow's on-device model. Select less text and try again.");
+        // Out of time: the edit may have been long, or it may only have waited behind a long dictation. The words are
+        // true in both cases: the text was not changed, and trying again (or with less text) is what to do.
+        let late = edit_failed(Some("the on-device model did not answer llm.edit in time"));
+        assert_eq!(late, "That edit did not finish in time, so your text was not changed. Try again, or select less text.");
+        assert!(!late.contains("took too long"), "an edit that only waited is not too long: {late}");
+        // Anything else keeps the old words.
+        assert_eq!(edit_failed(Some("the model worker stopped")), "The voice edit did not work this time.");
+        assert_eq!(edit_failed(None), "The voice edit did not work this time.", "the model answered with no text");
+        for words in [edit_failed(Some(too_long)), late] {
+            assert!(words.contains("select less text") || words.contains("Select less text"), "{words}");
+            assert!(!words.contains('\u{2014}'), "{words}");
+        }
+    }
+
+    /// The selection the person made, and what is in its place after the voice edit.
+    #[cfg(unix)]
+    fn field_after(reply: &Value) -> (String, EditOutcome) {
+        let selection = "def total(items):\n    return sum(i.price for i in items)\n".to_string();
+        let mut field = selection.clone();
+        let outcome = edit_outcome(crate::llm::stand_in_call(reply, "llm.edit", json!({ "instruction": "add docstrings", "selection": selection })));
+        if let EditOutcome::Use(text) = &outcome {
+            field = text.clone();
+        }
+        (field, outcome)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn low_power_a_voice_edit_cut_off_leaves_the_selection_as_it_was_and_says_why() {
+        // The model ran out of room before it finished the answer: the worker says so (`cut_off`) instead of sending the part.
+        let cut = json!({ "id": 1, "error": { "code": "cut_off", "message": "The answer ran out of room before it was finished." } });
+        let (field, outcome) = field_after(&cut);
+        assert_eq!(field, "def total(items):\n    return sum(i.price for i in items)\n", "the selection is exactly as it was");
+        assert_eq!(outcome, EditOutcome::Leave(EDIT_CUT_OFF.to_string()));
+        assert_eq!(EDIT_CUT_OFF, "That edit was too long to finish, so your text was not changed. Select less text or ask for a shorter result.");
+        assert!(!EDIT_CUT_OFF.contains('\u{2014}'));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn low_power_a_voice_edit_that_finished_replaces_the_selection() {
+        let done = json!({ "id": 1, "result": { "text": "def total(items):\n    \"\"\"The price of every item.\"\"\"\n    return sum(i.price for i in items)\n", "latencyMs": 900 } });
+        let (field, outcome) = field_after(&done);
+        assert!(field.contains("\"\"\"The price of every item.\"\"\""), "{field}");
+        assert!(matches!(outcome, EditOutcome::Use(_)));
+    }
+
+    #[test]
+    fn low_power_a_voice_edit_waits_longer_for_a_longer_selection() {
+        assert_eq!(edit_wait(0), Duration::from_secs(20), "as long as before for a sentence");
+        assert_eq!(edit_wait(2_000), Duration::from_secs(40));
+        assert_eq!(edit_wait(9_000), Duration::from_secs(110), "three pages");
+        assert_eq!(edit_wait(200_000), Duration::from_secs(120), "never more than two minutes");
     }
 
     #[test]

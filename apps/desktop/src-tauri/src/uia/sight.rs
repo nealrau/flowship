@@ -492,7 +492,24 @@ impl<'a> Tree<'a> {
                     self.push(out, i, self.control(i));
                 }
                 // Text fields, buttons, and links keep their own words; containers go on.
-                if !matches!(role, "AXTextField" | "AXTextArea" | "AXComboBox" | "AXButton" | "AXLink" | "AXCheckBox" | "AXRadioButton" | "AXPopUpButton" | "AXMenuButton" | "AXSlider" | "AXIncrementor" | "AXStepper" | "AXMenuItem" | "AXCell" | "AXDisclosureTriangle") {
+                if !matches!(
+                    role,
+                    "AXTextField"
+                        | "AXTextArea"
+                        | "AXComboBox"
+                        | "AXButton"
+                        | "AXLink"
+                        | "AXCheckBox"
+                        | "AXRadioButton"
+                        | "AXPopUpButton"
+                        | "AXMenuButton"
+                        | "AXSlider"
+                        | "AXIncrementor"
+                        | "AXStepper"
+                        | "AXMenuItem"
+                        | "AXCell"
+                        | "AXDisclosureTriangle"
+                ) {
                     self.children_blocks(i, out);
                 } else if role == "AXCell" || role == "AXLink" {
                     // Their words are in the label already.
@@ -885,20 +902,11 @@ mod tests {
             b.info.enabled = false;
             b
         };
-        let nodes = vec![
-            n(0, "AXGroup", "", "", None),
-            graph,
-            video,
-            tab,
-            off,
-            n(1, "AXGroup", "AXApplicationStatus", "", None),
-            n(2, "AXStaticText", "", "Correct!", None),
-            {
-                let mut f = titled(acting(n(1, "AXTextField", "AXSecureTextField", "", Some("e2-7"))), "Password");
-                f.info.value = None;
-                f
-            },
-        ];
+        let nodes = vec![n(0, "AXGroup", "", "", None), graph, video, tab, off, n(1, "AXGroup", "AXApplicationStatus", "", None), n(2, "AXStaticText", "", "Correct!", None), {
+            let mut f = titled(acting(n(1, "AXTextField", "AXSecureTextField", "", Some("e2-7"))), "Password");
+            f.info.value = None;
+            f
+        }];
         let (lines, _) = read(&nodes, WINDOW, SightOptions::default());
         assert_eq!(
             texts(&lines),

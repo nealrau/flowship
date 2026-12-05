@@ -6,20 +6,36 @@
  * window, filtered by kind; Sources opens in a dialog, so the page never
  * scrolls. Shown in Scribe (its own view) and in Agent (a page).
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
-import { Button } from '@ui/components/button';
-import { Dialog } from '@ui/components/dialog';
-import { Input } from '@ui/components/input';
-import { SegmentedControl } from '@ui/components/segmented-control';
-import { Switch } from '@ui/components/switch';
-import { PixelIcon, type IconName } from '@ui/icons/PixelIcon';
-import { bridge } from '@/bridge';
-import type { ContextSettings, ContextSource, ContextStatus, KnownEntry, KnownKind, KnownPage } from '@/bridge/types';
-import { useMain } from './context';
-import { formatAgo, plural } from './format';
-import { Note, Panel, Rule, Screen, ScreenHeader } from './kit';
-import { Pager, useFitCount } from './pages';
-import { RunsWhere } from './runs-where';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
+import { Button } from "@ui/components/button";
+import { Dialog } from "@ui/components/dialog";
+import { Input } from "@ui/components/input";
+import { SegmentedControl } from "@ui/components/segmented-control";
+import { Switch } from "@ui/components/switch";
+import { PixelIcon, type IconName } from "@ui/icons/PixelIcon";
+import { bridge } from "@/bridge";
+import type {
+  ContextSettings,
+  ContextSource,
+  ContextStatus,
+  KnownEntry,
+  KnownKind,
+  KnownPage,
+} from "@/bridge/types";
+import { useMain } from "./context";
+import { formatAgo, plural } from "./format";
+import { Note, Panel, Rule, Screen, ScreenHeader } from "./kit";
+import { Pager, useFitCount } from "./pages";
+import { RunsWhere } from "./runs-where";
+import { DataMapDialog } from "./context-data-map";
 
 /* ------------------------------------------------------------ sources */
 
@@ -30,48 +46,67 @@ interface SourceInfo {
   description: string;
 }
 
+/** Windows has no system prompt for contacts or browser history, so FlowShip asks itself (idea 9). */
+const WINDOWS = typeof navigator !== 'undefined' && /Windows/.test(navigator.userAgent);
+
 const SOURCES: readonly SourceInfo[] = [
-  { key: 'contacts', label: 'People', icon: 'user', description: 'Names in Contacts. macOS asks you first.' },
-  { key: 'apps', label: 'Apps', icon: 'app-window', description: 'The names of the apps on this Mac.' },
+  {
+    key: 'contacts',
+    label: 'People',
+    icon: 'user',
+    description: WINDOWS ? 'Names in your Windows Contacts folder. FlowShip asks you first.' : 'Names in Contacts. macOS asks you first.',
+  },
+  { key: 'apps', label: 'Apps', icon: 'app-window', description: WINDOWS ? 'The names of the apps on this PC.' : 'The names of the apps on this Mac.' },
   { key: 'folders', label: 'Folders', icon: 'folder', description: 'Folder names in Desktop, Documents, Downloads, and project folders.' },
-  { key: 'browser', label: 'Sites', icon: 'globe', description: 'Site names from your browser history. Only the name and address are kept.' },
+  {
+    key: 'browser',
+    label: 'Sites',
+    icon: 'globe',
+    description: WINDOWS
+      ? 'Site names from your browser history. FlowShip asks you first. Only the name and address are kept.'
+      : 'Site names from your browser history. Only the name and address are kept.',
+  },
   { key: 'dictation', label: 'While you dictate', icon: 'mic', description: 'The app and site you dictate in, and names on screen that you say.' },
   { key: 'tasks', label: 'Your requests', icon: 'agent', description: 'Names your Agent requests mention, so the ones you use come first.' },
 ];
 
 const KINDS: readonly { kind: KnownKind; label: string; icon: IconName }[] = [
-  { kind: 'person', label: 'People', icon: 'user' },
-  { kind: 'app', label: 'Apps', icon: 'app-window' },
-  { kind: 'site', label: 'Sites', icon: 'globe' },
-  { kind: 'place', label: 'Folders', icon: 'folder' },
-  { kind: 'word', label: 'Words', icon: 'dictionary' },
+  { kind: "person", label: "People", icon: "user" },
+  { kind: "app", label: "Apps", icon: "app-window" },
+  { kind: "site", label: "Sites", icon: "globe" },
+  { kind: "place", label: "Folders", icon: "folder" },
+  { kind: "word", label: "Words", icon: "dictionary" },
 ];
 
 const FROM: Record<ContextSource, string> = {
-  contacts: 'from Contacts',
-  apps: 'on this Mac',
-  folders: 'on this Mac',
-  browser: 'from your browser history',
-  dictation: 'learned while you dictated',
-  tasks: 'from your requests',
+  contacts: "from Contacts",
+  apps: "on this Mac",
+  folders: "on this Mac",
+  browser: "from your browser history",
+  dictation: "learned while you dictated",
+  tasks: "from your requests",
 };
 
 /** One line on what a name is and where Flow got it. */
 function describe(e: KnownEntry): string {
   const from = FROM[e.source];
   switch (e.kind) {
-    case 'person':
+    case "person":
       return e.detail ? `Person, ${e.detail}, ${from}` : `Person ${from}`;
-    case 'app':
-      return e.source === 'apps' ? 'App on this Mac' : `App, ${from}`;
-    case 'site': {
-      const host = e.detail?.replace(/^https?:\/\//, '').replace(/^www\./, '');
-      return [host ? `Site, ${host}` : 'Site', e.app ? `in ${e.app}` : null].filter(Boolean).join(' ') + (e.source === 'browser' ? '' : `, ${from}`);
+    case "app":
+      return e.source === "apps" ? "App on this Mac" : `App, ${from}`;
+    case "site": {
+      const host = e.detail?.replace(/^https?:\/\//, "").replace(/^www\./, "");
+      return (
+        [host ? `Site, ${host}` : "Site", e.app ? `in ${e.app}` : null]
+          .filter(Boolean)
+          .join(" ") + (e.source === "browser" ? "" : `, ${from}`)
+      );
     }
-    case 'place':
-      return e.detail ? `Folder, ${e.detail}` : 'Folder';
+    case "place":
+      return e.detail ? `Folder, ${e.detail}` : "Folder";
     default:
-      return e.source === 'contacts' ? 'Company from Contacts' : `Name ${from}`;
+      return e.source === "contacts" ? "Company from Contacts" : `Name ${from}`;
   }
 }
 
@@ -82,7 +117,7 @@ function useContextStatus(): ContextStatus | null {
   useEffect(() => {
     let live = true;
     void bridge.context.status().then((s) => live && setStatus(s));
-    const off = bridge.on('context-status', (s) => setStatus(s));
+    const off = bridge.on("context-status", (s) => setStatus(s));
     return () => {
       live = false;
       off();
@@ -93,7 +128,15 @@ function useContextStatus(): ContextStatus | null {
 
 /* ------------------------------------------------------------ allow */
 
-function AllowPanel({ context, onAllow, onNotNow }: { context: ContextSettings; onAllow: (chosen: ContextSettings) => void; onNotNow: () => void }) {
+function AllowPanel({
+  context,
+  onAllow,
+  onNotNow,
+}: {
+  context: ContextSettings;
+  onAllow: (chosen: ContextSettings) => void;
+  onNotNow: () => void;
+}) {
   const [chosen, setChosen] = useState<ContextSettings>(context);
   const titleId = useId();
   const none = SOURCES.every((s) => !chosen[s.key]);
@@ -106,18 +149,37 @@ function AllowPanel({ context, onAllow, onNotNow }: { context: ContextSettings; 
         <ul className="grid gap-x-6 gap-y-2 @2xl:grid-cols-2">
           {SOURCES.map((s) => (
             <li key={s.key} className="flex items-start gap-3">
-              <PixelIcon name={s.icon} className="mt-[3px] shrink-0 text-ink-muted" />
-              <Switch size="sm" label={s.label} description={s.description} checked={chosen[s.key]} onCheckedChange={(on) => setChosen((c) => ({ ...c, [s.key]: on }))} />
+              <PixelIcon
+                name={s.icon}
+                className="mt-[3px] shrink-0 text-ink-muted"
+              />
+              <Switch
+                size="sm"
+                label={s.label}
+                description={s.description}
+                checked={chosen[s.key]}
+                onCheckedChange={(on) =>
+                  setChosen((c) => ({ ...c, [s.key]: on }))
+                }
+              />
             </li>
           ))}
         </ul>
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button variant="primary" icon={<PixelIcon name="check" />} disabled={none} onClick={() => onAllow({ ...chosen, allowed: true, asked: true })}>
+          <Button
+            variant="primary"
+            icon={<PixelIcon name="check" />}
+            disabled={none}
+            onClick={() => onAllow({ ...chosen, allowed: true, asked: true })}
+          >
             Allow
           </Button>
           {!context.asked && <Button onClick={onNotNow}>Not now</Button>}
         </div>
-        <Note icon="lock">Everything stays on this Mac. When a task runs on your API key, only the names that task mentions go with it.</Note>
+        <Note icon="lock">
+          Everything stays on this Mac. When a task runs on your API key, only
+          the names that task mentions go with it.
+        </Note>
       </section>
     </Panel>
   );
@@ -146,24 +208,43 @@ function SourcesDialog({
     if (!open) setConfirming(false);
   }, [open]);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} aria-labelledby={titleId} origin={origin} className="w-[min(560px,100%)]">
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      aria-labelledby={titleId}
+      origin={origin}
+      className="w-[min(560px,100%)]"
+    >
       <div className="flex flex-col gap-4 p-5">
         <h2 id={titleId} className="font-display text-disp-1 text-ink">
           Sources
         </h2>
-        <p className="text-[14px] leading-6 text-ink-muted">Turning a source off forgets the names it found.</p>
+        <p className="text-[14px] leading-6 text-ink-muted">
+          Turning a source off forgets the names it found.
+        </p>
         <ul className="flex flex-col gap-3">
           {SOURCES.map((s) => (
             <li key={s.key} className="flex items-start gap-3">
-              <PixelIcon name={s.icon} className="mt-[3px] shrink-0 text-ink-muted" />
-              <Switch size="sm" label={s.label} description={s.description} checked={context[s.key]} onCheckedChange={(on) => onChange({ ...context, [s.key]: on })} />
+              <PixelIcon
+                name={s.icon}
+                className="mt-[3px] shrink-0 text-ink-muted"
+              />
+              <Switch
+                size="sm"
+                label={s.label}
+                description={s.description}
+                checked={context[s.key]}
+                onCheckedChange={(on) => onChange({ ...context, [s.key]: on })}
+              />
             </li>
           ))}
         </ul>
         <Rule />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="min-w-0 flex-1 text-[13px] leading-5 text-ink-muted">
-            {confirming ? `Flow forgets ${plural(total, 'name')} and reads nothing more until you allow it again.` : 'Stop learning and forget everything Flow learned.'}
+            {confirming
+              ? `Flow forgets ${plural(total, "name")} and reads nothing more until you allow it again.`
+              : "Stop learning and forget everything Flow learned."}
           </p>
           {confirming ? (
             <div className="flex gap-2">
@@ -192,18 +273,18 @@ function SourcesDialog({
 
 /* ------------------------------------------------------------ list */
 
-type Filter = 'all' | KnownKind;
+type Filter = "all" | KnownKind;
 
 function KnownList({ status }: { status: ContextStatus }) {
   const { notify, dismissNotice } = useMain();
-  const [filter, setFilter] = useState<Filter>('all');
-  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [data, setData] = useState<KnownPage>({ items: [], total: 0 });
   const [version, setVersion] = useState(0);
   const listRef = useRef<HTMLUListElement | null>(null);
   const listId = useId();
-  const perPage = useFitCount(listRef, { row: 60, reserve: 64, rows: 'li' });
+  const perPage = useFitCount(listRef, { row: 60, reserve: 64, rows: "li" });
   const needle = query.trim();
 
   // A scan finished or names were removed: read the page again.
@@ -212,7 +293,12 @@ function KnownList({ status }: { status: ContextStatus }) {
   useEffect(() => {
     let live = true;
     void bridge.context
-      .list({ query: needle || undefined, kind: filter === 'all' ? undefined : filter, offset: (page - 1) * perPage, limit: perPage })
+      .list({
+        query: needle || undefined,
+        kind: filter === "all" ? undefined : filter,
+        offset: (page - 1) * perPage,
+        limit: perPage,
+      })
       .then((d) => live && setData(d));
     return () => {
       live = false;
@@ -227,8 +313,12 @@ function KnownList({ status }: { status: ContextStatus }) {
   const counts = status.counts;
   const options = useMemo(
     () => [
-      { value: 'all' as Filter, label: `All ${counts.total}` },
-      ...KINDS.filter((k) => counts[k.kind] > 0).map((k) => ({ value: k.kind as Filter, label: `${k.label} ${counts[k.kind]}`, mark: <PixelIcon name={k.icon} /> })),
+      { value: "all" as Filter, label: `All ${counts.total}` },
+      ...KINDS.filter((k) => counts[k.kind] > 0).map((k) => ({
+        value: k.kind as Filter,
+        label: `${k.label} ${counts[k.kind]}`,
+        mark: <PixelIcon name={k.icon} />,
+      })),
     ],
     [counts],
   );
@@ -240,11 +330,11 @@ function KnownList({ status }: { status: ContextStatus }) {
       const id = `known-${entry.id}`;
       notify({
         id,
-        kind: 'info',
+        kind: "info",
         title: `Removed “${entry.name}”`,
-        message: 'Flow will not learn it again.',
+        message: "Flow will not learn it again.",
         action: {
-          label: 'Undo',
+          label: "Undo",
           onAction: () => {
             dismissNotice(id);
             void bridge.context.restore(removed);
@@ -261,7 +351,15 @@ function KnownList({ status }: { status: ContextStatus }) {
         Names Flow knows
       </h2>
       <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <SegmentedControl<Filter> kind="tabs" size="sm" aria-label="Kinds of names" value={filter} onValueChange={setFilter} options={options} className="max-w-full flex-wrap" />
+        <SegmentedControl<Filter>
+          kind="tabs"
+          size="sm"
+          aria-label="Kinds of names"
+          value={filter}
+          onValueChange={setFilter}
+          options={options}
+          className="max-w-full flex-wrap"
+        />
         {counts.total > 8 && (
           <Input
             type="search"
@@ -270,9 +368,9 @@ function KnownList({ status }: { status: ContextStatus }) {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Escape' && query) {
+              if (event.key === "Escape" && query) {
                 event.preventDefault();
-                setQuery('');
+                setQuery("");
               }
             }}
             leading={<PixelIcon name="search" />}
@@ -283,15 +381,33 @@ function KnownList({ status }: { status: ContextStatus }) {
       {/* Always in the page, so the rows that fit are measured from the start. */}
       <ul ref={listRef} aria-labelledby={listId} className="flex flex-col">
         {data.items.map((entry) => (
-          <li key={entry.id} className="flex h-15 items-center justify-between gap-4 border-t border-dotted border-rule first:border-t-transparent">
+          <li
+            key={entry.id}
+            className="flex h-15 items-center justify-between gap-4 border-t border-dotted border-rule first:border-t-transparent"
+          >
             <div className="flex min-w-0 items-center gap-3">
-              <PixelIcon name={KINDS.find((k) => k.kind === entry.kind)?.icon ?? 'dictionary'} className="shrink-0 text-ink-muted" />
+              <PixelIcon
+                name={
+                  KINDS.find((k) => k.kind === entry.kind)?.icon ?? "dictionary"
+                }
+                className="shrink-0 text-ink-muted"
+              />
               <div className="flex min-w-0 flex-col">
-                <span className="truncate text-[15px] leading-6 font-medium text-ink">{entry.name}</span>
-                <span className="truncate text-[13px] leading-5 text-ink-muted">{describe(entry)}</span>
+                <span className="truncate text-[15px] leading-6 font-medium text-ink">
+                  {entry.name}
+                </span>
+                <span className="truncate text-[13px] leading-5 text-ink-muted">
+                  {describe(entry)}
+                </span>
               </div>
             </div>
-            <Button size="sm" variant="ghost" icon={<PixelIcon name="trash" />} aria-label={`Remove ${entry.name}`} onClick={() => void remove(entry)}>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<PixelIcon name="trash" />}
+              aria-label={`Remove ${entry.name}`}
+              onClick={() => void remove(entry)}
+            >
               Remove
             </Button>
           </li>
@@ -299,10 +415,19 @@ function KnownList({ status }: { status: ContextStatus }) {
       </ul>
       {data.total === 0 && (
         <p className="text-[14px] leading-6 text-ink-muted">
-          {status.scanning ? 'Reading this Mac…' : needle ? `Nothing matches “${needle}”.` : 'Nothing yet. Flow adds names as it learns them.'}
+          {status.scanning
+            ? "Reading this Mac…"
+            : needle
+              ? `Nothing matches “${needle}”.`
+              : "Nothing yet. Flow adds names as it learns them."}
         </p>
       )}
-      <Pager page={Math.min(page, pageCount)} pageCount={pageCount} onPage={setPage} label="Names" />
+      <Pager
+        page={Math.min(page, pageCount)}
+        pageCount={pageCount}
+        onPage={setPage}
+        label="Names"
+      />
     </section>
   );
 }
@@ -315,17 +440,20 @@ export function ContextPage() {
   const status = useContextStatus();
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const sourcesButton = useRef<HTMLButtonElement | null>(null);
+  const [mapOpen, setMapOpen] = useState(false);
+  const mapButton = useRef<HTMLButtonElement | null>(null);
   const context = settings?.context;
   const allowed = context?.allowed ?? false;
-  const setContext = (next: ContextSettings) => void updateSettings({ context: next });
+  const setContext = (next: ContextSettings) =>
+    void updateSettings({ context: next });
 
   const summary = !status
     ? null
     : status.scanning
-      ? 'Reading this Mac…'
+      ? "Reading this Mac…"
       : status.lastScan
-        ? `${plural(status.counts.total, 'name')}, last read ${formatAgo(status.lastScan)}.`
-        : `${plural(status.counts.total, 'name')} so far.`;
+        ? `${plural(status.counts.total, "name")}, last read ${formatAgo(status.lastScan)}.`
+        : `${plural(status.counts.total, "name")} so far.`;
 
   return (
     <>
@@ -335,36 +463,72 @@ export function ContextPage() {
           marker={<RunsWhere where="local" />}
           className="pb-0"
           actions={
-            allowed ? (
-              <>
-                <Button size="sm" icon={<PixelIcon name="refresh" />} loading={status?.scanning} onClick={() => void bridge.context.scan()}>
-                  Look again
-                </Button>
-                <Button ref={sourcesButton} size="sm" icon={<PixelIcon name="sliders" />} onClick={() => setSourcesOpen(true)}>
-                  Sources
-                </Button>
-              </>
-            ) : undefined
+            <>
+              <Button
+                ref={mapButton}
+                size="sm"
+                icon={<PixelIcon name="lock" />}
+                onClick={() => setMapOpen(true)}
+              >
+                Where your data is
+              </Button>
+              {allowed && (
+                <>
+                  <Button
+                    size="sm"
+                    icon={<PixelIcon name="refresh" />}
+                    loading={status?.scanning}
+                    onClick={() => void bridge.context.scan()}
+                  >
+                    Look again
+                  </Button>
+                  <Button
+                    ref={sourcesButton}
+                    size="sm"
+                    icon={<PixelIcon name="sliders" />}
+                    onClick={() => setSourcesOpen(true)}
+                  >
+                    Sources
+                  </Button>
+                </>
+              )}
+            </>
           }
         >
           <p>
-            Names and words from your Mac, so Flow spells them right when you dictate and knows what you mean when you ask it to do something.
-            {allowed && summary ? ` ${summary}` : ''}
+            Names and words from your Mac, so Flow spells them right when you
+            dictate and knows what you mean when you ask it to do something.
+            {allowed && summary ? ` ${summary}` : ""}
           </p>
         </ScreenHeader>
 
-        {context && !allowed && <AllowPanel context={context} onAllow={setContext} onNotNow={() => setContext({ ...context, asked: true })} />}
+        {context && !allowed && (
+          <AllowPanel
+            context={context}
+            onAllow={setContext}
+            onNotNow={() => setContext({ ...context, asked: true })}
+          />
+        )}
 
         {allowed && status && (
           <>
             {status.notes.map((n) => (
-              <div key={`${n.source}-${n.text}`} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <div
+                key={`${n.source}-${n.text}`}
+                className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
+              >
                 <Note icon="warning" className="min-w-0 flex-1">
                   {n.text}
                 </Note>
                 {n.fix && (
-                  <Button size="sm" icon={<PixelIcon name="external" />} onClick={() => void bridge.context.openPrivacy(n.fix!)}>
-                    {n.fix === 'full-disk' ? 'Open Full Disk Access' : 'Open Contacts settings'}
+                  <Button
+                    size="sm"
+                    icon={<PixelIcon name="external" />}
+                    onClick={() => void bridge.context.openPrivacy(n.fix!)}
+                  >
+                    {n.fix === "full-disk"
+                      ? "Open Full Disk Access"
+                      : "Open Contacts settings"}
                   </Button>
                 )}
               </div>
@@ -373,8 +537,20 @@ export function ContextPage() {
           </>
         )}
       </div>
+      <DataMapDialog
+        open={mapOpen}
+        onOpenChange={setMapOpen}
+        origin={mapButton}
+      />
       {context && (
-        <SourcesDialog open={sourcesOpen} onOpenChange={setSourcesOpen} origin={sourcesButton} context={context} total={status?.counts.total ?? 0} onChange={setContext} />
+        <SourcesDialog
+          open={sourcesOpen}
+          onOpenChange={setSourcesOpen}
+          origin={sourcesButton}
+          context={context}
+          total={status?.counts.total ?? 0}
+          onChange={setContext}
+        />
       )}
     </>
   );
@@ -400,13 +576,25 @@ export function LearnNudge() {
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <p className="flex min-w-0 flex-1 items-start gap-2 text-[14px] leading-6 text-ink">
           <PixelIcon name="context" className="mt-[4px] shrink-0" />
-          <span>Let Flow learn the names on this Mac, so it spells them right and knows what you mean.</span>
+          <span>
+            Let Flow learn the names on this Mac, so it spells them right and
+            knows what you mean.
+          </span>
         </p>
         <div className="flex gap-2">
-          <Button size="sm" variant="primary" onClick={() => go('context', { focus: true })}>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => go("context", { focus: true })}
+          >
             Choose what Flow learns
           </Button>
-          <Button size="sm" onClick={() => void updateSettings({ context: { ...context, asked: true } })}>
+          <Button
+            size="sm"
+            onClick={() =>
+              void updateSettings({ context: { ...context, asked: true } })
+            }
+          >
             Not now
           </Button>
         </div>

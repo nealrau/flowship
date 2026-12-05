@@ -2,7 +2,9 @@
 //! the Swift engine sidecar, models, updates, and every command the UI calls.
 //! See docs/architecture.md for threads, the event flow, and data on disk.
 
+mod account;
 mod agent;
+mod approvals;
 mod audio;
 mod brand;
 mod bubble;
@@ -10,11 +12,15 @@ mod code;
 mod commands;
 mod context;
 mod db;
+mod device;
 mod dictation;
+mod disclosure;
 mod engine;
 mod escape;
-mod knowledge;
+mod interview;
 mod keys;
+mod knowledge;
+mod listen;
 mod llm;
 mod logging;
 mod mcp;
@@ -30,6 +36,7 @@ mod tray;
 mod ui;
 mod uia;
 mod updater;
+mod vault;
 mod voice;
 mod wake;
 
@@ -49,6 +56,8 @@ pub fn run() {
     if let Err(e) = paths.ensure() {
         eprintln!("FlowShip could not create its folders: {e}");
     }
+    // Before anything that can wait or hang: after an update, tell the watchdog which process is the new version.
+    updater::report_start(&paths.data);
     logging::init(&paths.logs());
     log::info!("{} {} starting", brand::app_name(), env!("CARGO_PKG_VERSION"));
 
@@ -86,12 +95,33 @@ pub fn run() {
             commands::settings_get,
             commands::settings_set,
             commands::system_info,
+            device::install::device_install_plan,
+            device::install::device_install_start,
+            device::install::device_install_status,
+            device::install::device_install_cancel,
+            device::install::device_install_offer,
+            device::device_info,
+            device::device_set_preference,
             commands::system_permissions,
             commands::system_request_permission,
             commands::system_open_settings_pane,
             commands::system_fix_globe_key,
             commands::system_complete_onboarding,
             commands::system_onboarding_done,
+            bubble::bubble_hits,
+            interview::interview_status,
+            interview::interview_next,
+            interview::interview_answer,
+            interview::interview_skip,
+            interview::interview_reset,
+            listen::listen_mic_state,
+            disclosure::privacy_data_map,
+            vault::vault_key_problems,
+            vault::vault_held_keys,
+            vault::vault_retry_held_keys,
+            listen::listen_availability,
+            commands::system_restart_for_permission,
+            commands::system_onboarding_resume,
             commands::models_list,
             commands::models_download,
             commands::models_cancel,
@@ -99,6 +129,8 @@ pub fn run() {
             commands::updates_status,
             commands::updates_check,
             commands::updates_install,
+            updater::updates_network_back,
+            updater::updates_dismiss_notice,
             agent::agent_plan,
             agent::agent_approve,
             agent::agent_deny,
@@ -117,6 +149,10 @@ pub fn run() {
             agent::agent_open_note,
             agent::agent_log,
             agent::agent_undo,
+            approvals::approvals_list,
+            approvals::approvals_answer,
+            approvals::approvals_fit,
+            agent::ghost_use_app_now,
             stats::stats_get,
             stats::stats_reset,
             voice::voice_list,
@@ -128,17 +164,33 @@ pub fn run() {
             mcp::mcp_forget,
             mcp::mcp_stop,
             mcp::mcp_server_path,
+            mcp::connect::mcp_connect,
+            mcp::connect::mcp_disconnect,
+            mcp::connect::mcp_connections,
+            mcp::browser::browser_chrome_status,
+            mcp::browser::browser_chrome_connect,
+            mcp::browser::browser_chrome_disconnect,
+            mcp::browser::browser_chrome_allow_unpacked,
             keys::code_keys,
             keys::code_save_key,
             keys::code_remove_key,
             keys::code_models,
             keys::code_use_key,
             keys::code_set_model,
+            code::picks::providers_choices,
+            code::picks::providers_let_flow_choose,
+            code::picks::providers_refresh,
             code::code_shape_task,
             code::code_start,
             code::code_respond,
             code::code_stop,
             code::code_pick_project,
+            account::plan_status,
+            account::plan_refresh,
+            account::plan_sign_in,
+            account::plan_sign_out,
+            account::plan_checkout,
+            account::plan_manage,
         ])
         .build(tauri::generate_context!());
 
@@ -182,6 +234,7 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
 
     let engine = engine::Engine::start(paths.audio());
     let bubble = Arc::new(Bubble::new(handle.clone(), current.bubble));
+    bubble.set_live(current.triggers.live_transcript);
     let (dictation, dictation_rx) = dictation::channel();
     let sink = speech_sink(handle.clone(), bubble.clone(), dictation.clone());
     let speech = speech::Speech::new(engine.clone(), paths.models(), paths.audio(), sink);
@@ -195,6 +248,7 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     app.manage(uia::UiaState::new(handle.clone()));
     let mcp = mcp::McpState::new(handle.clone());
     mcp.sync(current.mcp_enabled);
+    mcp.sync_chrome(current.browser.chrome_enabled, current.browser.allow_unpacked);
     app.manage(mcp);
     // What Flow knows from this Mac (D83); nothing is read until the user allows it.
     let knowledge = knowledge::Knowledge::new(handle.clone(), db.clone(), settings.clone(), paths.cache.join("context"));
@@ -219,13 +273,13 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
         ui::show_onboarding(&handle);
     }
 
-    // Load the speech model and the language model now so the first dictation and polish are quick.
+    // Load the speech model now so the first dictation is quick.
     speech.prewarm(&current.speech_engine, &current.language, current.polish_enabled());
-    // Flow's own model (D80) loads in its worker, so the first Medium cleanup is quick.
-    if current.polish_enabled() && current.cleanup == settings::CleanupLevel::Medium {
-        let models = app.state::<AppState>().paths.models();
-        tauri::async_runtime::spawn(async move { llm::warm(&models).await });
-    }
+    // The device setup (ideas 10 and 11): on a thread of its own, the workers follow the saved performance
+    // choice, and Flow's own model (D80) loads in its worker when the profile says to, so the first Medium cleanup is quick.
+    device::start(handle.clone());
+    // The updater asks Agent whether Flow is in the middle of something before it installs by itself.
+    updater::set_flow_task_probe(agent::flow_task);
     updater::start_background(handle.clone());
     // Dev builds would register target/debug as the login item; only release builds sync it.
     if !cfg!(debug_assertions) {
@@ -299,8 +353,16 @@ fn sync_launch_at_login(app: &AppHandle, wanted: bool) {
 
 fn on_run_event(app: &AppHandle, event: RunEvent) {
     match event {
-        // Closing the last window keeps FlowShip in the menu bar; Quit passes an exit code.
-        RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+        // Closing the last window keeps FlowShip in the menu bar; Quit passes an exit code. Only a real quit (an exit
+        // code) tells the updater: the process is ending, so a new version that started well is confirmed now. A window
+        // close leaves FlowShip running, and the updater's own timer confirms it a few seconds later.
+        RunEvent::ExitRequested { code, api, .. } => {
+            if code.is_some() {
+                updater::exit_requested();
+            } else {
+                api.prevent_exit();
+            }
+        }
         RunEvent::Exit => {
             if let Some(state) = app.try_state::<AppState>() {
                 state.engine.shutdown();

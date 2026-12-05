@@ -18,10 +18,11 @@
 //! pending steps when a run starts, and finally on the step's exact arguments
 //! right before it runs. Blocked steps never run in any mode. Every approval
 //! is one-time: approving a step runs that step only. Runs follow the Watch or
-//! Ninja setting (D66). Flow acts through the system and never moves the
+//! Ghost setting (D66). Flow acts through the system and never moves the
 //! user's real cursor or types keystrokes.
 
 mod actionlog;
+pub mod buddies;
 mod files;
 mod overlay;
 mod plan;
@@ -34,16 +35,22 @@ mod types;
 use crate::db::{Db, new_id, now_iso};
 use crate::settings::SettingsStore;
 use crate::state::AppState;
+pub use runtime::Origin;
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use runtime::step_app;
 use runtime::{FilesFactory, Hooks, Policy, RunPrefs, Runtime, TaskHook, TaskRequest};
-pub use task::{TaskAnswers, TaskNotes};
 use std::sync::Arc;
 use std::time::Duration;
+pub use task::{TaskAnswers, TaskNotes};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tools::{SystemHost, Vars};
-use types::{AgentPlan, PlanStep};
+use tools::SystemHost;
+pub use tools::Vars;
+use types::AgentPlan;
 // For the `uia` layer, which shows the same cursor and writes to the same log.
 pub use actionlog::ActionLog;
-pub use types::{ActionLogEntry, AgentVisual, Cursor, CursorAction, Mode, Outcome, Rect};
+pub use overlay::main_screen;
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use types::{ActionLogEntry, AgentVisual, Cursor, CursorAction, Mode, Outcome, PlanStep, Rect, StepStatus};
 
 /// How long Watch mode lets an app come forward before looking for its window.
 const FRONT_WAIT: Duration = Duration::from_millis(600);
@@ -62,6 +69,7 @@ impl AgentState {
         }
         crate::escape::install(app.clone());
         let plan_app = app.clone();
+        let queue_app = app.clone();
         let overlay = Arc::new(overlay::Overlay::new(app.clone()));
         let run_overlay = overlay.clone();
         let screen_app = app.clone();
@@ -71,6 +79,8 @@ impl AgentState {
                 if let Err(e) = plan_app.emit("agent-plan", plan) {
                     log::warn!("agent: could not send the plan to the window: {e}");
                 }
+                // A step that waits for the user's OK goes to the approval queue (idea 4).
+                queue_waiting_steps(&queue_app, plan);
             }),
             visual: Arc::new(move |visual: &AgentVisual| {
                 // While a run is on screen, Esc belongs to Agent (escape.rs); in
@@ -81,7 +91,8 @@ impl AgentState {
             screen: Arc::new(move || overlay::main_screen(&screen_app)),
             say: Arc::new(move |plan_id: &str, reply: &str| crate::voice::say_reply(&say_app, plan_id, reply)),
             front_wait: FRONT_WAIT,
-            task: Some(task_hook(app.clone(), settings.clone())),
+            task: Some(task_hook(app.clone())),
+            present: Arc::new(crate::platform::user_present),
         };
         let folders = settings.clone();
         let files: FilesFactory = Arc::new(move || files::system_env(&folders.get().agent_folders));
@@ -104,31 +115,85 @@ impl AgentState {
         self.runtime.log_entries()
     }
 
-    /// Stops the run on screen, if there is one (Esc).
+    /// Stops the run on screen, if there is one, and every other run that is
+    /// still going (Esc). Two runs can be going at once (a heard request and
+    /// the person's own): Esc stops them all.
     pub fn stop_active(&self) -> bool {
-        self.runtime.stop_active(self.settings.get().agent_execution)
+        // Esc ends every Allow All in the approval queue too.
+        if let Some(queue) = crate::approvals::existing() {
+            queue.forget_all_scopes();
+        }
+        let mode = self.settings.get().agent_execution;
+        let mut stopped = self.runtime.stop_active(mode);
+        for id in going_ids() {
+            stopped |= self.runtime.stop(&id, mode).is_ok();
+        }
+        stopped
     }
 }
 
-/// Runs screen tasks under the permission mode and rules set when each one starts.
-fn task_hook(app: AppHandle, settings: Arc<SettingsStore>) -> TaskHook {
+/// The runs going right now, by plan id: from Run or Approve to the moment
+/// the run returns (done, failed, stopped, or waiting for an OK).
+static GOING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// One run in progress. Esc stays captured while any is held
+/// (`escape::acting`), so the end of one run, or of a heard request's pause,
+/// never turns Esc off for a run that is still going.
+pub struct Going(String);
+
+impl Going {
+    pub fn start(plan_id: &str) -> Going {
+        GOING.lock().unwrap_or_else(|p| p.into_inner()).push(plan_id.to_string());
+        crate::escape::refresh();
+        Going(plan_id.to_string())
+    }
+}
+
+impl Drop for Going {
+    fn drop(&mut self) {
+        {
+            let mut going = GOING.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(at) = going.iter().position(|id| *id == self.0) {
+                going.remove(at);
+            }
+        }
+        crate::escape::refresh();
+    }
+}
+
+/// A run is going right now.
+pub fn run_going() -> bool {
+    !GOING.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+}
+
+fn going_ids() -> Vec<String> {
+    GOING.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+/// What a screen task starts with: the run's own origin and policy, as the
+/// runtime handed them down. Nothing here reads Settings, so a task that
+/// comes from a heard request cannot pick up the person's own mode (L13 a).
+fn task_start(request: TaskRequest) -> task::TaskStart {
+    task::TaskStart { plan_id: request.plan_id, goal: request.goal, mode: request.mode, origin: request.origin, permission: request.policy.mode, rules: request.policy.rules, stop: request.stop }
+}
+
+/// Runs screen tasks under the policy of the run they belong to.
+fn task_hook(app: AppHandle) -> TaskHook {
     Arc::new(move |request: TaskRequest| {
         let app = app.clone();
-        let s = settings.get();
         Box::pin(async move {
             let plan_id = request.plan_id.clone();
-            let start = task::TaskStart {
-                plan_id: request.plan_id,
-                goal: request.goal,
-                mode: request.mode,
-                permission: s.agent_permission.core(),
-                rules: s.agent_custom_rules.core(),
-                stop: request.stop,
-            };
+            let start = task_start(request);
+            // Which mode a task ran in, so a report can be diagnosed.
+            log::info!("agent: screen task {} in {} mode", start.plan_id, mode_word(start.mode));
             let (ok, text) = match task::run(app.clone(), start).await {
                 Ok(text) => (true, text),
                 Err(text) => (false, text),
             };
+            // The screen task is over: Ghost mode keeps none of its fields (and the updater sees Flow free).
+            if let Some(uia) = app.try_state::<crate::uia::UiaState>() {
+                uia.uia().forget_run(&plan_id);
+            }
             if let Err(e) = app.emit("agent-task", &task::TaskEvent::Done { plan_id, ok, text: text.clone() }) {
                 log::warn!("agent task: could not send the end: {e}");
             }
@@ -137,11 +202,156 @@ fn task_hook(app: AppHandle, settings: Arc<SettingsStore>) -> TaskHook {
     })
 }
 
-fn mode(state: &AppState) -> Mode {
-    state.settings.get().agent_execution
+fn mode_word(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Watch => "watch",
+        Mode::Ghost => "ghost",
+    }
 }
 
-/// Watch or Ninja, and the permission mode with its custom rules, as set now.
+/// The mode each run started in (a request may ask for Ghost or Watch), by plan id.
+static RUN_MODES: std::sync::Mutex<Vec<(String, Mode)>> = std::sync::Mutex::new(Vec::new());
+
+fn remember_run_mode(plan_id: &str, mode: Mode) {
+    let mut modes = RUN_MODES.lock().unwrap_or_else(|p| p.into_inner());
+    modes.retain(|(id, _)| id != plan_id);
+    modes.push((plan_id.to_string(), mode));
+    let extra = modes.len().saturating_sub(50);
+    modes.drain(..extra);
+}
+
+/// The mode a run started in, if it started.
+pub fn started_mode(plan_id: &str) -> Option<Mode> {
+    RUN_MODES.lock().unwrap_or_else(|p| p.into_inner()).iter().rev().find(|(id, _)| id == plan_id).map(|(_, m)| *m)
+}
+
+/// The settings for continuing a run: its own mode, the permission rules as set now.
+fn run_prefs(state: &AppState, plan_id: &str) -> RunPrefs {
+    continue_prefs(prefs(state), plan_id)
+}
+
+/// `saved` (the settings now) with the mode the run started in, when it started.
+fn continue_prefs(mut saved: RunPrefs, plan_id: &str) -> RunPrefs {
+    if let Some(mode) = started_mode(plan_id) {
+        saved.mode = mode;
+    }
+    saved
+}
+
+/// A run starts: the settings now, in the mode the request asked for
+/// ("in ghost mode", the wake word), remembered for every later step.
+fn begin_run(saved: RunPrefs, plan_id: &str, asked: Option<Mode>) -> RunPrefs {
+    let mut prefs = saved;
+    if let Some(mode) = asked {
+        prefs.mode = mode;
+    }
+    remember_run_mode(plan_id, prefs.mode);
+    prefs
+}
+
+/// The run never pauses for the user (Rogue): with Ghost, the indicator warns.
+fn never_pauses(prefs: &RunPrefs) -> bool {
+    prefs.policy.mode == flowship_core::permissions::PermissionMode::Rogue
+}
+
+/// Plans Flow is working on right now (a run, or a step the user allowed), for `busy`.
+static WORKING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Flow works on a plan while this lives: the overlay shows it, and `busy` says so.
+struct Working<'a> {
+    plan_id: String,
+    overlay: Option<&'a overlay::Overlay>,
+}
+
+impl<'a> Working<'a> {
+    fn begin(plan_id: &str, prefs: &RunPrefs, overlay: Option<&'a overlay::Overlay>) -> Working<'a> {
+        WORKING.lock().unwrap_or_else(|p| p.into_inner()).push(plan_id.to_string());
+        if let Some(overlay) = overlay {
+            overlay.begin_work(plan_id, prefs.mode, never_pauses(prefs));
+        }
+        Working { plan_id: plan_id.to_string(), overlay }
+    }
+}
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        let mut working = WORKING.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(i) = working.iter().position(|p| *p == self.plan_id) {
+            working.remove(i);
+        }
+        drop(working);
+        if let Some(overlay) = self.overlay {
+            overlay.end_work(&self.plan_id);
+        }
+    }
+}
+
+/// What Flow is in the middle of, for the updater: an install it starts by
+/// itself must not cut any of these off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// A run is going: from Run or an allowed step to the moment it returns.
+    pub run_going: bool,
+    /// A request the always-on listener heard is in its pause, being planned, or running.
+    pub heard: bool,
+    /// A Ghost run holds an element of its own in some app (it types or presses keys there).
+    pub ghost_holds: bool,
+    /// Ghost mode waits for the person to leave an app.
+    pub ghost_waits: bool,
+    /// A question waits for the person in the approval queue.
+    pub approval_waits: bool,
+    /// Another agent's call through Flow MCP is in flight or its action is
+    /// running. In Watch mode this is the only sign of it: no run is going
+    /// and no element is held.
+    pub mcp_works: bool,
+}
+
+impl Work {
+    pub fn busy(self) -> bool {
+        self.run_going || self.heard || self.ghost_holds || self.ghost_waits || self.approval_waits || self.mcp_works
+    }
+}
+
+fn working() -> bool {
+    !WORKING.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+}
+
+/// What Flow is in the middle of right now, read where each thing is kept.
+fn work_now(app: &AppHandle) -> Work {
+    let uia = app.try_state::<crate::uia::UiaState>().map(|u| u.uia());
+    Work {
+        run_going: run_going() || working(),
+        heard: crate::wake::heard_busy(),
+        ghost_holds: uia.as_ref().is_some_and(|u| u.holds_elements()),
+        ghost_waits: uia.as_ref().is_some_and(|u| u.is_waiting()),
+        approval_waits: crate::approvals::existing().is_some_and(crate::approvals::Approvals::is_waiting),
+        mcp_works: app.try_state::<crate::mcp::McpState>().is_some_and(|m| m.working()),
+    }
+}
+
+/// A Flow task runs, a heard request is in its pause, planning or run, a
+/// Ghost run holds an element, something waits for the person, or another
+/// agent's call is in flight.
+pub fn busy(app: &AppHandle) -> bool {
+    work_now(app).busy()
+}
+
+/// The updater's probe (`updater::set_flow_task_probe`, connected in
+/// `lib.rs`): always an answer, so an install the updater starts by itself
+/// goes ahead when Flow is free and waits while it is not.
+pub fn flow_task(app: &AppHandle) -> Option<bool> {
+    Some(busy(app))
+}
+
+#[cfg(test)]
+fn busy_now(ghost_waits: bool, queue: Option<&crate::approvals::Approvals>) -> bool {
+    Work { run_going: working(), ghost_waits, approval_waits: queue.is_some_and(crate::approvals::Approvals::is_waiting), ..Work::default() }.busy()
+}
+
+/// Watch or Ghost, and the permission mode with its custom rules, as set now.
+/// This is the only place Agent reads the permission mode from Settings. It
+/// is the person's own choice: the runtime caps it for a plan that came from
+/// a heard request (`Policy::for_origin`) before anything runs.
 fn prefs(state: &AppState) -> RunPrefs {
     let s = state.settings.get();
     RunPrefs { mode: s.agent_execution, policy: Policy { mode: s.agent_permission.core(), rules: s.agent_custom_rules.core() } }
@@ -149,16 +359,17 @@ fn prefs(state: &AppState) -> RunPrefs {
 
 #[tauri::command]
 pub async fn agent_plan(app: AppHandle, request: String) -> Result<AgentPlan, String> {
-    plan_request(&app, request, None).await
+    plan_request(&app, request, None, Origin::Person).await
 }
 
 /// Plans a request, from the Ask box or from the wake word (D85). `context`
 /// goes to a screen task with the request (what the user had just dictated,
-/// for "send this email"), never into the plan the user sees.
-pub async fn plan_request(app: &AppHandle, request: String, context: Option<String>) -> Result<AgentPlan, String> {
+/// for "send this email"), never into the plan the user sees. `origin` says
+/// where the request came from; the plan keeps it, and with it the limits of
+/// a request the always-on listener heard (L13).
+pub async fn plan_request(app: &AppHandle, request: String, context: Option<String>, origin: Origin) -> Result<AgentPlan, String> {
     let state = app.state::<AppState>();
     let agent = app.state::<AgentState>();
-    let code = app.state::<crate::code::CodeState>();
     let request = request.trim().to_string();
     if request.is_empty() {
         return Err("Type or say what you want done first.".into());
@@ -168,17 +379,20 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
     }
     let windows = cfg!(target_os = "windows");
     // What this Mac knows about the names in the request (D83): "DeltaMath" is
-    // a site the user visits in Safari, "Ashlee" one of their contacts.
-    let mentioned = state.knowledge.learn_request(&request);
+    // a site the user visits in Safari, "Ashlee" one of their contacts. The
+    // person's own requests also teach Flow which names they use; a request
+    // the listener heard is only looked up, never learned from.
+    let mentioned = if origin.heard() { state.knowledge.mentions(&request) } else { state.knowledge.learn_request(&request) };
     if !mentioned.is_empty() {
         log::info!("agent: the request names {} thing(s) this Mac knows", mentioned.len());
     }
     if let Some(built) = plan::known_plan(&request, &mentioned, windows, new_id(), now_iso()) {
         log::info!("agent: opening something this Mac knows, with a built-in plan");
-        return Ok(agent.runtime.insert(built, Vars::new(), &prefs(&state).policy));
+        return Ok(agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin));
     }
     let approved_folders = state.settings.get().agent_folders;
-    let known_lines: Vec<String> = mentioned.iter().map(crate::knowledge::describe).collect();
+    // For Flow's on-device planner: these lines never leave this device (idea 14).
+    let known_lines: Vec<String> = crate::disclosure::local_lines(&mentioned);
     let ctx = tauri::async_runtime::spawn_blocking(move || {
         // FlowShip itself is usually in front while the user types; that is not useful context.
         let front = Some(crate::platform::frontmost_app()).filter(|a| !a.name.is_empty() && a.name != crate::brand::app_name());
@@ -193,8 +407,18 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
     // task on a saved key (Anthropic first, D79); what Flow's own tools can do
     // stays on this Mac (D80); when neither can, Flow says what would let it.
     let keys = state.db.keys_list().unwrap_or_default();
-    let screen = if windows { Err("Screen tasks are not on Windows yet.".to_string()) } else { crate::code::choose(&keys) };
+    let premium = crate::account::premium_access(app);
+    let screen = if windows { Err("Screen tasks are not on Windows yet.".to_string()) } else { crate::code::choose_for_flow(&keys, premium.as_ref()) };
     let policy = prefs(&state).policy;
+    // What the user dictated before the wake word, and where, goes to a cloud
+    // screen task only after they say yes (idea 14).
+    let context = match (&context, &screen) {
+        (Some(c), Ok(choice)) => {
+            let model = format!("{} on {}", choice.model, choice.name);
+            crate::disclosure::context_for(app, c, &crate::disclosure::Target { base_url: &choice.base_url, model: &model, scope: &request, origin }).await
+        }
+        _ => context,
+    };
     let goal = match &context {
         Some(context) => format!("{request}\n\n{context}"),
         None => request.clone(),
@@ -207,7 +431,7 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
             Err(why) => plan::needs_key_plan(&request, &too_big(keys.is_empty(), why), new_id(), now_iso()),
         };
         log::info!("agent: smart detection: work on screen ({})", if screen.is_ok() { "a saved key" } else { "no usable key; told the user" });
-        return Ok(agent.runtime.insert(built, Vars::new(), &policy));
+        return Ok(agent.runtime.insert_from(built, Vars::new(), &policy, origin));
     }
 
     let params = plan::engine_params(&request, &ctx);
@@ -224,20 +448,40 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
     let planned_here = engine.as_ref().ok().and_then(|v| plan::read_engine_answer(v).ok()).is_some_and(|a| !a.steps.is_empty());
     // A saved key plans with Flow's tools what the on-device model could not.
     let mut remote = None;
-    if !planned_here && !keys.is_empty() {
-        match crate::code::plan_remotely(&code, &keys, &params).await {
+    // Why planning with the key failed, shown to the user, not only logged (idea 5).
+    let mut remote_failed: Option<String> = None;
+    if !planned_here && (!keys.is_empty() || premium.is_some()) {
+        // What Flow knows goes to a cloud planner only if the user says yes (idea 14).
+        let (base_url, model) =
+            crate::code::choose_for_flow(&keys, premium.as_ref()).map(|c| (c.base_url, format!("{} on {}", c.model, c.name))).unwrap_or_else(|_| (String::new(), "your AI provider".into()));
+        let folders = state.settings.get().agent_folders;
+        let target = crate::disclosure::Target { base_url: &base_url, model: &model, scope: &request, origin };
+        let remote_params = crate::disclosure::for_remote(app, &params, &mentioned, &folders, &target).await;
+        match crate::code::plan_remotely(app, &keys, &remote_params).await {
             Ok(Some((answer, model))) => match plan::build_remote(&request, &answer, &model, windows, new_id(), now_iso()) {
                 Ok(built) if !built.plan.steps.is_empty() => remote = Some(built),
                 Ok(_) => log::info!("agent: the remote model found no steps for Flow's tools"),
-                Err(e) => log::info!("agent: {e}"),
+                Err(e) => {
+                    log::info!("{}", plan::reason_line(origin, "the remote plan could not be used:", &e));
+                    remote_failed = Some(e);
+                }
             },
             Ok(None) => {}
-            Err(e) => log::info!("agent: the remote model did not plan ({e})"),
+            Err(e) => {
+                log::info!("{}", plan::reason_line(origin, "the remote model did not plan:", &e));
+                remote_failed = Some(e);
+            }
         }
     }
+    let noted = |mut built: plan::BuiltPlan| {
+        if let Some(why) = &remote_failed {
+            plan::note_remote_failure(&mut built, why);
+        }
+        built
+    };
     let built = match remote {
         Some(built) => Ok(built),
-        None => plan::build_plan(&request, engine, windows, new_id(), now_iso()),
+        None => plan::build_plan_from(origin, &request, engine, windows, new_id(), now_iso()),
     };
     // Flow's tools cannot do it: a screen task on a saved key can, or Flow says what would let it.
     let built = match built {
@@ -245,7 +489,7 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
         other => {
             if let Ok(choice) = &screen {
                 log::info!("agent: smart detection: Flow's tools cannot do this; working on screen instead");
-                return Ok(agent.runtime.insert(screen_plan(choice), Vars::new(), &policy));
+                return Ok(agent.runtime.insert_from(noted(screen_plan(choice)), Vars::new(), &policy, origin));
             }
             let hint = if windows { String::new() } else { too_big(keys.is_empty(), screen.as_ref().err().map(String::as_str).unwrap_or_default()) };
             match other {
@@ -256,10 +500,11 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
                     }
                     built
                 }
-                Err(e) => return Err(if hint.is_empty() { e } else { hint }),
+                Err(e) => return Err(plan::with_remote_failure(&if hint.is_empty() { e } else { hint }, remote_failed.as_deref())),
             }
         }
     };
+    let built = noted(built);
 
     let mut vars = Vars::new();
     if let Some(b) = &ctx.default_browser {
@@ -270,18 +515,14 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
         vars.insert("frontmost_app".into(), a.name.clone());
         vars.insert("frontmost_app.id".into(), a.id.clone());
     }
-    Ok(agent.runtime.insert(built, vars, &prefs(&state).policy))
+    Ok(agent.runtime.insert_from(built, vars, &prefs(&state).policy, origin))
 }
 
 /// What Flow says when a request is more than its on-device model can do and
 /// no saved key can take it (Smart Detection, D81).
 fn too_big(no_keys: bool, why: &str) -> String {
     let lead = "This one means working inside your apps, which is more than Flow's on-device model can do well.";
-    if no_keys {
-        format!("{lead} Add an API key in Code, Key and folder (Anthropic works best), and Flow will use it for tasks like this on its own.")
-    } else {
-        format!("{lead} {why}")
-    }
+    if no_keys { format!("{lead} Add an API key in Code, Key and folder (Anthropic works best), and Flow will use it for tasks like this on its own.") } else { format!("{lead} {why}") }
 }
 
 /// Runs one waiting step, once; the next step that pauses asks again.
@@ -290,11 +531,24 @@ pub async fn agent_approve(app: AppHandle, state: State<'_, AppState>, agent: St
     if crate::mcp::is_approval(&plan_id) {
         return answer_mcp(&app, &plan_id, &step_id, true);
     }
-    let prefs = prefs(&state);
-    agent.overlay.begin_work(&plan_id, prefs.mode);
-    let step = agent.runtime.approve(&plan_id, &step_id, &prefs).await;
-    agent.overlay.end_work(&plan_id);
-    step
+    unqueue_step(&app, &plan_id, &step_id);
+    // The run's own mode ("in ghost mode"), not the setting at this moment.
+    approve_in_run(&agent.runtime, Some(&agent.overlay), prefs(&state), &plan_id, &step_id).await
+}
+
+/// Runs a step the user allowed (on the Agent screen or in the queue) once,
+/// in the mode its run started in. The runtime caps the policy of a heard
+/// plan at Auto here too.
+async fn approve_in_run(runtime: &Runtime, overlay: Option<&overlay::Overlay>, saved: RunPrefs, plan_id: &str, step_id: &str) -> Result<PlanStep, String> {
+    let prefs = continue_prefs(saved, plan_id);
+    let _going = Going::start(plan_id);
+    let _working = Working::begin(plan_id, &prefs, overlay);
+    runtime.approve(plan_id, step_id, &prefs).await
+}
+
+/// Skips a step the user said no to, in the mode its run started in.
+async fn deny_in_run(runtime: &Runtime, saved: RunPrefs, plan_id: &str, step_id: &str) -> Result<PlanStep, String> {
+    runtime.deny(plan_id, step_id, continue_prefs(saved, plan_id).mode).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -302,7 +556,8 @@ pub async fn agent_deny(app: AppHandle, state: State<'_, AppState>, agent: State
     if crate::mcp::is_approval(&plan_id) {
         return answer_mcp(&app, &plan_id, &step_id, false);
     }
-    agent.runtime.deny(&plan_id, &step_id, mode(&state)).await
+    unqueue_step(&app, &plan_id, &step_id);
+    deny_in_run(&agent.runtime, prefs(&state), &plan_id, &step_id).await
 }
 
 /// Another agent's action waiting for the user's OK is shown as a one-step
@@ -332,18 +587,26 @@ pub enum OpenTarget<'a> {
 }
 
 /// Opens an app, a web address, or a settings page the way Agent's own open
-/// tools do (`open -g` in the background for Ninja). For Flow MCP.
+/// tools do (`open -g` in the background for Ghost). For Flow MCP.
 pub fn open_for_mcp(target: OpenTarget, background: bool) -> Result<String, String> {
-    use tools::Host;
+    use tools::{Host, OpenKind, ghost_open_refusal};
     let host = SystemHost;
+    let windows = cfg!(target_os = "windows");
     match target {
-        OpenTarget::App(name) => host.open_app(name, background).map(|()| format!("Opened {name}.")),
+        OpenTarget::App(name) => {
+            // Ghost on Windows: refused, since the app may come forward (builder-windows).
+            ghost_open_refusal(windows, background, OpenKind::App).map_or(Ok(()), Err)?;
+            host.open_app(name, background).map(|()| format!("Opened {name}."))
+        }
         OpenTarget::Url(raw) => {
             let url = tools::checked_url(raw)?;
+            // Ghost on Windows: a page would come over the person's work (builder-windows).
+            ghost_open_refusal(windows, background, OpenKind::Page).map_or(Ok(()), Err)?;
             host.open_url(&url, None, background).map(|()| format!("Opened {url}."))
         }
         OpenTarget::Settings(page) => {
-            let target = tools::settings_target(page, cfg!(target_os = "windows"));
+            let target = tools::settings_target(page, windows);
+            ghost_open_refusal(windows, background, OpenKind::Settings).map_or(Ok(()), Err)?;
             host.open_settings(&target, background).map(|()| format!("Opened the {page} settings."))
         }
     }
@@ -354,25 +617,50 @@ pub async fn agent_run(app: AppHandle, plan_id: String) -> Result<AgentPlan, Str
     run_plan(&app, &plan_id, None).await
 }
 
+/// Watch or Ghost for a run: the mode the request said ("in ghost mode",
+/// D85) when its origin lets words choose, else the one in Settings. Words
+/// the always-on listener heard never choose (L13 b).
+fn run_mode(origin: Origin, said: Option<Mode>, set: Mode) -> Mode {
+    said.filter(|_| origin.takes_mode_from_words()).unwrap_or(set)
+}
+
 /// Runs a plan in the mode set in Settings, or in the mode the request said
-/// ("in ninja mode", D85).
+/// ("in ghost mode", D85). The plan's origin decides the rest: the runtime
+/// caps the permission policy of a heard plan at Auto, here and for every
+/// step, screen task and Buddy the run leads to.
 pub async fn run_plan(app: &AppHandle, plan_id: &str, mode: Option<Mode>) -> Result<AgentPlan, String> {
     let state = app.state::<AppState>();
     let agent = app.state::<AgentState>();
-    let mut prefs = prefs(&state);
-    if let Some(mode) = mode {
-        prefs.mode = mode;
-    }
-    // The screen ring stays up from the first step to the last (overlay.rs).
-    agent.overlay.begin_work(plan_id, prefs.mode);
-    let plan = agent.runtime.run(plan_id, &prefs).await;
-    agent.overlay.end_work(plan_id);
-    plan
+    let saved = prefs(&state);
+    // Words the always-on listener heard never choose the mode (L13 b); the
+    // mode the run starts in is remembered for every later step of it.
+    let mode_now = run_mode(agent.runtime.origin(plan_id).unwrap_or_default(), mode, saved.mode);
+    let asked = mode.is_some() && mode_now != saved.mode;
+    let prefs = begin_run(saved, plan_id, Some(mode_now));
+    // Which mode a run used, so a report can be diagnosed.
+    log::info!("agent: running {plan_id} in {} mode{}", mode_word(prefs.mode), if asked { " (asked for in the request)" } else { "" });
+    let _going = Going::start(plan_id);
+    // The screen ring stays up from the first step to the last (overlay.rs);
+    // with Ghost and Rogue the indicator shows the warning as the run starts.
+    let _working = Working::begin(plan_id, &prefs, Some(&agent.overlay));
+    agent.runtime.run(plan_id, &prefs).await
 }
 
-/// Plans started by the wake word (D85): when one needs the user's OK, the
-/// main window comes up, since the user is in another app.
+/// Plans started by the wake word (D85). A step that needs the user's OK
+/// waits in the approval queue like any other (idea 4); the main window comes
+/// up only when Flow cannot do the request at all.
 static WAKE_PLANS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Stops a plan the way Stop does: after its current step, and Flow stops
+/// talking. For a heard request that is stopped or whose person left.
+pub fn stop_plan(app: &AppHandle, plan_id: &str) {
+    crate::voice::stop(app);
+    let (Some(state), Some(agent)) = (app.try_state::<AppState>(), app.try_state::<AgentState>()) else { return };
+    // In the mode the run started in, as Stop on the Agent screen does.
+    let _ = agent.runtime.stop(plan_id, run_prefs(&state, plan_id).mode);
+    // Nothing of a stopped request waits in the approval queue.
+    crate::approvals::forget_scope(app, &format!("task:{plan_id}"));
+}
 
 pub fn mark_wake(plan_id: &str) {
     if let Ok(mut plans) = WAKE_PLANS.lock() {
@@ -382,16 +670,13 @@ pub fn mark_wake(plan_id: &str) {
     }
 }
 
+#[allow(dead_code)]
 pub fn is_wake(plan_id: &str) -> bool {
     WAKE_PLANS.lock().is_ok_and(|plans| plans.iter().any(|p| p == plan_id))
 }
 
-/// A plan stopped at a step that waits for the user's OK.
-pub fn waiting_for_ok(plan: &AgentPlan) -> bool {
-    plan.steps.iter().any(|s| s.status == types::StepStatus::WaitingApproval)
-}
-
-/// Brings up the Agent screen for a plan the wake word started.
+/// Brings up the Agent screen for a wake-word request Flow cannot do (no
+/// steps, or a key is missing). Never for an approval: those wait in the queue.
 pub fn show_wake_plan(app: &AppHandle) {
     crate::ui::show_main(app);
     let _ = app.emit("navigate", serde_json::json!({ "route": "/agent" }));
@@ -427,7 +712,10 @@ pub fn agent_open_note(app: AppHandle) {
 pub async fn agent_stop(app: AppHandle, state: State<'_, AppState>, agent: State<'_, AgentState>, plan_id: String) -> Result<(), String> {
     // Flow stops talking at once, too.
     crate::voice::stop(&app);
-    agent.runtime.stop(&plan_id, mode(&state))
+    let stopped = agent.runtime.stop(&plan_id, run_prefs(&state, &plan_id).mode);
+    // Nothing of a stopped task waits in the approval queue, and its Allow All ends.
+    crate::approvals::forget_scope(&app, &format!("task:{plan_id}"));
+    stopped
 }
 
 #[tauri::command]
@@ -438,4 +726,407 @@ pub async fn agent_log(agent: State<'_, AgentState>) -> Result<Vec<ActionLogEntr
 #[tauri::command(rename_all = "camelCase")]
 pub async fn agent_undo(agent: State<'_, AgentState>, entry_id: String) -> Result<ActionLogEntry, String> {
     agent.runtime.undo(&entry_id).await
+}
+
+/* ------------------------------------------------------ approval queue */
+
+/// Plan steps already in the approval queue, as "plan:step".
+static QUEUED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Puts each step that waits for the user's OK in the approval queue once,
+/// and takes a step out when it stopped waiting (answered on the Agent
+/// screen, stopped, skipped).
+fn queue_waiting_steps(app: &AppHandle, plan: &AgentPlan) {
+    if crate::mcp::is_approval(&plan.id) {
+        return;
+    }
+    let mut queued = QUEUED.lock().unwrap_or_else(|p| p.into_inner());
+    for step in &plan.steps {
+        let id = crate::approvals::plan_step_id(&plan.id, &step.id);
+        let waiting = step.status == types::StepStatus::WaitingApproval;
+        let known = queued.iter().any(|q| q == &id);
+        if waiting && !known {
+            queued.push(id);
+            // The plan's origin goes with the question: a heard plan's step offers Allow and Deny only.
+            let origin = app.try_state::<AgentState>().and_then(|agent| agent.runtime.origin(&plan.id)).unwrap_or_default();
+            let request = crate::approvals::plan_step_request(&plan.id, origin, step);
+            let (app, plan_id, step_id) = (app.clone(), plan.id.clone(), step.id.clone());
+            tauri::async_runtime::spawn(async move {
+                let outcome = crate::approvals::ask(&app, request, crate::approvals::TASK_WAIT).await;
+                // Answered on the Agent screen, or stopped: that answer stands.
+                if take_queued(&crate::approvals::plan_step_id(&plan_id, &step_id)) {
+                    answer_step(&app, &plan_id, &step_id, outcome.allowed()).await;
+                }
+            });
+        } else if !waiting && known {
+            queued.retain(|q| q != &id);
+            let app = app.clone();
+            // Not under the lock: withdrawing wakes the asker, which takes it.
+            tauri::async_runtime::spawn(async move { crate::approvals::withdraw(&app, &id) });
+        }
+    }
+    let extra = queued.len().saturating_sub(200);
+    queued.drain(..extra);
+}
+
+/// Takes a step off the queued list; true when it was there.
+fn take_queued(id: &str) -> bool {
+    let mut queued = QUEUED.lock().unwrap_or_else(|p| p.into_inner());
+    let before = queued.len();
+    queued.retain(|q| q != id);
+    queued.len() != before
+}
+
+/// The user answered a step on the Agent screen: its card leaves the queue
+/// and the queue does not answer it again.
+fn unqueue_step(app: &AppHandle, plan_id: &str, step_id: &str) {
+    let id = crate::approvals::plan_step_id(plan_id, step_id);
+    if take_queued(&id) {
+        crate::approvals::withdraw(app, &id);
+    }
+}
+
+/// The queue's answer to a plan step: runs it once and carries on, or skips
+/// it. A step answered on the Agent screen first is no longer waiting, and
+/// this does nothing.
+async fn answer_step(app: &AppHandle, plan_id: &str, step_id: &str, allow: bool) {
+    let state = app.state::<AppState>();
+    let agent = app.state::<AgentState>();
+    // The run's own mode, as on every path that continues a run.
+    let done = if allow { approve_in_run(&agent.runtime, Some(&agent.overlay), prefs(&state), plan_id, step_id).await } else { deny_in_run(&agent.runtime, prefs(&state), plan_id, step_id).await };
+    if let Err(e) = done {
+        log::debug!("agent: the queue's answer came after another ({e})");
+    }
+}
+
+/// "Use it now" on the Ghost indicator: Flow may use the app it waits for,
+/// although the user is in it (idea 3).
+#[tauri::command(rename_all = "camelCase")]
+pub fn ghost_use_app_now(uia: State<'_, crate::uia::UiaState>, plan_id: Option<String>) -> bool {
+    // Only the run that waits: another run or another agent still waits for the user.
+    let granted = uia.uia().use_app_now(plan_id.as_deref().unwrap_or_default());
+    log::info!("agent: use the app now for {} ({})", plan_id.as_deref().unwrap_or("Flow"), if granted { "granted" } else { "nothing was waiting" });
+    granted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::approvals::{Approvals, Card, Shell};
+    use flowship_core::approvals::Choice;
+    use flowship_core::permissions::{CustomRules, PermissionMode};
+    use runtime::tests::{harness, plan_with};
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    /// Tests that start work (and so change `busy`) take turns.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn saved(mode: Mode, permission: PermissionMode) -> RunPrefs {
+        RunPrefs { mode, policy: Policy { mode: permission, rules: CustomRules::default() } }
+    }
+
+    struct NoWindow;
+
+    impl Shell for NoWindow {
+        fn changed(&self, _cards: &[Card]) {}
+    }
+
+    /// Runs a test body on its own runtime; it fails instead of hanging after 20 seconds.
+    fn run<F: std::future::Future<Output = ()>>(body: F) {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async { tokio::time::timeout(Duration::from_secs(20), body).await.expect("the test finished in time") });
+    }
+
+    #[test]
+    fn ghost_run_approve_and_deny_keep_the_runs_own_mode() {
+        let _serial = serial();
+        let h = harness();
+        run(async {
+            let answer = json!({"summary": "Docs and Notes", "steps": [
+                {"title": "Open the docs", "tool": "open.url", "args": {"url": "https://example.com/docs"}},
+                {"title": "Open Notes", "tool": "open.app", "args": {"name": "Notes"}}
+            ]});
+            let p = plan_with(&h, "open the docs and notes", Ok(answer), &saved(Mode::Watch, PermissionMode::Manual).policy);
+            // The request asked for Ghost; Watch is saved, and stays saved.
+            let prefs = begin_run(saved(Mode::Watch, PermissionMode::Manual), &p.id, Some(Mode::Ghost));
+            let ran = h.rt.run(&p.id, &prefs).await.unwrap();
+            assert_eq!(ran.steps[0].status, StepStatus::WaitingApproval, "Manual asks first");
+            // Allow (the Agent screen's agent_approve, or the queue's answer_step) while Watch is saved.
+            let step = approve_in_run(&h.rt, None, saved(Mode::Watch, PermissionMode::Manual), &p.id, "s1").await.unwrap();
+            assert_eq!(step.status, StepStatus::Done);
+            assert_eq!(h.host.opened(), vec!["https://example.com/docs [background]".to_string()], "opened in the background, as Ghost does");
+            // Deny the next step while Watch is saved: the run ends in Ghost too.
+            let skipped = deny_in_run(&h.rt, saved(Mode::Watch, PermissionMode::Manual), &p.id, "s2").await.unwrap();
+            assert_eq!(skipped.status, StepStatus::Skipped);
+            assert_eq!(h.host.opened().len(), 1, "nothing else opened");
+        });
+        let visuals = h.visuals.lock().unwrap().clone();
+        assert!(!visuals.is_empty());
+        assert!(visuals.iter().all(|v| v.mode == Mode::Ghost), "every visual of the run is Ghost's, the deny's end included");
+        assert!(!busy_now(false, None), "the work ended");
+    }
+
+    #[test]
+    fn ghost_run_asked_by_voice_with_rogue_saved_shows_the_warning() {
+        // The wake word asked for Ghost ("in ghost mode"); Watch and Rogue are saved.
+        let prefs = begin_run(saved(Mode::Watch, PermissionMode::Rogue), "wake-rogue", Some(Mode::Ghost));
+        assert_eq!(started_mode("wake-rogue"), Some(Mode::Ghost));
+        // What run_plan sends the indicator (agent-working) as the run starts.
+        let working = serde_json::to_value(overlay::AgentWorking::start("wake-rogue", prefs.mode, never_pauses(&prefs))).unwrap();
+        assert_eq!((working["active"].clone(), working["mode"].clone(), working["rogue"].clone()), (json!(true), json!("ghost"), json!(true)));
+        // Not Rogue: no warning.
+        let prefs = begin_run(saved(Mode::Ghost, PermissionMode::Auto), "wake-auto", None);
+        let working = serde_json::to_value(overlay::AgentWorking::start("wake-auto", prefs.mode, never_pauses(&prefs))).unwrap();
+        assert_eq!(working["mode"], "ghost");
+        assert!(working.get("rogue").is_none());
+        // Rogue saved, Watch asked for: the run is Watch, so the page shows no Ghost warning.
+        let prefs = begin_run(saved(Mode::Ghost, PermissionMode::Rogue), "wake-watch", Some(Mode::Watch));
+        assert_eq!(serde_json::to_value(overlay::AgentWorking::start("wake-watch", prefs.mode, never_pauses(&prefs))).unwrap()["mode"], "watch");
+    }
+
+    #[test]
+    fn ghost_run_update_probe_says_busy_in_each_state_and_free_otherwise() {
+        let _serial = serial();
+        // Free: nothing of Flow's is going.
+        assert!(!Work::default().busy());
+        // Busy in each state by itself.
+        let states = [
+            ("a run is going", Work { run_going: true, ..Work::default() }),
+            ("a heard request is in its pause, planning or run", Work { heard: true, ..Work::default() }),
+            ("a Ghost run holds an element", Work { ghost_holds: true, ..Work::default() }),
+            ("Ghost mode waits for the person", Work { ghost_waits: true, ..Work::default() }),
+            ("a question waits for the person", Work { approval_waits: true, ..Work::default() }),
+            ("another agent's call is in flight or its action runs (Watch mode too)", Work { mcp_works: true, ..Work::default() }),
+        ];
+        for (state, work) in states {
+            assert!(work.busy(), "{state}");
+        }
+        // Where each answer really comes from. A run: the guard both run paths hold.
+        {
+            let _going = Going::start("probe-test-run");
+            assert!(run_going());
+            let _working = Working::begin("probe-test-run", &saved(Mode::Ghost, PermissionMode::Auto), None);
+            assert!(working());
+        }
+        assert!(!working(), "the run ended");
+        assert!(!going_ids().iter().any(|id| id == "probe-test-run"));
+        // A question in the approval queue.
+        let queue = Arc::new(Approvals::new(Arc::new(NoWindow)));
+        assert!(!queue.is_waiting());
+        run(async {
+            let asker = queue.clone();
+            let request = crate::approvals::task_request("probe-2", Origin::Heard, "probe-2-ask", "Press \"Send\" in Mail", "Sending reaches other people.", None, false);
+            let waiting = tokio::spawn(async move { asker.ask(request, Duration::from_secs(10)).await });
+            for _ in 0..200 {
+                if queue.is_waiting() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            assert!(queue.is_waiting());
+            queue.answer("probe-2-ask", Choice::Deny).unwrap();
+            waiting.await.unwrap();
+            assert!(!queue.is_waiting());
+        });
+        // A heard request (`wake::heard_busy`, tested with the slot in wake.rs) and a Ghost run's own
+        // element (`uia: ghost_run_holds_an_element_until_its_task_ends`) are read in the one place
+        // that builds the answer, and the app hands that answer to the updater.
+        let agent: String = include_str!("agent.rs").split("#[cfg(test)]\nmod tests {").next().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+        for source in [
+            "run_going: run_going() || working(),",
+            "heard: crate::wake::heard_busy(),",
+            "ghost_holds: uia.as_ref().is_some_and(|u| u.holds_elements()),",
+            "ghost_waits: uia.as_ref().is_some_and(|u| u.is_waiting()),",
+            "approval_waits: crate::approvals::existing().is_some_and(crate::approvals::Approvals::is_waiting),",
+            "mcp_works: app.try_state::<crate::mcp::McpState>().is_some_and(|m| m.working()),",
+        ] {
+            assert!(agent.contains(source), "{source}");
+        }
+        assert!(agent.contains("pub fn flow_task(app: &AppHandle) -> Option<bool> { Some(busy(app)) }"), "always an answer, never unknown");
+        assert!(agent.contains("uia.uia().forget_run(&plan_id);"), "a screen task that ended holds nothing");
+        let lib: String = include_str!("lib.rs").split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(lib.contains("updater::set_flow_task_probe(agent::flow_task); updater::start_background(handle.clone());"), "connected before the updater starts");
+    }
+
+    #[test]
+    fn ghost_run_busy_while_a_task_runs_or_an_approval_waits() {
+        let _serial = serial();
+        let queue = Arc::new(Approvals::new(Arc::new(NoWindow)));
+        assert!(!busy_now(false, Some(&queue)), "nothing runs or waits");
+        // A task runs (run_plan, and a step being allowed, hold this while they work).
+        {
+            let _working = Working::begin("busy-1", &saved(Mode::Ghost, PermissionMode::Auto), None);
+            assert!(busy_now(false, Some(&queue)));
+        }
+        assert!(!busy_now(false, Some(&queue)), "the task ended");
+        // Ghost mode waits for the user to leave an app.
+        assert!(busy_now(true, None));
+        // An approval waits in the queue.
+        run(async {
+            let asker = queue.clone();
+            let request = crate::approvals::task_request("busy-2", Origin::Person, "busy-2-ask", "Press \"Send\" in Mail", "Sending reaches other people.", None, true);
+            let waiting = tokio::spawn(async move { asker.ask(request, Duration::from_secs(10)).await });
+            for _ in 0..100 {
+                if queue.is_waiting() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            assert!(busy_now(false, Some(&queue)), "an approval waits");
+            queue.answer("busy-2-ask", Choice::Deny).unwrap();
+            waiting.await.unwrap();
+            assert!(!busy_now(false, Some(&queue)), "answered: nothing waits");
+        });
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+    use flowship_core::permissions::{CustomRules, PermissionMode};
+    use std::sync::atomic::AtomicBool;
+
+    /// The code of a source file, without its inline test module and without comment lines.
+    fn code(source: &str) -> String {
+        let end = ["#[cfg(test)]\nmod tests {", "#[cfg(test)]\nmod origin_tests {"].iter().filter_map(|m| source.find(m)).min().unwrap_or(source.len());
+        source[..end].lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n")
+    }
+
+    /// A screen task starts with what the runtime handed down, nothing else.
+    #[test]
+    fn heard_task_start_takes_its_policy_from_the_run() {
+        let request = TaskRequest {
+            plan_id: "p1".into(),
+            goal: "reply yes to Sam's email".into(),
+            mode: Mode::Ghost,
+            origin: Origin::Heard,
+            policy: Policy { mode: PermissionMode::Rogue, rules: CustomRules::default() }.for_origin(Origin::Heard),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let start = task_start(request);
+        assert_eq!((start.origin, start.permission, start.mode), (Origin::Heard, PermissionMode::Auto, Mode::Ghost));
+        assert_eq!(start.rules, CustomRules::default());
+    }
+
+    /// Esc belongs to Agent while a run is going, whatever the overlay last
+    /// showed, and each run only takes itself off the list when it ends.
+    #[test]
+    fn heard_and_own_runs_keep_escape_until_each_has_ended() {
+        let own = Going::start("going-test-own");
+        let heard = Going::start("going-test-heard");
+        assert!(run_going());
+        assert!(going_ids().iter().any(|id| id == "going-test-own") && going_ids().iter().any(|id| id == "going-test-heard"));
+        // The heard run ends first: the person's own run is still listed, so Esc is still Agent's and still stops it.
+        drop(heard);
+        assert!(going_ids().iter().any(|id| id == "going-test-own") && !going_ids().iter().any(|id| id == "going-test-heard"));
+        assert!(run_going());
+        assert!(crate::escape::acting_for(false, false, false, run_going()), "captured with the overlay quiet and no heard request waiting");
+        drop(own);
+        assert!(!going_ids().iter().any(|id| id.starts_with("going-test-")));
+        // Both paths that run steps hold the guard, and Esc stops every run that is going.
+        let agent = code(include_str!("agent.rs"));
+        assert_eq!(agent.matches("let _going = Going::start(").count(), 2, "run_plan and agent_approve");
+        assert!(agent.contains("for id in going_ids() {"));
+    }
+
+    /// Rule (b): a mode named in heard words never counts; one the person said does.
+    #[test]
+    fn heard_request_never_takes_its_mode_from_spoken_words() {
+        assert_eq!(run_mode(Origin::Heard, Some(Mode::Ghost), Mode::Watch), Mode::Watch);
+        assert_eq!(run_mode(Origin::Heard, Some(Mode::Watch), Mode::Ghost), Mode::Ghost);
+        assert_eq!(run_mode(Origin::Person, Some(Mode::Ghost), Mode::Watch), Mode::Ghost);
+        assert_eq!(run_mode(Origin::Person, None, Mode::Watch), Mode::Watch);
+    }
+
+    /// The permission mode a run starts with is read from Settings in one
+    /// place, above the runtime that caps it. Below it, one function reads the
+    /// mode set now (`running_modes` in agent/task.rs, lead decision L33), and
+    /// what it reads fills only the "now" side of `RunningModes`, where it can
+    /// make a step stricter and never looser. No other layer a heard run
+    /// reaches reads a mode from Settings.
+    #[test]
+    fn heard_runs_never_read_the_permission_mode_from_settings() {
+        let agent = code(include_str!("agent.rs"));
+        assert_eq!(agent.matches("agent_permission").count(), 1, "one read, in prefs()");
+        assert_eq!(agent.matches("agent_custom_rules").count(), 1);
+        let prefs_at = agent.find("fn prefs(").expect("prefs");
+        let read_at = agent.find("agent_permission").unwrap();
+        assert!(read_at > prefs_at && read_at < prefs_at + 400, "the one read is inside prefs()");
+        assert!(!agent.contains("fn run_plan_heard"), "there is no second way to run a heard plan");
+        let below: [(&str, &str); 9] = [
+            ("agent/runtime.rs", include_str!("agent/runtime.rs")),
+            ("agent/task.rs", include_str!("agent/task.rs")),
+            ("agent/buddies.rs", include_str!("agent/buddies.rs")),
+            ("agent/plan.rs", include_str!("agent/plan.rs")),
+            ("agent/tools.rs", include_str!("agent/tools.rs")),
+            ("wake.rs", include_str!("wake.rs")),
+            ("listen.rs", include_str!("listen.rs")),
+            ("code/remote_plan.rs", include_str!("code/remote_plan.rs")),
+            ("disclosure.rs", include_str!("disclosure.rs")),
+        ];
+        for (name, source) in below {
+            let source = code(source);
+            if name == "agent/task.rs" {
+                // L33: the one reader below the runtime, and only for the "now" side of the two modes.
+                let flat: String = source.split_whitespace().collect::<Vec<_>>().join(" ");
+                assert_eq!(flat.matches("agent_permission").count(), 1, "{name}: one read of the mode set now");
+                assert_eq!(flat.matches("agent_custom_rules").count(), 1, "{name}: one read of the rules set now");
+                assert!(
+                    flat.contains("Some(now) => RunningModes { started, started_rules: rules.clone(), now: now.agent_permission.core(), now_rules: now.agent_custom_rules.core() },"),
+                    "{name}: Settings may fill only the now side; the start side is the run's own policy"
+                );
+                assert!(!flat.contains("mcp_permission"), "{name} reads another agent's permission mode");
+                continue;
+            }
+            assert!(!source.contains("agent_permission") && !source.contains("agent_custom_rules") && !source.contains("mcp_permission"), "{name} reads a permission mode from Settings");
+        }
+        // The runtime hands the capped policy to the screen task, and the task hook takes no Settings.
+        let runtime = code(include_str!("agent/runtime.rs"));
+        assert!(runtime.contains("origin: entry.origin, policy: prefs.policy.clone()"));
+        assert!(agent.contains("fn task_hook(app: AppHandle) -> TaskHook"));
+        // A Buddy is given the run's origin, mode and rules, and the flag that ends a heard task when the person leaves.
+        let task: String = code(include_str!("agent/task.rs")).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(task.contains("origin: self.origin, permission: self.permission, rules: self.rules.clone(), stop: self.stop.clone(), away: self.away.clone(),"));
+    }
+
+    /// What a stranger's voice says is looked up, never learned from, and the
+    /// origin goes with every plan the request can become and with both
+    /// questions about personal items.
+    #[test]
+    fn heard_request_is_looked_up_not_learned_from_and_every_plan_keeps_its_origin() {
+        let agent: String = code(include_str!("agent.rs")).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(agent.contains("let mentioned = if origin.heard() { state.knowledge.mentions(&request) } else { state.knowledge.learn_request(&request) };"));
+        assert_eq!(agent.matches("learn_request(").count(), 1);
+        // Every plan `plan_request` stores carries the origin: a built-in plan, a screen task or its needs-a-key note, a screen task as the fallback, and a planned one.
+        assert_eq!(agent.matches("agent.runtime.insert_from(").count(), 4);
+        assert!(!agent.contains("agent.runtime.insert("), "no plan is stored without its origin");
+        assert_eq!(agent.matches("origin }").count(), 2, "the dictated context and the remote planner both ask with the origin");
+        assert!(agent.contains("plan::build_plan_from(origin,"));
+    }
+
+    /// The other readers of a permission mode in Settings, and why a heard run cannot reach them.
+    #[test]
+    fn heard_runs_cannot_reach_the_other_permission_readers() {
+        // Flow MCP reads its own mode for actions another agent asks for. It has no tool that plans or runs an Agent task.
+        let mcp = code(include_str!("mcp/mod.rs"));
+        assert_eq!(mcp.matches("mcp_permission").count(), 1);
+        for source in [mcp.as_str(), &code(include_str!("mcp/tools.rs")), &code(include_str!("mcp/server.rs")), &code(include_str!("mcp/setup.rs")), &code(include_str!("mcp/browser.rs"))] {
+            for call in ["plan_request(", "run_plan(", "hand_heard(", "agent_task_answer", "TaskAnswers"] {
+                assert!(!source.contains(call), "Flow MCP must not reach {call}");
+            }
+        }
+        // A question of a task is answered only by the window's command.
+        let task = code(include_str!("agent/task.rs"));
+        assert_eq!(task.matches("answers.answer(").count(), 1, "one way to answer, inside agent_task_answer");
+        assert!(task.contains("pub fn agent_task_answer(answers: tauri::State<'_, TaskAnswers>"));
+        let tools: Vec<&str> = task::tool_specs().iter().map(|t| t.name).collect();
+        for never in ["approve", "answer", "allow", "confirm_ask"] {
+            assert!(!tools.iter().any(|t| t.contains(never)), "a task has no tool that answers a question: {tools:?}");
+        }
+    }
 }

@@ -1,13 +1,13 @@
 //! What Flow knows (D83). With the user's permission, Flow learns names and
-//! words from this Mac, so dictation spells them right and Agent knows what a
-//! request is about without being told.
+//! words from this computer, so dictation spells them right and Agent knows
+//! what a request is about without being told.
 //!
 //! | Source | What it reads | When |
 //! |---|---|---|
-//! | Contacts | first, last, nick and company names (macOS asks first) | scan |
-//! | Apps | installed app names and bundle ids | scan |
+//! | Contacts | first, last, nick and company names (macOS asks first; on Windows, where nothing asks, FlowShip asks the first time) | scan |
+//! | Apps | installed app names and bundle ids (Start menu names on Windows) | scan |
 //! | Folders | folder names in the approved folders and project folders | scan |
-//! | Browser | site names from history (Safari needs Full Disk Access) | scan |
+//! | Browser | site names from history (Safari needs Full Disk Access; on Windows FlowShip asks the first time) | scan |
 //! | Dictation | the app and site the user dictates in, names on screen they say | each dictation |
 //! | Tasks | names an Agent request mentions | each request |
 //!
@@ -15,11 +15,16 @@
 //! once a day after that, and on "Look again". Everything is kept in
 //! FlowShip's database on this Mac; turning a source off forgets what it
 //! found, and turning learning off forgets everything. When a task runs on
-//! the user's own API key, the few names its request mentions go with it.
+//! the user's own API key in the cloud, the few names its request mentions go
+//! with it only after the user says yes (`crate::disclosure`, idea 14).
 //! Dictation uses the names on this Mac only (`flowship_core::known`).
 
 mod contacts;
 pub mod scan;
+
+// Used by the macOS permission pass only; Windows has no Contacts permission to ask for.
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub use contacts::permission as contacts_permission;
 
 use crate::db::{Db, KnownEntry, KnownInput, KnownPage, now_iso};
 use crate::settings::{ContextSettings, SettingsStore};
@@ -224,6 +229,14 @@ impl Knowledge {
                 if !source.on(&me.context()) {
                     continue;
                 }
+                // Windows has no system prompt for these: FlowShip asks once itself (idea 9).
+                #[cfg(target_os = "windows")]
+                if let Some(what) = crate::platform::windows::consent::for_scan(source.id())
+                    && !tauri::async_runtime::block_on(crate::platform::windows::consent::ask_once(&me.app, what))
+                {
+                    notes.push(Note { source, text: what.not_allowed().into(), fix: None });
+                    continue;
+                }
                 let started = Instant::now();
                 let found = match source {
                     Source::Apps => Ok(scan::apps(&scan::app_roots(&home()))),
@@ -280,6 +293,11 @@ impl Knowledge {
     /// Settings changed: allowing learning reads the Mac, turning it off
     /// forgets everything, and a source turned off forgets what it found.
     pub fn settings_changed(self: &Arc<Self>, previous: &ContextSettings, next: &ContextSettings) {
+        // Windows: a source turned on again forgets the user's no, so its next scan asks again (idea 9).
+        #[cfg(target_os = "windows")]
+        for source in Source::SCANS.into_iter().filter(|s| next.allowed && s.on(next) && !(previous.allowed && s.on(previous))) {
+            crate::platform::windows::consent::turned_on(source.id());
+        }
         if previous.allowed && !next.allowed {
             if let Err(e) = self.db.known_clear() {
                 log::warn!("context: could not forget: {e}");
@@ -484,7 +502,7 @@ pub fn context_open_privacy(pane: String) -> Result<(), String> {
         _ => return Err("Unknown settings page.".into()),
     };
     if cfg!(target_os = "macos") {
-        std::process::Command::new("open")
+        flowship_mcp::process::command("open")
             .arg(format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"))
             .spawn()
             .map(|_| ())

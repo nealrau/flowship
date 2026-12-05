@@ -23,3 +23,16 @@ serde_json = "1"
 # `common` brings llama.cpp's JSON schema to grammar converter, which keeps plans valid JSON.
 [target.'cfg(target_os = "macos")'.dependencies]
 llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["metal", "common"] }
+
+# llama.cpp on the processor for Windows (idea 9, W43). Optional: FlowShip's build turns it on (`windows-cpu`) only
+# when it builds this worker for Windows, so the Mac's Windows type check (check 9.1) still covers the rest of the crate.
+[target.'cfg(windows)'.dependencies]
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["common"], optional = true }
+
+[features]
+# The worker runs the model on Windows (W43). Not verified on hardware: the windows-latest CI job is its first build.
+windows-cpu = ["dep:llama-cpp-2"]
+
+# The device profiles (std only, in this workspace): the tests check that every task fits on every profile.
+[dev-dependencies]
+flowship-core = { path = "../flowship-core" }

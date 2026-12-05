@@ -1,74 +1,153 @@
 name: Release (stable)
 
-# Every merge into master ships a stable update. The PR must bump the version
-# (CI enforces it), so each merge produces a new tag, a draft release that
-# collects all assets, and then a published release that installed apps see.
+# Every merge into master builds a stable release and leaves it as a DRAFT.
+# The owner publishes the draft on the Releases page: publishing is the approval,
+# because the updater reads releases/latest, which skips drafts. Until then no
+# installed app sees the update. (docs/flow-upgrade/owner-steps-updates.md)
+#
+# Security rules for this file (scripts/check-release-workflows.mjs proves them):
+# - It runs on a push to master, a manual dispatch, and the owner publishing a release. There is no
+#   pull_request trigger, so a pull request from a fork never reaches a secret, and no tag trigger,
+#   so pushing a tag cannot re-release a version. Every job also checks the ref is refs/heads/master.
+# - The Stable update key lives only in the GitHub Environment "release", which only master can use and
+#   which waits for the owner's approval. The Dev key is a different key in a different Environment.
+# - Every job starts with the least permissions it needs, and a secret is given to the one step that uses it.
+# - Nothing here uploads into a release that is already published, and nothing here publishes.
+# - Standard GitHub-hosted runners only (ubuntu-latest, macos-latest, windows-latest).
+# - Each build gets an artifact attestation: `gh attestation verify <file> --repo <owner>/<repo>`.
 
 on:
   push:
     branches: [master]
-    tags: ["v*"]
   workflow_dispatch:
+  # Publishing the draft is the owner's click. It starts the MCP Registry listing, if switched on.
+  release:
+    types: [published]
 
 concurrency:
   group: release-stable
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   plan:
+    if: github.event_name != 'release' && github.repository == 'nealrau/flowship' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.v.outputs.version }}
       release: ${{ steps.v.outputs.release }}
+      matrix: ${{ steps.v.outputs.matrix }}
+      platforms: ${{ steps.v.outputs.platforms }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: v
         run: |
           version=$(node -p "require('./apps/desktop/package.json').version")
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if git rev-parse "v$version" >/dev/null 2>&1 && [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+          # A published release always has a git tag. (A draft has none; the build job looks for drafts and
+          # published releases with write access, which this read-only job does not have.)
+          if git rev-parse "v$version" >/dev/null 2>&1; then
             echo "release=false" >> "$GITHUB_OUTPUT"
-            echo "v$version already released; nothing to ship."
+            echo "v$version is already released; nothing to ship."
           else
             echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+          # The Windows build joins the release as soon as its config exists (builder-windows writes it).
+          mac='{"os":"macos-latest","args":"--target aarch64-apple-darwin","target":"aarch64-apple-darwin"}'
+          win='{"os":"windows-latest","args":"","target":"x86_64-pc-windows-msvc"}'
+          if [ -f apps/desktop/src-tauri/tauri.windows.conf.json ]; then
+            echo "matrix={\"include\":[$mac,$win]}" >> "$GITHUB_OUTPUT"
+            echo "platforms=darwin-aarch64 darwin-aarch64-app windows-x86_64 windows-x86_64-nsis" >> "$GITHUB_OUTPUT"
+          else
+            echo "matrix={\"include\":[$mac]}" >> "$GITHUB_OUTPUT"
+            echo "platforms=darwin-aarch64 darwin-aarch64-app" >> "$GITHUB_OUTPUT"
           fi
 
   build:
     needs: plan
-    if: needs.plan.outputs.release == 'true'
+    if: needs.plan.outputs.release == 'true' && github.ref == 'refs/heads/master'
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            args: --target aarch64-apple-darwin
-            target: aarch64-apple-darwin
-          - os: windows-latest
-            args: ""
-            target: x86_64-pc-windows-msvc
+      # One build at a time: both write into the same latest.json, and two writing at once can drop an entry.
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
-    env:
-      # Apple Developer ID signing and notarization switch on by themselves once
-      # these secrets exist. Without them the build is ad-hoc signed ("-").
-      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
-      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-      APPLE_API_KEY_PATH: ${{ github.workspace }}/.signing/AuthKey.p8
-      # Updater signatures (minisign). Separate from Apple signing; always required.
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 90
+    # The Stable update key is a secret of this Environment. Only master may use it, after the owner approves.
+    environment: release
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - name: Stop if this version already has a published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          # Nothing below may upload into a release that is already public: it would replace what installed apps read.
+          state=$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          if [ "$state" = "false" ]; then
+            echo "::error::v$VERSION is already published. Releases are never changed after publishing; bump the version instead."
+            exit 1
+          fi
+      - name: Stop early without the update key or a complete signing identity
+        id: identity
+        shell: bash
+        env:
+          HAS_UPDATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          HAS_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+          HAS_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY != '' }}
+          HAS_SELFSIGNED_CERTIFICATE: ${{ secrets.SELFSIGNED_CERTIFICATE != '' }}
+          HAS_SELFSIGNED_CERTIFICATE_PASSWORD: ${{ secrets.SELFSIGNED_CERTIFICATE_PASSWORD != '' }}
+          HAS_SELFSIGNED_IDENTITY: ${{ secrets.SELFSIGNED_IDENTITY != '' }}
+          HAS_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
+          HAS_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY != '' }}
+          HAS_APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 != '' }}
+        run: |
+          if [ "$HAS_UPDATE_KEY" != "true" ]; then
+            echo "::error::The Stable update key is missing from the release Environment (TAURI_SIGNING_PRIVATE_KEY). See docs/flow-upgrade/owner-steps-updates.md."
+            exit 1
+          fi
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            apple=""; own=""
+            [ "$HAS_APPLE_CERTIFICATE" = "true" ] || apple="$apple APPLE_CERTIFICATE"
+            [ "$HAS_APPLE_CERTIFICATE_PASSWORD" = "true" ] || apple="$apple APPLE_CERTIFICATE_PASSWORD"
+            [ "$HAS_APPLE_SIGNING_IDENTITY" = "true" ] || apple="$apple APPLE_SIGNING_IDENTITY"
+            [ "$HAS_SELFSIGNED_CERTIFICATE" = "true" ] || own="$own SELFSIGNED_CERTIFICATE"
+            [ "$HAS_SELFSIGNED_CERTIFICATE_PASSWORD" = "true" ] || own="$own SELFSIGNED_CERTIFICATE_PASSWORD"
+            [ "$HAS_SELFSIGNED_IDENTITY" = "true" ] || own="$own SELFSIGNED_IDENTITY"
+            if [ -n "$apple" ] && [ -n "$own" ]; then
+              echo "::error::No signing identity is complete for the Mac build, and an ad hoc build would make macOS forget permissions after every update, so none is made. Developer ID set is missing:${apple}. Self-signed set is missing:${own}. Complete one of the two sets in the release Environment."
+              exit 1
+            fi
+            if [ -n "$apple" ] && [ "$apple" != " APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY" ]; then
+              echo "::warning::The Developer ID set is incomplete (missing:${apple}), so the self-signed identity signs this build."
+            fi
+            if [ -z "$apple" ]; then
+              # Developer ID signing without notarization gives a DMG that Gatekeeper blocks on first open, so the whole
+              # notarization set is required whenever the Developer ID set is the one in use.
+              api=""
+              [ "$HAS_APPLE_API_ISSUER" = "true" ] || api="$api APPLE_API_ISSUER"
+              [ "$HAS_APPLE_API_KEY" = "true" ] || api="$api APPLE_API_KEY"
+              [ "$HAS_APPLE_API_KEY_P8" = "true" ] || api="$api APPLE_API_KEY_P8"
+              if [ -n "$api" ]; then
+                echo "::error::The Developer ID set is complete, so this build must be notarized, and the notarization set is missing:${api}. Without it Gatekeeper blocks the first open of the app. Add the missing secrets to the release Environment."
+                exit 1
+              fi
+              echo "developer_id=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           cache: pnpm
@@ -77,70 +156,182 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
-      - name: Write the App Store Connect key for notarization (only when present)
-        if: runner.os == 'macOS' && env.APPLE_API_KEY != ''
+      - name: Write the App Store Connect key for notarization (only when the Developer ID set is in use)
+        if: runner.os == 'macOS'
         shell: bash
         env:
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_P8: ${{ (secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '') && secrets.APPLE_API_KEY_P8 || '' }}
         run: |
-          mkdir -p .signing
-          printf '%s' "$APPLE_API_KEY_P8" > .signing/AuthKey.p8
+          if [ -n "$APPLE_API_KEY_P8" ]; then
+            mkdir -p .signing
+            printf '%s' "$APPLE_API_KEY_P8" > .signing/AuthKey.p8
+          fi
       - uses: tauri-apps/tauri-action@v1
+        env:
+          # The only step that sees the signing secrets.
+          # Updater signatures (minisign), made with the Stable key. Separate from Apple signing.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # A stable identity, never ad hoc, and one complete set, never a mix: Developer ID when its certificate, password
+          # and identity all exist (and notarization with it), otherwise the project's self-signed certificate (D51).
+          APPLE_CERTIFICATE: ${{ (secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '') && secrets.APPLE_CERTIFICATE || secrets.SELFSIGNED_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ (secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '') && secrets.APPLE_CERTIFICATE_PASSWORD || secrets.SELFSIGNED_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ (secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '') && secrets.APPLE_SIGNING_IDENTITY || secrets.SELFSIGNED_IDENTITY }}
+          APPLE_API_ISSUER: ${{ (secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '') && secrets.APPLE_API_ISSUER || '' }}
+          APPLE_API_KEY: ${{ (secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '') && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_KEY_PATH: ${{ github.workspace }}/.signing/AuthKey.p8
+          GITHUB_TOKEN: ${{ github.token }}
+          # The disk image's Finder styling (the install window's background, size and icon places) is skipped by the
+          # Tauri CLI when CI=true, which GitHub always sets, unless this is "true". Not a secret.
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
+          # The cloud service's address is built into the app (accounts and Premium). Not a secret.
+          # A repository variable of the same name replaces it without a commit.
+          FLOWSHIP_CLOUD_URL: ${{ vars.FLOWSHIP_CLOUD_URL || 'https://api.flowship.figmentimaginative.com' }}
         with:
           projectPath: apps/desktop
           tagName: v__VERSION__
           releaseName: FlowShip v__VERSION__
           releaseBody: See CHANGELOG.md for what changed. Preview builds are not notarized; the README explains how to open them.
+          # A draft: nobody is offered it until the owner publishes it.
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
           args: ${{ matrix.args }}
+      - name: Check the notarization ticket is stapled to the built app (Developer ID builds)
+        if: runner.os == 'macOS' && steps.identity.outputs.developer_id == 'true'
+        run: |
+          app=target/aarch64-apple-darwin/release/bundle/macos/FlowShip.app
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+      - name: Check the built app is signed with a stable identity
+        if: runner.os == 'macOS'
+        run: sh scripts/check-signing.sh --app target/aarch64-apple-darwin/release/bundle/macos/FlowShip.app --channel stable
+      - name: Remove the App Store Connect key from the workspace
+        if: always() && runner.os == 'macOS'
+        run: rm -rf .signing
 
-  publish:
+  # Adds the extras, checks the update files, and attests every file. It does NOT publish.
+  finish:
     needs: [plan, build]
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: v${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Pack Flow's MCP bundle for the MCP Registry
+      - name: Stop unless the release is still a draft (before anything is uploaded)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+          if [ "$state" != "true" ]; then echo "::error::$TAG is not a draft. Nothing is uploaded into a published release."; exit 1; fi
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Gather the release's own files (nothing is uploaded yet)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p assets
+          gh release download "$TAG" --dir assets --repo "$GITHUB_REPOSITORY"
+      - name: Check the update files before anything is added to the draft
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          PLATFORMS: ${{ needs.plan.outputs.platforms }}
+        run: |
+          # A release is signed with the Stable key, names its exact version in the signature, the Mac archive holds that
+          # version, and every signature holds over the bytes of its file.
+          archive=$(ls assets/*.app.tar.gz | head -1)
+          # The Windows job must have produced the NSIS installer and its .sig, and the manifest must name them: the
+          # platforms are darwin-aarch64, windows-x86_64 and windows-x86_64-nsis, and --windows checks the files.
+          windows=""
+          case " $PLATFORMS " in *" windows-x86_64-nsis "*) windows="--windows assets" ;; esac
+          # shellcheck disable=SC2086
+          node scripts/verify-update-manifest.mjs assets/latest.json "$VERSION" --key stable --bundle "$archive" $windows $PLATFORMS
+          ls assets/*.sig >/dev/null
+      - name: Add the MCP bundle, checksums and stable download names to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           node scripts/build-mcpb.mjs dist/mcp
-          gh release upload "$TAG" dist/mcp/*.mcpb --clobber --repo "$GITHUB_REPOSITORY"
-      - name: Keep server.json for the registry job
-        uses: actions/upload-artifact@v4
-        with:
-          name: mcp-server-json
-          path: dist/mcp/server.json
-      - name: Checksums and stable download names
-        run: |
-          mkdir -p assets && cd assets
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY"
+          cp dist/mcp/*.mcpb dist/mcp/server.json assets/
+          cd assets
           dmg=$(ls *.dmg | head -1); exe=$(ls *-setup.exe 2>/dev/null | head -1 || true)
           cp "$dmg" FlowShip-mac-arm64.dmg
           if [ -n "$exe" ]; then cp "$exe" FlowShip-windows-x64-setup.exe; fi
-          shasum -a 256 $(ls | grep -v -e '\.sig$' -e '^latest\.json$' -e '^SHA256SUMS') > SHA256SUMS.txt
-          gh release upload "$TAG" FlowShip-mac-arm64.dmg SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+          shasum -a 256 $(ls | grep -v -e '\.sig$' -e '^latest\.json$' -e '^SHA256SUMS' -e '^server\.json$') > SHA256SUMS.txt
+          gh release upload "$TAG" *.mcpb server.json FlowShip-mac-arm64.dmg SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
           if [ -f FlowShip-windows-x64-setup.exe ]; then gh release upload "$TAG" FlowShip-windows-x64-setup.exe --clobber --repo "$GITHUB_REPOSITORY"; fi
-      - name: Publish (installed apps see the update from here on)
-        run: gh release edit "$TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"
+      - name: Attest every file (build provenance)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: assets/*
+      - name: Leave the release as a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+          if [ "$state" != "true" ]; then echo "::error::$TAG is not a draft. Releases here are published by hand."; exit 1; fi
+          echo "$TAG is ready as a draft. Publish it on the Releases page when you are happy with it."
+
+  # A draft whose build or checks did not pass must not be published by mistake. Retitling it would not stop that (the
+  # Publish button still works, the draft still holds latest.json and its signatures, and a rerun would not put the
+  # title back), so a failed draft is deleted, as the dev workflow does. The run's log and summary keep the evidence.
+  # Only a draft is ever deleted; a published release is left alone.
+  discard:
+    needs: [plan, build, finish]
+    if: always() && github.ref == 'refs/heads/master' && needs.plan.result == 'success' && needs.plan.outputs.release == 'true' && needs.finish.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Delete the draft of a build that did not pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.plan.outputs.version }}
+          BUILD: ${{ needs.build.result }}
+          FINISH: ${{ needs.finish.result }}
+        run: |
+          state=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          if [ "$state" = "true" ]; then
+            gh release delete "$TAG" --yes --repo "$GITHUB_REPOSITORY"
+            {
+              echo "### Deleted the failed draft $TAG"
+              echo
+              echo "The build job ended '$BUILD' and the checking job ended '$FINISH', so this draft did not pass its checks and could not be trusted. It was a draft nobody could download, and it was deleted so it cannot be published by mistake. Fix the cause (the log of the failed job says what), then run this workflow again."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "$TAG is not a draft ($state); left alone." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
 
   # Lists Flow's MCP server in the official MCP Registry (registry.modelcontextprotocol.io).
-  # Off until the repository variable MCP_REGISTRY_PUBLISH is "true"; see docs/submit-plugin.md.
-  # Runs after the release is public, because the registry checks the bundle's URL.
+  # Starts when the owner publishes the draft, and only while the repository variable
+  # MCP_REGISTRY_PUBLISH is "true"; see docs/submit-plugin.md. The registry checks the bundle's
+  # public URL, which exists only once the release is public.
   registry:
-    needs: [plan, publish]
-    if: vars.MCP_REGISTRY_PUBLISH == 'true'
+    if: github.event_name == 'release' && !github.event.release.prerelease && vars.MCP_REGISTRY_PUBLISH == 'true' && github.repository == 'nealrau/flowship'
     runs-on: macos-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: mcp-server-json
-          path: dist/mcp
+      - name: Fetch server.json from the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          mkdir -p dist/mcp
+          gh release download "$TAG" --pattern server.json --dir dist/mcp --repo "$GITHUB_REPOSITORY"
       - name: Install mcp-publisher
         run: brew install mcp-publisher
       - name: Sign in with this workflow's GitHub identity (io.github.<owner>/*)

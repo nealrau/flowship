@@ -94,7 +94,7 @@ pub struct ActionLogEntry {
 /// Tool arguments as name and value pairs, the shape `flowship_core::agent` uses.
 pub type Args = Vec<(String, String)>;
 
-/// Watch or Ninja (D66), from settings.
+/// Watch or Ghost (D66), from settings.
 pub use crate::settings::AgentExecution as Mode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -145,6 +145,19 @@ pub struct AgentVisual {
     /// Set when another agent is driving Flow through MCP; the ring's label names it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
+    /// The app Flow is acting in ("Safari"), for Ghost mode's indicator (idea 3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// That app's bundle id (macOS) or executable (Windows), for its pixel icon.
+    #[serde(rename = "appId", skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+}
+
+impl AgentVisual {
+    /// Nothing on screen.
+    pub fn off(mode: Mode) -> AgentVisual {
+        AgentVisual { active: false, mode, label: None, cursor: None, target: None, client: None, app: None, app_id: None }
+    }
 }
 
 #[cfg(test)]
@@ -175,16 +188,8 @@ mod tests {
         assert_eq!(v["verdict"], "pause");
         assert_eq!(v["reason"], "Installing software changes your Mac.");
         assert_eq!(v["args"], json!({"url": "https://example.com"}));
-        let plan = AgentPlan {
-            id: "p".into(),
-            request: "r".into(),
-            summary: "s".into(),
-            reasoning: None,
-            reply: None,
-            steps: vec![step],
-            model: "m".into(),
-            created_at: "2026-12-02T10:00:00.000Z".into(),
-        };
+        let plan =
+            AgentPlan { id: "p".into(), request: "r".into(), summary: "s".into(), reasoning: None, reply: None, steps: vec![step], model: "m".into(), created_at: "2026-12-02T10:00:00.000Z".into() };
         assert_eq!(
             serde_json::to_value(&plan).unwrap(),
             json!({
@@ -195,39 +200,30 @@ mod tests {
                 }]
             })
         );
-        let entry = ActionLogEntry {
-            id: "e".into(),
-            at: "t".into(),
-            plan_id: "p".into(),
-            step_id: "s1".into(),
-            description: "d".into(),
-            outcome: Outcome::Undone,
-            undoable: false,
-            client: None,
-        };
-        assert_eq!(
-            serde_json::to_value(&entry).unwrap(),
-            json!({ "id": "e", "at": "t", "planId": "p", "stepId": "s1", "description": "d", "outcome": "undone", "undoable": false })
-        );
+        let entry = ActionLogEntry { id: "e".into(), at: "t".into(), plan_id: "p".into(), step_id: "s1".into(), description: "d".into(), outcome: Outcome::Undone, undoable: false, client: None };
+        assert_eq!(serde_json::to_value(&entry).unwrap(), json!({ "id": "e", "at": "t", "planId": "p", "stepId": "s1", "description": "d", "outcome": "undone", "undoable": false }));
         let from_mcp = ActionLogEntry { client: Some("Claude Code".into()), ..entry };
         assert_eq!(serde_json::to_value(&from_mcp).unwrap()["client"], "Claude Code");
         let visual = AgentVisual {
             active: true,
-            mode: Mode::Ninja,
+            mode: Mode::Ghost,
             label: Some("Open the store page".into()),
             cursor: Some(Cursor { x: 10.0, y: 20.5, action: CursorAction::Point }),
             target: Some(Rect { x: 0.0, y: 25.0, width: 800.0, height: 600.0 }),
             client: None,
+            app: Some("Safari".into()),
+            app_id: Some("com.apple.Safari".into()),
         };
         assert_eq!(
             serde_json::to_value(&visual).unwrap(),
             json!({
-                "active": true, "mode": "ninja", "label": "Open the store page",
+                "active": true, "mode": "ghost", "label": "Open the store page",
                 "cursor": { "x": 10.0, "y": 20.5, "action": "point" },
-                "target": { "x": 0.0, "y": 25.0, "width": 800.0, "height": 600.0 }
+                "target": { "x": 0.0, "y": 25.0, "width": 800.0, "height": 600.0 },
+                "app": "Safari", "appId": "com.apple.Safari"
             })
         );
-        let off = AgentVisual { active: false, mode: Mode::Watch, label: None, cursor: None, target: None, client: None };
+        let off = AgentVisual::off(Mode::Watch);
         assert_eq!(serde_json::to_value(&off).unwrap(), json!({ "active": false, "mode": "watch" }));
         let mcp = AgentVisual { client: Some("Codex".into()), ..off };
         assert_eq!(serde_json::to_value(&mcp).unwrap()["client"], "Codex");

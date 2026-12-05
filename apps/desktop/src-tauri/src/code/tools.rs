@@ -182,9 +182,19 @@ pub enum ReadOp {
 
 pub enum WriteOp {
     /// `before` is the file's content when the diff was made (None: a new file).
-    Write { path: PathBuf, content: String, before: Option<String> },
-    Edit { path: PathBuf, before: String, after: String },
-    Command { command: String },
+    Write {
+        path: PathBuf,
+        content: String,
+        before: Option<String>,
+    },
+    Edit {
+        path: PathBuf,
+        before: String,
+        after: String,
+    },
+    Command {
+        command: String,
+    },
 }
 
 pub enum Prepared {
@@ -600,10 +610,11 @@ impl GroupKill {
 impl Drop for GroupKill {
     fn drop(&mut self) {
         let Some(pid) = self.0.take() else { return };
+        // No console window on Windows (`flowship_mcp::process`): taskkill is a console program.
         let result = if cfg!(target_os = "windows") {
-            std::process::Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).output()
+            flowship_mcp::process::command("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).output()
         } else {
-            std::process::Command::new("kill").args(["-s", "KILL", "--", &format!("-{pid}")]).output()
+            flowship_mcp::process::command("kill").args(["-s", "KILL", "--", &format!("-{pid}")]).output()
         };
         if let Err(e) = result {
             log::warn!("code: could not stop a command's processes: {e}");
@@ -618,12 +629,13 @@ pub struct CommandOutcome {
 
 /// Runs a command line in the project folder with no input and a time limit.
 pub async fn run_command(root: &Path, command: &str, windows: bool, timeout: Duration) -> CommandOutcome {
+    // No console window on Windows (`flowship_mcp::process`): cmd.exe would open one in front of the person's work.
     let mut cmd = if windows {
-        let mut c = tokio::process::Command::new("cmd");
+        let mut c = tokio::process::Command::from(flowship_mcp::process::command("cmd"));
         c.arg("/C").arg(command);
         c
     } else {
-        let mut c = tokio::process::Command::new("sh");
+        let mut c = tokio::process::Command::from(flowship_mcp::process::command("sh"));
         c.arg("-c").arg(command);
         c
     };

@@ -18,14 +18,20 @@
 //! - Web content: Chrome-family browsers get `AXEnhancedUserInterface` for
 //!   ten seconds at a time (left on, it upsets window managers); Electron apps
 //!   get `AXManualAccessibility`.
+//! - Ghost mode's idle times come from an event tap (the input watch) that
+//!   skips events carrying FlowShip's tag, so Flow's own paste never counts
+//!   as the user's input. The tap is active, which needs Accessibility only
+//!   (a listen-only tap would need Input Monitoring, and macOS would ask for
+//!   it over the user's app); it hands every event on unchanged and keeps two
+//!   timestamps. Without the tap, or while Secure Event Input hides keys from
+//!   taps, the hardware state answers and says it may include Flow's own events.
 
 use super::{AppRef, Chord, Frame, Info, Node, Platform, UiaError, WindowRef, menu_title_matches};
 use accessibility_sys::{
-    AXIsProcessTrusted, AXUIElementCopyActionNames, AXUIElementCopyAttributeValue, AXUIElementCopyAttributeValues, AXUIElementCopyElementAtPosition,
-    AXUIElementCopyMultipleAttributeValues, AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetPid, AXUIElementGetTypeID,
-    AXUIElementIsAttributeSettable, AXUIElementPerformAction, AXUIElementRef, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, AXValueGetType,
-    AXValueGetTypeID, AXValueGetValue, AXValueRef, kAXErrorActionUnsupported, kAXErrorAttributeUnsupported, kAXErrorCannotComplete, kAXErrorInvalidUIElement,
-    kAXErrorSuccess, kAXValueTypeCGPoint, kAXValueTypeCGSize,
+    AXIsProcessTrusted, AXUIElementCopyActionNames, AXUIElementCopyAttributeValue, AXUIElementCopyAttributeValues, AXUIElementCopyElementAtPosition, AXUIElementCopyMultipleAttributeValues,
+    AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetPid, AXUIElementGetTypeID, AXUIElementIsAttributeSettable, AXUIElementPerformAction, AXUIElementRef,
+    AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, AXValueGetType, AXValueGetTypeID, AXValueGetValue, AXValueRef, kAXErrorActionUnsupported, kAXErrorAttributeUnsupported,
+    kAXErrorCannotComplete, kAXErrorInvalidUIElement, kAXErrorSuccess, kAXValueTypeCGPoint, kAXValueTypeCGSize,
 };
 use core_foundation::array::{CFArray, CFArrayGetCount, CFArrayGetValueAtIndex, CFArrayRef};
 use core_foundation::base::{CFEqual, CFGetTypeID, CFHash, CFRelease, CFRetain, CFType, CFTypeRef, TCFType};
@@ -37,7 +43,8 @@ use objc2_app_kit::{NSApplicationActivationOptions, NSApplicationActivationPolic
 use std::collections::HashSet;
 use std::ffi::{c_ulong, c_void};
 use std::ptr;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Per request to the target app.
@@ -48,7 +55,8 @@ const MAX_DEPTH: usize = 60;
 /// How long Chrome-family browsers keep their web tree switched on for Flow.
 const ENHANCED_FOR: Duration = Duration::from_secs(10);
 /// Matches `platform::macos::keys::SYNTHETIC_EVENT_TAG` ("FLSHIP"): FlowShip's
-/// key tap passes events carrying it through untouched.
+/// key tap passes events carrying it through untouched. That module is
+/// private to `platform`, so a test checks the two are equal.
 const SYNTHETIC_EVENT_TAG: i64 = 0x464C_5348_4950;
 /// `kCGEventSourceUserData`.
 const FIELD_SOURCE_USER_DATA: u32 = 42;
@@ -92,6 +100,247 @@ unsafe extern "C" {
     fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
     fn CGEventKeyboardSetUnicodeString(event: *mut c_void, length: c_ulong, string: *const u16);
     fn CGEventPostToPid(pid: i32, event: *mut c_void);
+    fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
+    fn CGEventGetIntegerValueField(event: *mut c_void, field: u32) -> i64;
+    fn CGEventTapCreate(tap: u32, place: u32, options: u32, events: u64, callback: InputTapCallback, info: *mut c_void) -> *mut c_void;
+    fn CGEventTapEnable(tap: *mut c_void, enable: bool);
+    fn CGEventTapIsEnabled(tap: *mut c_void) -> bool;
+}
+
+type InputTapCallback = unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> *mut c_void;
+
+/// `kCGEventSourceStateHIDSystemState`. It counts every event that enters the
+/// HID stream, Flow's own paste (`CGEventPost` at the HID tap) included, so it
+/// is only the fallback when the input watch cannot run.
+const HID_SYSTEM_STATE: i32 = 1;
+/// CGEventType values: a key going down, a modifier key (the dictation
+/// trigger), and mouse buttons going down.
+const KEY_DOWN: u32 = 10;
+const FLAGS_CHANGED: u32 = 12;
+const MOUSE_DOWNS: [u32; 3] = [1, 3, 25];
+/// `kCGEventTapDisabledByTimeout` and `...ByUserInput`.
+const TAP_DISABLED: [u32; 2] = [0xFFFF_FFFE, 0xFFFF_FFFF];
+/// `kCGSessionEventTap`.
+const SESSION_TAP: u32 = 1;
+/// `kCGTailAppendEventTap`: behind every other tap, FlowShip's key tap included.
+const TAIL_APPEND: u32 = 1;
+/// `kCGEventTapOptionDefault`: the input watch is an active tap. An active
+/// tap needs Accessibility only, which Ghost mode already has; a listen-only
+/// tap (`kCGEventTapOptionListenOnly`, 1) needs Input Monitoring, and macOS
+/// would ask for it over the user's app in the middle of a run. An active
+/// tap's callback decides what happens to each event, so `watch_event` hands
+/// every event back unchanged.
+const INPUT_WATCH_OPTION: u32 = 0;
+/// The event types the input watch subscribes to.
+const WATCHED: [u32; 5] = [KEY_DOWN, FLAGS_CHANGED, MOUSE_DOWNS[0], MOUSE_DOWNS[1], MOUSE_DOWNS[2]];
+
+/// The input watch's event mask.
+fn watch_mask() -> u64 {
+    WATCHED.iter().fold(0u64, |mask, t| mask | (1u64 << t))
+}
+
+/// What the user did, as the input watch sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UserEvent {
+    Key,
+    Click,
+}
+
+/// An event the input watch saw: the user's key or click, or nothing. Events
+/// FlowShip posts (Flow's paste and keys, dictation's paste) carry its tag and
+/// are never the user's, the same rule as FlowShip's key tap.
+fn user_event(event_type: u32, tag: i64) -> Option<UserEvent> {
+    if tag == SYNTHETIC_EVENT_TAG {
+        return None;
+    }
+    match event_type {
+        KEY_DOWN | FLAGS_CHANGED => Some(UserEvent::Key),
+        t if MOUSE_DOWNS.contains(&t) => Some(UserEvent::Click),
+        _ => None,
+    }
+}
+
+/// When the user last pressed a key and last clicked, as the input watch saw
+/// it: milliseconds since `EPOCH`. These two numbers are all it keeps.
+struct Stamps {
+    key_ms: AtomicU64,
+    click_ms: AtomicU64,
+}
+
+impl Stamps {
+    const fn new() -> Stamps {
+        Stamps { key_ms: AtomicU64::new(0), click_ms: AtomicU64::new(0) }
+    }
+
+    fn record(&self, event: UserEvent, at_ms: u64) {
+        match event {
+            UserEvent::Key => self.key_ms.store(at_ms, Ordering::Relaxed),
+            UserEvent::Click => self.click_ms.store(at_ms, Ordering::Relaxed),
+        }
+    }
+}
+
+static STAMPS: Stamps = Stamps::new();
+static EPOCH: OnceLock<Instant> = OnceLock::new();
+/// The input watch's tap, once it runs. It stays for the life of the app.
+static INPUT_TAP: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+/// Whether the input watch may try to start (`WatchGate`).
+static INPUT_WATCH: Mutex<WatchGate> = Mutex::new(WatchGate { failed: false });
+
+/// When the input watch may try to create its tap. Never without
+/// Accessibility (asked with `AXIsProcessTrusted`, which never shows a
+/// prompt), and after a try failed not again until Accessibility was seen
+/// off and then on (a new grant). So no retry can bring up a prompt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct WatchGate {
+    /// A try failed while Accessibility said yes.
+    failed: bool,
+}
+
+impl WatchGate {
+    /// `trusted`: what `AXIsProcessTrusted` says now.
+    fn may_try(&mut self, trusted: bool) -> bool {
+        if !trusted {
+            // A later yes is a new grant: the watch may try once more then.
+            self.failed = false;
+            return false;
+        }
+        !self.failed
+    }
+}
+
+fn now_ms() -> u64 {
+    u64::try_from(EPOCH.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// What the input watch does with one event, apart from the tap so a test
+/// can call it. The tap is active, so what this returns goes on to the apps:
+/// it hands back the very event it was given on every path (a null would take
+/// the user's key or click away from the whole system). It reads FlowShip's
+/// tag with `tag_of`, stores the time of a user's key or click, and returns:
+/// no lock, no log, no allocation. `turn_on` turns the tap back on after
+/// macOS turned it off.
+fn watch_event(stamps: &Stamps, event_type: u32, event: *mut c_void, tag_of: impl FnOnce(*mut c_void) -> i64, now: impl FnOnce() -> u64, turn_on: impl FnOnce()) -> *mut c_void {
+    if TAP_DISABLED.contains(&event_type) {
+        turn_on();
+        return event;
+    }
+    if !event.is_null()
+        && let Some(user) = user_event(event_type, tag_of(event))
+    {
+        stamps.record(user, now());
+    }
+    event
+}
+
+/// Turns the input watch's tap back on (macOS turns a tap off when it was slow).
+fn turn_input_watch_on() {
+    let tap = INPUT_TAP.load(Ordering::SeqCst);
+    if !tap.is_null() {
+        // SAFETY: the tap lives for the rest of the process.
+        unsafe { CGEventTapEnable(tap, true) };
+    }
+}
+
+/// The input watch's callback: it never changes, holds or drops an event.
+unsafe extern "C" fn input_tap(_proxy: *mut c_void, event_type: u32, event: *mut c_void, _info: *mut c_void) -> *mut c_void {
+    // The release build aborts on any panic (`panic = "abort"` in the
+    // workspace Cargo.toml), so this catch only helps in debug builds and
+    // tests, where it keeps a panic from unwinding into CoreGraphics and the
+    // event still goes on. What protects the user's input in the shipped app
+    // is that nothing here can panic: no indexing, no unwrap, no allocation.
+    std::panic::catch_unwind(move || {
+        watch_event(
+            &STAMPS,
+            event_type,
+            event,
+            // SAFETY: `watch_event` passes only the live, non-null CGEventRef handed to this callback.
+            |e| unsafe { CGEventGetIntegerValueField(e, FIELD_SOURCE_USER_DATA) },
+            now_ms,
+            turn_input_watch_on,
+        )
+    })
+    .unwrap_or(event)
+}
+
+/// Starts the input watch: an active event tap on its own thread that sees
+/// every key and click, hands each one on unchanged, and keeps the time of
+/// the last one without FlowShip's tag. True once it runs; it then stays
+/// for the life of the app. It starts with the hardware idle times.
+fn start_input_watch() -> bool {
+    let since = |kind: u32| {
+        // SAFETY: plain query with constant arguments.
+        let s = unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, kind) };
+        if s.is_finite() && s >= 0.0 { (s * 1000.0) as u64 } else { u64::MAX }
+    };
+    let now = now_ms();
+    STAMPS.key_ms.store(now.saturating_sub(since(KEY_DOWN)), Ordering::Relaxed);
+    STAMPS.click_ms.store(now.saturating_sub(MOUSE_DOWNS.iter().map(|k| since(*k)).min().unwrap_or(u64::MAX)), Ordering::Relaxed);
+    let (tx, rx) = std::sync::mpsc::channel::<bool>();
+    let spawned = std::thread::Builder::new().name("flowship-input-watch".into()).spawn(move || {
+        use core_foundation::base::kCFAllocatorDefault;
+        use core_foundation::mach_port::{CFMachPortCreateRunLoopSource, CFMachPortInvalidate};
+        use core_foundation::runloop::{CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRun, kCFRunLoopCommonModes};
+        // SAFETY: `input_tap` matches CGEventTapCallBack and uses no user info.
+        let tap = unsafe { CGEventTapCreate(SESSION_TAP, TAIL_APPEND, INPUT_WATCH_OPTION, watch_mask(), input_tap, ptr::null_mut()) };
+        if tap.is_null() {
+            let _ = tx.send(false);
+            return;
+        }
+        // SAFETY: `tap` is a live CFMachPort returned above.
+        let source = unsafe { CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap.cast(), 0) };
+        if source.is_null() {
+            // SAFETY: tear down the unused tap.
+            unsafe {
+                CFMachPortInvalidate(tap.cast());
+                CFRelease(tap as CFTypeRef);
+            }
+            let _ = tx.send(false);
+            return;
+        }
+        INPUT_TAP.store(tap, Ordering::SeqCst);
+        // SAFETY: this thread's run loop; `source` and `tap` stay alive for the process.
+        unsafe {
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
+            CGEventTapEnable(tap, true);
+        }
+        let _ = tx.send(true);
+        // SAFETY: runs this thread's run loop for the rest of the process.
+        unsafe { CFRunLoopRun() };
+    });
+    spawned.is_ok() && rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+}
+
+/// The input watch runs and is on (starting it the first time, or again
+/// after a new Accessibility grant; see `WatchGate`).
+fn input_watch_on() -> bool {
+    let tap = INPUT_TAP.load(Ordering::SeqCst);
+    if !tap.is_null() {
+        // SAFETY: the tap lives for the rest of the process.
+        if unsafe { CGEventTapIsEnabled(tap) } {
+            return true;
+        }
+        // SAFETY: as above. Off for now: this answer uses the fallback.
+        unsafe { CGEventTapEnable(tap, true) };
+        return false;
+    }
+    let mut gate = INPUT_WATCH.lock().unwrap_or_else(|p| p.into_inner());
+    // Another caller may have started it while this one waited for the lock.
+    if !INPUT_TAP.load(Ordering::SeqCst).is_null() {
+        return true;
+    }
+    // SAFETY: plain query without arguments; unlike AXIsProcessTrustedWithOptions it never shows a prompt.
+    let trusted = unsafe { AXIsProcessTrusted() };
+    if !gate.may_try(trusted) {
+        return false;
+    }
+    if start_input_watch() {
+        true
+    } else {
+        log::warn!("uia: the input watch could not start; until Accessibility is granted again Ghost mode cannot tell Flow's own paste from the user's keys");
+        gate.failed = true;
+        false
+    }
 }
 
 #[link(name = "Carbon", kind = "framework")]
@@ -169,10 +418,7 @@ impl ScreenWindow {
 fn screen_windows() -> Vec<ScreenWindow> {
     use core_foundation::dictionary::CFDictionary;
     use core_foundation::string::CFStringRef;
-    use core_graphics::window::{
-        copy_window_info, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
-        kCGWindowOwnerPID,
-    };
+    use core_graphics::window::{copy_window_info, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly, kCGWindowOwnerPID};
 
     fn value(dict: &CFDictionary, key: *const c_void) -> Option<CFType> {
         let raw: *const c_void = *dict.find(key)?;
@@ -215,11 +461,7 @@ fn screen_windows() -> Vec<ScreenWindow> {
 /// the request in FlowShip).
 fn app_under_flowship() -> Option<i32> {
     let own = own_pid();
-    screen_windows()
-        .into_iter()
-        .filter(|w| w.pid != own && w.layer == 0 && w.frame[2] >= 50.0 && w.frame[3] >= 50.0)
-        .find(|w| running(w.pid).is_some())
-        .map(|w| w.pid)
+    screen_windows().into_iter().filter(|w| w.pid != own && w.layer == 0 && w.frame[2] >= 50.0 && w.frame[3] >= 50.0).find(|w| running(w.pid).is_some()).map(|w| w.pid)
 }
 
 /// Whether a hit test at this point would be answered by FlowShip itself: its
@@ -513,10 +755,8 @@ fn ax_error(err: i32, what: &str) -> UiaError {
     match err {
         e if e == kAXErrorActionUnsupported || e == kAXErrorAttributeUnsupported => UiaError::NotPossible(format!("The app does not let Flow {what}.")),
         e if e == kAXErrorInvalidUIElement => UiaError::Stale,
-        e if e == kAXErrorCannotComplete => {
-            UiaError::Failed(format!("The app did not answer in time when Flow tried to {what}; it may still have done it. Read the screen before trying again."))
-        }
-        e => UiaError::Failed(format!("Flow could not {what} (accessibility error {e})."))
+        e if e == kAXErrorCannotComplete => UiaError::Failed(format!("The app did not answer in time when Flow tried to {what}; it may still have done it. Read the screen before trying again.")),
+        e => UiaError::Failed(format!("Flow could not {what} (accessibility error {e}).")),
     }
 }
 
@@ -530,11 +770,7 @@ pub struct Mac {
 }
 
 fn app_ref(app: &NSRunningApplication) -> AppRef {
-    AppRef {
-        name: app.localizedName().map(|s| s.to_string()).unwrap_or_default(),
-        bundle_id: app.bundleIdentifier().map(|s| s.to_string()).unwrap_or_default(),
-        pid: app.processIdentifier(),
-    }
+    AppRef { name: app.localizedName().map(|s| s.to_string()).unwrap_or_default(), bundle_id: app.bundleIdentifier().map(|s| s.to_string()).unwrap_or_default(), pid: app.processIdentifier() }
 }
 
 fn running(pid: i32) -> Option<AppRef> {
@@ -671,6 +907,11 @@ impl Platform for Mac {
         Some((window, WindowRef { title: info.title, frame }))
     }
 
+    fn windows(&self, app: &AppRef) -> Option<Vec<Ax>> {
+        let element = self.app_element(app).ok()?;
+        Some(element.elements("AXWindows", 200))
+    }
+
     fn same(&self, a: &Ax, b: &Ax) -> bool {
         // SAFETY: both references are live CF objects.
         unsafe { CFEqual(a.0 as CFTypeRef, b.0 as CFTypeRef) != 0 }
@@ -735,7 +976,9 @@ impl Platform for Mac {
                     lines.push(title);
                 }
                 for node in self.walk(&current, 200) {
-                    if node.info.role == "AXStaticText" && let Some(text) = node.info.value.filter(|t| !t.trim().is_empty()) {
+                    if node.info.role == "AXStaticText"
+                        && let Some(text) = node.info.value.filter(|t| !t.trim().is_empty())
+                    {
                         lines.push(text);
                     }
                 }
@@ -840,12 +1083,18 @@ impl Platform for Mac {
 
     fn insert(&self, app: &AppRef, target: &Ax, text: &str, front: bool, stopped: &dyn Fn() -> bool) -> Result<&'static str, UiaError> {
         if front {
+            // A stop, or the user typing there again, since Flow took the focus: nothing goes out.
+            if stopped() {
+                return Err(UiaError::Stopped);
+            }
             let ctx = crate::platform::capture_context(0);
             if ctx.secure {
                 return Err(UiaError::Refused("That field is a password field, so Flow will not type into it.".into()));
             }
             if ctx.editable {
-                return match crate::platform::insert_text(text, &ctx) {
+                // Flow's own typing: the user's clipboard always comes back, and
+                // the text is never left on it when the paste cannot be done.
+                return match crate::platform::insert_text_only(text, &ctx) {
                     Ok(crate::platform::InsertMethod::Paste) => Ok("paste"),
                     Ok(crate::platform::InsertMethod::Accessibility) => Ok("accessibility"),
                     Ok(crate::platform::InsertMethod::Typing) => Ok("keys"),
@@ -858,10 +1107,12 @@ impl Platform for Mac {
         // In the background: insert at the element's caret, else type it to the
         // app. Web pages only notice real key events (an inserted string never
         // reaches their scripts, so math editors and checked answer boxes stay
-        // empty), so text in a web page is always typed.
-        if !in_web_page(target) && target.set("AXSelectedText", &CFString::new(text).as_CFType()) == kAXErrorSuccess {
+        // empty), so text in a web page is typed first.
+        let web = in_web_page(target);
+        if !web && target.set("AXSelectedText", &CFString::new(text).as_CFType()) == kAXErrorSuccess {
             return Ok("accessibility");
         }
+        let before = target.string("AXValue");
         let units: Vec<u16> = text.encode_utf16().collect();
         for chunk in units.chunks(KEYSTROKE_UNITS) {
             if stopped() {
@@ -870,7 +1121,41 @@ impl Platform for Mac {
             post_unicode(app.pid, chunk)?;
             std::thread::sleep(Duration::from_millis(8));
         }
-        Ok("keys")
+        if !web || front {
+            return Ok("keys");
+        }
+        // A browser in the background often drops keys sent to it (Ghost
+        // mode). Read the field back by the whole text. Only when nothing at
+        // all landed is the text inserted at the caret instead; part of it is
+        // reported as it is, never typed again on top.
+        std::thread::sleep(Duration::from_millis(120));
+        let dropped = || {
+            UiaError::NotPossible(format!(
+                "{} did not take the typing while it is in the background. In Chrome, the FlowShip extension can type in a background tab; otherwise use Watch mode for this step.",
+                app.name
+            ))
+        };
+        match super::typed_state(before.as_deref(), target.string("AXValue").as_deref(), text) {
+            super::Typed::All | super::Typed::Unknown => Ok("keys"),
+            super::Typed::Part(now) => Err(UiaError::Interrupted(
+                format!("{} took only part of the typing while it is in the background; the field now says \"{now}\". Read it before typing more.", app.name),
+                format!("{} took only part of the typing while it is in the background.", app.name),
+            )),
+            super::Typed::Nothing => {
+                if target.set("AXSelectedText", &CFString::new(text).as_CFType()) != kAXErrorSuccess {
+                    return Err(dropped());
+                }
+                std::thread::sleep(Duration::from_millis(60));
+                match super::typed_state(before.as_deref(), target.string("AXValue").as_deref(), text) {
+                    super::Typed::All | super::Typed::Unknown => Ok("accessibility"),
+                    super::Typed::Part(now) => Err(UiaError::Interrupted(
+                        format!("{} took only part of the text; the field now says \"{now}\". Read it before typing more.", app.name),
+                        format!("{} took only part of the text.", app.name),
+                    )),
+                    super::Typed::Nothing => Err(dropped()),
+                }
+            }
+        }
     }
 
     fn key(&self, pid: i32, chord: &Chord) -> Result<(), UiaError> {
@@ -901,6 +1186,53 @@ impl Platform for Mac {
         unsafe { IsSecureEventInputEnabled() != 0 }
     }
 
+    fn input_idle(&self) -> Option<super::InputIdle> {
+        // The input watch leaves Flow's own events out. While Secure Event
+        // Input is on, taps do not see keys, so the hardware state answers.
+        if !self.secure_input() && input_watch_on() {
+            let now = now_ms();
+            let ago = |at: &AtomicU64| Duration::from_millis(now.saturating_sub(at.load(Ordering::SeqCst)));
+            return Some(super::InputIdle { keys: ago(&STAMPS.key_ms), clicks: ago(&STAMPS.click_ms), flow_excluded: true });
+        }
+        // SAFETY: plain queries with constant arguments.
+        let since = |kind: u32| unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, kind) };
+        let seconds = |v: f64| (v.is_finite() && v >= 0.0).then(|| Duration::from_secs_f64(v));
+        let keys = seconds(since(KEY_DOWN))?;
+        let clicks = MOUSE_DOWNS.iter().filter_map(|k| seconds(since(*k))).min()?;
+        Some(super::InputIdle { keys, clicks, flow_excluded: false })
+    }
+
+    fn menu_shortcut(&self, item: &Ax) -> Option<String> {
+        let key = item.string("AXMenuItemCmdChar").filter(|c| !c.trim().is_empty())?;
+        // Bits: 1 Shift, 2 Option, 4 Control, 8 no Command.
+        let bits = item.copy("AXMenuItemCmdModifiers").ok().and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i64()).unwrap_or(0);
+        let mut keys = Vec::new();
+        for (bit, name) in [(4, "ctrl"), (2, "option"), (1, "shift")] {
+            if bits & bit != 0 {
+                keys.push(name);
+            }
+        }
+        if bits & 8 == 0 {
+            keys.insert(0, "cmd");
+        }
+        Some(format!("{}+{}", keys.join("+"), key.trim().to_lowercase()).trim_start_matches('+').to_string())
+    }
+
+    fn parent(&self, element: &Ax) -> Option<Ax> {
+        element.element("AXParent")
+    }
+
+    fn window_of(&self, element: &Ax) -> Option<Ax> {
+        let mut current = element.clone();
+        for _ in 0..40 {
+            if current.string("AXRole").as_deref() == Some("AXWindow") {
+                return Some(current);
+            }
+            current = current.element("AXParent")?;
+        }
+        None
+    }
+
     fn is_front(&self, app: &AppRef) -> bool {
         self.front_app().is_ok_and(|f| f.pid == app.pid)
     }
@@ -912,9 +1244,7 @@ impl Platform for Mac {
             std::thread::sleep(Duration::from_millis(150));
             return true;
         }
-        autoreleasepool(|_| {
-            NSRunningApplication::runningApplicationWithProcessIdentifier(app.pid).is_some_and(|a| a.activateWithOptions(NSApplicationActivationOptions::empty()))
-        })
+        autoreleasepool(|_| NSRunningApplication::runningApplicationWithProcessIdentifier(app.pid).is_some_and(|a| a.activateWithOptions(NSApplicationActivationOptions::empty())))
     }
 
     fn tabs(&self, app: &AppRef) -> Vec<(Ax, Info, String)> {
@@ -1043,4 +1373,149 @@ fn post_unicode(pid: i32, units: &[u16]) -> Result<(), UiaError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ghost_run_input_watch_never_counts_flows_own_events() {
+        // Flow's paste (Cmd+V posted at the HID tap) and its keys carry the tag: not the user.
+        assert_eq!(user_event(KEY_DOWN, SYNTHETIC_EVENT_TAG), None);
+        assert_eq!(user_event(FLAGS_CHANGED, SYNTHETIC_EVENT_TAG), None);
+        assert_eq!(user_event(MOUSE_DOWNS[0], SYNTHETIC_EVENT_TAG), None);
+        // The user's own keys, modifier keys (the dictation trigger) and clicks count.
+        assert_eq!(user_event(KEY_DOWN, 0), Some(UserEvent::Key));
+        assert_eq!(user_event(FLAGS_CHANGED, 0), Some(UserEvent::Key));
+        for click in MOUSE_DOWNS {
+            assert_eq!(user_event(click, 0), Some(UserEvent::Click));
+        }
+        // Key up, pointer moves and scrolling are not input that means the user is back.
+        assert_eq!(user_event(11, 0), None);
+        assert_eq!(user_event(5, 0), None);
+        assert_eq!(user_event(22, 0), None);
+    }
+
+    // No test here creates a real event tap, posts an event, reads the real
+    // idle state or shows a prompt: the watch's logic is called directly with
+    // a stand-in for an event that it never reads.
+
+    /// A stand-in for a CGEventRef: the watch only hands it on and asks `tag_of` about it.
+    fn stand_in(byte: &mut u8) -> *mut c_void {
+        (byte as *mut u8).cast()
+    }
+
+    fn times(stamps: &Stamps) -> (u64, u64) {
+        (stamps.key_ms.load(Ordering::SeqCst), stamps.click_ms.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn ghost_run_input_watch_is_an_active_tap() {
+        // kCGEventTapOptionDefault (0), not kCGEventTapOptionListenOnly (1): an
+        // active tap needs Accessibility only; a listen-only one makes macOS ask
+        // for Input Monitoring over the user's app.
+        assert_eq!(INPUT_WATCH_OPTION, 0);
+        assert_eq!((SESSION_TAP, TAIL_APPEND), (1, 1), "the session's events, behind every other tap");
+        // The one tap here is created with those constants, not numbers written in place.
+        let source = include_str!("macos.rs");
+        let code = &source[..source.find("#[cfg(test)]\nmod tests {").expect("the tests module")];
+        let calls: Vec<&str> = code.lines().map(str::trim).filter(|l| l.contains("CGEventTapCreate(") && !l.starts_with("fn ") && !l.starts_with("//")).collect();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].contains("CGEventTapCreate(SESSION_TAP, TAIL_APPEND, INPUT_WATCH_OPTION, watch_mask(), input_tap, "), "{}", calls[0]);
+        // It subscribes to key downs, modifier keys and mouse buttons going down, nothing else.
+        assert_eq!(watch_mask(), (1 << 1) | (1 << 3) | (1 << 10) | (1 << 12) | (1 << 25));
+    }
+
+    #[test]
+    fn ghost_run_input_watch_hands_every_event_back_unchanged() {
+        let stamps = Stamps::new();
+        let mut byte = 0u8;
+        let event = stand_in(&mut byte);
+        let subscribed: Vec<u32> = (0u32..64).filter(|t| watch_mask() & (1u64 << t) != 0).collect();
+        let mut watched = WATCHED.to_vec();
+        watched.sort_unstable();
+        assert_eq!(subscribed, watched);
+        // Every type it subscribes to, and the two "tap turned off" notices, with any tag.
+        for event_type in subscribed.iter().chain(&TAP_DISABLED) {
+            for tag in [0, SYNTHETIC_EVENT_TAG, 7] {
+                let mut turned_on = false;
+                let back = watch_event(&stamps, *event_type, event, |_| tag, || 5, || turned_on = true);
+                assert_eq!(back, event, "type {event_type:#x}, tag {tag:#x}: the same event goes on");
+                assert_eq!(turned_on, TAP_DISABLED.contains(event_type), "only a turned-off tap is turned on again");
+                let back = watch_event(&stamps, *event_type, ptr::null_mut(), |_| -> i64 { panic!("a null event is never read") }, || 5, || {});
+                assert!(back.is_null(), "a null event is handed back as it came");
+            }
+        }
+        // The callback itself, on the paths that never read an event: the same event comes back.
+        for event_type in TAP_DISABLED {
+            // SAFETY: no tap exists in tests, so turning it on does nothing; the stand-in is not read.
+            assert_eq!(unsafe { input_tap(ptr::null_mut(), event_type, event, ptr::null_mut()) }, event);
+        }
+        for event_type in WATCHED {
+            // SAFETY: a null event is never read.
+            assert!(unsafe { input_tap(ptr::null_mut(), event_type, ptr::null_mut(), ptr::null_mut()) }.is_null());
+        }
+    }
+
+    #[test]
+    fn ghost_run_input_watch_times_only_the_users_own_input() {
+        let stamps = Stamps::new();
+        let mut byte = 0u8;
+        let event = stand_in(&mut byte);
+        // FlowShip's own events (Flow's paste and keys, dictation's paste) carry its tag: not the user.
+        for event_type in WATCHED {
+            watch_event(&stamps, event_type, event, |_| SYNTHETIC_EVENT_TAG, || 1_000, || {});
+        }
+        assert_eq!(times(&stamps), (0, 0));
+        // The user's key sets the key time only; a modifier key (the dictation trigger) is a key.
+        watch_event(&stamps, KEY_DOWN, event, |_| 0, || 1_234, || {});
+        assert_eq!(times(&stamps), (1_234, 0));
+        watch_event(&stamps, FLAGS_CHANGED, event, |_| 0, || 1_500, || {});
+        assert_eq!(times(&stamps), (1_500, 0));
+        // The user's click sets the click time only.
+        for (i, click) in MOUSE_DOWNS.iter().enumerate() {
+            let at = 2_000 + i as u64;
+            watch_event(&stamps, *click, event, |_| 0, || at, || {});
+            assert_eq!(times(&stamps), (1_500, at));
+        }
+        // A tagged event after the user's leaves their times as they were.
+        watch_event(&stamps, KEY_DOWN, event, |_| SYNTHETIC_EVENT_TAG, || 3_000, || {});
+        // A "tap turned off" notice is no input.
+        for event_type in TAP_DISABLED {
+            watch_event(&stamps, event_type, event, |_| 0, || 9_999, || {});
+        }
+        assert_eq!(times(&stamps), (1_500, 2_002));
+    }
+
+    #[test]
+    fn ghost_run_input_watch_uses_flowships_one_tag() {
+        // FlowShip's key tap (platform/macos/keys.rs, a private module this
+        // layer cannot import) and the input watch must agree on the tag, or
+        // Flow's own paste would count as the user's input again.
+        let keys = include_str!("../platform/macos/keys.rs");
+        let line = keys.lines().find(|l| l.contains("const SYNTHETIC_EVENT_TAG: i64 =")).expect("the key tap's tag");
+        let value = line.split('=').nth(1).expect("a value").trim().trim_end_matches(';').replace('_', "");
+        let theirs = i64::from_str_radix(value.trim_start_matches("0x"), 16).expect("a hex number");
+        assert_eq!(theirs, SYNTHETIC_EVENT_TAG);
+        assert_eq!(SYNTHETIC_EVENT_TAG.to_be_bytes()[2..], *b"FLSHIP");
+    }
+
+    #[test]
+    fn ghost_run_input_watch_never_tries_without_accessibility() {
+        let mut gate = WatchGate::default();
+        // Without Accessibility the tap is never created, however often Ghost mode asks.
+        for _ in 0..3 {
+            assert!(!gate.may_try(false));
+        }
+        assert!(gate.may_try(true));
+        // A try that failed is not repeated on a timer, so no retry can bring up a prompt...
+        gate.failed = true;
+        for _ in 0..3 {
+            assert!(!gate.may_try(true));
+        }
+        // ...until a new grant: Accessibility seen off, then on.
+        assert!(!gate.may_try(false));
+        assert!(gate.may_try(true));
+    }
 }

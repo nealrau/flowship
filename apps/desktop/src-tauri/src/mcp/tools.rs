@@ -12,7 +12,7 @@
 use super::server::{Cancel, Events, Server, disabled};
 use crate::agent::{Mode, Outcome};
 use crate::uia::sight::{self, Line, SightOptions};
-use crate::uia::{Act, Direction, Permit, Sight, UiTarget, UiaError};
+use crate::uia::{Act, Direction, FieldQuestion, Permit, RunCtx, Sight, UiTarget, UiaError};
 use flowship_core::agent::{Risk, ValidStep};
 use flowship_core::permissions::{self, PermissionMode, Rule, Verdict};
 use flowship_core::ui_risk::{self, UiAction, UiKind};
@@ -87,7 +87,7 @@ fn number(args: &Value, key: &str, default: u64, min: u64, max: u64) -> Result<u
 }
 
 /// Runs blocking `uia` work on a blocking thread.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, (ErrorBody, Option<WireVerdict>)> {
+pub(super) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, (ErrorBody, Option<WireVerdict>)> {
     tokio::task::spawn_blocking(f).await.map_err(|_| (error(code::INTERNAL_ERROR, "FlowShip hit an internal error."), None))
 }
 
@@ -101,6 +101,13 @@ pub async fn run(server: &Arc<Server>, call: &CallParams, cancel: &Cancel, event
     let display = client.display_name.clone();
     if call.tool == "status" {
         return Ok((status(server, &call.client).await, None));
+    }
+    // First-time setup (idea 13): the state flag never waits; the questions and answers need the client's OK.
+    match call.tool.as_str() {
+        "setup_status" => return Ok((super::setup::status(server, &call.client), None)),
+        "setup_next" => return super::setup::next(server, call, cancel, events).await,
+        "setup_answer" | "setup_skip" => return super::setup::step(server, call, cancel, events).await,
+        _ => {}
     }
     server.client_ok(client, cancel, events).await.map_err(|e| (e, None))?;
     let uia = side.uia();
@@ -221,7 +228,24 @@ pub async fn run(server: &Arc<Server>, call: &CallParams, cancel: &Cancel, event
             let act = action(&call.tool, args)?;
             let describer = uia.clone();
             let described = act.clone();
-            let target = blocking(move || describer.describe(&described)).await?.map_err(|e| (uia_error(&e), None))?;
+            // Judged as this client's session: in Ghost mode keys and text go to its own element.
+            let caller = RunCtx::caller(&events.session(&call.client));
+            let target = blocking(move || describer.in_run(caller, || describer.describe(&described))).await?.map_err(|e| (uia_error(&e), None))?;
+            // Decision L37: the field this would write to holds text Flow did not write. Only the person can
+            // allow that, whatever the permission mode and whatever Allow All this client has. The question and
+            // the refusal do not quote the field's text to the client: it is told that they were asked and what
+            // they answered. (A client that read the screen has the text from that reading.)
+            if let Some(question) = target.person.clone() {
+                let tool = format!("ui.{}", act.kind());
+                let allowed = server.ask_person_only(&display, &question.title(), &tool, FieldQuestion::REASON, &question.detail_for(&display), cancel, events).await.map_err(|e| (e, None))?;
+                if !allowed {
+                    side.log(Some(&display), &tool, &question.not_allowed_logged(), Outcome::Denied);
+                    return Err((error(code::DENIED, question.not_allowed()), None));
+                }
+                let (recorder, allowed_act) = (uia.clone(), act.clone());
+                let caller = RunCtx::caller(&events.session(&call.client));
+                blocking(move || recorder.in_run(caller, || recorder.person_allowed(&allowed_act))).await?.map_err(|e| (uia_error(&e), None))?;
+            }
             let verdict = judge(&target, server);
             let title = title_of(&act, &target);
             perform(server, call, act, verdict, &title, cancel, events).await
@@ -248,7 +272,7 @@ fn action(tool: &str, args: &Value) -> Result<Act, (ErrorBody, Option<WireVerdic
     Ok(match tool {
         "press" => {
             let action = text(args, "action").unwrap_or("press");
-            if !["press", "show_menu", "increment", "decrement", "confirm", "cancel", "pick", "raise"].contains(&action) {
+            if !["press", "show_menu", "increment", "decrement", "confirm", "cancel", "pick", "raise", "focus"].contains(&action) {
                 return Err(invalid(format!("\"{action}\" is not an action press takes.")));
             }
             Act::Press { element: required(args, "element", 100)?.trim().to_string(), action: action.to_string() }
@@ -306,16 +330,18 @@ fn judge(target: &UiTarget, server: &Server) -> Verdict {
 }
 
 /// "Press "Send" in Mail", for the approval card.
-fn title_of(act: &Act, target: &UiTarget) -> String {
+pub(super) fn title_of(act: &Act, target: &UiTarget) -> String {
     let label = if target.label.is_empty() { "the control".to_string() } else { format!("\"{}\"", target.label) };
     let app = if target.app.is_empty() { String::new() } else { format!(" in {}", target.app) };
     match act {
         Act::Press { action, .. } if action == "press" => format!("Press {label}{app}"),
+        Act::Press { action, .. } if action == "focus" => format!("Focus {label}{app}"),
         Act::Press { action, .. } => format!("Do {} on {label}{app}", action.replace('_', " ")),
         Act::SetValue { .. } => format!("Set the value of {label}{app}"),
         Act::Type { text, .. } => format!("Type {} characters into {label}{app}", text.chars().count()),
         Act::Key { keys, .. } => format!("Press {keys}{app}"),
-        Act::Menu { path, .. } => format!("Choose {}{app}", path.join(" > ")),
+        // A command that acts on a window names the window (decision L36).
+        Act::Menu { path, .. } => format!("Choose {}{app}{}", path.join(" > "), crate::uia::in_window(target)),
         Act::Scroll { .. } => format!("Scroll{app}"),
         Act::Focus { .. } => format!("Focus {label}{app}"),
     }
@@ -355,7 +381,9 @@ async fn perform(server: &Arc<Server>, call: &CallParams, act: Act, verdict: Ver
     let uia = side.uia();
     let actor = uia.clone();
     let client_name = display.clone();
-    let mut job = tokio::task::spawn_blocking(move || actor.act(&act, &permit, Some(&client_name)));
+    // Each client's session is its own caller in Ghost mode (decision L25).
+    let caller = RunCtx::caller(&events.session(&call.client));
+    let mut job = tokio::task::spawn_blocking(move || actor.in_run(caller, || actor.act(&act, &permit, Some(&client_name))));
     let done = tokio::select! {
         r = &mut job => r,
         why = cancel.wait() => {
@@ -422,7 +450,8 @@ async fn tabs(server: &Arc<Server>, call: &CallParams, cancel: &Cancel, events: 
     }
     let permit = Permit { verdict, approved };
     let (actor, client_name, app_name) = (uia.clone(), display.clone(), browser.clone());
-    let acted = blocking(move || actor.show_tab(&app_name, &query, &permit, Some(&client_name))).await?.map_err(|e| (uia_error(&e), Some(wire.clone())))?;
+    let caller = RunCtx::caller(&events.session(&call.client));
+    let acted = blocking(move || actor.in_run(caller, || actor.show_tab(&app_name, &query, &permit, Some(&client_name)))).await?.map_err(|e| (uia_error(&e), Some(wire.clone())))?;
     let reader = uia.clone();
     let seen = blocking(move || reader.settle(Some(&browser), SightOptions::default(), std::time::Duration::from_secs(4), &|| false)).await?.map_err(|e| (uia_error(&e), Some(wire.clone())))?;
     remember(&display, &seen);
@@ -463,7 +492,7 @@ async fn open(server: &Arc<Server>, call: &CallParams, cancel: &Cancel, events: 
         },
         Verdict::Run(_) => {}
     }
-    let background = side.execution() == Mode::Ninja;
+    let background = side.execution() == Mode::Ghost;
     let (kind, opened) = (kind.to_string(), target.clone());
     let opener = side.clone();
     let result = blocking(move || opener.open(&kind, &opened, background)).await?;
@@ -505,7 +534,7 @@ async fn status(server: &Arc<Server>, client: &flowship_mcp::wire::ClientInfo) -
             PermissionMode::Rogue => "rogue",
             PermissionMode::Custom => "custom",
         },
-        "execution_mode": if side.execution() == Mode::Ninja { "ninja" } else { "watch" },
+        "execution_mode": if side.execution() == Mode::Ghost { "ghost" } else { "watch" },
         "voice": side.voice_on(),
     });
     if let Some(app) = side.front_app() {

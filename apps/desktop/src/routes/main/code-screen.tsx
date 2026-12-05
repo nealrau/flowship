@@ -17,6 +17,7 @@ import { ProjectFolder } from './code/project-folder';
 import { CodePrompt, SessionView } from './code/session-view';
 import { TaskComposer } from './code/task-composer';
 import { projectFolder, taskDraft, useCodeSession, useWakeRequest } from './code/use-code-session';
+import { draftWith, takeWakeRequest } from './code/wake-take';
 import { FLOW } from './agent/flow';
 import { tildify } from './agent/folders-settings';
 import { useStore } from './agent/store';
@@ -65,18 +66,28 @@ export function CodeScreen({ page }: { page?: string } = {}) {
   const { status } = code.session;
   const busy = status === 'starting' || status === 'running';
 
-  // "Hey Flow, fix the failing test" while dictating (D85): with a folder chosen and
-  // nothing running, the session starts; otherwise the task waits in the box.
-  useWakeRequest((request) => {
-    if (dir && active && !busy) {
-      void code.start(request, dir, provider);
-      go('session');
-      return;
-    }
-    taskDraft.set({ text: request, card: null, heard: null });
-    go(active ? 'task' : 'setup');
-    const why = !active ? 'Add a key, then send it.' : !dir ? 'Choose a project folder, then send it.' : 'A session is running; send it when that one ends.';
-    main?.notify({ kind: 'info', title: `${FLOW} has your coding task`, message: why });
+  // "Hey Flow, fix the failing test" while dictating (D85), or from a key: with a folder
+  // chosen and nothing running, the session starts; otherwise the task waits in the box.
+  // What the always-on listener heard only ever waits in the box (L13).
+  useWakeRequest((wake) => {
+    takeWakeRequest(
+      wake,
+      {
+        dir,
+        hasKey: Boolean(active),
+        busy,
+        start: (task, folder) => void code.start(task, folder, provider),
+        draft: (task) => {
+          // Never over what the person wrote: an empty box takes it, otherwise it is offered beside their text.
+          const { next, where } = draftWith(taskDraft.get(), task);
+          taskDraft.set(next);
+          return where;
+        },
+        go: (to) => go(to),
+        notify: (title, message) => main?.notify({ kind: 'info', title, message }),
+      },
+      FLOW,
+    );
   }, keys !== null);
   const marker = <RunsWhere where="cloud" what={`prompts and the files you approve go to ${active ? provider : 'the provider of your key'}`} />;
 

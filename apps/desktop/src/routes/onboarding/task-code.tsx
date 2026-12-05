@@ -67,7 +67,7 @@ export function CodeTask() {
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const choiceId = useId();
-  const vault = platform === 'windows' ? 'Windows Credential Manager' : 'the macOS Keychain';
+  const vault = platform === 'windows' ? 'the protected key file on this PC' : 'the macOS Keychain';
   const detection = key.trim() ? detectProvider(key) : null;
   const ambiguous = detection?.confidence === 'guess';
   // When the key's shape fits several providers, the person picks; the best guess is preselected.
@@ -121,7 +121,7 @@ export function CodeTask() {
       <Card lg className="flex flex-col gap-3 p-5">
         <Field
           label="API key, optional"
-          hint={`It goes straight to ${vault} and never into ${APP}'s files or logs. Code mode sends it only to the provider it belongs to.`}
+          hint={`It goes straight to ${vault} and never into ${APP}'s ${platform === 'windows' ? 'settings' : 'files'} or logs. Code mode sends it only to the provider it belongs to.`}
         >
           <Input
             type="password"
@@ -154,7 +154,7 @@ export function CodeTask() {
         )}
         <div className="flex flex-wrap items-center gap-3">
           <Button onClick={() => void save()} loading={saving} disabled={!key.trim()} icon={<PixelIcon name="lock" />}>
-            Save to {platform === 'windows' ? 'Credential Manager' : 'Keychain'}
+            {platform === 'windows' ? 'Save the key' : 'Save to Keychain'}
           </Button>
           {code.saved && (
             <IconLine icon="check">

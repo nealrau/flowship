@@ -8,6 +8,7 @@ import { Local } from '@site/sections/local';
 import { Specs } from '@site/sections/specs';
 import { OpenSource } from '@site/sections/open-source';
 import { Download } from '@site/sections/download';
+import { Pricing } from '@site/sections/pricing';
 import { Footer } from '@site/sections/footer';
 import { Deco } from '@site/components/deco';
 
@@ -28,6 +29,7 @@ export function App() {
             <Deco name="compass" depth={0.02} className="right-[18%] top-10 sm:block xl:right-[calc(50%+576px)] xl:top-28" />
           </div>
           <OpenSource />
+          <Pricing />
           <Download />
         </main>
         <Footer />

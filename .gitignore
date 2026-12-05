@@ -31,3 +31,6 @@ apps/desktop/src-tauri/gen/
 
 # Local review files (rendered voice samples and the like)
 review/
+
+# Subagent worktrees (one per builder; never committed)
+.claude/worktrees/

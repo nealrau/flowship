@@ -9,7 +9,7 @@ This describes the Rust app core in `apps/desktop/src-tauri`: the threads and ta
 | `FlowShip` (Rust, Tauri v2) | Menu bar app. Owns the dictation state machine, the text pipeline, storage, settings, model downloads, updates, and every command the UI calls. Hosts three webviews: `main`, `bubble`, `onboarding`. |
 | `flowship-engine` (Swift, macOS only) | Sidecar started by the app with no arguments. Microphone capture (recording for the open speech model), Apple on-device speech (only when chosen in Settings, D74), interface sounds, Apple Foundation Models, Flow's spoken replies (the Mac voice, and playback of Phonon audio). JSON lines over stdin and stdout. |
 | `flowship-mcp` (Rust, macOS only for now) | Started by an MCP client (Claude Code, Codex, Claude Desktop), not by the app. Speaks MCP on stdio and relays each tool call to the app's Unix socket (`flow.sock` in the data folder, mode 0600), where `mcp/` answers it (D72; docs/mcp-protocol.md). Shipped next to the app as an `externalBin` sidecar so setup commands can name it (`mcp_server_path`). |
-| `flowship-voice` (Rust, macOS only for now) | Sidecar from `crates/flowship-voice` (D73). Started on the first Phonon reply, makes each reply's audio with the Phonon 31M model and streams it back as JSON lines, and is closed 90 s after the last reply so the model's memory goes back to the system. |
+| `flowship-voice` (Rust, macOS only for now) | Sidecar from `crates/flowship-voice` (D73). Started on the first reply in a Hailer voice, makes each reply's audio with the Phonon 31M model (Hailer) and streams it back as JSON lines, and is closed 90 s after the last reply so the model's memory goes back to the system. |
 
 On Windows there is no engine: audio is captured with cpal and transcribed with transcribe-cpp, and there are no interface sounds yet.
 
@@ -29,11 +29,11 @@ On Windows there is no engine: audio is captured with cpal and transcribed with 
 | `dictation.rs` | The dictation thread, the worker, insertion, history, correction learning, paste and copy last. |
 | `bubble.rs` | The `BubbleSnapshot` the bubble renders (with a Download or Retry button on speech model errors), the "bubble" event, showing and hiding the overlay. |
 | `ui.rs`, `tray.rs` | Windows created on demand; the menu bar icon and menu. |
-| `models.rs` | Model list; pinned downloads (URL with revision, size, SHA-256) of Parakeet v2 and v3, Whisper large-v3-turbo, the shared Silero VAD gate, and the Phonon voices; resume, cancel, delete (the gate stays while another speech model uses it). |
+| `models.rs` | Model list; pinned downloads (URL with revision, size, SHA-256) of Parakeet v2 and v3 (Sounder, Sounder Europe), Whisper large-v3-turbo (Sounder World), the shared Silero VAD gate, and the Phonon voices (Hailer); the names come from the `models` block of `brand.json`; resume, cancel, delete (the gate stays while another speech model uses it). |
 | `keys.rs` | Code mode keys in the system keychain (service "FlowShip Code"); masked hints in SQLite. |
 | `updater.rs` | Background checks every 6 hours, download, "Update FlowShip", install and relaunch. |
 | `commands.rs` | The commands in `bridge/tauri.ts` (plus `dictation_undo`, `dictation_copy_last`, and `dictation_action` for the bubble's Download or Retry). |
-| `agent.rs`, `code/` | The Agent runtime (plans, permission modes, Watch and Ninja, the action log) and the Code runtime (provider-neutral tool loop). |
+| `agent.rs`, `code/` | The Agent runtime (plans, permission modes, Watch and Ghost, the action log) and the Code runtime (provider-neutral tool loop). |
 | `uia/` | Flow's see-and-act layer (D72): outlines of the front window as accessibility elements with expiring ids, find, press, values, focus, typing, keys and scrolling posted to one process, menu commands, `look` (window capture and OCR in the Swift helper), and `point` with Flow's cursor. A `Platform` trait with the macOS implementation (`uia/macos.rs`); other systems say it is not available yet. Never moves the pointer; refuses password-like fields in every mode. |
 | `mcp/` | FlowShip's end of Flow MCP: the socket server (only while `mcpEnabled` is on), the client list and its approvals, each tool on `uia/` under `ui_risk::decide_ui`, waiting events while the user decides, Esc and `mcp_stop`, and action-log entries with the client's name. |
 | `escape.rs` | One Esc for dictation, Agent runs, actions through Flow MCP, and speech. |
@@ -92,14 +92,20 @@ The open model is loaded and warmed up (a 1 s and an 8 s clip of quiet noise, so
 
 | Path (macOS; Windows in brackets) | Contents | Kept |
 |---|---|---|
-| `~/Library/Application Support/FlowShip/settings.json` [`%APPDATA%\FlowShip`] | Settings (camelCase JSON), written atomically. An unreadable file is moved to `settings.json.bad`. | Until changed |
+| `~/Library/Application Support/FlowShip/settings.json` [`%LOCALAPPDATA%\FlowShip`] | Settings (camelCase JSON), written atomically. An unreadable file is moved to `settings.json.bad`. | Until changed |
 | `.../FlowShip/flowship.sqlite` (WAL) | `history` (raw and final text, app name and id, mode, duration, words, locale, insertion method, edits as JSON, app kind, audio path), `dictionary` (term, heard as, manual or learned), `learned_tombstones`, `snippets`, `provider_keys` (provider, masked hint, base URL, model), `kv` (onboarding flag, the one-time move to the open speech model) | History follows `historyRetentionDays` (0 keeps it); the rest until deleted |
-| `.../FlowShip/models/` | Downloaded models, for example `parakeet-tdt-0.6b-v2-Q4_K_M.gguf` (475,491,840 bytes) with the shared `silero-vad-v6.2-F32.gguf` (1,241,056 bytes), each SHA-256 checked; `*.part` while downloading | Until removed in Settings |
+| `.../FlowShip/models/` | Downloaded models, for example `parakeet-tdt-0.6b-v2-Q4_K_M.gguf` (475,491,840 bytes) with the shared `silero-vad-v6.2-F32.gguf` (1,241,056 bytes), each SHA-256 checked; `*.part` while downloading; `.verified.json`, the signed record of verified files (see Model files below); `.asked.json`, the downloads started from the model list; `*.changed`, a file that failed its check, moved aside | Until removed in Settings; a `.part` nobody needs or asked for goes when a choice is saved or a download pass ends |
 | `.../FlowShip/logs/flowship.log` | States, codes, and errors. Rotated to `flowship.log.1` past 2 MB. | One rotation |
 | `~/Library/Caches/FlowShip/audio/` [`%LOCALAPPDATA%\FlowShip\Cache\audio`] | 16 kHz mono WAV per recording, written by the engine (or by FlowShip on Windows) | 14 days; deleted with its history entry; taps, cancelled recordings past their undo window, empty recordings, and password-field recordings are deleted right away |
 | Keychain, service "FlowShip Code" [Credential Manager] | Code mode API keys, one per provider | Until removed |
 
 Never stored: field context (text around the caret, nearby text, window titles) is held in memory for one dictation. Never logged: transcripts, field contents, clipboard text, keys.
+
+### Model files
+
+FlowShip reads its models inside the app, which holds the microphone and Accessibility permissions, and any program you run can write to the models folder. So a model file is used only while it is the file whose SHA-256 matched the pinned value. When it matches (as it downloads, or when it is checked), FlowShip notes the file's size, its modification time, and on a Mac its change time and inode (which a program cannot set back), and keeps that note in `.verified.json`, signed with a key kept in FlowShip's keychain item. While a file still matches its note, it is used without being hashed again. When it does not, or the note's signature does not verify, the file is hashed again in the background, one file at a time, the speech model in use first, and counts as missing until that passes (dictation says it is being checked). A file that fails is moved aside and offered for download again.
+
+FlowShip never opens the keychain just to check that note, and never waits for it: no keychain read is added to a launch, so a person with no saved API keys never sees a keychain prompt because of it, and while a keychain prompt shows (for saved keys), a dictation does not wait behind it; the model is checked by hashing instead. On such a Mac the models in use are hashed once at each launch, in the background (with the hashing FlowShip uses, a fifth to a third of a second for the speech model and one to two seconds for the larger language model on an M6 under load, docs/benchmarks.md), and stay trusted in memory for the rest of that launch. When the keychain item is opened later in the same launch for its own reasons (a saved key is used), the note is verified then, nothing more is hashed, and the next note written is signed with what the launch verified. On Windows the note is not signed yet: FlowShip's Windows vault is not wired to it yet.
 
 ## Network
 

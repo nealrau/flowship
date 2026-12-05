@@ -1,13 +1,17 @@
 /*
  * First launch onboarding. Flow, the assistant, introduces itself and sets
- * FlowShip up with the person in seven steps: hello, permissions, the talk
- * key, the speech model, practice, one task per mode, and ready.
+ * FlowShip up with the person in seven steps: hello, every permission in one
+ * pass, the talk key, this computer (StepDevice, owned by the device area: the
+ * performance choice, then the one pass that downloads everything it needs,
+ * the speech model and the voices included), getting to know you (the
+ * interview, ending with the wake word choice), one task per mode, and ready.
  *
  * Layout: a rail with the stepper beside the step (a 760 x 600 window in the
  * app), or the stepper on top on narrow screens; Back and Continue are always
  * in the footer, and every visited step can be revisited from the stepper.
  * A visited step that still needs something (a permission, the Globe key, a
- * model) is marked "needs attention" instead of done.
+ * download of the pass) is marked "needs attention" instead of done. The
+ * downloads count only through the pass's plan (device_install_plan).
  *
  * In the browser preview everything comes from the mock bridge, and each step
  * says what is simulated. The browser preview also shows the speech bubble in
@@ -20,7 +24,8 @@ import { bridge } from '@/bridge';
 import type { PermissionStatus } from '@/bridge/types';
 import { SpeechBubble } from '@/components/speech-bubble';
 import { currentRoute, navigate } from '@/lib/router';
-import { useModels, useSettings, useSystemInfo } from '@/lib/use-bridge';
+import { useModels, useSystemInfo } from '@/lib/use-bridge';
+import type { Settings } from '@/bridge/types';
 import { LogoLockup } from '@art/ShipLogo';
 import { Button } from '@ui/components/button';
 import { cn } from '@ui/components/cn';
@@ -31,13 +36,14 @@ import { initialMemory, OnboardingContext, type Memory, type OnboardingEnv, type
 import { Problem, useMediaQuery } from './kit';
 import { HelloStep } from './step-hello';
 import { KeyStep } from './step-key';
-import { ModelsStep } from './step-models';
 import { ModesStep } from './step-modes';
 import { PermissionsStep } from './step-permissions';
 import { ChatStep } from './step-chat';
+import { StepDevice } from './step-device';
 import { ReadyStep } from './step-ready';
+import { useInstallPlan } from '@/routes/main/install-pass';
 import { usePractice } from './use-practice';
-import { APP, appendText, copyPlan, keyOk, modelsOk, permissionsOk, stepFromRoute, STEPS, stepTitle, type Platform, type StepId } from './steps';
+import { APP, appendText, copyPlan, stepAttention, stepFromRoute, STEPS, stepTitle, type Platform, type StepId } from './steps';
 
 /** Permissions from the bridge, re-checked whenever the window comes back to the front (after System Settings). */
 function useLivePermissions(): PermissionStatus | null {
@@ -69,6 +75,22 @@ function useLivePermissions(): PermissionStatus | null {
   return status;
 }
 
+/** Settings, with a reload for changes the app made itself (the interview saves its answers in Rust). */
+function useOnboardingSettings() {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const reload = useCallback(async () => {
+    setSettings(await bridge.settings.get());
+  }, []);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+  const update = useCallback(async (patch: Partial<Settings>) => {
+    setSettings((s) => (s ? { ...s, ...patch } : s));
+    setSettings(await bridge.settings.set(patch));
+  }, []);
+  return { settings, update, reload };
+}
+
 /** Browser preview only: ?platform=windows previews the Windows wording. */
 function previewPlatform(): Platform | null {
   if (bridge.native) return null;
@@ -76,7 +98,7 @@ function previewPlatform(): Platform | null {
   return value === 'windows' || value === 'macos' ? value : null;
 }
 
-function StepView({ step }: { step: StepId }): ReactNode {
+function StepView({ step, onDeviceDone }: { step: StepId; onDeviceDone: () => void }): ReactNode {
   switch (step) {
     case 'hello':
       return <HelloStep />;
@@ -84,8 +106,8 @@ function StepView({ step }: { step: StepId }): ReactNode {
       return <PermissionsStep />;
     case 'key':
       return <KeyStep />;
-    case 'models':
-      return <ModelsStep />;
+    case 'device':
+      return <StepDevice onDone={onDeviceDone} />;
     case 'chat':
       return <ChatStep />;
     case 'modes':
@@ -99,8 +121,9 @@ export function Onboarding() {
   const native = bridge.native;
   const info = useSystemInfo();
   const permissions = useLivePermissions();
-  const { settings, update: updateSettings } = useSettings();
+  const { settings, update: updateSettings, reload: reloadSettings } = useOnboardingSettings();
   const models = useModels();
+  const install = useInstallPlan();
   const reduced = useReducedMotion();
   const wide = useMediaQuery('(min-width: 640px)');
   const [override] = useState(previewPlatform);
@@ -168,6 +191,16 @@ export function Onboarding() {
     [],
   );
 
+  // Back from a restart for a permission (Screen Recording): the same step again.
+  useEffect(() => {
+    void bridge.privacy
+      .resumeStep()
+      .then((step) => {
+        if (step && (STEPS as readonly string[]).includes(step)) goTo(step as StepId);
+      })
+      .catch(() => {});
+  }, [goTo]);
+
   // Keep the address on the current step in the browser preview, so a reload stays put.
   useEffect(() => {
     if (native || window.location.hash.startsWith('#/')) return;
@@ -206,15 +239,12 @@ export function Onboarding() {
     }
   };
 
-  const attention: Record<StepId, boolean | null> = {
-    hello: true,
-    permissions: permissionsOk(permissions, platform),
-    key: keyOk(permissions, settings, platform),
-    models: modelsOk(models, settings),
-    chat: true,
-    modes: true,
-    ready: true,
-  };
+  // The plan changes with the choice made on the This Mac step: read it again whenever the step changes.
+  const refreshPlan = install.refresh;
+  useEffect(() => {
+    void refreshPlan();
+  }, [index, refreshPlan]);
+  const attention = stepAttention({ permissions, settings, plan: install.plan, platform });
   const items: StepItem[] = STEPS.map((id, i) => {
     const title = stepTitle(id, platform);
     return {
@@ -230,6 +260,7 @@ export function Onboarding() {
     permissions,
     settings,
     updateSettings,
+    reloadSettings,
     models,
     reduced,
     practice,
@@ -268,7 +299,7 @@ export function Onboarding() {
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
             <div ref={stageRef} className="mx-auto w-full max-w-[640px] px-4 pt-6 pb-4 sm:px-8">
-              <StepView step={step} />
+              <StepView step={step} onDeviceDone={() => goTo('chat')} />
             </div>
           </div>
 

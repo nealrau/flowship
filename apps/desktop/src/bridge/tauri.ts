@@ -5,6 +5,14 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { Bridge, BridgeEvents } from './types';
+import { browserTauri } from './areas/browser';
+import { buddyTauri } from './areas/buddies';
+import { deviceTauri } from './areas/device';
+import { ghostTauri } from './areas/ghost';
+import { planTauri } from './areas/plan';
+import { privacyTauri } from './areas/privacy';
+import { providerTauri } from './areas/providers';
+import { triggerTauri } from './areas/triggers';
 
 const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
 
@@ -110,6 +118,8 @@ export const tauriBridge: Bridge = {
     status: () => call('updates_status'),
     check: () => call('updates_check'),
     installAndRelaunch: () => call('updates_install'),
+    networkBack: () => call('updates_network_back'),
+    dismissNotice: () => call('updates_dismiss_notice'),
   },
   code: {
     keys: () => call('code_keys'),
@@ -120,8 +130,16 @@ export const tauriBridge: Bridge = {
     setModel: (provider, model) => call('code_set_model', { provider, model }),
     shapeTask: (spoken) => call('code_shape_task', { spoken }),
     start: (task, projectDir) => call('code_start', { task, projectDir }),
-    respond: (sessionId, requestId, allow) => call('code_respond', { sessionId, requestId, allow }),
+    respond: (sessionId, requestId, allow, always) => call('code_respond', { sessionId, requestId, allow, always: always ?? false }),
     stop: (sessionId) => call('code_stop', { sessionId }),
     pickProject: () => call('code_pick_project'),
   },
+  triggers: triggerTauri,
+  ghost: ghostTauri,
+  providers: providerTauri,
+  buddies: buddyTauri,
+  plan: planTauri,
+  device: deviceTauri,
+  privacy: privacyTauri,
+  browser: browserTauri,
 };

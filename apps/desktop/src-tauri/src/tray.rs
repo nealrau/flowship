@@ -14,6 +14,8 @@ pub const TRAY_ID: &str = "flowship";
 
 static UPDATE_READY: AtomicBool = AtomicBool::new(false);
 static LISTENING: AtomicBool = AtomicBool::new(false);
+/// The always-on wake word listener has the microphone open.
+static WAKE_LISTENING: AtomicBool = AtomicBool::new(false);
 
 #[cfg(flowship_tray_png_2x)]
 fn icon_bytes(listening: bool) -> Option<&'static [u8]> {
@@ -108,13 +110,18 @@ fn drawn_icon(listening: bool) -> Image<'static> {
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let name = app.package_info().name.clone();
     let menu = Menu::new(app)?;
+    // One click turns the always-on listener off while it has the microphone (idea 1).
+    if WAKE_LISTENING.load(Ordering::SeqCst) {
+        menu.append(&MenuItem::with_id(app, "stop-listening", "Stop listening", true, None::<&str>)?)?;
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    }
     menu.append(&MenuItem::with_id(app, "open", format!("Open {name}"), true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "start", "Start dictation", true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "paste-last", "Paste last transcript", true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "copy-last", "Copy last transcript", true, None::<&str>)?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     if UPDATE_READY.load(Ordering::SeqCst) {
-        menu.append(&MenuItem::with_id(app, "update", format!("Update {name}"), true, None::<&str>)?)?;
+        menu.append(&MenuItem::with_id(app, "update", "Reload to update", true, None::<&str>)?)?;
     }
     menu.append(&MenuItem::with_id(app, "check-updates", "Check for updates", true, None::<&str>)?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -139,6 +146,7 @@ fn on_menu(app: &AppHandle, id: &str) {
     let Some(state) = app.try_state::<crate::state::AppState>() else { return };
     match id {
         "open" => crate::ui::show_main(app),
+        "stop-listening" => crate::listen::turn_off(app),
         "start" => state.dictation.ui(crate::dictation::UiCommand::Start { hands_free: true, command: false }),
         "paste-last" => crate::dictation::paste_last(app.clone()),
         "copy-last" => {
@@ -156,23 +164,25 @@ fn on_menu(app: &AppHandle, id: &str) {
     }
 }
 
-/// Switches the icon while recording.
-pub fn set_listening(app: &AppHandle, listening: bool) {
-    if LISTENING.swap(listening, Ordering::SeqCst) == listening {
-        return;
-    }
-    if let Some(tray) = app.tray_by_id(TRAY_ID)
-        && let Err(e) = tray.set_icon_with_as_template(Some(icon(listening)), true)
-    {
+/// The microphone indicator (idea 1): the icon shows the open microphone,
+/// for a dictation or for the wake word listener, and the tooltip says which.
+pub fn set_mic(app: &AppHandle, mic: crate::listen::MicState) {
+    let on = mic.on();
+    let changed = LISTENING.swap(on, Ordering::SeqCst) != on;
+    let listening_changed = WAKE_LISTENING.swap(mic.listening, Ordering::SeqCst) != mic.listening;
+    let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
+    if changed && let Err(e) = tray.set_icon_with_as_template(Some(icon(on)), true) {
         log::debug!("tray icon update failed: {e}");
+    }
+    let wake_word = app.try_state::<crate::state::AppState>().map(|s| flowship_core::listen::wake_word(&s.settings.get().wake_word).to_string()).unwrap_or_default();
+    let _ = tray.set_tooltip(Some(mic.label(&app.package_info().name, &wake_word)));
+    if listening_changed {
+        refresh_menu(app);
     }
 }
 
-/// Shows or hides "Update FlowShip" in the menu.
-pub fn set_update_ready(app: &AppHandle, ready: bool) {
-    if UPDATE_READY.swap(ready, Ordering::SeqCst) == ready {
-        return;
-    }
+/// Builds the menu again (the listening item follows the listener).
+pub fn refresh_menu(app: &AppHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
     match build_menu(app) {
         Ok(menu) => {
@@ -182,6 +192,14 @@ pub fn set_update_ready(app: &AppHandle, ready: bool) {
         }
         Err(e) => log::debug!("tray menu could not be built: {e}"),
     }
+}
+
+/// Shows or hides "Update FlowShip" in the menu.
+pub fn set_update_ready(app: &AppHandle, ready: bool) {
+    if UPDATE_READY.swap(ready, Ordering::SeqCst) == ready {
+        return;
+    }
+    refresh_menu(app);
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 /*
- * "FlowShip <version> is ready. Relaunch to update?" The dialog behind the
+ * "FlowShip <version> is ready. Reload to update?" The dialog behind the
  * update button and the update notice, with the release notes.
  */
 import { useId, useRef } from 'react';
@@ -9,7 +9,9 @@ import { FrameLayer } from '@ui/components/pixel';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import type { UpdateStatus } from '@/bridge/types';
 import { brand } from './brand';
-import { Note } from './kit';
+import { isDowngrade } from '@/bridge/areas/updates';
+import { MarkNote, Note } from './kit';
+import { onWindows, reloadWords } from './update-view';
 
 export interface UpdateDialogProps {
   open: boolean;
@@ -52,7 +54,7 @@ export function UpdateDialog({ open, onOpenChange, status, relaunching, onRelaun
               {brand.name} {version ?? 'update'} is ready.
             </h2>
             <p id={descriptionId} className="text-[14px] leading-6 text-ink-muted">
-              Relaunch to update? It takes a few seconds. Your history, dictionary, and settings stay just as they are.
+              {reloadWords(onWindows(), brand.name)}
             </p>
           </div>
         </div>
@@ -68,13 +70,17 @@ export function UpdateDialog({ open, onOpenChange, status, relaunching, onRelaun
         )}
 
         {status?.channel === 'dev' && <Note icon="branch">This build comes from the Dev channel, so expect a few rough edges.</Note>}
+        {status?.channel === 'stable' && version && isDowngrade(status.currentVersion, version) && (
+          <Note icon="branch">This is the newest Stable build. Its number is lower than the Dev build you have, which is expected when you go back to Stable.</Note>
+        )}
+        {status?.message && <MarkNote>{status.message}</MarkNote>}
 
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="secondary" disabled={relaunching} onClick={() => onOpenChange(false)}>
             Later
           </Button>
           <Button ref={relaunchRef} variant="primary" loading={relaunching} onClick={onRelaunch}>
-            {relaunching ? 'Relaunching' : 'Relaunch now'}
+            {relaunching ? 'Reloading' : 'Reload now'}
           </Button>
         </div>
       </div>

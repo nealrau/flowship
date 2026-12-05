@@ -8,6 +8,80 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+The Flow upgrade: Ghost mode, the approval queue, a wake word without a key, Buddies, Premium, a setup for each device, a Chrome extension, a reliable update system, and a live transcript.
+
+### Added
+
+- Ghost mode works. Flow does its steps in the background while you keep working, and a small indicator below the notch names the app it is in. [Ghost mode](docs/ghost-mode.md).
+- The approval queue: a small stack of cards at the right edge of the screen, with Allow, Deny, and Allow All. It never takes your typing focus.
+- A plain warning when Ghost mode and Rogue mode are both on.
+- Pixel icons for the ghost and for common apps, drawn in the repository.
+- Keys that start Flow: the talk key alone dictates, and on a new install the talk key with A asks Flow. Settings, Keyboard, Shortcuts changes them. [Starting Flow](docs/wake-word.md).
+- The wake word without a key, off until you turn it on, with a wake word of your own and a microphone indicator.
+- Setup questions for other agents: Claude or Codex can ask you the same setup questions as the FlowShip window.
+- One Keychain item for all your keys, read once per launch, and a one-pass permission step for Microphone, Accessibility, and Screen Recording.
+- Flow asks before it sends personal items (such as contact names) to a cloud model, and says which items. The data map in [docs/privacy.md](docs/privacy.md) lists every source.
+- Flow follows the same rules on every provider and says plainly when a model declines a task.
+- Flow picks the model when you add a key. Change is still there.
+- Flow Buddies: helpers that do parts of a large task at the same time. Flow asks first and says that they use your usage faster.
+- Premium, $12 a month with a Google account: Agent and Flow without your own key, paced after heavy use and never cut off. The Account and plan screen, the PREMIUM badge, and [docs/pricing.md](docs/pricing.md). Premium is not on sale until its service is switched on.
+- A setup for each device: FlowShip reads your Mac, you pick Best quality, Balanced, or Longest battery, and everything downloads in one pass.
+- The FlowShip Chrome extension, so Flow can work in a background tab. It is not in the Chrome Web Store yet. [Chrome](docs/chrome-extension.md).
+- One-click Flow MCP setup for Claude Code, Claude Desktop, and Codex in Settings, Other agents, and plugin files for Claude Code and Codex. [Flow MCP](docs/mcp.md).
+- Reload to update, signed update files for Stable and Dev, and draft releases that only the owner publishes. [Updates](docs/updates.md).
+- A faster Flow Agent: quick steps use a fast model, and a strong one plans. Each task keeps a timing record.
+- Names for the models FlowShip runs: Sounder, Sounder Europe, Sounder World, Helm, Tiller, Hailer, and for Premium Flagship and Clipper. Settings always shows the real model under each name.
+- The live transcript: a box in the popup that shows your words as you speak, with removed words struck through. Settings, Speech, Live transcript turns it off. [Live transcript](docs/live-transcript.md).
+- A Windows version, written but not yet built into an installer or tried on a PC.
+- A branded install window for the disk image, and a pixel Google icon on the sign-in buttons.
+- The dictation popup appears and leaves with a stepped pixel reveal.
+
+### Changed
+
+- Ninja mode is now Ghost mode everywhere. Saved settings that say ninja load as Ghost.
+- The button that offers an update now reads Reload to update.
+- Flow and Code use the key marked In use first, and Flow and Agent use Premium when no key is in use. Code stays on your own key.
+- The setup picks the speech model for you instead of asking you to choose.
+
+### Fixed
+
+- Ghost mode refused to work in the app you were using and kept retrying, and keys meant for web pages were usually ignored.
+- The planner for a remote model was rejected twice with "compiled grammar is too large".
+- Text pasted in Ghost mode could be typed twice, because Flow read the field back too early.
+- Flow's look no longer raises the Screen Recording prompt in the middle of a task. It says where to turn it on.
+- Release builds now carry the cloud service's address, so accounts and Premium work in an installed app.
+
+### Security
+
+- A request Flow only heard runs in Auto mode at most, never takes its mode from spoken words, waits 4 seconds with Stop on screen, and is one at a time.
+- Updates are signed with two keys. FlowShip trusts the Stable key for releases and the Dev key only for Dev builds, and the signature must name the exact version.
+- Every Mac build is signed with a stable identity, never ad hoc. Dev builds use their own certificate.
+- Flow's browser tools open without a question only an address you gave or a link on a page it read. Every other address asks first.
+- Flow asks before it changes a field that holds text it did not write, in every permission mode, in the app and in Chrome.
+- The cloud service takes a live Stripe key only when every live setting is in place, and its Stripe calls are limited to a short list.
+- Model files are checked against a signed record, and the Chrome extension talks to FlowShip only through Chrome's native messaging, with no open port.
+- A change another agent makes to your setup goes through the approval queue, and only your own Allow counts.
+
+### Behavior changes
+
+- A request Flow heard (the wake word without a key) shows its words for 4 seconds, runs in Auto mode at most, and asks Allow or Deny in the approval queue where it needs your OK. With Ask before running what Flow heard on, it asks first. A heard coding request waits in Code as a draft.
+- In Ghost mode a field that holds your text asks first, in every permission mode. Flow's keys and text go only into a field it focused itself or typed into by name.
+- In Ghost mode a menu command that acts on a window, such as Save or Send, runs only in a window Flow typed into or opened.
+- Changing the device choice never downloads by itself. A new choice that needs files shows Download and Not now.
+- An unpaid Premium renewal keeps Premium for 3 days, and a new purchase is refused while an invoice is unpaid.
+- The setup has seven steps: Hello, Permissions, the talk key, This Mac, Getting to know you, Try each mode, and Ready. Input Monitoring is no longer asked in setup.
+- On a new install the talk key with A asks Flow. An install from before keeps its keys, with no second key added.
+- The wake word without a key stops while Flow is speaking, while the screen is locked or asleep, and while you dictate.
+- Questions from Flow and from other agents appear in the approval queue. Nothing is denied for you any more.
+- A running task follows the stricter of the mode it started in and the mode set now. A looser mode never loosens a running task.
+- After a payment error on your OpenRouter key, Flow stops and asks before it uses a free model, which may train on what it is sent.
+- Flow opens an address it built itself only after asking. In Auto and Custom it asks before it types into a page on a site you did not name.
+- Longest battery uses the Mac's own voice for Flow's replies.
+- The live transcript is on by default, and people can see it if you share your screen.
+- Your saved keys move into one Keychain item once. If you say no when macOS asks, they stay where they are.
+- Dev builds stay drafts until the owner turns on Dev publishing. A Dev build is a different app to macOS, so switching channels asks the permission questions once.
+- A Flow MCP entry you wrote by hand is left alone by Connect and Disconnect, unless you ask to replace it.
+
 ## [0.1.2] - 2026-12-03
 
 ### Fixed

@@ -22,19 +22,27 @@
 mod log;
 
 pub mod brand;
+pub mod chrome;
+pub mod cli;
+pub mod install;
 pub mod jsonrpc;
 pub mod lines;
+/// Who holds the Windows pipe, and what the bridge says when it is not FlowShip (idea 9).
+pub mod pipe_owner;
+/// Every program FlowShip starts, with no console window on Windows (idea 9).
+pub mod process;
 pub mod relay;
 pub mod render;
 pub mod schema;
 pub mod server;
 pub mod tools;
+/// The Windows transport: a per-user named pipe (idea 9).
+#[cfg(windows)]
+pub mod winpipe;
 pub mod wire;
 
 pub use log::{Level, init_from_env as init_logging, set_level as set_log_level};
-pub use server::{
-    Config, LATEST_LEGACY, LEGACY_VERSIONS, MODERN_VERSIONS, SUPPORTED_VERSIONS, serve,
-};
+pub use server::{Config, LATEST_LEGACY, LEGACY_VERSIONS, MODERN_VERSIONS, SUPPORTED_VERSIONS, serve};
 
 /// The bridge's own version, from Cargo.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

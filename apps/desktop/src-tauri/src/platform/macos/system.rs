@@ -47,6 +47,9 @@ pub(crate) fn permission_state(kind: PermissionKind) -> PermissionState {
         PermissionKind::InputMonitoring => input_monitoring(),
         PermissionKind::Microphone => microphone(),
         PermissionKind::Automation => PermissionState::NotDetermined,
+        PermissionKind::ScreenRecording => screen_recording(),
+        PermissionKind::Contacts => crate::knowledge::contacts_permission(false),
+        PermissionKind::FullDiskAccess => full_disk_access(),
     }
 }
 
@@ -65,25 +68,75 @@ pub(crate) fn request_permission(kind: PermissionKind) -> PermissionState {
         }
         PermissionKind::Microphone => microphone(),
         PermissionKind::Automation => PermissionState::NotDetermined,
+        PermissionKind::ScreenRecording => {
+            if screen_recording() != PermissionState::Granted {
+                // SAFETY: a plain call that shows the system prompt the first
+                // time and lists FlowShip under Screen Recording.
+                unsafe { ffi::CGRequestScreenCaptureAccess() };
+            }
+            screen_recording()
+        }
+        PermissionKind::Contacts => crate::knowledge::contacts_permission(true),
+        // No prompt exists: the setup opens the Settings pane instead.
+        PermissionKind::FullDiskAccess => full_disk_access(),
     }
+}
+
+/// `CGPreflightScreenCaptureAccess` cannot tell "not asked" from "denied", so
+/// a missing grant reports `NotDetermined`, like Accessibility.
+fn screen_recording() -> PermissionState {
+    // SAFETY: a plain query without arguments.
+    if unsafe { ffi::CGPreflightScreenCaptureAccess() } { PermissionState::Granted } else { PermissionState::NotDetermined }
+}
+
+/// macOS has no query for Full Disk Access; a file only it opens tells.
+/// Safari's history is the one FlowShip reads with it.
+fn full_disk_access() -> PermissionState {
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+        return PermissionState::NotDetermined;
+    };
+    let probes = [home.join("Library/Safari/History.db"), home.join("Library/Safari/Bookmarks.plist"), home.join("Library/Application Support/com.apple.TCC/TCC.db")];
+    if probes.iter().any(|p| std::fs::File::open(p).is_ok()) { PermissionState::Granted } else { PermissionState::NotDetermined }
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGSessionCopyCurrentDictionary() -> core_foundation::dictionary::CFDictionaryRef;
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayIsAsleep(display: u32) -> u32;
+}
+
+/// macOS can tell whether the user is here (`user_present`).
+pub(crate) fn user_presence_known() -> bool {
+    true
+}
+
+/// The screen is unlocked and awake and this user is on the console.
+pub(crate) fn user_present() -> bool {
+    // SAFETY: returns a dictionary we own (create rule), or null outside a GUI session.
+    let raw = unsafe { CGSessionCopyCurrentDictionary() };
+    if raw.is_null() {
+        return false;
+    }
+    // SAFETY: `raw` is a live CFDictionary we own; wrapping takes that ownership.
+    let dict: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_create_rule(raw) };
+    let flag = |key: &str| dict.find(CFString::new(key)).and_then(|v| v.downcast::<CFBoolean>()).map(bool::from);
+    let locked = flag("CGSSessionScreenIsLocked").unwrap_or(false);
+    let on_console = flag("kCGSSessionOnConsoleKey").unwrap_or(true);
+    // SAFETY: plain queries without pointers.
+    let asleep = unsafe { CGDisplayIsAsleep(CGMainDisplayID()) } != 0;
+    !locked && on_console && !asleep
 }
 
 fn accessibility(prompt: bool) -> PermissionState {
     // SAFETY: reading an immutable CFString constant exported by HIServices.
-    let key =
-        unsafe { CFString::wrap_under_get_rule(accessibility_sys::kAXTrustedCheckOptionPrompt) };
-    let options =
-        CFDictionary::from_CFType_pairs(&[(key.as_CFType(), CFBoolean::from(prompt).as_CFType())]);
+    let key = unsafe { CFString::wrap_under_get_rule(accessibility_sys::kAXTrustedCheckOptionPrompt) };
+    let options = CFDictionary::from_CFType_pairs(&[(key.as_CFType(), CFBoolean::from(prompt).as_CFType())]);
     // SAFETY: `options` is a live CFDictionary for the duration of the call.
-    let trusted =
-        unsafe { accessibility_sys::AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) };
+    let trusted = unsafe { accessibility_sys::AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) };
     // The answer can lag a grant made while FlowShip runs; a key tap that can
     // be created is the grant (D96).
-    if trusted || super::keys::probe_active_tap() {
-        PermissionState::Granted
-    } else {
-        PermissionState::NotDetermined
-    }
+    if trusted || super::keys::probe_active_tap() { PermissionState::Granted } else { PermissionState::NotDetermined }
 }
 
 fn input_monitoring() -> PermissionState {
@@ -195,13 +248,7 @@ fn write_globe_pref(domain: &str, value: Option<i32>) -> Result<(), PlatformErro
     // SAFETY: live CF objects for the duration of the calls; the user and host
     // constants are CoreFoundation's own.
     let synced = unsafe {
-        ffi::CFPreferencesSetValue(
-            key.as_concrete_TypeRef(),
-            raw,
-            domain.as_concrete_TypeRef(),
-            ffi::kCFPreferencesCurrentUser,
-            ffi::kCFPreferencesAnyHost,
-        );
+        ffi::CFPreferencesSetValue(key.as_concrete_TypeRef(), raw, domain.as_concrete_TypeRef(), ffi::kCFPreferencesCurrentUser, ffi::kCFPreferencesAnyHost);
         ffi::CFPreferencesSynchronize(domain.as_concrete_TypeRef(), ffi::kCFPreferencesCurrentUser, ffi::kCFPreferencesAnyHost)
     };
     if synced == 0 {
@@ -277,43 +324,29 @@ pub(crate) fn globe_action_from_pref(value: Option<i64>) -> GlobeKeyAction {
 /// whose anchor is unconfirmed (an unknown anchor still opens Keyboard settings).
 pub(crate) fn settings_url(pane: SettingsPane) -> &'static str {
     match pane {
-        SettingsPane::Microphone => {
-            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone"
-        }
-        SettingsPane::Accessibility => {
-            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
-        }
-        SettingsPane::InputMonitoring => {
-            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ListenEvent"
-        }
-        SettingsPane::Automation => {
-            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Automation"
-        }
+        SettingsPane::Microphone => "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone",
+        SettingsPane::Accessibility => "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
+        SettingsPane::InputMonitoring => "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ListenEvent",
+        SettingsPane::Automation => "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Automation",
         SettingsPane::Keyboard => "x-apple.systempreferences:com.apple.Keyboard-Settings.extension",
-        SettingsPane::SpeechAndDictation => {
-            "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Dictation"
-        }
+        SettingsPane::SpeechAndDictation => "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Dictation",
+        SettingsPane::ScreenRecording => "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture",
+        SettingsPane::Contacts => "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Contacts",
+        SettingsPane::FullDiskAccess => "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
     }
 }
 
 pub(crate) fn open_settings_pane(pane: SettingsPane) -> Result<(), PlatformError> {
     let url = settings_url(pane);
-    let opened = autoreleasepool(|_| {
-        NSURL::URLWithString(&NSString::from_str(url))
-            .is_some_and(|ns_url| NSWorkspace::sharedWorkspace().openURL(&ns_url))
-    });
+    let opened = autoreleasepool(|_| NSURL::URLWithString(&NSString::from_str(url)).is_some_and(|ns_url| NSWorkspace::sharedWorkspace().openURL(&ns_url)));
     if opened {
         return Ok(());
     }
     // Fallback: the `open` tool exits as soon as the URL is handed off.
     match Command::new("/usr/bin/open").arg(url).status() {
         Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(PlatformError::Other(format!(
-            "could not open System Settings ({status})"
-        ))),
-        Err(error) => Err(PlatformError::Other(format!(
-            "could not open System Settings: {error}"
-        ))),
+        Ok(status) => Err(PlatformError::Other(format!("could not open System Settings ({status})"))),
+        Err(error) => Err(PlatformError::Other(format!("could not open System Settings: {error}"))),
     }
 }
 
@@ -421,10 +454,10 @@ mod tests {
         assert!(settings_url(SettingsPane::InputMonitoring).ends_with("?Privacy_ListenEvent"));
         assert!(settings_url(SettingsPane::Microphone).ends_with("?Privacy_Microphone"));
         assert!(settings_url(SettingsPane::Automation).ends_with("?Privacy_Automation"));
-        assert_eq!(
-            settings_url(SettingsPane::Keyboard),
-            "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
-        );
+        assert_eq!(settings_url(SettingsPane::Keyboard), "x-apple.systempreferences:com.apple.Keyboard-Settings.extension");
+        assert!(settings_url(SettingsPane::ScreenRecording).ends_with("?Privacy_ScreenCapture"));
+        assert!(settings_url(SettingsPane::Contacts).ends_with("?Privacy_Contacts"));
+        assert!(settings_url(SettingsPane::FullDiskAccess).ends_with("?Privacy_AllFiles"));
         for pane in [
             SettingsPane::Microphone,
             SettingsPane::Accessibility,
@@ -432,6 +465,9 @@ mod tests {
             SettingsPane::Automation,
             SettingsPane::Keyboard,
             SettingsPane::SpeechAndDictation,
+            SettingsPane::ScreenRecording,
+            SettingsPane::Contacts,
+            SettingsPane::FullDiskAccess,
         ] {
             assert!(settings_url(pane).starts_with("x-apple.systempreferences:"));
         }

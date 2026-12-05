@@ -55,22 +55,34 @@ fn read_wav(path: &Path) -> Result<Vec<f32>, String> {
 }
 
 fn words(s: &str) -> Vec<String> {
-    s.to_lowercase()
-        .chars()
-        .filter(|c| *c != '\'' && *c != '\u{2019}')
-        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-        .collect::<String>()
-        .split_whitespace()
-        .map(str::to_string)
-        .collect()
+    s.to_lowercase().chars().filter(|c| *c != '\'' && *c != '\u{2019}').map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect::<String>().split_whitespace().map(str::to_string).collect()
 }
 
 /// The same words with small numbers written as digits ("three" and "3" are
 /// one word), for a second score that ignores number style.
 fn numbers_as_digits(words: &[String]) -> Vec<String> {
     const NUMBERS: [&str; 21] = [
-        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
-        "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+        "twenty",
     ];
     words.iter().map(|w| NUMBERS.iter().position(|n| n == w).map(|i| i.to_string()).unwrap_or_else(|| w.clone())).collect()
 }
@@ -202,9 +214,7 @@ fn fixtures(dir: &str) -> Vec<Fixture> {
     wavs.into_iter()
         .filter_map(|wav| {
             let reference = fs::read_to_string(wav.with_extension("txt")).ok()?;
-            let context = fs::read_to_string(wav.with_extension("context"))
-                .map(|c| c.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect())
-                .unwrap_or_default();
+            let context = fs::read_to_string(wav.with_extension("context")).map(|c| c.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect()).unwrap_or_default();
             let name = wav.file_stem().unwrap().to_string_lossy().to_string();
             // "08-spanish.es-ES" names its locale; the rest are English.
             let language = name.split_once('.').map(|(_, l)| l.split('-').next().unwrap_or("en").to_string()).unwrap_or_else(|| "en".into());

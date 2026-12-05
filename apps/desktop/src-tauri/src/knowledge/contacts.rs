@@ -12,17 +12,39 @@ pub fn names() -> Result<Vec<KnownInput>, Note> {
     imp::names()
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Windows: the Windows Contacts folder (idea 9, `platform::windows::known`).
+#[cfg(target_os = "windows")]
+pub fn names() -> Result<Vec<KnownInput>, Note> {
+    let contacts = crate::platform::windows::known::contact_names().map_err(|e| Note { source: Source::Contacts, text: format!("The Windows Contacts folder could not be read: {e}"), fix: None })?;
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (given, family, nickname, company) in contacts {
+        from_contact(&given, &family, &nickname, &company, &mut out, &mut seen);
+    }
+    Ok(out)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn names() -> Result<Vec<KnownInput>, Note> {
     Err(Note { source: Source::Contacts, text: "Contacts are read on macOS only.".into(), fix: None })
 }
 
+/// Contacts permission for the setup's permission pass: the state, and with
+/// `ask` macOS's question when it has not been answered yet.
+#[cfg(target_os = "macos")]
+pub fn permission(ask: bool) -> crate::platform::PermissionState {
+    imp::permission(ask)
+}
+
+#[cfg(not(target_os = "macos"))]
+#[allow(dead_code)]
+pub fn permission(_ask: bool) -> crate::platform::PermissionState {
+    crate::platform::PermissionState::Granted
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn denied() -> Note {
-    Note {
-        source: Source::Contacts,
-        text: "Contacts are off for FlowShip in System Settings, so no names were read from them.".into(),
-        fix: Some("contacts".into()),
-    }
+    Note { source: Source::Contacts, text: "Contacts are off for FlowShip in System Settings, so no names were read from them.".into(), fix: Some("contacts".into()) }
 }
 
 /// People and companies from one contact's names, with no duplicates.
@@ -76,6 +98,24 @@ mod imp {
 
     fn unreadable() -> Note {
         Note { source: Source::Contacts, text: "Contacts could not be read on this Mac.".into(), fix: None }
+    }
+
+    pub fn permission(want: bool) -> crate::platform::PermissionState {
+        use crate::platform::PermissionState;
+        let Some(store_class) = AnyClass::get(c"CNContactStore") else { return PermissionState::Restricted };
+        // SAFETY: as in `names`; it never prompts.
+        let status: isize = unsafe { msg_send![store_class, authorizationStatusForEntityType: CONTACTS] };
+        match status {
+            AUTHORIZED | LIMITED => PermissionState::Granted,
+            NOT_DETERMINED if want => {
+                // SAFETY: +new on CNContactStore returns a retained store.
+                let store: Retained<AnyObject> = unsafe { msg_send![store_class, new] };
+                if ask(&store) { PermissionState::Granted } else { PermissionState::Denied }
+            }
+            NOT_DETERMINED => PermissionState::NotDetermined,
+            1 => PermissionState::Restricted,
+            _ => PermissionState::Denied,
+        }
     }
 
     pub fn names() -> Result<Vec<KnownInput>, Note> {
@@ -153,9 +193,7 @@ mod imp {
         });
         // SAFETY: -enumerateContactsWithFetchRequest:error:usingBlock: runs the
         // block for each contact before it returns; a null error pointer is allowed.
-        let ok: Bool = unsafe {
-            msg_send![store, enumerateContactsWithFetchRequest: &*request, error: std::ptr::null_mut::<*mut AnyObject>(), usingBlock: &*visit]
-        };
+        let ok: Bool = unsafe { msg_send![store, enumerateContactsWithFetchRequest: &*request, error: std::ptr::null_mut::<*mut AnyObject>(), usingBlock: &*visit] };
         let state = found.lock().map_err(|_| unreadable())?;
         if !ok.as_bool() && state.0.is_empty() {
             return Err(unreadable());
@@ -178,14 +216,6 @@ mod tests {
         from_contact("", "", "", "", &mut out, &mut seen);
         from_contact("+1 555 0100", "", "", "", &mut out, &mut seen);
         let got: Vec<(&str, &str, Option<&str>)> = out.iter().map(|k| (k.kind.as_str(), k.name.as_str(), k.detail.as_deref())).collect();
-        assert_eq!(
-            got,
-            vec![
-                ("person", "Robert Lee", None),
-                ("person", "Bobby", Some("Robert Lee")),
-                ("word", "Figment Studio", None),
-                ("person", "Ashlee Smith", None),
-            ]
-        );
+        assert_eq!(got, vec![("person", "Robert Lee", None), ("person", "Bobby", Some("Robert Lee")), ("word", "Figment Studio", None), ("person", "Ashlee Smith", None),]);
     }
 }

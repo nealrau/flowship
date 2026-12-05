@@ -1,3 +1,6 @@
+import { PREMIUM_BORDER, PREMIUM_COLORS, PREMIUM_FILL, PREMIUM_GREY } from '../packages/art/src/premium.ts';
+import { PLATE_COLORS } from '../packages/art/src/badge.ts';
+import { INSTALL_COLORS } from '../packages/art/src/install-window.ts';
 const hex = h => h.replace('#','').match(/../g).map(x => parseInt(x,16)/255);
 const lin = c => c <= 0.03928 ? c/12.92 : ((c+0.055)/1.055)**2.4;
 const L = h => { const [r,g,b] = hex(h).map(lin); return 0.2126*r + 0.7152*g + 0.0722*b; };
@@ -25,5 +28,35 @@ for (const [name,t] of Object.entries(themes)) {
   ];
   for (const [label,a,b,min] of rows) { const r = cr(a,b); if (r < min) failed++; console.log(`${(r>=min?'ok  ':'FAIL')} ${r.toFixed(2).padStart(6)}  (min ${min})  ${label}`); }
 }
+// The FLOWSHIP PREMIUM logo (docs/design/premium-logo.md): rainbow letters on their dark fill in both
+// themes, and variant C's grey step on the plate's face.
+console.log('== premium logo');
+const premiumRows = [
+  ...PREMIUM_COLORS.map((c, i) => [`premium letter ${i + 1} on the fill`, c, PREMIUM_FILL, 4.5]),
+  ['premium grey (day) on the day plate', PREMIUM_GREY.day, PLATE_COLORS.day.face, 4.5],
+  ['premium grey (dusk) on the dusk plate', PREMIUM_GREY.dusk, PLATE_COLORS.dusk.face, 4.5],
+  // The dark plate's and strip's border, against the fill and every surface they sit on, by day and at dusk.
+  ['premium border on the fill', PREMIUM_BORDER, PREMIUM_FILL, 3],
+  ...Object.entries(themes).flatMap(([name, t]) => [
+    [`premium border on paper (${name})`, PREMIUM_BORDER, t.paper, 3],
+    [`premium border on raised (${name})`, PREMIUM_BORDER, t.raised, 3],
+    [`premium border on sunken (${name})`, PREMIUM_BORDER, t.sunken, 3],
+  ]),
+  ['premium border on the day badge face', PREMIUM_BORDER, PLATE_COLORS.day.face, 3],
+  ['premium border on the dusk badge face', PREMIUM_BORDER, PLATE_COLORS.dusk.face, 3],
+];
+for (const [label,a,b,min] of premiumRows) { const r = cr(a,b); if (r < min) failed++; console.log(`${(r>=min?'ok  ':'FAIL')} ${r.toFixed(2).padStart(6)}  (min ${min})  ${label}`); }
+// The install window (docs/design/install-window.md): Finder writes the two icon names in black or in
+// white depending on the system, over the grey plate; both must read. The art's own ink and plates must show on the page.
+console.log('== install window');
+const installRows = [
+  ['Finder black name on the plate', '#000000', INSTALL_COLORS.plate, 4.5],
+  ['Finder white name on the plate', '#FFFFFF', INSTALL_COLORS.plate, 4.5],
+  ['ink text on the page', INSTALL_COLORS.ink, INSTALL_COLORS.page, 4.5],
+  ['plate vs page (graphic)', INSTALL_COLORS.plate, INSTALL_COLORS.page, 3],
+  ['plate border (ink) vs plate (graphic)', INSTALL_COLORS.ink, INSTALL_COLORS.plate, 3],
+  ['arrow shadow vs page (graphic)', INSTALL_COLORS.waveMid, INSTALL_COLORS.page, 1.5],
+];
+for (const [label,a,b,min] of installRows) { const r = cr(a,b); if (r < min) failed++; console.log(`${(r>=min?'ok  ':'FAIL')} ${r.toFixed(2).padStart(6)}  (min ${min})  ${label}`); }
 // Exit non-zero if any required pair fails, so CI can guard the palette.
 if (failed) process.exitCode = 1;

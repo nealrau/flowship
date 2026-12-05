@@ -51,12 +51,42 @@ pub fn catalogue() -> &'static [ToolDef] {
 }
 
 pub fn find(name: &str) -> Option<&'static ToolDef> {
-    catalogue().iter().find(|t| t.name == name)
+    catalogue().iter().chain(setup_tools()).find(|t| t.name == name)
 }
 
 /// The tools/list array.
 pub fn list_json() -> Value {
-    Value::Array(catalogue().iter().map(ToolDef::to_json).collect())
+    list_json_with(false)
+}
+
+/// The tools/list array; with `setup`, the first-time setup tools come last.
+/// They are listed only while FlowShip's interview is not complete.
+pub fn list_json_with(setup: bool) -> Value {
+    let setup_tools: &[ToolDef] = if setup { setup_tools() } else { &[] };
+    Value::Array(catalogue().iter().chain(setup_tools).map(ToolDef::to_json).collect())
+}
+
+/// The setup tools (idea 13): they relay the first-time interview's questions
+/// and answers, so a client such as Claude or Codex can run it with the user.
+pub fn setup_tools() -> &'static [ToolDef] {
+    static TOOLS: OnceLock<Vec<ToolDef>> = OnceLock::new();
+    TOOLS.get_or_init(build_setup)
+}
+
+/// True for the setup tools' names.
+pub fn is_setup_tool(name: &str) -> bool {
+    setup_tools().iter().any(|t| t.name == name)
+}
+
+/// What the server tells a client while the interview is not complete.
+pub fn setup_instructions() -> String {
+    fill(
+        "{app}'s first-time setup is not finished. If the user wants to finish it here, call \
+         setup_next, ask them its question in plain words, and send what they say with \
+         setup_answer (setup_skip if they would rather skip it). Repeat until setup_next says \
+         setup is complete. A permission question opens a System Settings pane; the user grants \
+         it themselves.",
+    )
 }
 
 /// The server `instructions`: short, factual, with the core in the first 512 characters.
@@ -92,10 +122,7 @@ pub fn check_arguments(tool: &ToolDef, args: &Value) -> Result<(), String> {
             }
             let url = text("url");
             if has("url") && !has_scheme(url) {
-                return Err(format!(
-                    "url needs a scheme, such as https://{}.",
-                    url.trim_start_matches('/')
-                ));
+                return Err(format!("url needs a scheme, such as https://{}.", url.trim_start_matches('/')));
             }
             Ok(())
         }
@@ -107,10 +134,7 @@ pub fn check_arguments(tool: &ToolDef, args: &Value) -> Result<(), String> {
             Ok(())
         }
         "menu" => {
-            let blank = args.get("path").and_then(Value::as_array).is_some_and(|p| {
-                p.iter()
-                    .any(|t| t.as_str().is_some_and(|s| s.trim().is_empty()))
-            });
+            let blank = args.get("path").and_then(Value::as_array).is_some_and(|p| p.iter().any(|t| t.as_str().is_some_and(|s| s.trim().is_empty())));
             if blank {
                 return Err("Each menu title in path must have text.".into());
             }
@@ -125,9 +149,7 @@ fn has_scheme(url: &str) -> bool {
         return false;
     };
     let mut chars = scheme.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-        && !rest.is_empty()
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) && !rest.is_empty()
 }
 
 /* ---------------------------------------------------------------- schemas */
@@ -246,12 +268,7 @@ fn build() -> Vec<ToolDef> {
     // read_only, destructive, idempotent, open_world
     type Hints = (bool, bool, bool, bool);
     const READ: Hints = (true, false, true, false);
-    let tool = |name: &'static str,
-                title: &str,
-                description: &str,
-                input_schema: Value,
-                output_schema: Value,
-                (read_only, destructive, idempotent, open_world): Hints| ToolDef {
+    let tool = |name: &'static str, title: &str, description: &str, input_schema: Value, output_schema: Value, (read_only, destructive, idempotent, open_world): Hints| ToolDef {
         name,
         title: fill(title),
         description: fill(description),
@@ -271,7 +288,7 @@ fn build() -> Vec<ToolDef> {
              this client is allowed, which macOS permissions {app} has (Accessibility for reading \
              and acting, Screen Recording for look), the user's permission mode (manual, auto, \
              rogue, or custom), whether {flow} works in Watch mode (apps come forward and a ring \
-             marks the screen) or Ninja mode (in the background), and whether {flow}'s voice is \
+             marks the screen) or Ghost mode (in the background), and whether {flow}'s voice is \
              on. It never waits for approval.",
             input(json!({}), &[]),
             json!({
@@ -296,7 +313,7 @@ fn build() -> Vec<ToolDef> {
                         "required": ["accessibility", "screen_recording"]
                     },
                     "permission_mode": {"type": "string", "enum": ["manual", "auto", "rogue", "custom"]},
-                    "execution_mode": {"type": "string", "enum": ["watch", "ninja"]},
+                    "execution_mode": {"type": "string", "enum": ["watch", "ghost"]},
                     "voice": {"type": "boolean"},
                     "front_app": app_ref(),
                     "verdict": verdict()
@@ -395,9 +412,9 @@ fn build() -> Vec<ToolDef> {
                     "element": element_arg(""),
                     "action": {
                         "type": "string",
-                        "enum": ["press", "show_menu", "increment", "decrement", "confirm", "cancel", "pick", "raise"],
+                        "enum": ["press", "show_menu", "increment", "decrement", "confirm", "cancel", "pick", "raise", "focus"],
                         "default": "press",
-                        "description": "Accessibility action to perform; it must be one the element lists. Default press."
+                        "description": "Accessibility action to perform; it must be one the element lists. Default press. focus puts the keyboard focus in the element; in Ghost mode only a text field takes it, and key, type without an element, and menu commands that edit go only to the text field you focused or typed into by its id. Any other menu command runs only when the window in front in that app is one you typed into or opened with File > New, or when the command is for the whole app (About, Settings, File > New). Help menu items and File > Open bring something forward and are refused in Ghost mode. A field that already holds text Flow did not write is the person's: they are asked first, and you are told only their answer."
                     }
                 }),
                 &["element"],
@@ -512,7 +529,7 @@ fn build() -> Vec<ToolDef> {
              in the app that handles its scheme), or a System Settings pane such as \
              accessibility, screen recording, wifi, bluetooth, displays, sound, notifications, or \
              keyboard. Takes exactly one of app, url, or settings. In Watch mode the app comes \
-             forward; in Ninja mode it opens in the background where macOS allows.",
+             forward; in Ghost mode it opens in the background where macOS allows.",
             input(
                 json!({
                     "app": app_arg("to open"),
@@ -675,13 +692,118 @@ fn build() -> Vec<ToolDef> {
     ]
 }
 
+fn question() -> Value {
+    json!({
+        "type": ["object", "null"],
+        "description": "A setup question, or null when there is none.",
+        "properties": {
+            "id": {"type": "string", "description": "Pass this to setup_answer or setup_skip."},
+            "prompt": {"type": "string", "description": "The question, as the user should hear it."},
+            "hint": {"type": "string", "description": "A short note on what the answer is used for."},
+            "kind": {"type": "string", "enum": ["text", "choice", "permission"], "description": "text: any answer. choice: one of choices. permission: the user grants it in System Settings."},
+            "choices": {"type": "array", "items": {"type": "string"}}
+        },
+        "required": ["id", "prompt", "kind"]
+    })
+}
+
+fn build_setup() -> Vec<ToolDef> {
+    let tool = |name: &'static str, title: &str, description: &str, input_schema: Value, output_schema: Value, (read_only, destructive, idempotent, open_world): (bool, bool, bool, bool)| ToolDef {
+        name,
+        title: fill(title),
+        description: fill(description),
+        input_schema,
+        output_schema,
+        read_only,
+        destructive,
+        idempotent,
+        open_world,
+    };
+    let id_arg = json!({"type": "string", "minLength": 1, "maxLength": 100, "description": "The question id from setup_next."});
+    vec![
+        tool(
+            "setup_next",
+            "Next setup question",
+            "Returns the next question of {app}'s first-time setup, and which questions are \
+             answered and remaining, and the state of the macOS permissions it needs. Present \
+             only while the setup is not finished. The first use waits until the user allows \
+             this client in {app}. A question of kind permission cannot be \
+             answered by a client: setup_answer opens the right System Settings pane and reports \
+             the state, and the user grants it.",
+            input(json!({}), &[]),
+            json!({
+                "type": "object",
+                "properties": {
+                    "complete": {"type": "boolean", "description": "True when the setup is finished."},
+                    "question": question(),
+                    "answered": {"type": "array", "items": {"type": "string"}},
+                    "remaining": {"type": "array", "items": {"type": "string"}},
+                    "permissions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": {"type": "string"},
+                                "state": {"type": "string"},
+                                "required": {"type": "boolean"}
+                            },
+                            "required": ["kind", "state"]
+                        }
+                    }
+                },
+                "required": ["complete"]
+            }),
+            (true, false, true, false),
+        ),
+        tool(
+            "setup_answer",
+            "Answer a setup question",
+            "Saves the user's answer to one setup question in {app} and returns what {app} heard \
+             and the next question. The answer changes {app}'s own settings and what {flow} knows \
+             about the user, as the in-app setup does. The first use waits until the user allows \
+             this client in {app}.",
+            input(
+                json!({
+                    "id": id_arg,
+                    "answer": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "What the user said, in their words. For a choice question, one of its choices."}
+                }),
+                &["id", "answer"],
+            ),
+            setup_step_result(),
+            (false, false, true, false),
+        ),
+        tool(
+            "setup_skip",
+            "Skip a setup question",
+            "Skips one setup question in {app} (the user can answer it later in {app}) and \
+             returns the next question. The first use waits until the user allows this client in \
+             {app}.",
+            input(json!({ "id": id_arg }), &["id"]),
+            setup_step_result(),
+            (false, false, true, false),
+        ),
+    ]
+}
+
+fn setup_step_result() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "said_back": {"type": "string", "description": "What the app understood, in a sentence."},
+            "complete": {"type": "boolean", "description": "True when this was the last question."},
+            "next": question()
+        },
+        "required": ["complete"]
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn every_schema_is_supported_by_the_validator() {
-        for t in catalogue() {
+        for t in catalogue().iter().chain(setup_tools()) {
             schema::check(&t.input_schema).unwrap_or_else(|e| panic!("{} input: {e}", t.name));
             schema::check(&t.output_schema).unwrap_or_else(|e| panic!("{} output: {e}", t.name));
         }
@@ -698,10 +820,7 @@ mod tests {
         assert!(check("point", json!({"element": "e1", "x": 1, "y": 2})).is_err());
         assert!(check("open", json!({"url": "https://example.com"})).is_ok());
         assert!(check("open", json!({"url": "mailto:a@example.com"})).is_ok());
-        assert_eq!(
-            check("open", json!({"url": "example.com"})).unwrap_err(),
-            "url needs a scheme, such as https://example.com."
-        );
+        assert_eq!(check("open", json!({"url": "example.com"})).unwrap_err(), "url needs a scheme, such as https://example.com.");
         assert!(check("open", json!({"app": "Notes", "url": "https://x.y"})).is_err());
         assert!(check("open", json!({})).is_err());
         assert!(check("key", json!({"keys": "  "})).is_err());

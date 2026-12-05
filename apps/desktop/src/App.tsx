@@ -7,7 +7,9 @@ import { MainWindow } from '@/routes/main';
 import { Onboarding } from '@/routes/onboarding';
 import { PreviewMenu } from '@/components/preview-menu';
 import { AgentOverlay } from '@/components/agent-overlay';
+import { ApprovalsRoute } from '@/routes/approvals';
 import { lazy, Suspense } from 'react';
+import { useDeviceMotion } from '@/lib/use-device';
 
 // The marketing site is only part of the local preview (pnpm dev). Production
 // builds of the native app drop this import entirely.
@@ -20,8 +22,11 @@ const SiteApp = import.meta.env.DEV ? lazy(() => import('@site/App').then((m) =>
  */
 export function App() {
   const route = useRoute();
+  // The performance choice sets how much this window animates (idea 10).
+  useDeviceMotion();
   if (route.startsWith('/bubble')) return <BubbleRoute />;
   if (route.startsWith('/overlay')) return <AgentOverlay />;
+  if (route.startsWith('/approvals')) return <ApprovalsRoute />;
 
   let page;
   if (route.startsWith('/gallery')) page = <Gallery />;

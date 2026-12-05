@@ -1,5 +1,5 @@
 /*
- * Step 7, Ready: the shortcuts on one card, an honest summary of anything
+ * The last step, Ready: the shortcuts on one card, an honest summary of anything
  * still missing with a way back to fix it, and where FlowShip lives from now
  * on. The footer's Open FlowShip finishes onboarding.
  */
@@ -10,7 +10,7 @@ import { PixelIcon } from '@ui/icons/PixelIcon';
 import { useOnboarding } from './context';
 import { FlowSays } from './flow-says';
 import { Card, PushKeycaps, Tick } from './kit';
-import { APP, chosenSpeechModel, effectivePushKey, keyOk, permissionsOk, pushKeyWords, speechOk, type StepId } from './steps';
+import { APP, chosenSpeechModel, effectivePushKey, keyOk, permissionsOk, pushKeyWords, speechOk, stepTitle, type StepId } from './steps';
 
 function Plus() {
   return (
@@ -92,7 +92,7 @@ export function ReadyStep() {
       : { ok: false, text: 'The Globe key still has its own job, so fn may open something else.', fix: { step: 'key', label: 'Go to fn key' } },
     modelReady
       ? { ok: true, text: `Speech: ${model?.name ?? 'ready'}${model?.source === 'built-into-macos' ? ', built into macOS' : ''}.` }
-      : { ok: false, text: 'No speech model is ready yet.', fix: { step: 'models', label: 'Go to Speech model' } },
+      : { ok: false, text: 'No speech model is ready yet.', fix: { step: 'device', label: `Go to ${stepTitle('device', platform)}` } },
   ];
   const missing = checks.filter((c) => !c.ok).length;
 

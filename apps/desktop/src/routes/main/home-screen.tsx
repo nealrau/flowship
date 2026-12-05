@@ -35,6 +35,7 @@ import { Keys, LinkButton, Panel, Rule, Screen, ScreenHeader, Stat } from './kit
 import { PagePanel, PageTabs, useFitCount } from './pages';
 import { pagesOf } from './routes';
 import { RunsWhere } from './runs-where';
+import { PlanMark } from './account/plan-mark';
 import { StreakPage } from './streak';
 import { LearnNudge } from './context-screen';
 
@@ -90,6 +91,9 @@ const PANE_NAME: Record<PermissionKind, string> = {
   accessibility: 'Accessibility',
   inputMonitoring: 'Input Monitoring',
   automation: 'Automation',
+  screenRecording: 'Screen Recording',
+  contacts: 'Contacts',
+  fullDiskAccess: 'Full Disk Access',
 };
 
 function permissionIssue(kind: PermissionKind, state: PermissionState, why: string, windows: boolean): Issue {
@@ -111,6 +115,7 @@ function findIssues(p: PermissionStatus | null, pushKey: string | undefined, pla
   const issues: Issue[] = [];
   if (p.microphone !== 'granted') issues.push(permissionIssue('microphone', p.microphone, `So ${brand.name} can hear you.`, windows));
   if (!windows && p.accessibility !== 'granted') issues.push(permissionIssue('accessibility', p.accessibility, `So ${brand.name} can type into other apps.`, windows));
+  if (!windows && p.screenRecording !== 'granted') issues.push(permissionIssue('screenRecording', p.screenRecording, `So ${brand.assistantName} can see the window you ask about.`, windows));
   const globe = GLOBE_DOES[p.globeKeyAction];
   if (!windows && (pushKey ?? 'fn') === 'fn' && globe) {
     issues.push({
@@ -525,7 +530,21 @@ export function HomeScreen({ page }: { page?: string } = {}) {
   const platform = system?.platform;
   const talk = pushKeyCaps(settings?.pushKey, platform);
   const talkWords = pushKeyWords(settings?.pushKey, platform);
-  const issues = findIssues(permissions, settings?.pushKey, platform, setPermissions);
+  // A saved key the keychain did not give back (a Deny, a lost item) needs attention (idea 2).
+  const [keyProblems, setKeyProblems] = useState<string[]>([]);
+  useEffect(() => {
+    void bridge.privacy.keyProblems().then(setKeyProblems).catch(() => {});
+  }, []);
+  const issues = [
+    ...findIssues(permissions, settings?.pushKey, platform, setPermissions),
+    ...keyProblems.map((provider) => ({
+      id: `key-${provider}`,
+      title: 'An API key',
+      line: `Your ${provider} key is saved, but the keychain did not give it back. Add it again in Code.`,
+      action: 'Open Code',
+      fix: async () => go('code'),
+    })),
+  ];
   const hello = useGreeting(settings?.displayName ?? '');
   const pages = pagesOf('home');
   const current = pages.some((p) => p.id === page) ? (page as string) : 'start';
@@ -539,7 +558,7 @@ export function HomeScreen({ page }: { page?: string } = {}) {
 
   return (
     <Screen>
-      <ScreenHeader title={PAGE_TITLE[current] ?? hello} marker={<RunsWhere where="local" />} className="pb-3" />
+      <ScreenHeader title={PAGE_TITLE[current] ?? hello} marker={<PlanMark show={!PAGE_TITLE[current]}><RunsWhere where="local" /></PlanMark>} className="pb-3" />
       <div data-page-root className="flex flex-col gap-4">
         <PageTabs view="home" pages={pages} current={current} label="Home pages" idBase="home" />
         <PagePanel idBase="home" page={current} className="gap-5">

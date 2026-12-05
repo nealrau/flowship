@@ -14,7 +14,7 @@
  *
  * Model sizes match the pinned downloads in apps/desktop/src-tauri/src/models.rs.
  */
-import { brand } from '@site/brand';
+import { brand, models } from '@site/brand';
 import { Icon } from '@site/components/icon';
 import { useMedia } from '@site/lib/media';
 import { Laptop } from '@art/Laptop.tsx';
@@ -28,10 +28,10 @@ const SPECS: { icon: IconName; label: string; value: string; note?: string }[] =
   {
     icon: 'waveform',
     label: 'Speech',
-    value: 'Parakeet, an open model that runs on your Mac',
-    note: 'About a 480 MB download during setup. Other languages use Whisper, about 540 MB.',
+    value: `${models.sounder.name}, on your Mac`,
+    note: `Runs on ${models.sounder.runsOn}, an open model: about a 480 MB download during setup. Other languages use ${models.sounderWorld.name} (${models.sounderWorld.runsOn}), about 540 MB.`,
   },
-  { icon: 'agent', label: 'Agent', value: "Flow's own model, on your Mac", note: 'A 1.1 GB download, or 2.5 GB with 12 GB of memory or more' },
+  { icon: 'agent', label: 'Agent', value: `${models.tiller.name} or ${models.helm.name}, open models that run on your Mac`, note: `${models.tiller.name} (${models.tiller.runsOn}) is a 1.1 GB download; ${models.helm.name} (${models.helm.runsOn}) is 2.5 GB, with 12 GB of memory or more` },
   { icon: 'code', label: 'Code mode', value: 'Your own API key', note: 'From any AI provider, including free ones' },
   { icon: 'app-window', label: 'Windows', value: 'Windows 11, coming later' },
 ];

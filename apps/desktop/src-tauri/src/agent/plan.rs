@@ -9,6 +9,7 @@ use super::types::{AgentPlan, Args, PlanStep, StepStatus};
 use crate::platform::AppInfo;
 use flowship_core::agent::{StepDraft, TOOLS, fallback_plan, validate};
 use flowship_core::known::{Known, KnownKind, squash};
+use flowship_core::listen::Origin;
 use serde_json::{Map, Value, json};
 
 /// The engine's deadline for a plan; the Rust side waits a little longer.
@@ -113,11 +114,7 @@ pub fn read_engine_answer(result: &Value) -> Result<EngineAnswer, String> {
         };
         drafts.push((StepDraft { title: clip_title(&title), tool, args }, text(step.get("detail"))));
     }
-    Ok(EngineAnswer {
-        summary: text(result.get("summary")).unwrap_or_default(),
-        reasoning: text(result.get("reasoning")),
-        steps: drafts,
-    })
+    Ok(EngineAnswer { summary: text(result.get("summary")).unwrap_or_default(), reasoning: text(result.get("reasoning")), steps: drafts })
 }
 
 fn clip_title(title: &str) -> String {
@@ -126,7 +123,21 @@ fn clip_title(title: &str) -> String {
 
 /// Builds the plan from the engine's outcome, falling back to the built-in
 /// plans when the engine failed, timed out, or proposed an invalid plan.
+#[cfg(test)]
 pub fn build_plan(request: &str, engine: Result<Value, String>, windows: bool, id: String, created_at: String) -> Result<BuiltPlan, String> {
+    build_plan_from(Origin::Person, request, engine, windows, id, created_at)
+}
+
+/// What the log says about why a plan could not be used. A model wrote parts
+/// of `reason`, and for a request the always-on listener heard those can
+/// repeat the heard words (a blocked command, for example): then the log
+/// keeps what happened and the reason's length, never its text.
+pub fn reason_line(origin: Origin, what: &str, reason: &str) -> String {
+    if origin.may_log_model_text() { format!("agent: {what} {reason}") } else { format!("agent: {what} [a heard request: the reason, {} characters, is not logged]", reason.chars().count()) }
+}
+
+/// `build_plan` for a request of this origin (it decides what the log may hold).
+pub fn build_plan_from(origin: Origin, request: &str, engine: Result<Value, String>, windows: bool, id: String, created_at: String) -> Result<BuiltPlan, String> {
     let answered = engine.is_ok();
     let answer = engine.and_then(|v| read_engine_answer(&v));
     let engine_reason = match answer {
@@ -146,16 +157,7 @@ pub fn build_plan(request: &str, engine: Result<Value, String>, windows: bool, i
             if fallback_plan(request).is_none() {
                 let summary = if answer.summary.is_empty() { "Flow's tools cannot do that yet.".to_string() } else { answer.summary };
                 return Ok(BuiltPlan {
-                    plan: AgentPlan {
-                        id,
-                        request: request.into(),
-                        summary,
-                        reasoning: answer.reasoning,
-                        reply: None,
-                        steps: Vec::new(),
-                        model: ON_DEVICE.into(),
-                        created_at,
-                    },
+                    plan: AgentPlan { id, request: request.into(), summary, reasoning: answer.reasoning, reply: None, steps: Vec::new(), model: ON_DEVICE.into(), created_at },
                     args: Vec::new(),
                 });
             }
@@ -163,15 +165,12 @@ pub fn build_plan(request: &str, engine: Result<Value, String>, windows: bool, i
         }
         Err(e) => e,
     };
-    log::info!("agent: using a built-in plan because {engine_reason}");
+    log::info!("{}", reason_line(origin, "using a built-in plan because", &engine_reason));
     let drafts = fallback_plan(request).ok_or_else(|| {
         if answered {
             "Flow could not make a safe plan for that with its tools.".to_string()
         } else {
-            format!(
-                "Flow could not make a plan for that. The on-device model is not available right now, and {} has no built-in plan for this request.",
-                crate::brand::app_name()
-            )
+            format!("Flow could not make a plan for that. The on-device model is not available right now, and {} has no built-in plan for this request.", crate::brand::app_name())
         }
     })?;
     validate(&drafts, windows).map_err(|e| format!("Flow could not make a safe plan for that ({e:?})."))?;
@@ -222,10 +221,8 @@ pub enum Fit {
 }
 
 /// Verbs for reaching a person.
-const PEOPLE_VERBS: &[&str] = &[
-    "text", "message", "msg", "email", "mail", "call", "facetime", "tell", "ask", "remind", "invite", "dm", "ping", "send", "reply", "write", "thank",
-    "congratulate", "wish",
-];
+const PEOPLE_VERBS: &[&str] =
+    &["text", "message", "msg", "email", "mail", "call", "facetime", "tell", "ask", "remind", "invite", "dm", "ping", "send", "reply", "write", "thank", "congratulate", "wish"];
 /// File chores Flow's own file tools do.
 const FILE_VERBS: &[&str] = &["move", "rename", "tidy", "clean", "sort", "organize", "organise", "zip", "trash", "delete", "list", "copy"];
 const FILE_WORDS: &[&str] = &["file", "files", "folder", "folders", "screenshot", "screenshots", "download", "downloads", "desktop", "documents", "pdf", "pdfs"];
@@ -304,15 +301,87 @@ fn title_case(s: &str) -> String {
 
 /// Verbs for work inside apps and pages.
 const SCREEN_VERBS: &[&str] = &[
-    "complete", "finish", "solve", "answer", "fill", "write", "draft", "reply", "respond", "summarize", "summarise", "review", "edit", "proofread", "translate",
-    "research", "compare", "book", "schedule", "practice", "practise", "study", "grade", "submit", "type", "click", "scroll", "watch", "listen", "transcribe",
-    "comment", "post", "rsvp", "unsubscribe", "checkout",
+    "complete",
+    "finish",
+    "solve",
+    "answer",
+    "fill",
+    "write",
+    "draft",
+    "reply",
+    "respond",
+    "summarize",
+    "summarise",
+    "review",
+    "edit",
+    "proofread",
+    "translate",
+    "research",
+    "compare",
+    "book",
+    "schedule",
+    "practice",
+    "practise",
+    "study",
+    "grade",
+    "submit",
+    "type",
+    "click",
+    // One clear action on screen goes straight to the screen task, which plans and acts in one turn (Agent speed).
+    "press",
+    "tap",
+    "tick",
+    "untick",
+    "toggle",
+    "scroll",
+    "watch",
+    "listen",
+    "transcribe",
+    "comment",
+    "post",
+    "rsvp",
+    "unsubscribe",
+    "checkout",
 ];
 /// Things that live inside apps and pages.
 const SCREEN_THINGS: &[&str] = &[
-    "homework", "assignment", "assignments", "worksheet", "quiz", "quizzes", "test", "exam", "lesson", "problems", "questions", "essay", "form", "email",
-    "emails", "inbox", "message", "messages", "document", "doc", "spreadsheet", "slides", "presentation", "article", "cart", "flight", "flights", "hotel",
-    "reservation", "meeting", "deltamath", "canvas", "classroom", "khan", "quizlet", "schoology", "ixl",
+    "homework",
+    "assignment",
+    "assignments",
+    "worksheet",
+    "quiz",
+    "quizzes",
+    "test",
+    "exam",
+    "lesson",
+    "problems",
+    "questions",
+    "essay",
+    "form",
+    "email",
+    "emails",
+    "inbox",
+    "message",
+    "messages",
+    "document",
+    "doc",
+    "spreadsheet",
+    "slides",
+    "presentation",
+    "article",
+    "cart",
+    "flight",
+    "flights",
+    "hotel",
+    "reservation",
+    "meeting",
+    "deltamath",
+    "canvas",
+    "classroom",
+    "khan",
+    "quizlet",
+    "schoology",
+    "ixl",
 ];
 /// Ways of pointing at what is on screen now.
 const ON_SCREEN: &[&str] = &["this page", "this tab", "the tab", "my tabs", "on screen", "on my screen", "what's on", "what is on", "this window", "this site", "this video", "this email"];
@@ -357,32 +426,27 @@ pub fn fit(request: &str, known: &[Known]) -> Fit {
 /// Verbs that ask for work inside an app: "play", "make", "add", "find".
 fn is_verb_like(word: &str) -> bool {
     const WORK: &[&str] = &[
-        "play", "pause", "skip", "make", "create", "add", "new", "find", "search", "look", "change", "set", "turn", "move", "copy", "paste", "save", "export",
-        "share", "rename", "delete", "remove", "start", "record", "join", "mute", "unmute", "sort", "filter", "print", "download", "upload", "sign",
-        "log", "check", "update", "install", "buy", "order", "pay", "cancel",
+        "play", "pause", "skip", "make", "create", "add", "new", "find", "search", "look", "change", "set", "turn", "move", "copy", "paste", "save", "export", "share", "rename", "delete", "remove",
+        "start", "record", "join", "mute", "unmute", "sort", "filter", "print", "download", "upload", "sign", "log", "check", "update", "install", "buy", "order", "pay", "cancel",
     ];
     WORK.contains(&word)
 }
 
 /// What a screen task runs on, for the plan's model line.
 pub fn screen_model_label(provider: &str, provider_name: &str, model: &str) -> String {
-    if provider == "anthropic" { "Claude, with your Anthropic key".into() } else { format!("{model}, with your {provider_name} key") }
+    match provider {
+        "anthropic" => "Claude, with your Anthropic key".into(),
+        // Premium picks its model on the service and needs no key of the user's.
+        crate::code::PREMIUM => provider_name.to_string(),
+        _ => format!("{model}, with your {provider_name} key"),
+    }
 }
 
 /// A request too big for Flow's on-device model when no saved key can take
 /// it: no steps, and a plain line on what would let Flow do it.
 pub fn needs_key_plan(request: &str, why: &str, id: String, created_at: String) -> BuiltPlan {
     BuiltPlan {
-        plan: AgentPlan {
-            id,
-            request: request.into(),
-            summary: why.into(),
-            reasoning: None,
-            reply: Some(why.into()),
-            steps: Vec::new(),
-            model: ON_DEVICE.into(),
-            created_at,
-        },
+        plan: AgentPlan { id, request: request.into(), summary: why.into(), reasoning: None, reply: Some(why.into()), steps: Vec::new(), model: ON_DEVICE.into(), created_at },
         args: Vec::new(),
     }
 }
@@ -419,6 +483,32 @@ pub fn screen_task_plan(request: &str, goal: &str, model: &str, id: String, crea
     }
 }
 
+/// Planning with the user's key failed (the provider rejected the request,
+/// or declined): the user reads why in one plain line before what Flow does
+/// instead, rather than the fallback happening silently.
+pub fn note_remote_failure(built: &mut BuiltPlan, why: &str) {
+    let line = format!("{} I went on another way.", failure_line(why));
+    built.plan.reply = Some(match built.plan.reply.take().filter(|r| !r.trim().is_empty()) {
+        Some(reply) => format!("{line} {reply}"),
+        None => line,
+    });
+}
+
+fn failure_line(why: &str) -> String {
+    // Every Premium error names the service; any other is about the user's own key.
+    let premium = crate::code::premium::name();
+    let with = if why.contains(&premium) { premium } else { "your key".to_string() };
+    format!("Planning with {with} did not work: {}.", why.trim().trim_end_matches('.'))
+}
+
+/// An error that ends planning, with the reason the key could not plan in front of it.
+pub fn with_remote_failure(error: &str, why: Option<&str>) -> String {
+    match why {
+        Some(why) => format!("{} {error}", failure_line(why)),
+        None => error.to_string(),
+    }
+}
+
 /// The summary, the reasoning, and what Flow says about a built-in plan.
 fn builtin_summary(drafts: &[StepDraft]) -> (String, Option<String>, String) {
     if drafts.iter().any(|d| d.tool == "handoff.install") {
@@ -434,17 +524,7 @@ fn builtin_summary(drafts: &[StepDraft]) -> (String, Option<String>, String) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn assemble(
-    request: &str,
-    drafts: &[StepDraft],
-    details: Vec<Option<String>>,
-    summary: String,
-    reasoning: Option<String>,
-    model: String,
-    windows: bool,
-    id: String,
-    created_at: String,
-) -> BuiltPlan {
+fn assemble(request: &str, drafts: &[StepDraft], details: Vec<Option<String>>, summary: String, reasoning: Option<String>, model: String, windows: bool, id: String, created_at: String) -> BuiltPlan {
     let valid = validate(drafts, windows).unwrap_or_default();
     let steps = valid
         .iter()
@@ -466,10 +546,7 @@ fn assemble(
             args: Some(v.args.iter().cloned().collect()),
         })
         .collect();
-    BuiltPlan {
-        plan: AgentPlan { id, request: request.into(), summary, reasoning, reply: None, steps, model, created_at },
-        args: valid.into_iter().map(|v| v.args).collect(),
-    }
+    BuiltPlan { plan: AgentPlan { id, request: request.into(), summary, reasoning, reply: None, steps, model, created_at }, args: valid.into_iter().map(|v| v.args).collect() }
 }
 
 /// Before the store page is known: what the install step will ask of the user.
@@ -479,10 +556,40 @@ fn handoff_preview() -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A reason a model wrote can repeat heard words: for a heard request the log keeps its length only.
+    #[test]
+    fn heard_plan_reasons_are_logged_as_lengths_only() {
+        let reason = "the remote plan was not valid (ShellNotAllowed(\"rm -rf ~/Documents heard-words-canary\"))";
+        let heard = reason_line(Origin::Heard, "the remote plan could not be used:", reason);
+        assert!(!heard.contains("heard-words-canary") && !heard.contains("rm -rf"), "{heard}");
+        assert!(heard.starts_with("agent: the remote plan could not be used:") && heard.contains(&format!("{} characters", reason.chars().count())), "{heard}");
+        let own = reason_line(Origin::Person, "the remote plan could not be used:", reason);
+        assert!(own.contains("heard-words-canary"), "the person's own request logs the reason as before");
+    }
+
     use super::*;
 
     fn build(request: &str, engine: Result<Value, String>) -> Result<BuiltPlan, String> {
         build_plan(request, engine, false, "p1".into(), "2026-12-02T10:00:00.000Z".into())
+    }
+
+    #[test]
+    fn plan_schema_rejected_or_declined_planning_is_said_plainly() {
+        // The body Anthropic sends with a 400 for a schema too complex to compile, read as the app reads it.
+        let recorded = r#"{"type":"error","error":{"type":"invalid_request_error","message":"Schema is too complex for compilation."},"request_id":"req_1"}"#;
+        let why = crate::code::net::http_error("Anthropic", 400, recorded);
+        let mut built = screen_task_plan("Do my math homework", "Do my math homework", "Groq", "p1".into(), "2026-12-04T10:00:00.000Z".into());
+        note_remote_failure(&mut built, &why);
+        let reply = built.plan.reply.unwrap();
+        assert!(reply.starts_with("Planning with your key did not work: Anthropic did not accept the request (Schema is too complex for compilation.). I went on another way."), "{reply}");
+        assert!(reply.ends_with("On it. I'll work in your open apps and show each step."));
+        // With no other way to go on, the error the user sees still starts with that line.
+        let ended = with_remote_failure("Add an API key in Code, Key and folder.", Some(&why));
+        assert!(ended.starts_with("Planning with your key did not work: Anthropic did not accept the request") && ended.ends_with("Add an API key in Code, Key and folder."));
+        assert_eq!(with_remote_failure("x", None), "x");
+        // Premium is not the user's key, and the line says so.
+        let paced = with_remote_failure("Add an API key.", Some("FlowShip Premium is pacing itself after heavy use and could plan again in about 4 minutes"));
+        assert!(paced.starts_with("Planning with FlowShip Premium did not work: FlowShip Premium is pacing itself"), "{paced}");
     }
 
     #[test]
@@ -596,7 +703,7 @@ mod tests {
     fn smart_detection_sends_work_inside_apps_to_the_screen() {
         for big in [
             "use my computer and complete the deltamath assignment in safari",
-            "Do the AP Music Theory assignment for me in safari. Find the tab and work in ninja mode while I do something else",
+            "Do the AP Music Theory assignment for me in safari. Find the tab and work in ghost mode while I do something else",
             "reply to Ashlee's email and say Tuesday works",
             "summarize this page",
             "fill out the field trip form",
@@ -605,11 +712,19 @@ mod tests {
         ] {
             assert_eq!(fit(big, &[]), Fit::Screen, "{big}");
         }
-        for small in ["Open my Downloads folder", "Open Display settings", "open Safari", "turn on do not disturb", "tidy my screenshots", "Use my settings and install an extension that is the best ad blocker"] {
+        for small in [
+            "Open my Downloads folder",
+            "Open Display settings",
+            "open Safari",
+            "turn on do not disturb",
+            "tidy my screenshots",
+            "Use my settings and install an extension that is the best ad blocker",
+        ] {
             assert_eq!(fit(small, &[]), Fit::Local, "{small}");
         }
         assert_eq!(screen_model_label("anthropic", "Anthropic", "claude-opus-5-5"), "Claude, with your Anthropic key");
         assert_eq!(screen_model_label("openai", "OpenAI", "gpt-6"), "gpt-6, with your OpenAI key");
+        assert_eq!(screen_model_label("premium", "FlowShip Premium", ""), "FlowShip Premium");
         let asked = needs_key_plan("do my homework", "Add a key.", "p".into(), "t".into());
         assert!(asked.plan.steps.is_empty() && asked.plan.summary == "Add a key.");
     }

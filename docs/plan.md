@@ -17,7 +17,7 @@
                  |        v                                                    |
                  |  flowship-engine (Swift, built with swiftc from CLT)        |
                  |   AVAudioEngine capture + levels, start/stop sounds         |
-                 |   Apple SpeechAnalyzer, optional Parakeet                   |
+                 |   Apple SpeechAnalyzer, optional Sounder (Parakeet)         |
                  |   Apple Foundation Models: polish, voice edits, Agent plans |
                  +------------------------------------------------------------+
  Network: model downloads, update checks, Code mode, opt-in remote Agent model. Nothing else.
@@ -40,7 +40,7 @@ docs               research, design, decisions, disk log, this plan
 | # | Milestone | Done when |
 |---|---|---|
 | M0 | Foundations | Workspace, tokens, font, icons, scenes; `pnpm dev` serves the UI (1420) and site (4321); `/gallery` shows every component in every state. |
-| M1 | Scribe engine | `flowship-core` pipeline passes unit tests for fillers, backtrack, lists, spoken commands, dictionary, snippets, styles, names from context. `flowship-engine` transcribes `say` fixtures offline. Benchmark of Apple speech vs Parakeet written to `docs/benchmarks.md`, loser deleted. |
+| M1 | Scribe engine | `flowship-core` pipeline passes unit tests for fillers, backtrack, lists, spoken commands, dictionary, snippets, styles, names from context. `flowship-engine` transcribes `say` fixtures offline. Benchmark of Apple speech vs Sounder (Parakeet) written to `docs/benchmarks.md`, loser deleted. |
 | M2 | Scribe in the app | Tauri app builds (debug), runs as a menu bar accessory, shows the bubble panel without taking focus, hotkey state machine unit-tested, insertion and context code compiled and exercised where the build machine allows; a hand-test checklist covers what needs a human and a microphone. |
 | M3 | Onboarding | First launch flow: introduction, permissions with live status, Globe key setting, model choice with size and progress, Fn practice, one real task per mode. |
 | M4 | Agent (experimental) | Plan, approve, execute, log, undo for the documented tools; the ad blocker acceptance test passes in the mock and its native tools are implemented. |

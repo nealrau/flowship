@@ -37,11 +37,7 @@ pub fn relay_error(e: &RelayError, client: &ClientInfo) -> Value {
 /// The call ran out of time: waiting for the user's OK, or waiting for FlowShip.
 pub fn timeout_error(waiting_for_user: bool, after: Duration) -> Value {
     if waiting_for_user {
-        tool_error(format!(
-            "Nobody answered in {} within {}, so the action did not run.",
-            app_name(),
-            human(after)
-        ))
+        tool_error(format!("Nobody answered in {} within {}, so the action did not run.", app_name(), human(after)))
     } else {
         tool_error(format!(
             "{} did not answer within {}, so the request was cancelled. It may or may not have \
@@ -81,6 +77,9 @@ pub fn tool_result(tool: &ToolDef, reply: Reply, client: &ClientInfo) -> Value {
     if let Some(v) = &reply.verdict {
         map.insert("verdict".into(), json!(v));
     }
+    if tool.name == "status" {
+        old_mode_names(&mut map);
+    }
     let structured = Value::Object(map);
     if let Err(problem) = schema::validate(&tool.output_schema, &structured) {
         return unexpected(tool, &problem);
@@ -92,12 +91,17 @@ pub fn tool_result(tool: &ToolDef, reply: Reply, client: &ClientInfo) -> Value {
     json!({ "content": content, "structuredContent": structured })
 }
 
+/// Ghost was called Ninja before. An older FlowShip still reports
+/// `execution_mode: "ninja"` (alias); the bridge passes it on as "ghost", so
+/// the advertised enum names only watch and ghost.
+fn old_mode_names(map: &mut Map<String, Value>) {
+    if map.get("execution_mode").and_then(Value::as_str) == Some("ninja") {
+        map.insert("execution_mode".into(), json!("ghost"));
+    }
+}
+
 fn unexpected(tool: &ToolDef, problem: &str) -> Value {
-    log_warn!(
-        "{} result from {} did not match its schema: {problem}",
-        tool.name,
-        app_name()
-    );
+    log_warn!("{} result from {} did not match its schema: {problem}", tool.name, app_name());
     tool_error(format!(
         "{app} sent a {} result this bridge does not understand ({problem}). {app} and its MCP \
          bridge may be different versions.",
@@ -108,19 +112,9 @@ fn unexpected(tool: &ToolDef, problem: &str) -> Value {
 
 /// Moves the base64 data out of a look result, leaving its size and type.
 fn take_image(map: &mut Map<String, Value>) -> Result<(String, String), String> {
-    let image = map
-        .get_mut("image")
-        .and_then(Value::as_object_mut)
-        .ok_or("the result has no image")?;
-    let mime = image
-        .get("mime_type")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    if !matches!(
-        mime.as_str(),
-        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-    ) {
+    let image = map.get_mut("image").and_then(Value::as_object_mut).ok_or("the result has no image")?;
+    let mime = image.get("mime_type").and_then(Value::as_str).unwrap_or("").to_string();
+    if !matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/webp" | "image/gif") {
         return Err(format!("unsupported image type {mime:?}"));
     }
     let data = match image.remove("data") {
@@ -149,11 +143,7 @@ pub fn error_text(body: &ErrorBody, verdict: Option<&Verdict>, client: &ClientIn
     }
     if let Some(note) = note_for(&body.code, body.data.as_ref(), client) {
         // Skip the note when FlowShip's message already says its first sentence.
-        let first = note
-            .split(". ")
-            .next()
-            .unwrap_or(&note)
-            .trim_end_matches('.');
+        let first = note.split(". ").next().unwrap_or(&note).trim_end_matches('.');
         if !text.contains(first) {
             text.push(' ');
             text.push_str(&note);
@@ -164,29 +154,18 @@ pub fn error_text(body: &ErrorBody, verdict: Option<&Verdict>, client: &ClientIn
 
 fn note_for(error_code: &str, data: Option<&Value>, client: &ClientInfo) -> Option<String> {
     let note = match error_code {
-        code::STALE_ELEMENT => {
-            "Element ids from an earlier screen have expired; screen returns the current ids."
-                .to_string()
-        }
+        code::STALE_ELEMENT => "Element ids from an earlier screen have expired; screen returns the current ids.".to_string(),
         code::NOT_FOUND => "screen or find shows what is there now.".to_string(),
         code::DENIED => fill("The user declined this in {app}, so it did not run."),
         code::APPROVAL_TIMEOUT => fill("Nobody answered in {app} in time, so it did not run."),
         code::BLOCKED => fill("{app} refuses this in every permission mode."),
-        code::CLIENT_DENIED => format!(
-            "The user has not allowed {} to use {}. They can allow it in {}'s settings (Other agents).",
-            client.display_name,
-            assistant_name(),
-            app_name()
-        ),
+        code::CLIENT_DENIED => format!("The user has not allowed {} to use {}. They can allow it in {}'s settings (Other agents).", client.display_name, assistant_name(), app_name()),
         code::DISABLED => fill(
             "\"Let other agents use {flow}\" is off. Ask the user to turn it on in {app}'s \
              settings (Other agents), then try again.",
         ),
         code::PERMISSION_MISSING => {
-            let (name, pane) = match data
-                .and_then(|d| d.get("permission"))
-                .and_then(Value::as_str)
-            {
+            let (name, pane) = match data.and_then(|d| d.get("permission")).and_then(Value::as_str) {
                 Some("screen_recording") => ("Screen Recording", "screen recording"),
                 Some("accessibility") => ("Accessibility", "accessibility"),
                 Some("automation") => ("Automation", "automation"),
@@ -215,6 +194,8 @@ fn text_for(tool: &str, v: &Value) -> String {
         "find" => find_text(v),
         "look" => look_text(v),
         "log" => log_text(v),
+        "setup_next" => setup_next_text(v),
+        "setup_answer" | "setup_skip" => setup_step_text(v),
         _ => action_text(v),
     };
     if let Some(verdict) = v.get("verdict") {
@@ -227,61 +208,74 @@ fn text_for(tool: &str, v: &Value) -> String {
     out
 }
 
+/// A setup question as the model should present it.
+fn question_text(q: &Value) -> String {
+    let get = |k: &str| q.get(k).and_then(Value::as_str).unwrap_or("");
+    let mut out = format!("Question {}: {}", get("id"), get("prompt"));
+    if !get("hint").is_empty() {
+        let _ = write!(out, "\nWhat it is for: {}", get("hint"));
+    }
+    match get("kind") {
+        "choice" => {
+            let choices: Vec<&str> = q.get("choices").and_then(Value::as_array).map(|c| c.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            let _ = write!(out, "\nThe user picks one of: {}. Send their pick with setup_answer.", choices.join(", "));
+        }
+        "permission" => {
+            let _ = write!(out, "\nThis is a macOS permission. setup_answer opens the System Settings pane; the user grants it themselves.");
+        }
+        _ => out.push_str("\nSend the user's answer with setup_answer, or setup_skip to skip it."),
+    }
+    out
+}
+
+fn setup_next_text(v: &Value) -> String {
+    if v.get("complete").and_then(Value::as_bool) == Some(true) {
+        return format!("{}'s first-time setup is complete. There are no more questions.", app_name());
+    }
+    let count = |k: &str| v.get(k).and_then(Value::as_array).map_or(0, Vec::len);
+    let mut out = format!("{}'s first-time setup is not finished: {} answered, {} to go.", app_name(), count("answered"), count("remaining"));
+    match v.get("question").filter(|q| q.is_object()) {
+        Some(q) => {
+            out.push('\n');
+            out.push_str(&question_text(q));
+        }
+        None => out.push_str("\nThere is no question to ask right now."),
+    }
+    out
+}
+
+fn setup_step_text(v: &Value) -> String {
+    let mut out = String::new();
+    if let Some(said) = v.get("said_back").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        let _ = writeln!(out, "{said}");
+    }
+    if v.get("complete").and_then(Value::as_bool) == Some(true) {
+        let _ = write!(out, "That was the last question. {}'s first-time setup is complete.", app_name());
+    } else if let Some(next) = v.get("next").filter(|q| q.is_object()) {
+        out.push_str(&question_text(next));
+    } else {
+        out.push_str("Saved.");
+    }
+    out.trim_end().to_string()
+}
+
 fn status_text(v: &Value) -> String {
     let flag = |k: &str| v.get(k).and_then(Value::as_bool);
     let word = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("unknown");
     let mut out = String::new();
-    let version = v
-        .get("version")
-        .and_then(Value::as_str)
-        .map(|s| format!(" {s}"))
-        .unwrap_or_default();
-    let on = if flag("enabled") == Some(true) {
-        "on"
-    } else {
-        "off"
-    };
-    let _ = writeln!(
-        out,
-        "{}{version}: \"Let other agents use {}\" is {on}.",
-        app_name(),
-        assistant_name()
-    );
+    let version = v.get("version").and_then(Value::as_str).map(|s| format!(" {s}")).unwrap_or_default();
+    let on = if flag("enabled") == Some(true) { "on" } else { "off" };
+    let _ = writeln!(out, "{}{version}: \"Let other agents use {}\" is {on}.", app_name(), assistant_name());
     if let Some(client) = v.get("client") {
-        let _ = writeln!(
-            out,
-            "Client: {} ({}).",
-            client
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("this client"),
-            client
-                .get("approval")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown")
-        );
+        let _ = writeln!(out, "Client: {} ({}).", client.get("name").and_then(Value::as_str).unwrap_or("this client"), client.get("approval").and_then(Value::as_str).unwrap_or("unknown"));
     }
-    let _ = write!(
-        out,
-        "Permission mode: {}. Execution mode: {}.",
-        word("permission_mode"),
-        word("execution_mode")
-    );
+    let _ = write!(out, "Permission mode: {}. Execution mode: {}.", word("permission_mode"), word("execution_mode"));
     if let Some(voice) = flag("voice") {
         let _ = write!(out, " Voice: {}.", if voice { "on" } else { "off" });
     }
     out.push('\n');
-    let perm = |k: &str| {
-        v.get("permissions")
-            .and_then(|p| p.get(k))
-            .and_then(Value::as_bool)
-    };
-    let _ = write!(
-        out,
-        "Accessibility: {}. Screen Recording: {}.",
-        granted(perm("accessibility")),
-        granted(perm("screen_recording"))
-    );
+    let perm = |k: &str| v.get("permissions").and_then(|p| p.get(k)).and_then(Value::as_bool);
+    let _ = write!(out, "Accessibility: {}. Screen Recording: {}.", granted(perm("accessibility")), granted(perm("screen_recording")));
     if perm("screen_recording") != Some(true) {
         out.push_str(" look is unavailable until it is granted.");
     }
@@ -300,10 +294,7 @@ fn granted(v: Option<bool>) -> &'static str {
 }
 
 fn app_label(app: &Value) -> String {
-    let name = app
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown app");
+    let name = app.get("name").and_then(Value::as_str).unwrap_or("unknown app");
     match app.get("bundle_id").and_then(Value::as_str) {
         Some(id) if !id.is_empty() => format!("{name} ({id})"),
         _ => name.to_string(),
@@ -311,11 +302,7 @@ fn app_label(app: &Value) -> String {
 }
 
 fn window_label(v: &Value) -> String {
-    match v
-        .get("window")
-        .and_then(|w| w.get("title"))
-        .and_then(Value::as_str)
-    {
+    match v.get("window").and_then(|w| w.get("title")).and_then(Value::as_str) {
         Some(t) if !t.is_empty() => format!(", window {}", quote(t)),
         _ => String::new(),
     }
@@ -350,22 +337,10 @@ fn screen_text(v: &Value) -> String {
         }
         return out;
     }
-    let elements = v
-        .get("elements")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+    let elements = v.get("elements").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
     let mut out = String::new();
-    let app = v
-        .get("app")
-        .map(app_label)
-        .unwrap_or_else(|| "The front app".into());
-    let _ = write!(
-        out,
-        "{app}{}. {} elements.",
-        window_label(v),
-        elements.len()
-    );
+    let app = v.get("app").map(app_label).unwrap_or_else(|| "The front app".into());
+    let _ = write!(out, "{app}{}. {} elements.", window_label(v), elements.len());
     if let Some(focused) = v.get("focused").and_then(Value::as_str) {
         let _ = write!(out, " Focused: {focused}.");
     }
@@ -377,41 +352,20 @@ fn screen_text(v: &Value) -> String {
     if v.get("truncated").and_then(Value::as_bool) == Some(true) {
         let total = v.get("total").and_then(Value::as_u64);
         let _ = match total {
-            Some(t) => write!(
-                out,
-                "\nShowing the first {} of {t} elements (max_elements).",
-                elements.len()
-            ),
-            None => write!(
-                out,
-                "\nShowing the first {} elements (max_elements).",
-                elements.len()
-            ),
+            Some(t) => write!(out, "\nShowing the first {} of {t} elements (max_elements).", elements.len()),
+            None => write!(out, "\nShowing the first {} elements (max_elements).", elements.len()),
         };
     }
     out
 }
 
 fn find_text(v: &Value) -> String {
-    let matches = v
-        .get("matches")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let place = v
-        .get("app")
-        .and_then(|a| a.get("name"))
-        .and_then(Value::as_str)
-        .map(|n| format!(" in {n}"))
-        .unwrap_or_default();
+    let matches = v.get("matches").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let place = v.get("app").and_then(|a| a.get("name")).and_then(Value::as_str).map(|n| format!(" in {n}")).unwrap_or_default();
     if matches.is_empty() {
         return format!("No matches{place}.");
     }
-    let mut out = format!(
-        "{} match{}{place}:",
-        matches.len(),
-        if matches.len() == 1 { "" } else { "es" }
-    );
+    let mut out = format!("{} match{}{place}:", matches.len(), if matches.len() == 1 { "" } else { "es" });
     for e in matches {
         out.push('\n');
         element_line(&mut out, e, false);
@@ -444,11 +398,7 @@ fn element_line(out: &mut String, e: &Value, indent: bool) {
     if e.get("focused").and_then(Value::as_bool) == Some(true) {
         out.push_str(" (focused)");
     }
-    let actions: Vec<&str> = e
-        .get("actions")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
+    let actions: Vec<&str> = e.get("actions").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     if !actions.is_empty() {
         let _ = write!(out, " {}", actions.join(","));
     }
@@ -456,21 +406,10 @@ fn element_line(out: &mut String, e: &Value, indent: bool) {
 
 fn look_text(v: &Value) -> String {
     let mut out = String::new();
-    let app = v
-        .get("app")
-        .map(app_label)
-        .unwrap_or_else(|| "the front app".into());
+    let app = v.get("app").map(app_label).unwrap_or_else(|| "the front app".into());
     let image = v.get("image");
-    let dim = |k: &str| {
-        image
-            .and_then(|i| i.get(k))
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-    };
-    let mime = image
-        .and_then(|i| i.get("mime_type"))
-        .and_then(Value::as_str)
-        .unwrap_or("image");
+    let dim = |k: &str| image.and_then(|i| i.get(k)).and_then(Value::as_u64).unwrap_or(0);
+    let mime = image.and_then(|i| i.get("mime_type")).and_then(Value::as_str).unwrap_or("image");
     let _ = write!(
         out,
         "Screenshot of {app}{}: a {}x{} {mime} of the area {} in screen points.",
@@ -479,16 +418,9 @@ fn look_text(v: &Value) -> String {
         dim("height"),
         frame_text(v.get("frame")).unwrap_or_else(|| "[unknown]".into())
     );
-    let frame_w = v
-        .get("frame")
-        .and_then(|f| f.get(2))
-        .and_then(Value::as_f64);
+    let frame_w = v.get("frame").and_then(|f| f.get(2)).and_then(Value::as_f64);
     if let Some(w) = frame_w.filter(|_| dim("width") > 0) {
-        let _ = write!(
-            out,
-            " One image pixel is {} screen points.",
-            num(w / dim("width") as f64)
-        );
+        let _ = write!(out, " One image pixel is {} screen points.", num(w / dim("width") as f64));
     }
     match v.get("ocr").and_then(Value::as_array) {
         None => out.push_str("\nText recognition was off."),
@@ -508,25 +440,14 @@ fn look_text(v: &Value) -> String {
 }
 
 fn log_text(v: &Value) -> String {
-    let entries = v
-        .get("entries")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+    let entries = v.get("entries").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
     if entries.is_empty() {
         return "No recent actions.".into();
     }
     let mut out = String::from("Recent actions, newest first:");
     for e in entries {
         let s = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("");
-        let _ = write!(
-            out,
-            "\n{} {}: {} [{}",
-            s("time"),
-            s("tool"),
-            one_line(s("summary")),
-            s("outcome")
-        );
+        let _ = write!(out, "\n{} {}: {} [{}", s("time"), s("tool"), one_line(s("summary")), s("outcome"));
         match (s("decision"), s("answer")) {
             ("pause", "") => out.push_str(", waited for the user"),
             ("pause", answer) => {
@@ -561,21 +482,11 @@ fn frame_text(frame: Option<&Value>) -> Option<String> {
     if n.len() != 4 {
         return None;
     }
-    Some(format!(
-        "[{},{} {}x{}]",
-        num(n[0]),
-        num(n[1]),
-        num(n[2]),
-        num(n[3])
-    ))
+    Some(format!("[{},{} {}x{}]", num(n[0]), num(n[1]), num(n[2]), num(n[3])))
 }
 
 fn num(x: f64) -> String {
-    if (x - x.round()).abs() < 0.05 {
-        format!("{}", x.round() as i64)
-    } else {
-        format!("{x:.1}")
-    }
+    if (x - x.round()).abs() < 0.05 { format!("{}", x.round() as i64) } else { format!("{x:.1}") }
 }
 
 fn one_line(s: &str) -> String {
@@ -613,17 +524,9 @@ pub fn human(d: Duration) -> String {
     let s = d.as_secs();
     if s >= 60 && s.is_multiple_of(60) {
         let m = s / 60;
-        return if m == 1 {
-            "1 minute".into()
-        } else {
-            format!("{m} minutes")
-        };
+        return if m == 1 { "1 minute".into() } else { format!("{m} minutes") };
     }
-    if s == 1 {
-        "1 second".into()
-    } else {
-        format!("{s} seconds")
-    }
+    if s == 1 { "1 second".into() } else { format!("{s} seconds") }
 }
 
 #[cfg(test)]
@@ -639,9 +542,20 @@ mod tests {
         assert_eq!(quote(&"x".repeat(300)).len(), 205);
         assert_eq!(num(12.0), "12");
         assert_eq!(num(0.5), "0.5");
-        assert_eq!(
-            frame_text(Some(&json!([1, 2.0, 3.5, 4]))).unwrap(),
-            "[1,2 3.5x4]"
-        );
+        assert_eq!(frame_text(Some(&json!([1, 2.0, 3.5, 4]))).unwrap(), "[1,2 3.5x4]");
+    }
+
+    #[test]
+    fn the_old_ninja_execution_mode_is_passed_on_as_ghost_alias() {
+        let mut old = Map::new();
+        old.insert("execution_mode".into(), json!("ninja"));
+        old_mode_names(&mut old);
+        assert_eq!(old["execution_mode"], "ghost");
+        for kept in ["ghost", "watch"] {
+            let mut map = Map::new();
+            map.insert("execution_mode".into(), json!(kept));
+            old_mode_names(&mut map);
+            assert_eq!(map["execution_mode"], kept);
+        }
     }
 }

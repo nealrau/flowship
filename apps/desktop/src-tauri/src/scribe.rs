@@ -7,15 +7,16 @@
 //! used whenever it is slower, unavailable, or refuses.
 
 use crate::settings::{CleanupLevel, Settings, StyleTone};
-use flowship_core::{AppKind, Cleanup, Context, DictEntry, Known, Lexicon, Options, Snippet, classify, process};
-use std::sync::Arc;
+use flowship_core::{AppKind, Cleanup, Context, DictEntry, Known, Lexicon, Options, Snippet, Stage, classify, process};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The model's whole budget, engine side.
 const POLISH_BUDGET_MS: u64 = 4000;
 
-const PROMPT_INSTRUCTIONS: &str = "Shape this into a clear prompt for an AI assistant: the request first, then any background, then requirements as a short list. Keep the speaker's own words. Do not answer it.";
+const PROMPT_INSTRUCTIONS: &str =
+    "Shape this into a clear prompt for an AI assistant: the request first, then any background, then requirements as a short list. Keep the speaker's own words. Do not answer it.";
 
 /// Everything decided about one dictation before its text is processed.
 #[derive(Clone, Debug)]
@@ -48,6 +49,32 @@ pub struct Target<'a> {
 pub struct Processed {
     pub text: String,
     pub edits: Vec<String>,
+    /// What the bubble tells the person when they chose Medium cleanup and it could not run, so Light was used
+    /// instead (`fallback_notice`). None when nothing needs saying.
+    pub notice: Option<&'static str>,
+    /// The text after each step that changed it, from what was heard to `text`
+    /// (for the live transcript).
+    pub stages: Vec<Stage>,
+}
+
+/// The bubble's words when Medium cleanup could not run and the text was cleaned the Light way instead.
+pub const LIGHT_TOO_LONG: &str = "Inserted with Light cleanup. This was too long for Medium.";
+pub const LIGHT_TOO_SLOW: &str = "Inserted with Light cleanup. Medium took too long.";
+pub const LIGHT_NO_MEDIUM: &str = "Inserted with Light cleanup. Medium could not run.";
+
+/// What to tell the person when the on-device model could not clean a dictation (`error` is what `llm::request`
+/// gave). None when the model ran and its answer was judged unsafe (the safeguards of D90 and of the worker work
+/// as designed and the text is cleaned the Light way without a word); a failure to run is never silent.
+pub fn fallback_notice(error: &str) -> Option<&'static str> {
+    if crate::llm::too_long_message(error).is_some() {
+        Some(LIGHT_TOO_LONG)
+    } else if error.starts_with("invalid_output") {
+        None
+    } else if crate::llm::timed_out(error) {
+        Some(LIGHT_TOO_SLOW)
+    } else {
+        Some(LIGHT_NO_MEDIUM)
+    }
 }
 
 pub fn app_kind(settings: &Settings, app_id: &str, title: &str, url: Option<&str>) -> Option<AppKind> {
@@ -95,10 +122,7 @@ pub fn plan(settings: &Settings, dictionary: Vec<DictEntry>, snippets: Vec<Snipp
         known: target.known,
         lexicon: target.lexicon,
     };
-    let polish = llm_available
-        && settings.polish_enabled()
-        && settings.cleanup != CleanupLevel::None
-        && (settings.cleanup == CleanupLevel::Medium || prompt_mode);
+    let polish = llm_available && settings.polish_enabled() && settings.cleanup != CleanupLevel::None && (settings.cleanup == CleanupLevel::Medium || prompt_mode);
     let app_name = Some(target.app_name.trim().to_string()).filter(|n| !n.is_empty());
     Plan { opts, ctx, kind, prompt_mode, polish, tone, app_name }
 }
@@ -106,7 +130,7 @@ pub fn plan(settings: &Settings, dictionary: Vec<DictEntry>, snippets: Vec<Snipp
 /// Deterministic processing only.
 pub fn deterministic(raw: &str, plan: &Plan) -> Processed {
     let out = process(raw, &plan.opts, &plan.ctx);
-    Processed { text: out.text, edits: out.edits.into_iter().map(str::to_string).collect() }
+    Processed { text: out.text, edits: out.edits.into_iter().map(str::to_string).collect(), notice: None, stages: out.stages }
 }
 
 /// Full processing: polish when the plan allows it, deterministic otherwise.
@@ -142,14 +166,17 @@ pub async fn run(models_dir: &std::path::Path, raw: &str, plan: &Plan) -> Proces
         "timeoutMs": POLISH_BUDGET_MS,
     });
     let budget = Duration::from_millis(POLISH_BUDGET_MS + 300);
+    let mut notice = None;
     let polished = match crate::llm::request(models_dir, "llm.polish", params, budget).await {
         Ok(v) => v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string),
         Err(e) => {
             log::info!("polish skipped ({e}); using the deterministic text");
+            // Medium cleanup was chosen and could not run: Light is used, and the bubble says so.
+            notice = fallback_notice(&e).filter(|_| plan.opts.cleanup == Cleanup::Medium);
             None
         }
     };
-    let Some(polished) = polished else { return fallback };
+    let Some(polished) = polished else { return Processed { notice, ..fallback } };
     // A polish that lost words the speaker said after a correction changed the
     // meaning ("Hey Colin, never mind, Leo, meeting is at 4am" is not "Hey Leo,
     // meeting."): the rules' text is safer (D90). Prompt Mode reshapes on purpose.
@@ -177,7 +204,18 @@ pub async fn run(models_dir: &std::path::Path, raw: &str, plan: &Plan) -> Proces
             edits.push(e.to_string());
         }
     }
-    Processed { text: post.text, edits }
+    // The stages: the rules before the model, the model's text, then the rules after it.
+    let mut stages = base.stages.clone();
+    let model = if plan.prompt_mode { "prompt mode" } else { "polish" };
+    for stage in std::iter::once(Stage { kind: model, text: polished.clone() }).chain(post.stages.iter().skip(1).cloned()) {
+        if stages.last().is_none_or(|s| s.text != stage.text) {
+            stages.push(stage);
+        }
+    }
+    if stages.last().is_none_or(|s| s.text != post.text) {
+        stages.push(Stage { kind: "cursor fit", text: post.text.clone() });
+    }
+    Processed { text: post.text, edits, notice: None, stages }
 }
 
 /// Finds the text FlowShip inserted inside the field's current text, given the
@@ -238,6 +276,31 @@ mod tests {
         assert!(!plan(&medium, vec![], vec![], target("com.apple.mail", "Inbox"), false).polish, "no model, no polish");
         let off = Settings { cleanup: CleanupLevel::Medium, polish_model: "off".into(), ..Settings::default() };
         assert!(!plan(&off, vec![], vec![], target("com.apple.mail", "Inbox"), true).polish);
+    }
+
+    #[test]
+    fn low_power_a_dictation_cleaned_without_the_model_says_why_when_medium_was_chosen() {
+        // Too long for the worker: the person is told, in the worker's own words that it is the length.
+        assert_eq!(fallback_notice("too_long: That dictation is too long for Flow's on-device model to clean up."), Some(LIGHT_TOO_LONG));
+        // Out of time, or the worker stopped, failed or is not there: told too.
+        assert_eq!(fallback_notice("the on-device model did not answer llm.polish in time"), Some(LIGHT_TOO_SLOW));
+        assert_eq!(fallback_notice("the model worker stopped"), Some(LIGHT_NO_MEDIUM));
+        assert_eq!(fallback_notice("model_failed: Making a context failed: out of memory"), Some(LIGHT_NO_MEDIUM));
+        assert_eq!(fallback_notice("Flow's on-device model is not downloaded yet."), Some(LIGHT_NO_MEDIUM));
+        // The model ran and its answer was refused by a safeguard: Light is the designed answer, nothing to say.
+        assert_eq!(fallback_notice("invalid_output: The model rewrote or answered the text instead of cleaning it."), None);
+        // The words are short, plain and fit the bubble: no em dash, no jargon about tokens.
+        for words in [LIGHT_TOO_LONG, LIGHT_TOO_SLOW, LIGHT_NO_MEDIUM] {
+            assert!(words.starts_with("Inserted") && words.contains("Light") && words.contains("Medium") && words.len() <= 60, "{words}");
+            assert!(!words.contains('\u{2014}') && !words.to_lowercase().contains("token"), "{words}");
+        }
+    }
+
+    #[test]
+    fn low_power_a_dictation_that_needed_no_model_has_nothing_to_say() {
+        let s = Settings { cleanup: CleanupLevel::Medium, ..Settings::default() };
+        let p = plan(&s, vec![], vec![], target("com.apple.mail", "Inbox"), false);
+        assert_eq!(deterministic("um send it", &p).notice, None);
     }
 
     #[test]

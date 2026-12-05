@@ -47,10 +47,7 @@ pub fn enabled(level: Level) -> bool {
 
 /// Reads `FLOWSHIP_MCP_LOG`; unknown values keep the default.
 pub fn init_from_env() {
-    if let Some(level) = std::env::var("FLOWSHIP_MCP_LOG")
-        .ok()
-        .and_then(|v| Level::parse(&v))
-    {
+    if let Some(level) = std::env::var("FLOWSHIP_MCP_LOG").ok().and_then(|v| Level::parse(&v)) {
         set_level(level);
     }
 }
@@ -59,12 +56,7 @@ pub fn init_from_env() {
 /// stderr must not stop the bridge.
 pub fn write(level: Level, args: fmt::Arguments) {
     if enabled(level) {
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "flowship-mcp {}: {}",
-            level.name(),
-            args
-        );
+        let _ = writeln!(std::io::stderr().lock(), "flowship-mcp {}: {}", level.name(), args);
     }
 }
 

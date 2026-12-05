@@ -1,7 +1,7 @@
 /**
  * Flow's pixel mouse: the cursor Flow (FlowShip's assistant) shows on screen
  * while Agent mode works. In Watch mode it moves inside the yellow screen
- * ring; in Ninja mode it moves on its own while the user keeps working. It
+ * ring; in Ghost mode it moves on its own while the user keeps working. It
  * must never be mistaken for the user's own macOS pointer, so:
  *
  * - The body is light paper with an ink outline in both themes. A dark arrow

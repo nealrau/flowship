@@ -27,47 +27,27 @@ pub struct Unigram {
 
 impl Unigram {
     pub fn from_json(json: &str) -> Result<Unigram, String> {
-        let v: Value = serde_json::from_str(json)
-            .map_err(|e| format!("tokenizer.json could not be read: {e}"))?;
+        let v: Value = serde_json::from_str(json).map_err(|e| format!("tokenizer.json could not be read: {e}"))?;
         let model = v.get("model").ok_or("tokenizer.json has no model")?;
         if model.get("type").and_then(Value::as_str) != Some("Unigram") {
             return Err("tokenizer.json is not a Unigram model".into());
         }
-        let prepend = v.pointer("/normalizer/type").and_then(Value::as_str) == Some("Prepend")
-            && v.pointer("/normalizer/prepend").and_then(Value::as_str) == Some("\u{2581}");
-        let metaspace = v.pointer("/pre_tokenizer/type").and_then(Value::as_str)
-            == Some("Metaspace")
-            && v.pointer("/pre_tokenizer/replacement")
-                .and_then(Value::as_str)
-                == Some("\u{2581}")
+        let prepend = v.pointer("/normalizer/type").and_then(Value::as_str) == Some("Prepend") && v.pointer("/normalizer/prepend").and_then(Value::as_str) == Some("\u{2581}");
+        let metaspace = v.pointer("/pre_tokenizer/type").and_then(Value::as_str) == Some("Metaspace")
+            && v.pointer("/pre_tokenizer/replacement").and_then(Value::as_str) == Some("\u{2581}")
             && v.pointer("/pre_tokenizer/split").and_then(Value::as_bool) == Some(true);
         if !prepend || !metaspace {
-            return Err(
-                "tokenizer.json uses a normalizer or pre-tokenizer this reader does not support"
-                    .into(),
-            );
+            return Err("tokenizer.json uses a normalizer or pre-tokenizer this reader does not support".into());
         }
-        let vocab = model
-            .get("vocab")
-            .and_then(Value::as_array)
-            .ok_or("tokenizer.json has no vocabulary")?;
+        let vocab = model.get("vocab").and_then(Value::as_array).ok_or("tokenizer.json has no vocabulary")?;
         let mut pieces = Vec::with_capacity(vocab.len());
         for entry in vocab {
-            let piece = entry
-                .get(0)
-                .and_then(Value::as_str)
-                .ok_or("a vocabulary entry has no piece")?;
-            let score = entry
-                .get(1)
-                .and_then(Value::as_f64)
-                .ok_or("a vocabulary entry has no score")?;
+            let piece = entry.get(0).and_then(Value::as_str).ok_or("a vocabulary entry has no piece")?;
+            let score = entry.get(1).and_then(Value::as_f64).ok_or("a vocabulary entry has no score")?;
             pieces.push((piece.to_string(), score));
         }
         let unk_id = model.get("unk_id").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let byte_fallback = model
-            .get("byte_fallback")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let byte_fallback = model.get("byte_fallback").and_then(Value::as_bool).unwrap_or(false);
         Ok(Unigram::new(pieces, unk_id, byte_fallback))
     }
 
@@ -79,14 +59,7 @@ impl Unigram {
         }
         let max_len = pieces.iter().map(|(p, _)| p.len()).max().unwrap_or(1);
         let min_score = pieces.iter().map(|(_, s)| *s).fold(f64::INFINITY, f64::min);
-        Unigram {
-            pieces,
-            ids,
-            max_len,
-            min_score,
-            unk_id,
-            byte_fallback,
-        }
+        Unigram { pieces, ids, max_len, min_score, unk_id, byte_fallback }
     }
 
     /// Token ids for text, as `tokenizers` encodes it without special tokens.
@@ -96,9 +69,7 @@ impl Unigram {
         }
         // Normalizer: Prepend("▁"). Pre-tokenizer: spaces become "▁", then the
         // text splits before every "▁" (the mark stays with what follows).
-        let normalized: String = std::iter::once(SPACE)
-            .chain(text.chars().map(|c| if c == ' ' { SPACE } else { c }))
-            .collect();
+        let normalized: String = std::iter::once(SPACE).chain(text.chars().map(|c| if c == ' ' { SPACE } else { c })).collect();
         let mut out = Vec::new();
         for word in split_before_spaces(&normalized) {
             for piece in self.segment(word) {
@@ -114,10 +85,7 @@ impl Unigram {
     /// An unknown piece as UTF-8 byte tokens (`<0xE2>`), or the unknown token.
     fn unknown(&self, piece: &str) -> Vec<u32> {
         if self.byte_fallback {
-            let bytes: Option<Vec<u32>> = piece
-                .bytes()
-                .map(|b| self.ids.get(&format!("<0x{b:02X}>")).copied())
-                .collect();
+            let bytes: Option<Vec<u32>> = piece.bytes().map(|b| self.ids.get(&format!("<0x{b:02X}>")).copied()).collect();
             if let Some(bytes) = bytes {
                 return bytes;
             }
@@ -135,11 +103,7 @@ impl Unigram {
         let unk_score = self.min_score - UNK_PENALTY;
         let mut start = 0;
         while start < size {
-            let char_len = word[start..]
-                .chars()
-                .next()
-                .map(char::len_utf8)
-                .unwrap_or(1);
+            let char_len = word[start..].chars().next().map(char::len_utf8).unwrap_or(1);
             let Some((here, _, _)) = best[start] else {
                 start += char_len;
                 continue;
@@ -216,9 +180,7 @@ impl Unigram {
 /// `<0xE2>` as the byte 0xE2.
 fn byte_token(piece: &str) -> Option<u8> {
     let hex = piece.strip_prefix("<0x")?.strip_suffix('>')?;
-    (hex.len() == 2)
-        .then(|| u8::from_str_radix(hex, 16).ok())
-        .flatten()
+    (hex.len() == 2).then(|| u8::from_str_radix(hex, 16).ok()).flatten()
 }
 
 /// Splits before every "▁", which stays with the text after it.
@@ -255,11 +217,7 @@ mod tests {
             ("<0xC3>", -5.0),
             ("<0xA9>", -5.0),
         ];
-        Unigram::new(
-            pieces.iter().map(|(p, s)| (p.to_string(), *s)).collect(),
-            0,
-            true,
-        )
+        Unigram::new(pieces.iter().map(|(p, s)| (p.to_string(), *s)).collect(), 0, true)
     }
 
     #[test]
@@ -279,14 +237,8 @@ mod tests {
 
     #[test]
     fn splits_before_each_space_mark() {
-        assert_eq!(
-            split_before_spaces("\u{2581}\u{2581}\u{2581}double"),
-            vec!["\u{2581}", "\u{2581}", "\u{2581}double"]
-        );
-        assert_eq!(
-            split_before_spaces("\u{2581}a\u{2581}b\u{2581}"),
-            vec!["\u{2581}a", "\u{2581}b", "\u{2581}"]
-        );
+        assert_eq!(split_before_spaces("\u{2581}\u{2581}\u{2581}double"), vec!["\u{2581}", "\u{2581}", "\u{2581}double"]);
+        assert_eq!(split_before_spaces("\u{2581}a\u{2581}b\u{2581}"), vec!["\u{2581}a", "\u{2581}b", "\u{2581}"]);
     }
 
     /// Against Hugging Face `tokenizers` on Phonon's real tokenizer.json. The
@@ -294,32 +246,18 @@ mod tests {
     /// with tokenizer.json and tokenizer_reference.json to run it.
     #[test]
     fn matches_hugging_face_on_the_real_tokenizer() {
-        let Some(dir) = std::env::var_os("FLOWSHIP_PHONON_DIR").map(std::path::PathBuf::from)
-        else {
+        let Some(dir) = std::env::var_os("FLOWSHIP_PHONON_DIR").map(std::path::PathBuf::from) else {
             eprintln!("FLOWSHIP_PHONON_DIR is not set; skipping");
             return;
         };
-        let t = Unigram::from_json(&std::fs::read_to_string(dir.join("tokenizer.json")).unwrap())
-            .unwrap();
-        let reference: Vec<Value> = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("tokenizer_reference.json")).unwrap(),
-        )
-        .unwrap();
+        let t = Unigram::from_json(&std::fs::read_to_string(dir.join("tokenizer.json")).unwrap()).unwrap();
+        let reference: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(dir.join("tokenizer_reference.json")).unwrap()).unwrap();
         assert!(!reference.is_empty());
         for case in reference {
             let text = case["text"].as_str().unwrap();
-            let expected: Vec<u32> = case["ids"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_u64().unwrap() as u32)
-                .collect();
+            let expected: Vec<u32> = case["ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
             assert_eq!(t.encode(text), expected, "{text:?}");
-            assert_eq!(
-                t.decode(&expected),
-                case["decoded"].as_str().unwrap(),
-                "{text:?}"
-            );
+            assert_eq!(t.decode(&expected), case["decoded"].as_str().unwrap(), "{text:?}");
         }
     }
 }
