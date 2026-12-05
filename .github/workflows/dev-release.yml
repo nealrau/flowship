@@ -108,7 +108,7 @@ jobs:
           HAS_IDENTITY: ${{ secrets.DEVCHANNEL_IDENTITY != '' }}
         run: |
           if [ "$HAS_UPDATE_KEY" != "true" ]; then
-            echo "::error::The Dev update key is missing from the dev-release Environment (TAURI_DEV_SIGNING_PRIVATE_KEY). See docs/flow-upgrade/owner-steps-updates.md."
+            echo "::error::The Dev update key is missing from the dev-release Environment (TAURI_DEV_SIGNING_PRIVATE_KEY). See docs/updates.md."
             exit 1
           fi
           if [ "$RUNNER_OS" = "macOS" ]; then
@@ -117,7 +117,7 @@ jobs:
             [ "$HAS_CERTIFICATE_PASSWORD" = "true" ] || missing="$missing DEVCHANNEL_CERTIFICATE_PASSWORD"
             [ "$HAS_IDENTITY" = "true" ] || missing="$missing DEVCHANNEL_IDENTITY"
             if [ -n "$missing" ]; then
-              echo "::error::No signing identity for the dev Mac build, and an ad hoc build would make macOS forget permissions and the Keychain ask again after every dev update, so none is made. The dev signing set is missing:${missing}. It is a separate certificate from the release one on purpose; see docs/flow-upgrade/owner-steps-updates.md."
+              echo "::error::No signing identity for the dev Mac build, and an ad hoc build would make macOS forget permissions and the Keychain ask again after every dev update, so none is made. The dev signing set is missing:${missing}. It is a separate certificate from the release one on purpose; see docs/updates.md."
               exit 1
             fi
           fi

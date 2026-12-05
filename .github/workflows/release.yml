@@ -3,7 +3,7 @@ name: Release (stable)
 # Every merge into master builds a stable release and leaves it as a DRAFT.
 # The owner publishes the draft on the Releases page: publishing is the approval,
 # because the updater reads releases/latest, which skips drafts. Until then no
-# installed app sees the update. (docs/flow-upgrade/owner-steps-updates.md)
+# installed app sees the update. (docs/updates.md)
 #
 # Security rules for this file (scripts/check-release-workflows.mjs proves them):
 # - It runs on a push to master, a manual dispatch, and the owner publishing a release. There is no
@@ -113,7 +113,7 @@ jobs:
           HAS_APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 != '' }}
         run: |
           if [ "$HAS_UPDATE_KEY" != "true" ]; then
-            echo "::error::The Stable update key is missing from the release Environment (TAURI_SIGNING_PRIVATE_KEY). See docs/flow-upgrade/owner-steps-updates.md."
+            echo "::error::The Stable update key is missing from the release Environment (TAURI_SIGNING_PRIVATE_KEY). See docs/updates.md."
             exit 1
           fi
           if [ "$RUNNER_OS" = "macOS" ]; then
@@ -315,7 +315,7 @@ jobs:
 
   # Lists Flow's MCP server in the official MCP Registry (registry.modelcontextprotocol.io).
   # Starts when the owner publishes the draft, and only while the repository variable
-  # MCP_REGISTRY_PUBLISH is "true"; see docs/submit-plugin.md. The registry checks the bundle's
+  # MCP_REGISTRY_PUBLISH is "true"; see docs/mcp.md. The registry checks the bundle's
   # public URL, which exists only once the release is public.
   registry:
     if: github.event_name == 'release' && !github.event.release.prerelease && vars.MCP_REGISTRY_PUBLISH == 'true' && github.repository == 'nealrau/flowship'

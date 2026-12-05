@@ -370,10 +370,14 @@ test('the image holds every file the service and the live setup command load', (
   assert.ok(inImage(join(cloud, 'brand.json')), 'brand.json is copied into the image');
 });
 
-test('the owner steps name exactly the key permissions, the events and the API version the code uses', async () => {
+// The owner's guides are kept on the owner's computer, in owner/ (not in the repository). Where the guide is
+// present this compares it with the code; elsewhere there is no guide to compare.
+const OWNER_STEPS_PAID = join(cloud, '..', '..', 'owner', 'flow-upgrade', 'owner-steps-paid.md');
+
+test('the owner steps name exactly the key permissions, the events and the API version the code uses', { skip: existsSync(OWNER_STEPS_PAID) ? false : 'the owner guide is not on this computer' }, async () => {
   const { LIVE_CALLS, WEBHOOK_EVENTS, allowedCall, permissionsFor } = await import('../src/stripe.mjs');
   const { SETUP_CALLS } = await import('../scripts/stripe-live-setup.mjs');
-  const doc = readFileSync(join(cloud, '..', '..', 'docs', 'flow-upgrade', 'owner-steps-paid.md'), 'utf8');
+  const doc = readFileSync(OWNER_STEPS_PAID, 'utf8');
   /** A section of the owner steps by its title, up to the next one. */
   // Found by its heading line, so a mention of the same words in the text above does not count.
   const section = (title) => {

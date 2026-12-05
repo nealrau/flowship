@@ -61,7 +61,7 @@ While FlowShip's first-time setup is not finished, the server says so when the a
 
 ### Chrome
 
-Flow can also work inside Chrome with its own extension, in a background tab in Ghost mode. In Settings, Other agents, Connect, click Connect Chrome, then add the FlowShip extension in Chrome and choose Allow on all sites in its popup. The extension talks to FlowShip only on this Mac, through Chrome's native messaging. Flow's tasks then get `browser_*` tools, and every action goes through your permission mode like any other. [docs/chrome-web-store.md](chrome-web-store.md) has the owner's steps for trying and publishing it.
+Flow can also work inside Chrome with its own extension, in a background tab in Ghost mode. In Settings, Other agents, Connect, click Connect Chrome, then add the FlowShip extension in Chrome and choose Allow on all sites in its popup. The extension talks to FlowShip only on this Mac, through Chrome's native messaging. Flow's tasks then get `browser_*` tools, and every action goes through your permission mode like any other.
 
 ### By hand
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs the acceptance checks in docs/flow-upgrade/status.json and records each
+// Runs the acceptance checks in owner/flow-upgrade/status.json and records each
 // result there, so a check is never marked verified without having run.
 //   node scripts/acceptance.mjs            every check that has a command
 //   node scripts/acceptance.mjs --idea 4   one idea
@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const file = join(root, 'docs/flow-upgrade/status.json');
+const file = join(root, 'owner/flow-upgrade/status.json');
 const status = JSON.parse(readFileSync(file, 'utf8'));
 const args = process.argv.slice(2);
 const value = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);

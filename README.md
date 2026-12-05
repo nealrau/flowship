@@ -104,7 +104,7 @@ pnpm install
 pnpm dev:app
 ```
 
-Run `scripts/dev-cert.sh` once first, so your builds keep their permissions. `pnpm dev` shows the whole interface in a browser at http://localhost:1420. `pnpm check` runs the repository's rules, and `pnpm test` runs the tests. Every design decision, and why, is in [docs/decisions.md](docs/decisions.md). To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).
+Run `scripts/dev-cert.sh` once first, so your builds keep their permissions. `pnpm dev` shows the whole interface in a browser at http://localhost:1420. `pnpm check` runs the repository's rules, and `pnpm test` runs the tests. To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
