@@ -12,7 +12,8 @@
     },
     "dev": {
       "branch": "dev",
-      "manifest": "https://github.com/nealrau/flowship/releases/download/dev-channel/latest.json"
+      "manifest": "https://github.com/nealrau/flowship/releases/download/dev-channel/latest.json",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY1QTc5RkUzQzc2QzE1N0IKUldSN0ZXekg0NStuWlZPSEdsZEcxMzdLTkdYakg2TFFzbUFNUEk4ZlBtMkM0NlhhV29NZERRUlAK"
     }
   },
   "models": {

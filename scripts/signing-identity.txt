@@ -16,4 +16,4 @@
 #   openssl x509 -in cert.pem -noout -fingerprint -sha1 | tr -d ':' | sed 's/.*=//' | tr 'A-F' 'a-f'
 certificate-sha1=cc245ad6d6c002e93647076e463b19d30cc7f53f
 team-id=
-dev-certificate-sha1=
+dev-certificate-sha1=c223f8043dbb82a49be667f1ec6ca28e557acdc6
