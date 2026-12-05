@@ -213,13 +213,13 @@ shasum -a 256 -c SHA256SUMS.txt
 
 ## Actions and versions used
 
-Pinned by major version tag, the same ones the repository's own `ci.yml` uses. Not pinned by commit, because commit hashes cannot be looked up from this network (a recorded suggested session). The checker only allows these actions at exactly these versions, and fails on anything else, or on a branch name instead of a version:
+Pinned by major version tag, the same ones the repository's own `ci.yml` uses. Not pinned by commit yet (a recorded suggested session). The checker only allows these actions at exactly these versions, and fails on anything else, or on a branch name instead of a version:
 
 - `actions/checkout@v7`, `pnpm/action-setup@v6`, `actions/setup-node@v6`, `Swatinem/rust-cache@v2`: as in `ci.yml`.
 - `tauri-apps/tauri-action@v1`: kept from the workflows that were already there.
 - `actions/attest-build-provenance@v4`: new. A web search shows v4.1.0 as the newest release (it is a wrapper over `actions/attest`).
 
-This network cannot reach GitHub, so none of these tags was checked against GitHub itself. **The first run will show whether a tag is wrong.** If one is, the job fails at its first step, "Set up job", with a message that begins "Unable to resolve action" and ends "unable to find version", naming the action and the tag that is wrong. The fix is to change that tag in both workflows and in `scripts/check-release-workflows.mjs` (the `APPROVED_ACTIONS` list). Also not confirmed: the exact current `tauri-action` release. Dependabot (`github-actions` ecosystem) can propose bumps once Actions are on, and a pin by commit is worth doing when the network allows it.
+Every one of these versions exists on GitHub (looked up on 2026-12-04; `actions/dependency-review-action@v4`, used in `dependency-review.yml`, is a branch there and resolves the same way). If a version is ever wrong, the job fails at its first step, "Set up job", with a message that begins "Unable to resolve action" and ends "unable to find version", naming the action and the tag that is wrong. The fix is to change that tag in both workflows and in `scripts/check-release-workflows.mjs` (the `APPROVED_ACTIONS` list). Dependabot (`github-actions` ecosystem) can propose bumps once Actions are on, and a pin by commit is worth doing.
 
 ## What is still true after all this
 

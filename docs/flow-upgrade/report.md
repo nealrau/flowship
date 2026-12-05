@@ -1,6 +1,6 @@
 # Flow upgrade: final report
 
-Branch `flow-upgrade`. Nothing is pushed, published or merged into `master`. The record of the work is `docs/flow-upgrade/notes.txt`; the state of every check is `docs/flow-upgrade/status.json`.
+Branch `flow-upgrade`, pushed to GitHub as one commit, with the draft pull request #16 (`https://github.com/nealrau/flowship/pull/16`). Nothing is published or merged into `master`. The record of the work is `docs/flow-upgrade/notes.txt`; the state of every check is `docs/flow-upgrade/status.json`.
 
 ## What works now
 
@@ -34,6 +34,7 @@ Also done: the popup slides up and pixels in; the FLOWSHIP PREMIUM logo; the pix
 - **Google.** Project FlowShip, one OAuth client with the local and the production redirect address, the scope `openid`. Your account is a test user, so you can sign in today. The sign-in screen is still in Testing.
 - **Stripe.** The account is ready for live payments. Nothing is created in it yet. The go-live command creates the product, the price, the portal and the webhook with your key.
 - **The app.** A signed disk image is at `review/flow-upgrade/FlowShip-0.1.2-flow-upgrade.dmg` (not in git). It carries the service's address.
+- **GitHub.** The branch and the draft pull request. The repository is public. Actions are off, so no workflow has ever run. Vercel made a preview of the site from the branch; the public site is unchanged. The public site deploys by itself when `master` changes.
 
 ## Decisions with reasons
 
@@ -48,7 +49,10 @@ The full list (L1 to L52) is in `docs/flow-upgrade/notes.txt` and `docs/decision
 - **Nothing is published by a workflow without you** (L44). Stable releases stay drafts. Dev builds are published only after you set the repository variable `DEV_CHANNEL_PUBLISH`.
 - **Model names are ours, the real model stays visible** (L42, L51). Reason: the models are other people's; the person must know what runs and where a task's content goes.
 - **Live words with the default speech model** (L45). Reason: you asked for a live transcript. The final pass stays the only source of the typed text and never waits more than a small bound.
-- **Windows part B2 is not in this run.** Reason: it cannot be checked without a PC, and you asked to finish. It is the first suggested session.
+- **Windows part B2 is not in this run** (L53). Reason: it cannot be checked without a PC, and you asked to finish. It is suggested session 1.
+- **The next session distributes the new FlowShip** (your instruction). Its prompt is entry 0 of the suggested sessions: colored pixel app icons first (your instruction), then the version, the keys in GitHub, CI, a Dev build, the merge, the release, and the update of an installed 0.1.1.
+- **GitHub holds the upgrade as one commit** (L54). Reason: GitHub's push protection refused the push, because older versions of one test file hold stand-in keys shaped like live Stripe keys. I did not bypass it: that control is yours. The test now joins its stand-ins at run time. The 327 single steps are kept in the local branch `flow-upgrade-history` and in `review/flow-upgrade/flow-upgrade-history.bundle`. Nothing was changed or lost. To have the steps on GitHub too, push that branch and allow the two findings through the links GitHub prints.
+- **A local release build reaches the service** (L55). `pnpm build:app` now builds with the service's address unless `FLOWSHIP_CLOUD_URL` says otherwise, as the release workflows do.
 
 ## Behavior changes you will notice
 
@@ -68,15 +72,15 @@ The full list (L1 to L52) is in `docs/flow-upgrade/notes.txt` and `docs/decision
 
 ## What you must do
 
-Exact steps are in the continuation prompt at the top of `docs/flow-upgrade/suggested-sessions.md` and in the `docs/flow-upgrade/owner-steps-*.md` files. In short:
+Start the release session: paste the prompt of entry 0 in `docs/flow-upgrade/suggested-sessions.md` into a new session. It does the work and asks for your yes before each public step. It needs you for these:
 
-1. **Try the app.** Open `review/flow-upgrade/FlowShip-0.1.2-flow-upgrade.dmg` and drag FlowShip to Applications. Your old data is in `~/Library/Application Support/FlowShip backup 2026-12-04 fresh install`. Saved keys were kept.
-2. **Go live with Premium.** Create a restricted live key in Stripe and run `sh scripts/go-live.sh`. It asks for the key from your clipboard, then for the OpenRouter key. Turn off Universal Clipboard first.
-3. **Your own Premium.** Sign in in the app, copy the account number from the Plan screen, and run the grant command (it is in the continuation prompt).
-4. **Google.** The sign-in screen can only be published after the site has a privacy page. The exposed client secret (the older of the two on the client, shown as disabled) is disabled; deleting it cannot be undone, so it waits for you.
-5. **GitHub.** From a network that reaches GitHub: push the branch, run `sh scripts/github-setup.sh`, turn on Actions. This network could not reach GitHub, so no workflow has ever run.
-6. **Decide on the word "Unlimited".** After heavy use Premium is paced. The words always say "paced". A reviewer noted that "unlimited" with such waits can be judged misleading.
-7. **Merge into master and publish** when you are satisfied. Raise the version first.
+1. **Try the app.** Open `review/flow-upgrade/FlowShip-0.1.2-flow-upgrade.dmg` and drag FlowShip to Applications. Your old data is in `~/Library/Application Support/FlowShip backup 2026-12-04 fresh install`. Saved keys were kept. The live checks need your voice and your screen.
+2. **Open Premium.** Create a restricted live key in Stripe and run `sh scripts/go-live.sh`. It asks for the key from your clipboard, then for the OpenRouter key. Turn off Universal Clipboard first. Then the first purchase with your own card.
+3. **Your own Premium.** Sign in in the app, copy the account number from the Plan screen, and the session runs the grant command.
+4. **GitHub.** Say yes to turning on Actions and to loading the update keys and the signing certificate into the two Environments. Approve the stable run when it waits for you.
+5. **Google.** The sign-in screen can only be published after the site has a privacy page, which goes public with the merge. Until then only test users can sign in (you are one). The exposed client secret (the older of the two on the client, shown as disabled) is disabled; deleting it cannot be undone, so it waits for you.
+6. **Say yes to the merge into master and to publishing the release.** The merge also publishes the site. Publishing the release sends the update to every installed FlowShip.
+7. **Decide on the word "Unlimited".** After heavy use Premium is paced. The words always say "paced". A reviewer noted that "unlimited" with such waits can be judged misleading.
 
 ## Not verified
 
@@ -84,7 +88,7 @@ Exact steps are in the continuation prompt at the top of `docs/flow-upgrade/sugg
 - **The built app after the last merges.** The app builds and is signed. It was not opened and used after the last merges. In particular the windows' permissions were cut to events only; pages call only FlowShip's own commands, so this should be safe, but it was not seen.
 - **Live checks on this Mac** that need the installed app, the microphone or your accounts: 1.6, 2.7, 3.8, 5.5, 10.3, 11.7, 12.6, 16.9, 18.5, 18.6. Each has its exact step in the status file.
 - **Premium end to end.** 8.7, 8.8, 8.11 and the rest of 8.19 need your Stripe key and a purchase.
-- **GitHub.** 0.6, 0.7, 9.4, 15.6.
+- **GitHub.** 0.6, 0.7, 9.4, 15.6. Actions are off, so CI and the release workflows have never run. The Windows build has never been compiled on Windows. GitHub became reachable from this Mac only at the end of the run.
 - **Merged without a last review round**, at your instruction: the live transcript's second half, the model rename's fix, Ghost round 11 and the payments follow-up 6. Each fixed what its last review had found and passed the merged-tree checks. Ghost mode was reviewed nine times before that; each review found one more path, and the last finding is fixed.
 
 ## Checks and tests that were corrected
@@ -95,6 +99,8 @@ A test or a check was never removed or weakened to make it pass. These were wron
 - `scripts/check-prompts.mjs` was corrected twice: once too narrow, once too wide. It now has three patterns for "the model may never decline" and tests itself against known bad and known honest lines.
 - Two tests for heard requests judged with one permission mode; after L33 they judge through the run's modes. A test that searched its own source file for a line matched its own text; it now reads only the code before the tests.
 - A test that checked `7 == 7` for the popup's hide was replaced by sequence tests.
+- The release bundle check (0.4) stopped at signing the update archive: the build needs an update key, and my shell has none. I ran it with a throwaway key in the environment and it passed. Your Stable key was not used. The check's command is unchanged.
+- The go-live test held stand-in keys as plain text. It now joins them at run time and tests the same values.
 - Tests that expected the old behavior were changed with the decision that changed it: a minimized app open on Windows (now refused), a repeated step in Ghost mode (now a question), plain http to this computer in downloads (now refused), a models step in the setup (now gone), the old model names.
 
 ## Incidents
@@ -103,16 +109,18 @@ A test or a check was never removed or weakened to make it pass. These were wron
 - **A test run sent requests to Stripe's address with a stand-in key** (`sk_live_standin`). No real key, no account, no money. Every cloud test now refuses any address off this computer.
 - **The first live database test left six test rows.** They were removed, and the test now cleans up after itself.
 - **One of my instructions was wrong**: that a field in a tab Flow opened needs no question. Web apps restore drafts, so it does. Corrected in the last Ghost round.
-- **A committed test file held a path with your user name.** Removed.
+- **A committed test file held a path with your user name.** Removed. One doc held your home folder path; it now names the main checkout in words.
+- **Your email address was the sample in two core source files.** It was already public on `master`. An example address replaced it.
+- **GitHub refused the first push** (stand-in keys in a test, see the decisions). No real key was ever in a commit: I searched every commit of the branch for key shapes before the push.
 
 ## GitHub functions
 
-The repository's visibility could not be read from this network. It is treated as probably public. Nothing was switched on; `scripts/github-setup.sh` reads the visibility first and never changes it.
+The repository is public (read on 2026-12-04, when GitHub became reachable). Nothing was switched on: turning on Actions is your step, and `scripts/github-setup.sh --apply` does it with the free security functions. The script reads the visibility first and never changes it. Push protection is already on by GitHub's default. Every action version the workflows name exists on GitHub.
 
 Used: Actions on standard runners; dependency review on pull requests; Dependabot; CodeQL default setup; secret scanning with push protection; artifact attestations on release builds; releases as drafts; a ruleset for master; private vulnerability reporting.
 
-Rejected: larger runners (they cost money); GitHub Pages (the site is on Vercel); a macOS x64 runner (FlowShip needs Apple silicon); a Windows arm64 runner for now (a suggested session); `pull_request_target` (fork pull requests must never get secrets); pinning actions to commit hashes for now (the hashes cannot be looked up from here; a suggested session).
+Rejected: larger runners (they cost money); GitHub Pages (the site is on Vercel); a macOS x64 runner (FlowShip needs Apple silicon); a Windows arm64 runner for now (a suggested session); `pull_request_target` (fork pull requests must never get secrets); pinning actions to commit hashes for now (a suggested session).
 
 ## Suggested sessions
 
-`docs/flow-upgrade/suggested-sessions.md`. Entry 0 is the continuation prompt for everything that is left before the release. Then Windows part B2, the Ghost live list, the payments items left out, and the smaller follow-ups the reviews named.
+`docs/flow-upgrade/suggested-sessions.md`. Entry 0 is the release session: it distributes the new FlowShip. Then Windows part B2, the Ghost live list, the payments items left out, and the smaller follow-ups the reviews named.

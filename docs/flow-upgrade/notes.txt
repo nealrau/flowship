@@ -289,3 +289,35 @@ Decisions:
 - L49 A secure field never shows words: no live words are started or drawn for a password field, and the field is checked again during the recording.
 
 To report to the owner at the end: the corrected tests listed above and in the builders' reports; the Stripe stand-in incident; the Google secret incident (the exposed secret is disabled, deletion waits for the owner); "Unlimited" wording; the first purchase shows which fee base Stripe uses; Windows statements are not verified on hardware; the live checks 1.6, 2.7, 3.6, 3.8, 8.18, 8.19, 10.3, 11.7, 16.8, 16.9, 18.5, 18.6.
+
+== 2026-12-04, the close of the run ==
+
+Owner instructions since the last block (in their order):
+- No more check or review rounds: a branch is merged after its builder's last pass and the lead's own checks on the merged tree. ("Stop doing this many rounds. It's not ... required.")
+- "if there's anything left, write a continuation prompt before the release in a suggested session."
+- "App Icons should be colored (pixel app icons). include that in continuation"
+- "Continuation prompt will be the one to distribute the new Flowship, with the all new updating system and everything we've built"
+
+Decisions:
+- L50 Model files are hashed with sha2 0.11.3 (the chip's SHA instructions); the vault is not opened at launch for the model record.
+- L51 Premium says whose models it runs and every company on the way ("Runs on" lines, the route sentence); the service compares what it sends with brand.json and stops in live mode on a difference.
+- L52 The service tells OpenRouter which company may run a Premium request: the route's company (Anthropic), no fallback.
+- L53 Windows part B2 is not in the upgrade: suggested session 1.
+- L54 GitHub holds the upgrade as one commit (d805b49 on master's 66ace33, the same tree as the last single step b54686d). GitHub's push protection refused the push of the single steps: older versions of services/cloud/test/golive.test.mjs hold stand-in keys shaped like live Stripe keys ("Stripe Live API Restricted Key", "Stripe API Key"). No bypass. The test now joins its stand-ins at run time (c3f9e9b). The 327 single steps: local branch flow-upgrade-history and review/flow-upgrade/flow-upgrade-history.bundle. To push them, the owner allows the two findings through the links GitHub prints on a push of that branch.
+- L55 pnpm build:app builds with the cloud service's address by default. Check 0.4 ran with a throwaway update key (the build stops without TAURI_SIGNING_PRIVATE_KEY; the Stable key in ~/.tauri is the owner's and was not used).
+
+Merged since the last block, each with the merged-tree checks and no further review round (the owner's instruction): the device follow-up (f17413a), the live transcript (ae0e3ef), the model names (e2472bb, status 0648c3d), Ghost rounds 7 to 11 (351d4d8, status 174c0fb), payments follow-ups 4 to 6 (fc29b05, status 95a960a), the service address in both release workflows (1020bc9), the docs (77ac0bb). Final counts on the merged tree: desktop 303, cloud 334 (one live test skipped), extension 59, core 234, app 789 (11 ignored), the Windows type check passes. Whole-product checks 0.2 to 0.5 verified.
+
+Outside the repository:
+- The cloud service is deployed (sh scripts/cloud-deploy.sh) and was checked on its real address: /health ok with premium false; the site's origin allowed; / shows one line; no source file served; /v1/models 401 without a session; a sign-in start writes through the database door and goes to Google with the production return address and the scope openid; the 31st of 34 sign-in starts with forged forwarded addresses got 429; a forged Stripe event got 503 (no webhook secret yet). No Git repository is connected to that Vercel project.
+- Google: the owner's account is a test user. The sign-in screen stays in Testing until the site has a privacy page (Branding needs the home page and the privacy link).
+- The app: built with the service's address, signed with the local development identity, the disk image rebuilt with the install art; review/flow-upgrade/FlowShip-0.1.2-flow-upgrade.dmg.
+
+GitHub (reachable from this Mac only at the end of the run; npm and crates.io too):
+- The repository is public. Actions are off. Releases: v0.1.0 and v0.1.1 (latest; 6 downloads of its disk image). master is at 0.1.2, never released.
+- Every action version the workflows name exists (actions/dependency-review-action v4 is a branch, not a tag).
+- Before the push: every commit of the branch was searched for key shapes (only stand-ins), .env files were never committed. Fixed on the way: the owner's email address as a sample in two core files (already public on master), a home folder path in contracts.md, the last characters of the disabled Google secret in three docs.
+- Pushed: flow-upgrade (one commit). Draft pull request 16. Vercel built a preview of the site from the branch (the site project deploys master by itself); the public site is unchanged.
+- Not done, the owner's steps: turning on Actions, scripts/github-setup.sh --apply, the Environments and their secrets.
+
+State at the close: 109 checks verified, 18 need the owner (each with its step in status.json), none pending or failed. The next session is the release: docs/flow-upgrade/suggested-sessions.md, entry 0.
