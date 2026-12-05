@@ -37,7 +37,7 @@ if (args.includes('--json')) {
   const share = `${Math.round(PLAN.modelShareMax * 100)} percent`;
   const lines = [
     `FlowShip Premium: ${usd(r.price)} a month, tax added on top where it applies. Prices from the snapshot of ${r.snapshot.fetchedAt}.`,
-    `Models: ${r.strong} (the strong tier: plans and hard moments), ${r.economical} (the fast tier: the step-by-step work). Both cache prompts.`,
+    `Models: ${r.strong} (the strong tier: plans and hard moments), ${r.economical} (the fast tier: the step-by-step work). All cache prompts; each figure is at the most expensive model of its tier.`,
     '',
     'Money in, per subscriber and month',
     row('Price', usd(r.price)),

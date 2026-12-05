@@ -98,7 +98,8 @@ test('routes no browser fetches get no CORS headers, even from an allowed origin
   }
 });
 
-test('the health answer the browser reads says only whether Premium can be bought', async () => {
+test('the health answer the browser reads says only whether Premium can be bought, and which provider keys are not set (names only)', async () => {
   const res = await call('GET /health', SITE);
-  assert.deepEqual(await res.json(), { ok: true, premium: true });
+  // These tests set only OpenRouter's key: Premium runs on it, and the other two are named as missing.
+  assert.deepEqual(await res.json(), { ok: true, premium: true, providersMissing: ['ANTHROPIC_KEY', 'OPENAI_KEY'] });
 });

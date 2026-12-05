@@ -279,7 +279,7 @@ test('one mode per client: an answer of the other mode is refused', async () => 
 let live;
 let plain;
 before(async () => {
-  live = await startAll({}, { mode: 'live' });
+  live = await startAll({}, { mode: 'live', providers: 'all' });
   plain = await startAll({ STRIPE_SECRET_KEY: '', STRIPE_PRICE_ID: '', UPSTREAM_API_KEY: '' });
 });
 after(async () => {
@@ -287,13 +287,15 @@ after(async () => {
   await plain.close();
 });
 
-test('the health address answers without touching Stripe, and says only whether Premium can be bought', async () => {
+test('the health address answers without touching Stripe, and says only whether Premium can be bought and which provider keys are not set', async () => {
   for (const env of [live, plain]) {
     const before = env.stripe.requests.length;
     const res = await fetch(`${env.url}/health`);
     assert.equal(res.status, 200);
     const body = await res.json();
-    assert.deepEqual(Object.keys(body).sort(), ['ok', 'premium']);
+    assert.deepEqual(Object.keys(body).sort(), ['ok', 'premium', 'providersMissing']);
+    // Names of settings only, never a value.
+    assert.ok(body.providersMissing.every((n) => ['OPENROUTER_KEY', 'ANTHROPIC_KEY', 'OPENAI_KEY'].includes(n)), JSON.stringify(body.providersMissing));
     assert.equal(body.ok, true);
     assert.equal(body.premium, env === live, env === live ? 'everything set: Premium can be bought' : 'missing settings: it cannot');
     assert.equal(env.stripe.requests.length, before, 'no Stripe request');

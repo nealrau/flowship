@@ -10,13 +10,16 @@ import { join, dirname, basename } from 'node:path';
 
 const M = 1e6;
 
-/** The newest snapshot-YYYY-MM-DD.json in `dirOrFile`'s folder, or the file itself. */
+/**
+ * The newest snapshot-YYYY-MM-DD.json in `dirOrFile`'s folder (a letter after the date marks a later
+ * snapshot of the same day: snapshot-2026-12-04b.json), or the file itself.
+ */
 export function loadSnapshot(dirOrFile) {
   let file = dirOrFile;
-  if (!/snapshot-\d{4}-\d{2}-\d{2}\.json$/.test(basename(dirOrFile))) {
+  if (!/snapshot-\d{4}-\d{2}-\d{2}[a-z]?\.json$/.test(basename(dirOrFile))) {
     const dir = dirOrFile.endsWith('.json') ? dirname(dirOrFile) : dirOrFile;
     const files = readdirSync(dir)
-      .filter((f) => /^snapshot-\d{4}-\d{2}-\d{2}\.json$/.test(f))
+      .filter((f) => /^snapshot-\d{4}-\d{2}-\d{2}[a-z]?\.json$/.test(f))
       .sort();
     if (!files.length) throw new Error(`No price snapshot in ${dir}. Run services/cloud/scripts/snapshot-prices.mjs.`);
     file = join(dir, files[files.length - 1]);

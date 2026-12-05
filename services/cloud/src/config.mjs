@@ -279,15 +279,29 @@ export function loadConfig(env = process.env) {
       version: STRIPE_API_VERSION,
       toleranceSeconds: num(env.STRIPE_WEBHOOK_TOLERANCE, 300),
     },
-    upstream: {
-      baseUrl: (env.UPSTREAM_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/$/, ''),
-      apiKey: env.UPSTREAM_API_KEY || '',
-      // Fee the upstream adds on top of model prices (OpenRouter: 5.5% on credit purchases).
-      feeRate: num(env.UPSTREAM_FEE_RATE, 0.055),
+    // The model providers Premium runs on (providers.mjs): each one whose key is set takes part, and the use
+    // is spread between them by money spent. Each provider's fee is in the price snapshot. OpenRouter also
+    // takes its older names (UPSTREAM_API_KEY, UPSTREAM_BASE_URL).
+    providers: {
+      anthropic: {
+        baseUrl: (env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com/v1').replace(/\/$/, ''),
+        apiKey: env.ANTHROPIC_KEY?.trim() || '',
+        // Strongest first, as brand.json's realModels name them.
+        models: list(env.ANTHROPIC_MODELS, ['claude-sonnet-5-5', 'claude-haiku-5-5']),
+      },
+      openai: {
+        baseUrl: (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, ''),
+        apiKey: env.OPENAI_KEY?.trim() || '',
+        models: list(env.OPENAI_MODELS, ['gpt-6.2-sol', 'gpt-6-luna']),
+      },
+      openrouter: {
+        baseUrl: (env.OPENROUTER_BASE_URL || env.UPSTREAM_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/$/, ''),
+        apiKey: env.OPENROUTER_KEY?.trim() || env.UPSTREAM_API_KEY?.trim() || '',
+        // Both default models cache prompts (Anthropic, 512-token minimum).
+        models: list(env.PREMIUM_MODELS, ['anthropic/claude-sonnet-5.5', 'anthropic/claude-haiku-5.5']),
+      },
     },
     premium: {
-      // Strongest first. Both default models cache prompts (Anthropic, 512-token minimum).
-      models: list(env.PREMIUM_MODELS, ['anthropic/claude-sonnet-5.5', 'anthropic/claude-haiku-5.5']),
       maxOutputTokens: num(env.PREMIUM_MAX_OUTPUT_TOKENS, 4096),
       // The reservation's estimate: bytes of request JSON per token, and the output a step usually needs.
       bytesPerToken: num(env.PREMIUM_BYTES_PER_TOKEN, 2.5),
@@ -325,13 +339,22 @@ export function missingSettings(config) {
   if (!config.stripe.webhookSecrets.length) s.push('STRIPE_WEBHOOK_SECRET');
   if (!config.stripe.priceId) s.push('STRIPE_PRICE_ID');
   if (s.length || config.stripe.keyProblem) out.push({ feature: `Premium checkout (Stripe ${config.stripe.mode} mode)`, missing: s, why: config.stripe.keyProblem || `Use the ${config.stripe.mode}-mode keys from the Stripe dashboard.` });
-  if (!config.upstream.apiKey) out.push({ feature: 'Premium model access', missing: ['UPSTREAM_API_KEY'], why: `The key for ${config.upstream.baseUrl}.` });
+  const keys = PROVIDERS.filter((p) => !config.providers[p].apiKey).map((p) => PROVIDER_KEYS[p]);
+  if (keys.length === PROVIDERS.length) out.push({ feature: 'Premium model access', missing: keys, why: 'Set at least one provider key; with all three the use is spread between them.' });
+  else if (keys.length) out.push({ feature: 'Premium model providers', missing: keys, why: 'Premium runs on the providers that are set; the missing ones carry no requests.' });
   return out;
 }
+
+/** The model providers Premium can run on, in the order a tie is broken (direct ones first: no fee). */
+export const PROVIDERS = ['anthropic', 'openai', 'openrouter'];
+/** The setting that holds each provider's key. */
+export const PROVIDER_KEYS = { anthropic: 'ANTHROPIC_KEY', openai: 'OPENAI_KEY', openrouter: 'OPENROUTER_KEY' };
+/** The providers whose key is set. */
+export const configuredProviders = (config) => PROVIDERS.filter((p) => config.providers[p].apiKey);
 
 export const ready = {
   accounts: (c) => Boolean(c.sessionSecret && c.google.clientId && c.google.clientSecret),
   billing: (c) => Boolean(c.stripe.secretKey && c.stripe.priceId),
   webhooks: (c) => c.stripe.webhookSecrets.length > 0,
-  models: (c) => Boolean(c.upstream.apiKey),
+  models: (c) => configuredProviders(c).length > 0,
 };

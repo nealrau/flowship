@@ -21,7 +21,7 @@ Click Disconnect to remove the file and stop. The switch "Also allow the develop
 ## What it does and does not do
 
 - It talks only to FlowShip on your Mac, through Chrome's native messaging. It opens no port and makes no network requests.
-- When Flow works on a page, the page's text goes to FlowShip, and FlowShip sends it on to the model you chose: your own provider key's, or Premium's. Premium runs on Claude Sonnet 5.5 and Claude Haiku 5.5 from Anthropic. What a task sends goes through FlowShip's service and OpenRouter to them. Password fields are never read.
+- When Flow works on a page, the page's text goes to FlowShip, and FlowShip sends it on to the model you chose: your own provider key's, or Premium's. Premium runs on Claude Sonnet 5.5 and Claude Haiku 5.5 from Anthropic, or GPT-6.2 Sol and GPT-6 Luna from OpenAI. What a task sends goes through FlowShip's service to Anthropic (directly or through OpenRouter) or to OpenAI. Password fields are never read.
 - It asks for three permissions when you install it: native messaging, scripting, and alarms. The access to all sites is optional, and you give it in step 4.
 
 ## What Flow asks before it acts

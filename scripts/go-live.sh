@@ -17,12 +17,15 @@
 #      deleted), and never a customer, a subscription or a charge. When the
 #      endpoint existed already, it waits for its signing secret (whsec_) on the
 #      clipboard instead, since Stripe shows it only when it makes one.
-#   3. Waits for the model provider's key on the clipboard (OpenRouter,
-#      sk-or-v1-...).
+#   3. Waits for the three model providers' keys on the clipboard, one after
+#      another: OpenRouter (sk-or-v1-...), Anthropic (sk-ant-...) and OpenAI
+#      (sk-...). A key Vercel has already is skipped; a key of another kind is
+#      not taken. Premium spreads its use between the three.
 #   4. Sends the settings to the project's production settings, the values on
 #      stdin: NODEJS_HELPERS=0 when missing, STRIPE_PRICE_ID,
-#      STRIPE_PORTAL_CONFIGURATION, STRIPE_WEBHOOK_SECRET and UPSTREAM_API_KEY
-#      (sensitive), then STRIPE_SECRET_KEY (sensitive) and STRIPE_LIVE=yes last.
+#      STRIPE_PORTAL_CONFIGURATION, STRIPE_WEBHOOK_SECRET, OPENROUTER_KEY,
+#      ANTHROPIC_KEY and OPENAI_KEY (sensitive), then STRIPE_SECRET_KEY
+#      (sensitive) and STRIPE_LIVE=yes last.
 #      If a send fails it says which settings are in place, and nothing is live.
 #   5. Deploys at once with scripts/cloud-deploy.sh (with a copy of the
 #      repository's brand.json).
@@ -53,11 +56,14 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CLOUD="$ROOT/services/cloud"
 WAIT_SECONDS="${FLOWSHIP_KEY_WAIT:-300}"
 # Every setting the service needs in production; step 7 names the ones Vercel lacks.
-NEEDED="NODEJS_HELPERS SESSION_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET PUBLIC_URL SITE_URL ALLOWED_ORIGINS SUPABASE_URL SUPABASE_PUBLISHABLE_KEY FLOWSHIP_DB_TOKEN STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET STRIPE_PRICE_ID STRIPE_PORTAL_CONFIGURATION STRIPE_LIVE UPSTREAM_API_KEY"
+NEEDED="NODEJS_HELPERS SESSION_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET PUBLIC_URL SITE_URL ALLOWED_ORIGINS SUPABASE_URL SUPABASE_PUBLISHABLE_KEY FLOWSHIP_DB_TOKEN STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET STRIPE_PRICE_ID STRIPE_PORTAL_CONFIGURATION STRIPE_LIVE OPENROUTER_KEY ANTHROPIC_KEY OPENAI_KEY"
 
 KEY=""
 SECRET=""
 PROVIDER=""
+OPENROUTER=""
+ANTHROPIC=""
+OPENAI=""
 WORK="$(mktemp -d)"
 chmod 700 "$WORK"
 LOG="$WORK/go-live.log"
@@ -67,6 +73,9 @@ cleanup() {
   KEY=""
   SECRET=""
   PROVIDER=""
+  OPENROUTER=""
+  ANTHROPIC=""
+  OPENAI=""
   if [ "$KEEP_LOG" -eq 1 ] && [ -s "$LOG" ]; then
     KEPT="$(mktemp -d)"
     mv "$LOG" "$KEPT/go-live.log"
@@ -103,6 +112,8 @@ have_settings() {
   awk '{print $1}' "$WORK/vercel.out" | grep -E '^[A-Z][A-Z0-9_]+$' | sort -u >"$WORK/have"
 }
 has() { grep -qx "$1" "$WORK/have"; }
+# OpenRouter's key also counts under its older name.
+has_key() { has "$1" || { [ "$1" = OPENROUTER_KEY ] && has UPSTREAM_API_KEY; }; }
 
 # send NAME [sensitive]: sends the value in the variable VALUE (on stdin, never on a command line).
 send() {
@@ -116,7 +127,21 @@ send() {
   VALUE=""
 }
 
-# wait_for KIND: waits until the clipboard holds a key of KIND (stripe, signing or provider) and sets KEY, SECRET or PROVIDER.
+# The form of each model provider's key, and the kinds it must not be taken for.
+OPENROUTER_FORM='^sk-or-v1-[A-Za-z0-9]{32,}$'
+ANTHROPIC_FORM='^sk-ant-[A-Za-z0-9_-]{32,}$'
+OPENAI_FORM='^sk-[A-Za-z0-9_-]{32,}$'
+# provider_kind VALUE: which provider's key it looks like (openrouter, anthropic, openai), or nothing.
+provider_kind() {
+  case "$1" in
+    sk-or-*) echo openrouter ;;
+    sk-ant-*) echo anthropic ;;
+    sk-*) echo openai ;;
+  esac
+}
+
+# wait_for KIND: waits until the clipboard holds a key of KIND (stripe, signing, openrouter, anthropic or openai)
+# and sets KEY, SECRET or PROVIDER.
 wait_for() {
   waited=0
   told=""
@@ -150,11 +175,19 @@ wait_for() {
         rk_live_*|sk_live_*) state="stripe" ;;
       esac
     else
+      # A model provider's key: only the kind asked for. Another provider's key (the one copied before, say)
+      # is not taken; the owner copies the right one.
+      kind="$(provider_kind "$CLIP")"
+      case "$1" in openrouter) form="$OPENROUTER_FORM" ;; anthropic) form="$ANTHROPIC_FORM" ;; *) form="$OPENAI_FORM" ;; esac
       case "$CLIP" in
-        sk-or-v1-*)
-          if printf '%s' "$CLIP" | grep -Eq '^sk-or-v1-[A-Za-z0-9]{32,}$'; then PROVIDER="$CLIP"; CLIP=""; return 0; fi
-          state="partial" ;;
-        rk_live_*|sk_live_*) state="stripe" ;;
+        rk_live_*|sk_live_*|rk_test_*|sk_test_*|whsec_*) state="stripe" ;;
+        *)
+          if [ "$kind" = "$1" ]; then
+            if printf '%s' "$CLIP" | grep -Eq "$form"; then PROVIDER="$CLIP"; CLIP=""; return 0; fi
+            state="partial"
+          elif [ -n "$kind" ]; then
+            state="other"
+          fi ;;
       esac
     fi
     CLIP=""
@@ -167,9 +200,18 @@ wait_for() {
         signing:partial) echo "That starts like a signing secret but is not a whole one. Copy the whole secret. Waiting for it." ;;
         signing:stripe) echo "The clipboard still holds a Stripe key. Copy the endpoint's signing secret (whsec_...). Waiting for it." ;;
         signing:none) echo "Waiting for the webhook endpoint's signing secret. In Stripe (live mode, Developers, Webhooks), open the endpoint for $PUBLIC_URL/stripe/webhook, reveal its signing secret and copy it (it starts with whsec_). It is picked up here by itself. Ctrl+C stops." ;;
-        provider:partial) echo "That starts like an OpenRouter key but is not a whole one. Copy the whole key. Waiting for it." ;;
-        provider:stripe) echo "The clipboard still holds a Stripe key. Copy the OpenRouter key (sk-or-v1-...). Waiting for it." ;;
-        provider:none) echo "Waiting for the model provider's key. On openrouter.ai (Keys), copy the key that starts with sk-or-v1-. It is picked up here by itself. Ctrl+C stops." ;;
+        openrouter:partial) echo "That starts like an OpenRouter key but is not a whole one. Copy the whole key. Waiting for it." ;;
+        openrouter:stripe) echo "The clipboard still holds a Stripe key or secret. Copy the OpenRouter key (sk-or-v1-...). Waiting for it." ;;
+        openrouter:other) echo "That is not an OpenRouter key. Copy the OpenRouter key (sk-or-v1-...). Waiting for it." ;;
+        openrouter:none) echo "Waiting for the OpenRouter key. On openrouter.ai (Keys), copy the key that starts with sk-or-v1-. It is picked up here by itself. Ctrl+C stops." ;;
+        anthropic:partial) echo "That starts like an Anthropic key but is not a whole one. Copy the whole key. Waiting for it." ;;
+        anthropic:stripe) echo "The clipboard still holds a Stripe key or secret. Copy the Anthropic key (sk-ant-...). Waiting for it." ;;
+        anthropic:other) echo "That is not an Anthropic key. Copy the Anthropic key (sk-ant-...). Waiting for it." ;;
+        anthropic:none) echo "Waiting for the Anthropic key. In the Claude Console (platform.claude.com, API keys), copy the key that starts with sk-ant-. It is picked up here by itself. Ctrl+C stops." ;;
+        openai:partial) echo "That starts like an OpenAI key but is not a whole one. Copy the whole key. Waiting for it." ;;
+        openai:stripe) echo "The clipboard still holds a Stripe key or secret. Copy the OpenAI key (sk-...). Waiting for it." ;;
+        openai:other) echo "That is not an OpenAI key. Copy the OpenAI key (sk-..., not sk-or- or sk-ant-). Waiting for it." ;;
+        openai:none) echo "Waiting for the OpenAI key. On platform.openai.com (API keys), copy the key that starts with sk-. It is picked up here by itself. Ctrl+C stops." ;;
       esac
       told="$state"
     fi
@@ -243,14 +285,28 @@ else
   fi
 fi
 
-if has UPSTREAM_API_KEY; then
-  echo "Step 3: Vercel has the model provider's key already. Going on."
-else
-  echo "Step 3: the model provider's key."
-  wait_for provider
+# Step 3: the three model providers' keys, one after another. A key Vercel has already is skipped.
+for kind in openrouter anthropic openai; do
+  case "$kind" in
+    openrouter) name=OPENROUTER_KEY; who=OpenRouter ;;
+    anthropic) name=ANTHROPIC_KEY; who=Anthropic ;;
+    *) name=OPENAI_KEY; who=OpenAI ;;
+  esac
+  if has_key "$name"; then
+    echo "Step 3: Vercel has the $who key already. Going on."
+    continue
+  fi
+  echo "Step 3: the $who key."
+  wait_for "$kind"
+  case "$kind" in
+    openrouter) OPENROUTER="$PROVIDER" ;;
+    anthropic) ANTHROPIC="$PROVIDER" ;;
+    *) OPENAI="$PROVIDER" ;;
+  esac
+  PROVIDER=""
   printf '' | pbcopy
-  echo "Picked up the model provider's key (not shown). The clipboard is cleared."
-fi
+  echo "Picked up the $who key (not shown). The clipboard is cleared."
+done
 
 # Every value gathered is checked before anything is sent.
 check() {
@@ -263,7 +319,10 @@ check "Stripe key" "$KEY" '^rk_live_[A-Za-z0-9]{16,}$'
 check "signing secret" "$SECRET" '^whsec_[A-Za-z0-9]{24,}$'
 check "price" "$PRICE" '^price_[A-Za-z0-9_]+$'
 check "portal configuration" "$PORTAL" '^bpc_[A-Za-z0-9_]+$'
-check "model provider's key" "$PROVIDER" '^sk-or-v1-[A-Za-z0-9]{32,}$'
+check "OpenRouter key" "$OPENROUTER" "$OPENROUTER_FORM"
+check "Anthropic key" "$ANTHROPIC" "$ANTHROPIC_FORM"
+check "OpenAI key" "$OPENAI" "$OPENAI_FORM"
+case "$OPENAI" in sk-or-*|sk-ant-*) echo "Stopped: the OpenAI key is not in the form expected. Nothing was sent to Vercel." >&2; exit 1 ;; esac
 
 # Step 4: the settings, one at a time. The Stripe key and live mode go last, so a run that stops half way never
 # leaves a live key without live mode or live mode without the model key; and since no Git repository is
@@ -285,8 +344,12 @@ has NODEJS_HELPERS || put NODEJS_HELPERS 0
 [ -n "$PORTAL" ] && put STRIPE_PORTAL_CONFIGURATION "$PORTAL"
 [ -n "$SECRET" ] && put STRIPE_WEBHOOK_SECRET "$SECRET" sensitive
 SECRET=""
-[ -n "$PROVIDER" ] && put UPSTREAM_API_KEY "$PROVIDER" sensitive
-PROVIDER=""
+[ -n "$OPENROUTER" ] && put OPENROUTER_KEY "$OPENROUTER" sensitive
+OPENROUTER=""
+[ -n "$ANTHROPIC" ] && put ANTHROPIC_KEY "$ANTHROPIC" sensitive
+ANTHROPIC=""
+[ -n "$OPENAI" ] && put OPENAI_KEY "$OPENAI" sensitive
+OPENAI=""
 [ -n "$KEY" ] && put STRIPE_SECRET_KEY "$KEY" sensitive
 KEY=""
 [ "$STRIPE_DONE" -eq 1 ] || put STRIPE_LIVE yes
@@ -306,11 +369,15 @@ echo "Deployed."
 have_settings || exit 1
 missing=""
 for name in $NEEDED; do
-  has "$name" || missing="$missing $name"
+  has_key "$name" || missing="$missing $name"
 done
 HEALTH="$(curl -fsS --max-time 20 "$PUBLIC_URL/health" 2>/dev/null)"
 case "$HEALTH" in
-  *'"premium":true'*) echo "Step 6: Premium is open ($PUBLIC_URL/health says so)." ;;
+  *'"premium":true'*)
+    echo "Step 6: Premium is open ($PUBLIC_URL/health says so)."
+    # The provider keys the service does not have (names only): Premium runs on the others.
+    LACKS="$(printf '%s' "$HEALTH" | sed -n 's/.*"providersMissing":\[\([^]]*\)\].*/\1/p' | tr -d '"' | sed 's/,/, /g')"
+    if [ -n "$LACKS" ]; then echo "The service runs without these provider keys: $LACKS. Premium uses the others."; fi ;;
   *'"premium":false'*)
     if [ -n "$missing" ]; then
       echo "Step 6: the service runs, but Premium is not open yet. Vercel lacks:$missing."

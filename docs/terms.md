@@ -32,7 +32,7 @@ Premium is optional. It gives you models for Agent and Flow without a key of you
 - **Payment.** You pay on Stripe's checkout page. FlowShip never sees your card number.
 - **Paced, not capped.** Premium has no monthly cap and no extra charge. After heavy use Flow is paced: steps wait before they run, and after very heavy use the waits are long. The pricing section of the website gives the numbers.
 - **What it covers.** Agent and Flow. Code mode uses your own key on both plans.
-- **Where requests go.** A Premium request goes through FlowShip's service and OpenRouter to Anthropic. The privacy policy says what is sent and what is kept.
+- **Where requests go.** A Premium request goes through FlowShip's service to Anthropic (directly or through OpenRouter) or to OpenAI. The privacy policy says what is sent and what is kept.
 - **Cancel any time.** Use Manage plan in the app or on the website. Premium then stays until the end of the month you paid for and does not renew.
 - **A failed renewal.** If a renewal payment fails, Premium stays for 3 days while the payment is tried again, and ends if it still fails.
 - **Refunds.** A month that has started is not refunded as a rule. If something went wrong, ask through the contact below and it will be looked at. Any right to a refund or to withdraw that the law gives you stays in place.
