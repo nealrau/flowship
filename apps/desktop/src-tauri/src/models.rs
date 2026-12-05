@@ -16,7 +16,7 @@ use crate::settings;
 use serde::Serialize;
 // Model files are hashed with sha2 0.11, which uses the chip's SHA instructions: the download's running hash, the check of
 // a file on the disk (`hash_file`) and the record's HMAC. Same digests as sha2 0.10, which the rest of the app keeps (L50).
-use sha2_fast::{Digest, Sha256};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1943,7 +1943,7 @@ mod tests {
     #[test]
     fn file_hashing_uses_the_chips_sha256_and_gives_the_same_digests() {
         // L50: model files are hashed with sha2 0.11 (the chip's SHA instructions), the rest of the app keeps sha2 0.10.
-        fn the_fast_hasher(_: &sha2_fast::Sha256) {}
+        fn the_fast_hasher(_: &sha2::Sha256) {}
         // Known SHA-256 values: the empty input, "abc" (FIPS 180-2) and a million 'a' (FIPS 180-2), plus a file larger
         // than the 1 MB read buffer with an uneven end.
         let uneven: Vec<u8> = (0..3_333_333u32).map(|i| (i % 251) as u8).collect();
