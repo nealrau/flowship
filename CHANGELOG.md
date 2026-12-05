@@ -36,6 +36,10 @@ The Flow upgrade: Ghost mode, the approval queue, a wake word without a key, Bud
 - The live transcript: a box in the popup that shows your words as you speak, with removed words struck through. Settings, Speech, Live transcript turns it off. [Live transcript](docs/live-transcript.md).
 - A Windows version, written but not yet built into an installer or tried on a PC.
 - A branded install window for the disk image, and a pixel Google icon on the sign-in buttons.
+- An account step in setup: Sign in with Google or Continue free. An account has an @username and shows your profile photo as pixel art. FlowShip keeps no email and no name.
+- Premium runs on three providers, spread evenly: Claude through Anthropic or OpenRouter, and GPT through OpenAI. The app and the site name every model.
+- A privacy page and a terms page on the website.
+- macOS asks for your Keychain password once after an update, not at every launch, and setup comes back to the same step after macOS restarts FlowShip for a permission.
 - The dictation popup appears and leaves with a stepped pixel reveal.
 
 ### Changed
