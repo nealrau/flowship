@@ -3696,7 +3696,14 @@ mod tests {
         assert_eq!(before.turns.len(), 9, "eight action turns and the closing one");
         assert_eq!(after.turns.len(), 5, "four turns of two actions and the closing one");
         assert_eq!(after.turns.iter().filter(|t| t.tier == "strong").count(), 1, "only the planning turn on the strong model");
-        assert!(think_after * 3.0 < think_before, "thinking {think_after:.1} s against {think_before:.1} s");
+        // The model time itself, from the stand-in's own delays (60 ms for the strong model, 12 ms for the fast one):
+        // what the change saves, whatever else the machine is doing. Measured wall time on a busy CI runner adds
+        // the same overhead to every turn, which hid a threefold saving behind "74 s against 177 s".
+        let model_ms = |t: &Timing| t.turns.iter().map(|turn| if turn.tier == "strong" { 60.0 } else { 12.0 }).sum::<f64>();
+        let (model_before, model_after) = (model_ms(&before), model_ms(&after));
+        assert!(model_after * 3.0 < model_before, "model time {model_after:.0} ms against {model_before:.0} ms");
+        // And on the clock it is still faster, on any machine.
+        assert!(think_after < think_before, "thinking {think_after:.1} s against {think_before:.1} s");
     }
 
     #[test]

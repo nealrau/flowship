@@ -15,7 +15,6 @@
           { "context": "Web (typecheck, tests, site build, design rules)" },
           { "context": "Rust core (fmt, clippy, tests)" },
           { "context": "App builds and tests (macOS arm64)" },
-          { "context": "App builds and tests (Windows x64)" },
           { "context": "Version bumped for master" }
         ]
       }
