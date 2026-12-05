@@ -1,5 +1,5 @@
 import { useId, type CSSProperties, type Ref, type SVGProps } from 'react';
-import { icons, type IconName } from './icons';
+import { iconPalettes, icons, type IconName } from './icons';
 import { gridPath } from './paths';
 
 export type { IconName };
@@ -42,6 +42,30 @@ export function pixelIconPaths(name: IconName): readonly [tone1: string, tone2: 
   return paths;
 }
 
+/** The letters an app icon's grid uses for its own colors, in palette order. */
+const PALETTE_KEYS = ['a', 'b', 'c', 'd'] as const;
+
+export interface PixelIconColorPath {
+  /** The fixed color from the icon's palette. */
+  readonly fill: string;
+  readonly d: string;
+}
+
+const colorPathCache = new Map<IconName, readonly PixelIconColorPath[]>();
+
+/** Path data for an app icon's own colors, one path per color. Empty for every icon without a palette. */
+export function pixelIconColorPaths(name: IconName): readonly PixelIconColorPath[] {
+  let paths = colorPathCache.get(name);
+  if (!paths) {
+    const grid = icons[name];
+    paths = (iconPalettes[name] ?? [])
+      .map((fill, i) => ({ fill, d: gridPath(grid, PALETTE_KEYS[i] ?? '') }))
+      .filter((path) => path.d !== '');
+    colorPathCache.set(name, paths);
+  }
+  return paths;
+}
+
 const warnedSizes = new Set<number>();
 
 /** Snap a requested size to a whole multiple of the 16 px grid (minimum 16). */
@@ -60,12 +84,14 @@ export function snapPixelIconSize(size: number): number {
  * Tone 1 pixels use currentColor. Tone 2 pixels use
  * var(--pixel-icon-2, currentColor), so a parent can set
  * `--pixel-icon-2: var(--live)` to light up a recording dot while the rest of
- * the icon follows the text color.
+ * the icon follows the text color. App icons also carry their own fixed
+ * colors (`iconPalettes`), drawn over the ink.
  */
 export function PixelIcon({ name, size = PIXEL_ICON_GRID, title, className, ref, ...rest }: PixelIconProps) {
   const titleId = useId();
   const px = snapPixelIconSize(size);
   const [tone1, tone2] = pixelIconPaths(name);
+  const colors = pixelIconColorPaths(name);
   const labelled = typeof title === 'string' && title.length > 0;
   const a11y = labelled ? { role: 'img', 'aria-labelledby': titleId } : { 'aria-hidden': true as const };
 
@@ -85,6 +111,9 @@ export function PixelIcon({ name, size = PIXEL_ICON_GRID, title, className, ref,
       {labelled ? <title id={titleId}>{title}</title> : null}
       {tone1 ? <path d={tone1} fill="currentColor" /> : null}
       {tone2 ? <path d={tone2} style={TONE_2_STYLE} /> : null}
+      {colors.map(({ fill, d }) => (
+        <path key={fill} d={d} fill={fill} />
+      ))}
     </svg>
   );
 }

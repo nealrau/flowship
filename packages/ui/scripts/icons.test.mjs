@@ -6,7 +6,7 @@
 // .ts sources, so the grids are tested exactly as the app ships them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { icons, iconNames } from '../src/icons/icons.ts';
+import { icons, iconNames, iconPalettes } from '../src/icons/icons.ts';
 import { tray, trayStates } from '../src/icons/tray.ts';
 import { APP_ICON_ARTS, APP_ICON_MARKS, APP_ICON_SIZES, steppedSquare } from '../src/icons/app-icon.ts';
 import {
@@ -37,7 +37,8 @@ test('every icon is exactly 16 rows of 16 characters drawn from ".", "1", "2"', 
     assert.equal(grid.length, 16, `${name}: expected 16 rows, got ${grid.length}`);
     grid.forEach((row, y) => {
       assert.equal(row.length, 16, `${name} row ${y}: expected 16 chars, got ${row.length}`);
-      assert.match(row, /^[.12]{16}$/, `${name} row ${y}: only ".", "1", "2" are allowed`);
+      if (iconPalettes[name]) assert.match(row, /^[.1a-d]{16}$/, `${name} row ${y}: an app icon allows only ".", "1" and "a" to "d"`);
+      else assert.match(row, /^[.12]{16}$/, `${name} row ${y}: only ".", "1", "2" are allowed`);
     });
   }
 });
@@ -55,7 +56,8 @@ test('every icon keeps the 1 px padding ring empty (live area is 14 x 14)', () =
 test('every icon draws at least one pixel', () => {
   for (const name of iconNames) {
     const tones = new Set(cells(icons[name]).map((c) => c.ch));
-    assert.ok(tones.has('1') || tones.has('2'), `${name}: empty grid`);
+    tones.delete('.');
+    assert.ok(tones.size > 0, `${name}: empty grid`);
   }
 });
 
@@ -166,7 +168,7 @@ import { gridRects, gridPath } from '../src/icons/paths.ts';
 
 test('merged path rectangles cover every pixel of each tone exactly once', () => {
   for (const name of iconNames) {
-    for (const tone of ['1', '2']) {
+    for (const tone of ['1', '2', 'a', 'b', 'c', 'd']) {
       const covered = new Map();
       for (const { x, y, w, h } of gridRects(icons[name], tone)) {
         for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) {
@@ -374,10 +376,60 @@ test('every app icon is a 16 x 16 grid in the allowed tones and is registered', 
     assert.ok(iconNames.includes(name), `${name}: no grid`);
     const grid = icons[name];
     assert.equal(grid.length, 16, name);
-    grid.forEach((row, y) => assert.match(row, /^[.12]{16}$/, `${name} row ${y}`));
+    grid.forEach((row, y) => assert.match(row, /^[.1a-d]{16}$/, `${name} row ${y}`));
     assert.ok(cells(grid).filter((c) => c.ch !== '.').length >= 20, `${name}: too sparse to read`);
   }
   assert.ok(iconNames.includes('mode-ghost'));
+});
+
+// --- the app icons' own colors -----------------------------------------------------
+const PAPER = { light: '#F5F0E6', dark: '#171512' }; // --paper in packages/ui/src/tokens.css
+const INK = { light: '#1D1A16', dark: '#F2EADB' };
+const luminance = (hex) => {
+  const lin = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  const [r, g, b] = [1, 3, 5].map((i) => lin(parseInt(hex.slice(i, i + 2), 16) / 255));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a, b) => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+};
+
+test('every app icon has its own palette: four colors at most, counting the ink', () => {
+  assert.deepEqual(Object.keys(iconPalettes).sort(), [...appIconNames].sort(), 'exactly the app icons have a palette');
+  const seen = new Map();
+  for (const name of appIconNames) {
+    const palette = iconPalettes[name];
+    assert.ok(palette.length >= 1 && palette.length <= 4, `${name}: ${palette.length} palette colors`);
+    for (const hex of palette) assert.match(hex, /^#[0-9A-F]{6}$/, `${name}: ${hex} is not an upper case #RRGGBB color`);
+    assert.equal(new Set(palette).size, palette.length, `${name}: a color is listed twice`);
+    const used = new Set(cells(icons[name]).map((c) => c.ch));
+    used.delete('.');
+    const letters = [...used].filter((ch) => ch !== '1').sort().join('');
+    assert.equal(letters, 'abcd'.slice(0, palette.length), `${name}: the grid's letters and the palette do not match`);
+    assert.ok(used.size <= 4, `${name}: ${used.size} colors, four at most`);
+    const key = palette.join(' ');
+    seen.set(key, [...(seen.get(key) ?? []), name]);
+  }
+  // Colors are the point: no large group of icons may share one palette.
+  for (const [key, names] of seen) assert.ok(names.length <= 5, `${names.join(', ')} all use ${key}`);
+  for (const name of iconNames) if (!appIconNames.includes(name)) assert.equal(iconPalettes[name], undefined, `${name}: only app icons are colored`);
+});
+
+test('every app icon reads on the light and on the dark paper', () => {
+  // The outline of the drawing is what the eye finds at 16 px. At least three quarters of the pixels on the
+  // icon's outer edge must stand out from the ground by 3:1 or more, on both grounds. Inner details are free.
+  for (const name of appIconNames) {
+    const grid = icons[name];
+    const colorOf = (ch, theme) => (ch === '1' ? INK[theme] : iconPalettes[name]['abcd'.indexOf(ch)]);
+    const edge = cells(grid).filter(
+      (c) => c.ch !== '.' && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => (grid[c.y + dy]?.[c.x + dx] ?? '.') === '.'),
+    );
+    for (const theme of ['light', 'dark']) {
+      const clear = edge.filter((c) => contrast(colorOf(c.ch, theme), PAPER[theme]) >= 3).length;
+      assert.ok(clear / edge.length >= 0.75, `${name} on ${theme} paper: only ${clear} of ${edge.length} edge pixels stand out`);
+    }
+  }
 });
 
 test('the ghost is a solid body with two eyes and a tail, not the old hood', () => {
@@ -520,17 +572,17 @@ test('an unknown app gets app-generic, and appIconFor always returns a real icon
   }
 });
 
-test('the Google icon is a chunky pixel G in one tone, with an open mouth and a bar', () => {
+test('the Google icon is a chunky pixel G in one color, with an open mouth and a bar', () => {
   const grid = icons['app-google'];
   assert.equal(grid.length, 16);
-  grid.forEach((row, y) => assert.match(row, /^[.1]{16}$/, `row ${y}`));
-  // One tone only: no color, nothing for a stylesheet to light up.
-  assert.ok(!grid.join('').includes('2'));
-  // Chunky: every run of ink is 2 px or wider.
-  for (const row of grid) for (const run of row.match(/1+/g) ?? []) assert.ok(run.length >= 2, row);
+  grid.forEach((row, y) => assert.match(row, /^[.a]{16}$/, `row ${y}`));
+  // One color only: the letter in four colors would be the logo.
+  assert.equal(iconPalettes['app-google'].length, 1);
+  // Chunky: every run is 2 px or wider.
+  for (const row of grid) for (const run of row.match(/a+/g) ?? []) assert.ok(run.length >= 2, row);
   // The mouth is open on the right between the top arm and the bar, and the bar and right stem are there.
-  assert.equal(grid[5], '.111............');
-  assert.ok(grid[7].endsWith('111111..') && grid[9].endsWith('111..'));
+  assert.equal(grid[5], '.aaa............');
+  assert.ok(grid[7].endsWith('aaaaaa..') && grid[9].endsWith('aaa..'));
   assert.equal(appIconFor('google'), 'app-google');
   assert.equal(appIconFor('', 'Google'), 'app-google');
   // Google Chrome keeps its own icon.

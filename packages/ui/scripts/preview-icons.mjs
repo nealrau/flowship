@@ -9,7 +9,7 @@
 //   brand.png         app icon at every size, and the menu bar icons
 //   modes.png         scribe, agent, code as the site tabs, ModeMark, and buttons color them
 //   connections.png   client-claude, client-openai, client-other with ember and muted ink
-//   apps.png          the ghost and every app icon, light and dark, at 4x, 2x and 1x
+//   apps.png          the ghost and every app icon in its own colors, light and dark, at 4x, 2x and 1x
 //   runs.png          runs-local and runs-cloud beside a title and their look-alikes
 //   cursor.png        every frame of Flow's pixel mouse on six backgrounds
 //   contact-sheet.png all of the above stacked in one image
@@ -22,7 +22,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { encodePng } from '../../../scripts/lib/png.mjs';
-import { icons, iconNames } from '../src/icons/icons.ts';
+import { icons, iconNames, iconPalettes } from '../src/icons/icons.ts';
 import { renderAppIcon } from './app-icon-raster.mjs';
 import { tray, trayStates } from '../src/icons/tray.ts';
 import { flowCursorLegend, flowCursorSprites, flowCursorStates, FLOW_CURSOR_HOTSPOT } from '../src/icons/cursor.ts';
@@ -110,6 +110,15 @@ function drawGrid(canvas, grid, x, y, scale, colors) {
   });
 }
 
+/** Tone colors of the theme plus the icon's own palette (app icons). */
+function colorsFor(name, t) {
+  const colors = { 1: t.tone1, 2: t.tone2 };
+  (iconPalettes[name] ?? []).forEach((hex, i) => {
+    colors['abcd'[i]] = rgb(hex);
+  });
+  return colors;
+}
+
 const COLS = 10;
 const CELL_W = 140;
 const CELL_H = 96;
@@ -123,8 +132,8 @@ function iconPanel(themeKey) {
   const height = MARGIN + HEADER + rows * CELL_H + MARGIN;
   const c = new Canvas(width, height, t.bg);
   text(c, `FlowShip pixel icons: ${iconNames.length} icons, ${t.name}. 4x, 2x, 1x`, MARGIN, MARGIN, t.tone1, 2);
-  const colors = { 1: t.tone1, 2: t.tone2 };
   iconNames.forEach((name, i) => {
+    const colors = colorsFor(name, t);
     const x = MARGIN + (i % COLS) * CELL_W;
     const y = MARGIN + HEADER + Math.floor(i / COLS) * CELL_H;
     // 4x tile: shaded live area, padding ring left as background.
@@ -382,8 +391,8 @@ function appsPanel() {
     const t = THEMES[key];
     c.rect(side * half, 0, half, c.height, t.bg);
     text(c, `Ghost and app icons: ${names.length}, ${t.name}`, side * half + MARGIN, MARGIN, t.tone1, 2);
-    const colors = { 1: t.tone1, 2: t.tone2 };
     names.forEach((name, i) => {
+      const colors = colorsFor(name, t);
       const x = side * half + MARGIN + (i % cols) * cellW;
       const y = MARGIN + 34 + Math.floor(i / cols) * cellH;
       c.rect(x + 2, y + 2, 60, 60, t.well);

@@ -8,6 +8,8 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
 The Flow upgrade: Ghost mode, the approval queue, a wake word without a key, Buddies, Premium, a setup for each device, a Chrome extension, a reliable update system, and a live transcript.
 
 ### Added
@@ -15,7 +17,7 @@ The Flow upgrade: Ghost mode, the approval queue, a wake word without a key, Bud
 - Ghost mode works. Flow does its steps in the background while you keep working, and a small indicator below the notch names the app it is in. [Ghost mode](docs/ghost-mode.md).
 - The approval queue: a small stack of cards at the right edge of the screen, with Allow, Deny, and Allow All. It never takes your typing focus.
 - A plain warning when Ghost mode and Rogue mode are both on.
-- Pixel icons for the ghost and for common apps, drawn in the repository.
+- Pixel icons for the ghost and for common apps, drawn in the repository. Each app icon has its own colors.
 - Keys that start Flow: the talk key alone dictates, and on a new install the talk key with A asks Flow. Settings, Keyboard, Shortcuts changes them. [Starting Flow](docs/wake-word.md).
 - The wake word without a key, off until you turn it on, with a wake word of your own and a microphone indicator.
 - Setup questions for other agents: Claude or Codex can ask you the same setup questions as the FlowShip window.
@@ -84,6 +86,8 @@ The Flow upgrade: Ghost mode, the approval queue, a wake word without a key, Bud
 
 ## [0.1.2] - 2026-12-03
 
+Not released by itself. It ships as part of 0.2.0.
+
 ### Fixed
 
 - The fn key and the other trigger keys work right after you turn on Accessibility during setup on a Mac that never had FlowShip, such as a MacBook Neo, without reopening FlowShip. If FlowShip loses the keyboard, it listens again by itself once Accessibility is back.
@@ -126,7 +130,8 @@ The first preview, for Apple silicon Macs on macOS 26 or later.
 - Not notarized by Apple yet, so the first launch needs Open Anyway in System Settings, Privacy & Security.
 - No Windows build yet.
 
-[Unreleased]: https://github.com/nealrau/flowship/compare/v0.1.2...HEAD
-[0.1.2]: https://github.com/nealrau/flowship/compare/v0.1.1...v0.1.2
+[Unreleased]: https://github.com/nealrau/flowship/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/nealrau/flowship/compare/v0.1.1...v0.2.0
+[0.1.2]: https://github.com/nealrau/flowship/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/nealrau/flowship/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/nealrau/flowship/releases/tag/v0.1.0

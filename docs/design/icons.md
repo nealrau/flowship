@@ -52,7 +52,7 @@ mic: [
 | 1 | `1` | `currentColor` |
 | 2 | `2` | `var(--pixel-icon-2, currentColor)` |
 
-Two tones at most. Without the variable, tone 2 falls back to `currentColor`, so every icon is correct in one color. Thirteen icons use tone 2:
+Two tones at most. Without the variable, tone 2 falls back to `currentColor`, so every icon is correct in one color. The app icons are the one exception: they carry their own colors (see The ghost and the app icons below). Thirteen icons use tone 2:
 
 - `mic-live` (the capsule) and `record` (the dot) take `live`, and only while the microphone is open. That follows rule 1 of `color.md`: if something is vermilion, the mic is open.
 - `mode-watch` (the screen ring) can take `mark`, matching the yellow ring drawn around the screen in Watch mode.
@@ -174,58 +174,71 @@ Give each marker a `title` (or an `aria-label` on its trigger), because no visib
 
 In Ghost mode the screen shows one small indicator: the ghost, and the app Flow is using. `appIconFor(id, name?)` in `packages/ui/src/icons/apps.ts` maps a macOS bundle id, a Windows executable name (or path) or a display name to one of these icons, and always returns one: `app-generic` when the app has no icon of its own. A web app used inside a browser (Gmail) is found by name before the browser's id. `appIconNames` lists them for tests. **Callers must use `appIconFor` and `appIconNames`, never pick app icons by the `app-` prefix**: `app-window` is a general icon, not an app icon.
 
-`app-google` is a chunky pixel letter G in one tone (2 to 3 px strokes, open on the right above a short bar), found by the id or the name `google`. It is not Google's logo and has no brand colors. It sits before the words on the two Sign in with Google buttons (the site's pricing section and the app's Account section), decorative and hidden from screen readers because the words already say Google.
+`app-google` is a chunky pixel letter G in one color, blue (2 to 3 px strokes, open on the right above a short bar), found by the id or the name `google`. It is not Google's logo: the letter in four colors would be, so it has one. It sits before the words on the two Sign in with Google buttons (the site's pricing section and the app's Account section), decorative and hidden from screen readers because the words already say Google.
 
 How ids and names are matched: `id` is a macOS bundle id or a Windows executable name or path, and a known id always wins. Only the last segment of a path counts, except that a macOS path is read through its outermost `.app` folder (`/Applications/Safari.app/Contents/MacOS/Safari` is Safari), helper executables such as `msedgewebview2.exe` always give `app-generic`, and bundle ids match on whole dot-separated parts, so a folder called `Claude` or an id ending in `monochrome` means nothing. `name` is the app's display name, never a window title, matched whole (also without a `Microsoft`, `Apple`, `Google` or `Mozilla` prefix), so `Release Notes` and `Word Count` get `app-generic`. A web app's name (Gmail) counts only when the id is a browser's id or empty. The function never throws and never returns a name outside `appIconNames`. `node packages/ui/scripts/preview-icons.mjs` writes `packages/ui/preview/apps.png` with all of them, light and dark, at 4x, 2x and 1x.
+
+### Colors
+
+Each app icon has its own colors, so the app is found by color before its shape is read. The grid of an app icon uses `1` for the ink (`currentColor`) and the letters `a` to `d` for the icon's own colors. `iconPalettes` in `icons.ts` lists them per icon: the first color paints `a`, the next `b`, and so on. `PixelIcon` draws them as fixed fills over the ink, so an app icon looks the same in every place it is used. Tone `2` is not used in app icons.
+
+The rules:
+
+- **Four colors at most** for one icon, counting the ink.
+- **Big chunky pixels.** Color fills whole shapes. A detail is 2 px wide where the drawing allows it.
+- **Colors that fit the app, never its logo.** The swatches are FlowShip's own (21 of them, named at the end of `icons.ts`: red, rose, pink, coral, orange, amber, yellow, green, sea, teal, blue, indigo, violet, purple, plum, brown, grey, white, black, sky, mint). An icon takes the colors people know the app by, in a drawing that is not the app's mark: Chrome is three rings, not three segments; Slack is a hash with colored crossings, not four pills; Figma is a frame with four colored handles; Google is a letter in one color.
+- **Reads on both papers.** At least three quarters of the pixels on an icon's outer edge stand out by 3:1 or more from the light paper (`#F5F0E6`) and from the dark paper (`#171512`). Yellow, white, sky, mint and black cannot do that, so they are used inside a shape or on a small part of its edge. A test checks every icon.
+- **FlowShip's own logo, app icon and menu bar icons stay monochrome.** Only the icons of other apps are colored.
 
 **Every icon is original.** Each one draws the idea of the app, never its official logo. Where two apps share an idea they are told apart by a simple honest mark. Where an idea could only be recognized by imitating a trademarked shape, a different idea was chosen (listed after the table). One line per icon, the idea it is drawn from:
 
 | Icon | Idea |
 |---|---|
 | `mode-ghost` | A drifting sheet: a round head with two round eyes set low, and a body that trails off to the lower left in a wavy tail. |
-| `app-safari` | A compass: a ring with a diagonal needle. |
-| `app-chrome` | A lens: a ring around a square with a dot in it. |
-| `app-firefox` | A flame inside a ring. |
-| `app-edge` | Two waves inside a ring. |
-| `app-arc` | An arch inside an arch, on a ground line. |
-| `app-mail` | An envelope with an unread badge. |
-| `app-gmail` | An envelope with a bold solid flap, found by name when a browser is the app. |
-| `app-outlook` | An envelope with a solid block in its lower corner, the calendar reduced to one mark so it reads at 1x. |
-| `app-messages` | A solid speech bubble with three dots. |
-| `app-whatsapp` | A plain chat bubble with one bold check mark (delivered). |
-| `app-teams` | Two people, one in front of the other. |
-| `app-slack` | A hash mark, the channel sign. |
-| `app-discord` | A headset with a microphone boom, for voice chat. |
-| `app-zoom` | A solid video camera. |
-| `app-facetime` | An outlined video camera with a smiling face. |
-| `app-music` | A pair of beamed notes. |
-| `app-spotify` | A solid disc with sound level bars cut out. |
-| `app-photos` | A picture frame with a sun and hills. |
-| `app-app-store` | A solid shopping bag with a download arrow cut out. |
-| `app-claude` | A solid speech bubble with a letter C cut out. |
-| `app-chatgpt` | A speech bubble with lines of text. |
-| `app-codex` | A window with code brackets and a slash. |
-| `app-terminal` | A solid screen with a prompt and cursor cut out. |
-| `app-vs-code` | A pair of curly braces with a dot between them. |
-| `app-xcode` | A hammer, the build tool. |
-| `app-finder` | A window with a sidebar. |
-| `app-file-explorer` | A folder with a solid front. |
-| `app-system-settings` | A solid gear with its hub cut out. |
-| `app-notes` | A note page with a colored top band and lines. |
-| `app-calendar` | A month page with a header and a grid of days, today marked. |
-| `app-reminders` | A to-do list with round check boxes. |
-| `app-maps` | A folded map with a pin. |
-| `app-textedit` | A text page with a cursor on its last line. |
-| `app-preview` | A page showing a small picture. |
-| `app-pages` | A text page with a pen across it. |
-| `app-numbers` | A frame holding a bar chart. |
-| `app-keynote` | A slide screen on a stand. |
-| `app-word` | A plain text page: a bold heading bar and lines of text. |
-| `app-excel` | A spreadsheet: a header row, two columns and rows, one block of cells marked. |
-| `app-powerpoint` | A slide frame beside a column of thumbnails, with a title bar. |
-| `app-notion` | A page built from blocks. |
-| `app-figma` | A design frame with handles on its four corners. |
-| `app-generic` | A grid of four tiles, one an outline: any app. |
+| `app-safari` | A compass: a blue disc with a needle, red at the top and white at the bottom. |
+| `app-chrome` | A lens: a red ring, a yellow ring and a blue center. |
+| `app-firefox` | An orange flame with a yellow heart on a violet disc. |
+| `app-edge` | Two waves, mint and white, on a blue disc. |
+| `app-arc` | An arch inside an arch, coral over indigo. |
+| `app-mail` | A blue envelope with a white flap line and a red unread badge. |
+| `app-gmail` | A white envelope with a red frame and a bold red flap, found by name when a browser is the app. |
+| `app-outlook` | A blue envelope with a solid teal block in its lower corner, the calendar reduced to one mark so it reads at 1x. |
+| `app-messages` | A green speech bubble with three white dots. |
+| `app-whatsapp` | A sea green chat bubble with one bold white check mark (delivered). |
+| `app-teams` | Two people, indigo in front and purple behind. |
+| `app-slack` | A plum hash mark, the channel sign, with teal and yellow crossings. |
+| `app-discord` | An indigo headset with a pink microphone boom, for voice chat. |
+| `app-zoom` | A solid blue video camera. |
+| `app-facetime` | A green video camera with a white smiling face. |
+| `app-music` | A pair of beamed notes in rose. |
+| `app-spotify` | A green disc with black sound level bars. |
+| `app-photos` | A picture: blue sky, a yellow sun and green hills. |
+| `app-app-store` | A blue shopping bag with a white download arrow. |
+| `app-claude` | A coral speech bubble with a white letter C. |
+| `app-chatgpt` | A speech bubble in the ink with sea green lines of text. |
+| `app-codex` | A window in the ink with teal code brackets and an orange slash. |
+| `app-terminal` | A black screen in a grey frame with a green prompt and cursor. |
+| `app-vs-code` | A pair of blue curly braces with a teal dot between them. |
+| `app-xcode` | A hammer, the build tool: a blue head on a brown handle. |
+| `app-finder` | A blue window with a sky blue sidebar and a white list. |
+| `app-file-explorer` | A folder: amber back, yellow front. |
+| `app-system-settings` | A grey gear with a black hub. |
+| `app-notes` | A note page with a yellow top band and amber lines. |
+| `app-calendar` | A month page with a red header and a grid of grey days, today in red. |
+| `app-reminders` | A to-do list with blue, red and orange check boxes. |
+| `app-maps` | A green map with a sky blue river and a red pin. |
+| `app-textedit` | A white text page in a grey frame with a blue cursor on its last line. |
+| `app-preview` | A white page in a teal frame showing a small picture: a yellow sun and green hills. |
+| `app-pages` | A white text page in an orange frame with a brown pen across it. |
+| `app-numbers` | A green tile holding a white bar chart. |
+| `app-keynote` | A blue slide screen with white lines, on a stand. |
+| `app-word` | A blue text page: a bold white heading bar and white lines of text. |
+| `app-excel` | A green spreadsheet: a header row, two columns and white rows, one block of cells in mint. |
+| `app-powerpoint` | An orange slide beside a column of thumbnails, with white title bars. |
+| `app-notion` | A page built from blocks: ink, red, blue and amber. |
+| `app-figma` | A blue design frame with red, purple, green and blue handles on its four corners. |
+| `app-google` | A chunky letter G in blue. |
+| `app-generic` | A grid of four tiles, three in the ink and one grey: any app. |
 
 Logo-like shapes avoided: Spotify (the logo is three curved arcs) is a disc with sound bars; Claude and ChatGPT are speech bubbles with a letter C or lines of text, not a starburst or a knot; Gmail is a flap, not the M envelope; Figma is a design frame with handles, not five rounded shapes; Chrome is a lens, not three colored segments; Finder is a window with a sidebar, not a split face; Notion is a page of blocks, not a boxed letter N; App Store is a bag with an arrow, not the three-tool A; WhatsApp is a bubble with a check mark, not a bubble with a handset; Outlook is an envelope with a calendar block, not an O tile; Word is a text page and PowerPoint a slide frame, not a W or a pie; the ghost is a drifting sheet with a tail, not a domed body with a notched hem. Cursor has no icon of its own and gets `app-generic`.
 
@@ -332,7 +345,9 @@ To run them through pnpm, add these to `packages/ui/package.json`:
 
 The tests check that:
 
-- every grid is exactly 16 strings of 16 characters, using only `.`, `1`, and `2`
+- every grid is exactly 16 strings of 16 characters, using only `.`, `1`, and `2` (an app icon: `.`, `1` and `a` to `d`)
+- exactly the app icons have a palette, of four colors at most counting the ink, and the grid's letters match it
+- every app icon reads on the light and on the dark paper (three quarters of its edge pixels at 3:1 or more)
 - the padding ring is empty
 - names are kebab-case, and every required icon exists
 - no two icons share a silhouette
@@ -369,6 +384,7 @@ The set was reviewed on contact sheets in three passes, plus later additions:
 6. **The `ship` icon follows the logo.** Redrawn from the logo's 16 px drawing (`renderLogo` at 16) without the sea. Spars, edges, hull and pennant are tone 1, the shaded half of each sail is tone 2, and the lit half is clear. The logo fills the whole 16 px square, so the icon drops the 2 px bowsprit and one hull row to keep the 1 px padding. Of the rows I could drop (keel, lower hull, wale, pennant), the lower hull row keeps both the speech-bubble pennant and a tapered keel. I checked both places it appears at their real sizes and backgrounds, light and dark: onboarding's last step (16 px, ink, beside muted text) and Settings, About (32 px, ink on the quiet panel).
 7. **Minimal app icon (D78).** On the request for a minimalistic icon with a black back and a white logo, the grey plate, its bevel and shadow, and the detailed grey ship were replaced by one white ship on one black plate. Thresholding the logo to one color came out noisy (outlines and shading turned into stray specks), so the ship was redrawn for the icon: two masts, blocky sails separated by single-unit gaps where the yards are, a pennant, a bowsprit, and a hull, with a smaller drawing for 16 to 48 px. Checked at 16, 24, 32, 48, 64, and 1024 on a mid grey page.
 7. **New mode marks.** At the user's request the nib, star and prompt became a quill, a cursor character and a computer. The quill is cut from a leaf profile along a 45 degree rachis, so its outline stays continuous. The cursor borrows the kite and bevel of Flow's cursor sprite, so the Agent mark and the on-screen cursor are one character. The computer's first drafts spilled past the padding, so its depth is one top row and one side column. I checked all three at 16 and 32 px, light and dark, in every coloring they get: ink with the accent as tone 2 (the site tabs), plain `currentColor`, the desktop `ModeMark` in pigment (switcher, history, approvals, onboarding), the moss `agent` icons in Agent mode, and paper on ink in the primary button.
+9. **Colored app icons.** At the owner's request the app icons got their own colors: a palette of up to four colors per icon, counting the ink, from 21 swatches of FlowShip's own. The outline drawings were redrawn as filled shapes, because a 1 px colored outline is too thin to carry a color at 16 px. Yellow and white fail on the light paper and black on the dark one, so each icon keeps a readable color or the ink on its edge; a test measures that on both papers. Two things changed after the first sheet: the pen on Pages was ink and vanished against its white page on the dark paper (now brown), and the Google letter stays in one color, because four colors would make it the logo. FlowShip's own logo, app icon and menu bar icons stay monochrome.
 8. **Connection marks.** Three original marks for the app families in Connect an app, with `ember` added to the tokens for them. The tile and bubble are filled and their C and prompt are knocked out, so they survive one-color rendering. A stray knocked-out column in the first bubble draft made `>_` read as a box, and was filled in. I checked them at 16 and 32 px, light and dark, on paper and on a raised card, with ember and with `currentColor`.
 9. **Where it runs.** `runs-local` and `runs-cloud`, icon-only markers for feature and mode titles. A check beat a house on the laptop screen: at 16 px the house turned into a blob. The cloud lost its dotted trail, which made it read as an umbrella. I checked both beside a title at 16 and 32 px, light and dark, tinted and in `currentColor`, and in a row with the look-alikes.
 

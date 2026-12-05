@@ -140,7 +140,7 @@ let permissions: PermissionStatus = {
 
 const system: SystemInfo = {
   platform: 'macos',
-  appVersion: '0.1.2',
+  appVersion: '0.2.0',
   macOS: '27.2',
   chip: 'Apple M-series',
   memoryGb: 16,

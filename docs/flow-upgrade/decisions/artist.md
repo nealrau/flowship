@@ -26,3 +26,16 @@
 - The name plates are `#767676`: the one grey with at least 4.5:1 against both black (4.62) and white (4.54), the two colors Finder may write names in.
 - The instruction line is set in capitals with 3 pixel word gaps: the wordmark font has no lowercase, and its own space made the line 161 of 165 art pixels wide.
 - The background is the light page grey `#EDEDED`: FlowShip's icon is a black plate, which needs a light ground to show.
+
+## Colored app icons (the release session)
+
+- Each app icon has a palette of up to four colors, counting the ink: the owner's request, and color is found before shape at 16 px.
+- Grids use the letters a to d for the icon's own colors and 1 for the ink; the palettes sit in icons.ts next to the grids, so the file still has no imports.
+- The colors are fixed fills, the same on light and dark paper: one look per app, and no theme logic in PixelIcon.
+- 21 swatches of our own, not brand values: the colors fit the app without copying its mark.
+- Edge rule: three quarters of an icon's edge pixels stand out 3:1 from both papers. Yellow, white, sky, mint and black sit inside shapes.
+- Outline drawings became filled shapes: a 1 px colored line is too thin to carry a color.
+- Chrome is three rings (red, yellow, blue), Slack a plum hash with colored crossings, Figma a frame with four handles: brand colors, never the logo's layout.
+- Google is a G in one blue: the letter in four colors would be the logo.
+- ChatGPT, Codex, Notion and the generic icon keep the ink as their main color: those apps are black and white.
+- FlowShip's logo, app icon and menu bar icons stay monochrome.
