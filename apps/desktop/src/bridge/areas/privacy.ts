@@ -132,8 +132,13 @@ export interface PrivacyBridge {
   retryHeldKeys(): Promise<string[]>;
   /** Restarts FlowShip so macOS applies Screen Recording, and comes back to this setup step. */
   restartForPermission(step: string): Promise<void>;
-  /** The setup step to show first after such a restart, once. */
+  /** The setup step the person was on when FlowShip last stopped, until setup is done. */
   resumeStep(): Promise<string | null>;
+  /**
+   * Remembers the setup step, each time it changes. macOS can quit and reopen FlowShip by itself
+   * while a permission is switched on ("Quit & Reopen"), so the place is saved before that.
+   */
+  rememberStep(step: string): Promise<void>;
   interview: {
     status(): Promise<InterviewStatus>;
     next(): Promise<InterviewQuestion | null>;
@@ -153,6 +158,7 @@ export const privacyTauri: PrivacyBridge = {
   retryHeldKeys: () => call('vault_retry_held_keys'),
   restartForPermission: (step) => call('system_restart_for_permission', { step }),
   resumeStep: () => call('system_onboarding_resume'),
+  rememberStep: (step) => call('system_onboarding_remember', { step }),
   interview: {
     status: () => call('interview_status'),
     next: () => call('interview_next'),
@@ -255,6 +261,9 @@ export function privacyMock(_emit: <K extends keyof PrivacyEvents>(event: K, pay
       const step = sessionStorage.getItem('flowship.resume');
       sessionStorage.removeItem('flowship.resume');
       return step;
+    },
+    async rememberStep() {
+      // The preview keeps its place in the address.
     },
     interview: {
       status,

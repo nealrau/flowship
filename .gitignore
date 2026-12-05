@@ -34,3 +34,6 @@ review/
 
 # Subagent worktrees (one per builder; never committed)
 .claude/worktrees/
+
+# The owner's own guides, notes and status files (never on GitHub)
+owner/

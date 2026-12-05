@@ -534,6 +534,8 @@ pub async fn system_fix_globe_key(app: AppHandle, state: State<'_, AppState>) ->
 #[tauri::command]
 pub async fn system_complete_onboarding(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
     state.db.kv_set(ONBOARDING_KEY, "true")?;
+    // Setup is done: there is no step to come back to.
+    let _ = state.db.kv_set(ONBOARDING_RESUME, "");
     crate::ui::finish_onboarding(&app);
     // The wake word listener starts once setup is done, if the user said yes to it.
     crate::listen::settings_changed(&app);
@@ -541,14 +543,33 @@ pub async fn system_complete_onboarding(app: AppHandle, state: State<'_, AppStat
     Ok(())
 }
 
-/// The setup step to come back to after FlowShip restarts for a permission.
+/// The setup step to come back to when FlowShip starts again before setup is done: after its own
+/// restart for a permission, after macOS's "Quit & Reopen" (macOS offers it itself when Screen
+/// Recording or Full Disk Access is switched on in System Settings, and FlowShip is not told), or
+/// after the person quit in the middle.
 const ONBOARDING_RESUME: &str = "onboarding.resume";
+
+fn setup_step_name(step: &str) -> bool {
+    !step.is_empty() && step.len() <= 20 && step.chars().all(|c| c.is_ascii_lowercase())
+}
+
+/// Remembers the setup step the person is on, each time it changes. macOS can quit and reopen
+/// FlowShip at any moment of the permission step without telling it, so the place is saved before
+/// that can happen, not when it happens.
+#[tauri::command]
+pub async fn system_onboarding_remember(state: State<'_, AppState>, step: String) -> Res<()> {
+    if !setup_step_name(&step) {
+        return Err("Unknown setup step.".into());
+    }
+    state.db.kv_set(ONBOARDING_RESUME, &step)?;
+    Ok(())
+}
 
 /// macOS applies Screen Recording only after FlowShip restarts: remembers the
 /// setup step and restarts, so the setup comes back to the same step.
 #[tauri::command]
 pub async fn system_restart_for_permission(app: AppHandle, state: State<'_, AppState>, step: String) -> Res<()> {
-    if !step.chars().all(|c| c.is_ascii_lowercase()) || step.len() > 20 {
+    if !setup_step_name(&step) {
         return Err("Unknown setup step.".into());
     }
     state.db.kv_set(ONBOARDING_RESUME, &step)?;
@@ -556,14 +577,11 @@ pub async fn system_restart_for_permission(app: AppHandle, state: State<'_, AppS
     app.restart();
 }
 
-/// The setup step to show first after a restart for a permission, once.
+/// The setup step to show first when setup opens: the one the person was on when FlowShip last
+/// stopped. It stays until setup is done, so a second restart comes back to the right step too.
 #[tauri::command]
 pub async fn system_onboarding_resume(state: State<'_, AppState>) -> Res<Option<String>> {
-    let step = state.db.kv_get(ONBOARDING_RESUME)?.filter(|s| !s.is_empty());
-    if step.is_some() {
-        state.db.kv_set(ONBOARDING_RESUME, "")?;
-    }
-    Ok(step)
+    Ok(state.db.kv_get(ONBOARDING_RESUME)?.filter(|s| setup_step_name(s)))
 }
 
 #[tauri::command]

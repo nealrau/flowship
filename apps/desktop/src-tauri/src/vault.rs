@@ -15,6 +15,15 @@
 //! certificate macOS still asks once per new build; only a Developer ID
 //! makes updates silent.
 //!
+//! How many times macOS asks (the owner's rule: once, not again and again):
+//! - A build that reads an item another build made is asked once. It then makes
+//!   the item its own (`take_over`), so the same build is never asked again,
+//!   also when the person chose "Allow" and not "Always Allow".
+//! - An old per-provider item is read once and removed without being read
+//!   again (`delete_without_reading`): the removal never asks.
+//! - Only old items of keys the database lists are moved in (`only_saved`).
+//!   An old item nobody uses any more is left alone and never asked for.
+//!
 //! Rules that keep a key from ever being lost:
 //! - Keys saved by earlier builds ("FlowShip Code", one item per provider)
 //!   move in, and an old item is deleted only after its key was read back
@@ -99,6 +108,9 @@ pub trait Store: Send + Sync {
     fn legacy_read(&self, provider_id: &str) -> Result<Option<String>, String>;
     /// Removes an earlier build's item. A missing item is not an error.
     fn legacy_remove(&self, provider_id: &str) -> Result<(), String>;
+    /// Called once per launch with what was just read from an item that existed: a store whose item
+    /// another build made takes it over here, so this build is not asked again. Never fails the read.
+    fn adopt(&self, _content: &Content) {}
 }
 
 enum Cache {
@@ -114,6 +126,9 @@ pub struct Vault<S: Store> {
     store: S,
     /// Provider ids whose earlier per-provider items move in.
     legacy: Vec<String>,
+    /// Of `legacy`, the only ids a new vault asks the keychain for: the keys the database lists.
+    /// None until the app says (`only_saved`): then every one of `legacy`.
+    only: Mutex<Option<BTreeSet<String>>>,
     cache: Mutex<Cache>,
 }
 
@@ -124,7 +139,20 @@ pub fn provider(id: &str) -> String {
 
 impl<S: Store> Vault<S> {
     pub fn new(store: S, legacy: &[&str]) -> Self {
-        Vault { store, legacy: legacy.iter().map(|s| s.to_string()).collect(), cache: Mutex::new(Cache::Unread) }
+        Vault { store, legacy: legacy.iter().map(|s| s.to_string()).collect(), only: Mutex::new(None), cache: Mutex::new(Cache::Unread) }
+    }
+
+    /// The keys the database lists as saved. A vault that does not exist yet asks the keychain only
+    /// for the old items of these, so an old item of a key nobody uses any more never causes a
+    /// question. Call it before the vault is first opened; it changes nothing for a vault that exists.
+    pub fn only_saved(&self, saved: &[String]) {
+        *self.only.lock().unwrap_or_else(|e| e.into_inner()) = Some(saved.iter().cloned().collect());
+    }
+
+    /// The old items a new vault waits for.
+    fn first_pending(&self) -> BTreeSet<String> {
+        let only = self.only.lock().unwrap_or_else(|e| e.into_inner());
+        self.legacy.iter().filter(|id| only.as_ref().is_none_or(|saved| saved.contains(*id))).cloned().collect()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Cache> {
@@ -148,8 +176,11 @@ impl<S: Store> Vault<S> {
 
     fn load(&self) -> Result<Content, String> {
         let (mut content, existed) = match self.store.read_all()? {
-            Some(c) => (c, true),
-            None => (Content { pending: self.legacy.iter().cloned().collect(), ..Content::default() }, false),
+            Some(c) => {
+                self.store.adopt(&c);
+                (c, true)
+            }
+            None => (Content { pending: self.first_pending(), ..Content::default() }, false),
         };
         self.migrate(&mut content, existed, false)?;
         Ok(content)
@@ -403,6 +434,97 @@ fn write_sealed<P: sealed::Protect>(file: &sealed::SealedFile<P>, content: &Cont
 
 /* ------------------------------------------------------------ the keychain */
 
+/// FlowShip's keychain items by account name (all under `SERVICE`). Behind a trait so the steps that
+/// take an item over are tested without a keychain.
+#[cfg_attr(windows, allow(dead_code))]
+pub trait Items {
+    fn read(&self, account: &str) -> Result<Option<Vec<u8>>, String>;
+    /// Creates the item, or replaces what it holds.
+    fn write(&self, account: &str, bytes: &[u8]) -> Result<(), String>;
+    /// Deletes the item without reading it, so the system never asks. A missing item is not an error.
+    fn delete(&self, account: &str) -> Result<(), String>;
+}
+
+/// The copy a take-over keeps while it replaces the item.
+#[cfg_attr(windows, allow(dead_code))]
+pub const MOVING: &str = "secrets.moving";
+
+/// The vault's bytes: the item, or the copy an interrupted take-over left.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn read_item<I: Items>(items: &I) -> Result<Option<Vec<u8>>, String> {
+    match items.read(ACCOUNT)? {
+        Some(bytes) => Ok(Some(bytes)),
+        None => items.read(MOVING),
+    }
+}
+
+/// Makes the vault item this build's own. macOS ties an item to the build that made it and asks
+/// when another build reads it, at every launch if the person answers "Allow" and not "Always
+/// Allow". After one successful read this replaces the item with one this build made: a copy first,
+/// then the old item is deleted without being read, then the new one is written and read back, then
+/// the copy goes. At every moment the item or the copy holds the keys, so a crash loses nothing
+/// (`read_item` finds the copy).
+#[cfg_attr(windows, allow(dead_code))]
+pub fn take_over<I: Items>(items: &I, bytes: &[u8]) -> Result<(), String> {
+    items.write(MOVING, bytes)?;
+    if items.read(MOVING)?.as_deref() != Some(bytes) {
+        return Err("the copy could not be read back; the item was left as it is".into());
+    }
+    items.delete(ACCOUNT)?;
+    items.write(ACCOUNT, bytes)?;
+    if items.read(ACCOUNT)?.as_deref() != Some(bytes) {
+        return Err("the new item could not be read back; the copy is kept".into());
+    }
+    items.delete(MOVING)
+}
+
+/// What names this build: the item is taken over once per build, and a file beside the database
+/// remembers for which. Not a secret.
+#[cfg(all(not(test), not(windows)))]
+static MAKER_FILE: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+#[cfg(all(not(test), not(windows)))]
+fn this_build() -> Option<String> {
+    let meta = std::fs::metadata(std::env::current_exe().ok()?).ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some(format!("{} {} {}", env!("CARGO_PKG_VERSION"), meta.len(), modified))
+}
+
+/// Deletes a keychain item with the system's own tool, which removes it without reading what it
+/// holds. Reading is what makes macOS ask; a removal by the keyring library reads first.
+#[cfg(all(not(test), not(windows)))]
+fn delete_without_reading(service: &str, account: &str) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let status = Command::new("/usr/bin/security")
+        .args(["delete-generic-password", "-s", service, "-a", account])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("The keychain tool did not start: {e}"))?;
+    // 44: the item is not there.
+    if status.success() || status.code() == Some(44) { Ok(()) } else { Err(format!("The keychain did not remove the item ({status}).")) }
+}
+
+#[cfg(all(not(test), not(windows)))]
+impl Items for Keychain {
+    fn read(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
+        match entry(SERVICE, account)?.get_secret() {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(format!("The keychain did not open FlowShip's keys: {e}")),
+        }
+    }
+
+    fn write(&self, account: &str, bytes: &[u8]) -> Result<(), String> {
+        entry(SERVICE, account)?.set_secret(bytes).map_err(|e| format!("The keychain did not save the key: {e}"))
+    }
+
+    fn delete(&self, account: &str) -> Result<(), String> {
+        delete_without_reading(SERVICE, account)
+    }
+}
+
 #[cfg(not(test))]
 fn entry(service: &str, account: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(service, account).map_err(|e| format!("The keychain is not available: {e}"))
@@ -415,15 +537,32 @@ pub struct Keychain;
 #[cfg(all(not(test), not(windows)))]
 impl Store for Keychain {
     fn read_all(&self) -> Result<Option<Content>, String> {
-        match entry(SERVICE, ACCOUNT)?.get_secret() {
-            Ok(bytes) => parse(&String::from_utf8_lossy(&bytes)).map(Some),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(format!("The keychain did not open FlowShip's keys: {e}")),
+        match read_item(self)? {
+            Some(bytes) => parse(&String::from_utf8_lossy(&bytes)).map(Some),
+            None => Ok(None),
         }
     }
 
     fn write(&self, _name: &str, content: &Content) -> Result<(), String> {
-        entry(SERVICE, ACCOUNT)?.set_secret(render(content).as_bytes()).map_err(|e| format!("The keychain did not save the key: {e}"))
+        Items::write(self, ACCOUNT, render(content).as_bytes())
+    }
+
+    /// Once per build: the item another build made becomes this build's own, so macOS asked for the
+    /// last time until the next update.
+    fn adopt(&self, content: &Content) {
+        let (Some(file), Some(build)) = (MAKER_FILE.get(), this_build()) else { return };
+        if std::fs::read_to_string(file).ok().as_deref().map(str::trim) == Some(build.as_str()) {
+            return;
+        }
+        match take_over(self, render(content).as_bytes()) {
+            Ok(()) => {
+                if let Err(e) = std::fs::write(file, &build) {
+                    log::warn!("the note that the keychain item is this build's own could not be written: {e}");
+                }
+                log::info!("the keychain item is this build's own now; macOS does not ask again until the next update");
+            }
+            Err(e) => log::warn!("the keychain item could not be made this build's own: {e}"),
+        }
     }
 
     fn legacy_read(&self, provider_id: &str) -> Result<Option<String>, String> {
@@ -435,10 +574,7 @@ impl Store for Keychain {
     }
 
     fn legacy_remove(&self, provider_id: &str) -> Result<(), String> {
-        match entry(LEGACY_SERVICE, provider_id)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(format!("{e}")),
-        }
+        delete_without_reading(LEGACY_SERVICE, provider_id)
     }
 }
 
@@ -615,6 +751,39 @@ pub fn missing_providers(saved: &[String]) -> Vec<String> {
     shared().missing(&names).unwrap_or_default().into_iter().filter_map(|n| n.strip_prefix("provider:").map(str::to_string)).collect()
 }
 
+/// Called once when the app starts, before anything opens the vault: the keys the database lists
+/// (a new vault moves in only their old items), and the folder that holds the note saying which
+/// build the keychain item belongs to. `saved` is None when the database could not be read: then
+/// every old item is asked for, as before, so no key is left behind.
+pub fn at_startup(saved: Option<&[String]>, data_dir: &std::path::Path) {
+    if let Some(saved) = saved {
+        shared().only_saved(saved);
+    }
+    #[cfg(all(not(test), not(windows)))]
+    let _ = MAKER_FILE.set(data_dir.join("keychain-item.build"));
+    #[cfg(any(test, windows))]
+    let _ = data_dir;
+}
+
+/// Whether the one keychain item exists, asked without reading it (so without a question).
+#[cfg(all(not(test), not(windows)))]
+fn item_exists() -> bool {
+    use std::process::{Command, Stdio};
+    Command::new("/usr/bin/security")
+        .args(["find-generic-password", "-s", SERVICE, "-a", ACCOUNT])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(true)
+}
+
+#[cfg(any(test, windows))]
+fn item_exists() -> bool {
+    true
+}
+
 /// At launch (and at the end of setup): when keys are saved, reads the vault
 /// now, at a moment the user expects, with one line that says why macOS may
 /// ask. Nobody without saved keys is ever asked.
@@ -627,7 +796,9 @@ pub fn open_at_launch(app: &tauri::AppHandle) {
         if saved.is_empty() || shared().is_open() {
             return;
         }
-        state.bubble.finish(crate::bubble::BubbleState::Processing, Some(opening_line(cfg!(target_os = "macos")).into()), std::time::Duration::from_secs(8));
+        // Keys an older FlowShip saved one by one move in now: macOS asks once for each, this one time.
+        let moving = if item_exists() { 0 } else { saved.len() };
+        state.bubble.finish(crate::bubble::BubbleState::Processing, Some(opening_line(cfg!(target_os = "macos"), moving)), std::time::Duration::from_secs(8));
         match shared().open_now() {
             Ok(()) => state.bubble.hide(),
             Err(_) => state.bubble.error("FlowShip could not open your saved API keys. Add them again in Code if a task needs one."),
@@ -649,8 +820,15 @@ pub async fn vault_key_problems(state: tauri::State<'_, crate::state::AppState>)
 
 /// The line shown while the vault opens at launch. Only macOS may ask for a
 /// password; Windows Credential Manager never does.
-pub fn opening_line(macos: bool) -> &'static str {
-    if macos { "Opening your saved API keys. macOS may ask for your password once." } else { "Opening your saved API keys." }
+///
+/// `moving`: how many keys an older FlowShip saved one by one that move into the one item now. macOS
+/// asks once for each of those, this one time, so the line says how many times to expect.
+pub fn opening_line(macos: bool, moving: usize) -> String {
+    match (macos, moving) {
+        (false, _) => "Opening your saved API keys.".into(),
+        (true, 0 | 1) => "Opening your saved API keys. macOS may ask for your password once.".into(),
+        (true, n) => format!("Moving your {n} saved API keys into one Keychain item. macOS asks for your password {n} times, this one time only."),
+    }
 }
 
 /// Old keys from earlier builds that the keychain refused (a Deny): they stay
@@ -1034,9 +1212,153 @@ mod tests {
 
     #[test]
     fn vault_opening_line_names_the_password_only_on_macos() {
-        assert_eq!(opening_line(true), "Opening your saved API keys. macOS may ask for your password once.");
-        assert_eq!(opening_line(false), "Opening your saved API keys.");
-        assert!(!opening_line(false).contains("macOS") && !opening_line(false).contains("password"));
+        assert_eq!(opening_line(true, 0), "Opening your saved API keys. macOS may ask for your password once.");
+        assert_eq!(opening_line(true, 1), "Opening your saved API keys. macOS may ask for your password once.");
+        assert_eq!(opening_line(false, 0), "Opening your saved API keys.");
+        assert!(!opening_line(false, 3).contains("macOS") && !opening_line(false, 3).contains("password"));
+        // Several keys from an older FlowShip: the line says how many times macOS asks, and that it is once only.
+        assert_eq!(opening_line(true, 3), "Moving your 3 saved API keys into one Keychain item. macOS asks for your password 3 times, this one time only.");
+    }
+
+    #[test]
+    fn vault_a_new_vault_asks_only_for_the_old_items_of_keys_the_database_lists() {
+        // Two old items are in the keychain, but the database lists one key: only that one is read (one question).
+        let fake = Fake::default();
+        fake.legacy.lock().unwrap().insert("anthropic".into(), "sk-ant-old".into());
+        fake.legacy.lock().unwrap().insert("openai".into(), "sk-old".into());
+        let vault = Vault::new(fake.clone(), LEGACY);
+        vault.only_saved(&["openai".to_string()]);
+        assert_eq!(vault.get(&provider("openai")).unwrap().as_deref(), Some("sk-old"));
+        assert_eq!(fake.legacy_reads.load(Ordering::SeqCst), 1, "one old item read, so one question");
+        assert_eq!(vault.get(&provider("anthropic")).unwrap(), None);
+        assert!(fake.legacy.lock().unwrap().contains_key("anthropic"), "the old item nobody uses is left alone");
+        // A fresh install (the database lists nothing) never asks for an old item at all.
+        let fresh = Fake::default();
+        fresh.legacy.lock().unwrap().insert("openai".into(), "sk-old".into());
+        let vault = Vault::new(fresh.clone(), LEGACY);
+        vault.only_saved(&[]);
+        assert_eq!(vault.get(&provider("openai")).unwrap(), None);
+        assert_eq!(fresh.legacy_reads.load(Ordering::SeqCst), 0, "no old item is read, so macOS never asks");
+        // Not told (the database could not be read): every old item is asked for, as before.
+        let untold = Fake::default();
+        untold.legacy.lock().unwrap().insert("openai".into(), "sk-old".into());
+        let vault = Vault::new(untold.clone(), LEGACY);
+        assert_eq!(vault.get(&provider("openai")).unwrap().as_deref(), Some("sk-old"));
+    }
+
+    #[test]
+    fn vault_an_item_that_existed_is_handed_to_the_store_once_per_launch_to_take_over() {
+        #[derive(Clone, Default)]
+        struct Adopting {
+            inner: Fake,
+            adopted: Arc<AtomicUsize>,
+        }
+        impl Store for Adopting {
+            fn read_all(&self) -> Result<Option<Content>, String> {
+                self.inner.read_all()
+            }
+            fn write(&self, name: &str, content: &Content) -> Result<(), String> {
+                self.inner.write(name, content)
+            }
+            fn legacy_read(&self, id: &str) -> Result<Option<String>, String> {
+                self.inner.legacy_read(id)
+            }
+            fn legacy_remove(&self, id: &str) -> Result<(), String> {
+                self.inner.legacy_remove(id)
+            }
+            fn adopt(&self, _content: &Content) {
+                self.adopted.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        // No item yet: nothing to take over.
+        let store = Adopting::default();
+        let vault = Vault::new(store.clone(), LEGACY);
+        vault.only_saved(&[]);
+        vault.set(&provider("openai"), "sk-one").unwrap();
+        assert_eq!(store.adopted.load(Ordering::SeqCst), 0);
+        // The next launch reads the item once and offers it to the store once, however often keys are used.
+        let next = Vault::new(store.clone(), LEGACY);
+        for _ in 0..4 {
+            assert_eq!(next.get(&provider("openai")).unwrap().as_deref(), Some("sk-one"));
+        }
+        assert_eq!(store.adopted.load(Ordering::SeqCst), 1);
+        // A read the keychain refused is never offered.
+        let refused = Adopting { inner: Fake { refuse: true, ..Fake::default() }, ..Adopting::default() };
+        assert!(Vault::new(refused.clone(), LEGACY).get("x").is_err());
+        assert_eq!(refused.adopted.load(Ordering::SeqCst), 0);
+    }
+
+    /// Keychain items in memory. `foreign` are the accounts another build made: reading one is a question
+    /// (counted). `fail_write` makes the next write of that account fail, like a keychain error or a crash.
+    #[derive(Default)]
+    struct FakeItems {
+        items: Mutex<BTreeMap<String, Vec<u8>>>,
+        foreign: Mutex<BTreeSet<String>>,
+        questions: AtomicUsize,
+        fail_write: Mutex<Option<String>>,
+    }
+
+    impl Items for FakeItems {
+        fn read(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
+            let found = self.items.lock().unwrap().get(account).cloned();
+            if found.is_some() && self.foreign.lock().unwrap().contains(account) {
+                self.questions.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(found)
+        }
+        fn write(&self, account: &str, bytes: &[u8]) -> Result<(), String> {
+            if self.fail_write.lock().unwrap().as_deref() == Some(account) {
+                *self.fail_write.lock().unwrap() = None;
+                return Err("the keychain did not save".into());
+            }
+            // Replacing what an item holds keeps who made it; a new item is this build's own.
+            self.items.lock().unwrap().insert(account.to_string(), bytes.to_vec());
+            Ok(())
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.items.lock().unwrap().remove(account);
+            self.foreign.lock().unwrap().remove(account);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn vault_take_over_makes_the_item_this_builds_own_so_macos_asks_once_and_not_at_every_launch() {
+        let items = FakeItems::default();
+        items.items.lock().unwrap().insert(ACCOUNT.into(), b"keys".to_vec());
+        items.foreign.lock().unwrap().insert(ACCOUNT.into());
+        // The one read of the launch: another build made the item, so macOS asks once.
+        let bytes = read_item(&items).unwrap().unwrap();
+        assert_eq!(items.questions.load(Ordering::SeqCst), 1);
+        take_over(&items, &bytes).unwrap();
+        assert_eq!(items.questions.load(Ordering::SeqCst), 1, "taking over reads only what this build made: no question");
+        assert!(!items.foreign.lock().unwrap().contains(ACCOUNT), "the item is this build's own");
+        assert_eq!(items.items.lock().unwrap().get(ACCOUNT).map(Vec::as_slice), Some(&b"keys"[..]));
+        assert!(!items.items.lock().unwrap().contains_key(MOVING), "the copy is gone");
+        // Later launches of this build: no question, however the person answered the first one.
+        for _ in 0..5 {
+            assert_eq!(read_item(&items).unwrap().as_deref(), Some(&b"keys"[..]));
+        }
+        assert_eq!(items.questions.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn vault_take_over_never_loses_the_keys_when_it_stops_half_way() {
+        // The copy cannot be written: the item is untouched.
+        let items = FakeItems::default();
+        items.items.lock().unwrap().insert(ACCOUNT.into(), b"keys".to_vec());
+        *items.fail_write.lock().unwrap() = Some(MOVING.into());
+        assert!(take_over(&items, b"keys").is_err());
+        assert_eq!(read_item(&items).unwrap().as_deref(), Some(&b"keys"[..]));
+        // The old item is gone and the new one cannot be written (or the app stops there): the copy holds the keys,
+        // the next read finds it, and the next take-over finishes the job.
+        *items.fail_write.lock().unwrap() = Some(ACCOUNT.into());
+        assert!(take_over(&items, b"keys").is_err());
+        assert!(!items.items.lock().unwrap().contains_key(ACCOUNT));
+        assert_eq!(read_item(&items).unwrap().as_deref(), Some(&b"keys"[..]), "read from the copy");
+        take_over(&items, b"keys").unwrap();
+        assert_eq!(items.items.lock().unwrap().get(ACCOUNT).map(Vec::as_slice), Some(&b"keys"[..]));
+        assert!(!items.items.lock().unwrap().contains_key(MOVING));
     }
 
     /* The Windows store: the same vault through the protected file (W24). DPAPI only exists on Windows, so a

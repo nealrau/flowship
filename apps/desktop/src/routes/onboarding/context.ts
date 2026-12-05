@@ -86,6 +86,8 @@ export interface OnboardingEnv {
   goTo: (step: StepId) => void;
   /** The current step's heading, focused when the step changes. */
   headingRef: RefObject<HTMLHeadingElement | null>;
+  /** FlowShip stopped in the middle of setup and is back on the step it was on (a restart for a permission, most often). */
+  cameBack: boolean;
 }
 
 export const OnboardingContext = createContext<OnboardingEnv | null>(null);

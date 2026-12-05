@@ -191,15 +191,31 @@ export function Onboarding() {
     [],
   );
 
-  // Back from a restart for a permission (Screen Recording): the same step again.
+  // Back after FlowShip stopped in the middle of setup: its own restart for a permission, macOS's
+  // "Quit & Reopen" when Screen Recording is switched on (FlowShip is not told about that one), or
+  // the person quitting. The same step again, and Flow says that it is back.
+  const [resumed, setResumed] = useState(false);
+  const [cameBack, setCameBack] = useState(false);
   useEffect(() => {
     void bridge.privacy
       .resumeStep()
-      .then((step) => {
-        if (step && (STEPS as readonly string[]).includes(step)) goTo(step as StepId);
+      .then((saved) => {
+        if (saved && saved !== 'hello' && (STEPS as readonly string[]).includes(saved)) {
+          goTo(saved as StepId);
+          setCameBack(true);
+          announce(`${APP} restarted. Setup goes on where you left it.`);
+        }
       })
-      .catch(() => {});
-  }, [goTo]);
+      .catch(() => {})
+      .finally(() => setResumed(true));
+  }, [goTo, announce]);
+
+  // Remember the step each time it changes, once the saved one was read (never before: the first
+  // step must not overwrite it).
+  useEffect(() => {
+    if (!resumed || !native) return;
+    void bridge.privacy.rememberStep(step).catch(() => {});
+  }, [resumed, native, step]);
 
   // Keep the address on the current step in the browser preview, so a reload stays put.
   useEffect(() => {
@@ -269,6 +285,7 @@ export function Onboarding() {
     announce,
     goTo,
     headingRef,
+    cameBack,
   };
 
   const stepper = (

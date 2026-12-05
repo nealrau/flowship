@@ -122,6 +122,7 @@ pub fn run() {
             listen::listen_availability,
             commands::system_restart_for_permission,
             commands::system_onboarding_resume,
+            commands::system_onboarding_remember,
             commands::models_list,
             commands::models_download,
             commands::models_cancel,
@@ -213,14 +214,17 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     let settings = Arc::new(settings::SettingsStore::load(paths.settings_file()));
     let current = settings.get();
 
-    let db = match db::Db::open(&paths.database()) {
-        Ok(db) => db,
+    let (db, db_read) = match db::Db::open(&paths.database()) {
+        Ok(db) => (db, true),
         Err(e) => {
             log::error!("the database could not be opened ({e}); history is kept in memory for this session");
-            db::Db::open_in_memory()?
+            (db::Db::open_in_memory()?, false)
         }
     };
     let db = Arc::new(db);
+    // Before anything opens the keychain: which saved keys exist, so only their old items are asked for.
+    let saved_keys: Option<Vec<String>> = if db_read { db.keys_list().ok().map(|keys| keys.into_iter().map(|k| k.provider).collect()) } else { None };
+    vault::at_startup(saved_keys.as_deref(), paths.database().parent().unwrap_or(std::path::Path::new(".")));
     maintenance(&db, &paths, current.history_retention_days);
     // Settings from before D74 name Apple speech as the old default: once, move them to the open model.
     let moved = db.kv_get(settings::OPEN_SPEECH_MOVED).ok().flatten().is_some();

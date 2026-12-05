@@ -65,7 +65,7 @@ function errorText(error: unknown): string {
 const MOVE_ON_MS = 900;
 
 export function PermissionsStep() {
-  const { permissions, platform, announce, settings, goTo, reduced } = useOnboarding();
+  const { permissions, platform, announce, settings, goTo, reduced, cameBack } = useOnboarding();
   const [asking, setAsking] = useState<PermissionKind | null>(null);
   const [asked, setAsked] = useState<ReadonlySet<PermissionKind>>(new Set());
   const [later, setLater] = useState<ReadonlySet<PermissionKind>>(new Set());
@@ -137,7 +137,9 @@ export function PermissionsStep() {
         ? [`That's all for now. Anything still off waits on the home screen.`]
         : windows
           ? [`Windows asks before any app can use your microphone. That's the only one I need.`]
-          : [`macOS asks before any app can hear you, type for you, or see a window. Let's do all ${count} now, one after another, so I never stop to ask later.`];
+          : cameBack
+            ? [`I'm back. macOS restarted me to switch that on. Let's go on where we were.`]
+            : [`macOS asks before any app can hear you, type for you, or see a window. Let's do all ${count} now, one after another, so I never stop to ask later. For Screen Recording macOS restarts me once. I come back right here.`];
 
   return (
     <div className="flex flex-col gap-6">
@@ -179,7 +181,7 @@ export function PermissionsStep() {
                 )}
                 {isCurrent && needsRestart(item.kind, state, asked.has(item.kind)) && (
                   <p className="text-[13px] leading-5 text-ink">
-                    Turn on {APP} in {text.pane}. macOS applies it only after {APP} restarts, so restart once it is on. Setup comes back right here.
+                    Turn on {APP} in {text.pane}. macOS then offers Quit &amp; Reopen: choose it, or press Restart {APP} here. Either way, setup comes back right here.
                   </p>
                 )}
                 {isCurrent && action === 'blocked' && <p className="text-[13px] leading-5 text-ink">Your organization manages this setting.</p>}
