@@ -19,6 +19,7 @@ import { bucketRules, levelAt } from './bucket.mjs';
 import { StorageConflict, StorageError } from './store.mjs';
 import { MeterError, cachesPrompts, costOf, measure, readUsage, reservationFor } from './meter.mjs';
 import { MISMATCH_LINE, premiumMismatch, premiumNames, upstreamStop } from './models.mjs';
+import { USERNAME_SENTENCES, candidates, fetchPhoto, keptPicture, normalUsername, refusedUsername, suggestionFrom } from './profile.mjs';
 
 const hex = (text) => createHash('sha256').update(text).digest('hex');
 const sameText = (a, b) => {
@@ -139,7 +140,7 @@ export function checkTools(tools) {
  * other route (Stripe's webhook, the app's endpoints, the sign-in pages a
  * browser opens as pages) gets none.
  */
-export const BROWSER_ROUTES = new Set(['GET /health', 'GET /account', 'POST /billing/checkout', 'POST /billing/portal', 'POST /auth/logout']);
+export const BROWSER_ROUTES = new Set(['GET /health', 'GET /account', 'GET /account/photo', 'POST /billing/checkout', 'POST /billing/portal', 'POST /auth/logout']);
 
 // The two model ids Premium offers (GET /v1/models) come from brand.json (models.mjs, L42): Flagship's id
 // (flow-flagship) asks for the strong tier (plans and hard moments) and is served by it when the allowance can
@@ -204,9 +205,10 @@ export function isLocalRequest(req) {
  * model provider), `now` (the clock), `sleep` (pacing waits) and `stripeApi`,
  * the address of a Stripe stand-in. `stripeApi` is a parameter, never a
  * setting: server.mjs never passes it, so a deployment cannot send a key
- * anywhere but Stripe.
+ * anywhere but Stripe. `photoFetch` fetches a Google profile photo (a
+ * stand-in in the tests); profile.mjs allows only googleusercontent.com.
  */
-export function createService({ config, store, snapshot, fetch: fetchImpl = fetch, now = () => Date.now(), sleep = (ms) => delay(ms), log = () => {}, stripeApi, names = premiumNames(log) }) {
+export function createService({ config, store, snapshot, fetch: fetchImpl = fetch, now = () => Date.now(), sleep = (ms) => delay(ms), log = () => {}, stripeApi, names = premiumNames(log), photoFetch = fetchImpl }) {
   // The names the app shows for Premium (brand.json, L51) must be what this service sends: the
   // same upstream models and host. In live mode a difference stops the service; in test mode it is
   // a warning. Without brand.json only the model routes stop (models.mjs).
@@ -386,6 +388,7 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
       }
       account = await store.accountBySubject(subject);
     }
+    await keepProfile(account, claims);
     if (row.client === 'app') {
       const appCode = randomToken(32);
       await store.insertCode(hex(appCode), account.id, row.app_challenge, now() + 2 * 60_000);
@@ -398,6 +401,70 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
       'set-cookie': [clearState, cookie('fs_session', session.token, config.sessionDays * 86_400)],
     });
     res.end();
+  };
+
+  /**
+   * The profile from the verified ID token, at each sign-in: the picture's address as Google has it now (only an
+   * https address on googleusercontent.com; anything else, or none, leaves none), and a first username when the
+   * account has none, suggested from the Google name (which is then forgotten). Best effort: a failure here is
+   * logged and never stops the sign-in.
+   */
+  const keepProfile = async (account, claims) => {
+    try {
+      const picture = keptPicture(claims.picture);
+      if ((account.picture_url ?? null) !== picture) await store.setPicture(account.id, picture, now());
+      if (account.handle) return;
+      const tries = [...candidates(suggestionFrom(claims.name)), ...[0, 1, 2].map(() => `user${randomBytes(4).readUInt32BE() % 1_000_000_000}`)];
+      for (const name of tries) {
+        try {
+          await store.setHandle(account.id, name, now());
+          return;
+        } catch (error) {
+          if (!(error instanceof StorageConflict)) throw error;
+        }
+      }
+      log('sign-in: no free username was found; the account has none for now');
+    } catch (error) {
+      log(`sign-in: the profile was not saved (${error instanceof StorageError ? `storage ${error.op} ${error.status || 'no answer'}` : 'error'})`);
+    }
+  };
+
+  /** Changes the username: checked (profile.mjs), unique without regard to case, a few times an hour at most. */
+  const changeUsername = async (req, res) => {
+    const session = await sessionOf(req);
+    if (!session) throw new HttpError(401, 'sign_in_required', 'Sign in first.');
+    requireSameSite(req, session);
+    await limited(`username:${session.account.id}`, config.limits.checkoutsPerHour, 3_600_000);
+    const body = await readJson(req, 1024);
+    const name = normalUsername(body.username);
+    if (!name) throw new HttpError(400, 'bad_username', USERNAME_SENTENCES.shape);
+    if (refusedUsername(name)) throw new HttpError(400, 'reserved_username', USERNAME_SENTENCES.reserved);
+    if (name !== session.account.handle) {
+      try {
+        await store.setHandle(session.account.id, name, now());
+      } catch (error) {
+        if (error instanceof StorageConflict) throw new HttpError(409, 'username_taken', USERNAME_SENTENCES.taken);
+        throw error;
+      }
+    }
+    send(res, 200, { username: name }, corsHeaders(req));
+  };
+
+  /**
+   * The signed-in account's Google photo: fetched from Google now (profile.mjs, fetchPhoto), passed on, never
+   * stored. 204 when there is none or Google did not give it. Private to the browser that asked.
+   */
+  const accountPhoto = async (req, res) => {
+    const session = await sessionOf(req);
+    if (!session) throw new HttpError(401, 'sign_in_required', 'Sign in first.');
+    await limited(`photo:${session.account.id}`, 60, 3_600_000);
+    const photo = session.account.picture_url ? await fetchPhoto(session.account.picture_url, photoFetch) : null;
+    if (!photo) {
+      res.writeHead(204, { 'cache-control': 'private, no-store', ...corsHeaders(req) });
+      return res.end();
+    }
+    res.writeHead(200, { 'content-type': photo.type, 'content-length': String(photo.bytes.length), 'cache-control': 'private, max-age=300', 'x-content-type-options': 'nosniff', ...corsHeaders(req) });
+    res.end(photo.bytes);
   };
 
   /** The app trades its one-time code and PKCE verifier for a session token. */
@@ -461,6 +528,9 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
         canManage: Boolean(a.stripe_customer) && (!grant || paidPremium(a)),
         // The account number: the owner gives Premium by it (the service keeps no email or name).
         account: a.id,
+        // The username the person chose (no @), and whether there is a Google photo to show (GET /account/photo).
+        username: a.handle ?? null,
+        hasPhoto: Boolean(a.picture_url),
         grant,
         pace: premium ? { level: Math.round(Math.max(0, Math.min(1, available / rules.capacity)) * 100) / 100, pacing: available <= 0 } : null,
       },
@@ -1155,6 +1225,8 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
     'POST /auth/app/exchange': (req, res) => appExchange(req, res),
     'POST /auth/logout': (req, res) => logout(req, res),
     'GET /account': (req, res) => accountInfo(req, res),
+    'GET /account/photo': (req, res) => accountPhoto(req, res),
+    'POST /account/username': (req, res) => changeUsername(req, res),
     'POST /billing/checkout': (req, res) => checkout(req, res),
     'POST /billing/portal': (req, res) => portal(req, res),
     'POST /stripe/webhook': (req, res) => webhook(req, res),

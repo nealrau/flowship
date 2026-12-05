@@ -192,6 +192,8 @@ pub fn run() {
             account::plan_sign_out,
             account::plan_checkout,
             account::plan_manage,
+            account::plan_photo,
+            account::plan_set_username,
         ])
         .build(tauri::generate_context!());
 

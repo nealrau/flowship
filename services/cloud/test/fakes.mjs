@@ -17,7 +17,7 @@ import { signPayload } from '../src/stripe.mjs';
 import { namesFrom } from '../src/models.mjs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -72,12 +72,38 @@ export function fakeClock(start = Date.now()) {
 
 /* ------------------------------------------------------------ Google */
 
+/** The picture claim the Google stand-in sends: an address on googleusercontent.com that is never fetched (photoStandIn serves it). */
+export const GOOGLE_PHOTO = 'https://lh3.googleusercontent.com/a/standin-photo=s96-c';
+/** A tiny PNG (1 by 1, grey): the bytes the photo stand-in serves. */
+export const PHOTO_BYTES = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNoAAAAggCBd81ytgAAAABJRU5ErkJggg==', 'base64');
+
+/**
+ * A stand-in for Google's photo host, as the service's photo fetch (createService's `photoFetch`): it answers
+ * only addresses on googleusercontent.com, from `photos` (address -> {status, type, bytes, location}), and lists
+ * every address asked for in `asked`. Nothing reaches Google.
+ */
+export function photoStandIn() {
+  const photos = new Map([[GOOGLE_PHOTO, { status: 200, type: 'image/png', bytes: PHOTO_BYTES }]]);
+  const asked = [];
+  const fetchImpl = async (url, init = {}) => {
+    asked.push({ url: String(url), redirect: init.redirect });
+    const host = new URL(url).hostname;
+    if (!host.endsWith('googleusercontent.com')) throw new Error(`the photo stand-in was asked for ${host}`);
+    const p = photos.get(String(url));
+    if (!p) return new Response('', { status: 404 });
+    const headers = { 'content-type': p.type ?? 'image/png' };
+    if (p.location) headers.location = p.location;
+    return new Response(p.status === 200 ? p.bytes : null, { status: p.status, headers });
+  };
+  return { photos, asked, fetch: fetchImpl };
+}
+
 export async function fakeGoogle({ clientId = 'client-test.apps.googleusercontent.com', clientSecret = 'google-test-secret', clock }) {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const { privateKey: otherKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test-key', alg: 'RS256', use: 'sig' };
   const codes = new Map();
-  const g = { nextSub: '1000001', tamper: {}, tokenRequests: [] };
+  const g = { nextSub: '1000001', tamper: {}, tokenRequests: [], name: 'Never Stored', picture: GOOGLE_PHOTO };
   const issuer = 'https://accounts.google.test';
 
   const idToken = (claims) => {
@@ -92,7 +118,9 @@ export async function fakeGoogle({ clientId = 'client-test.apps.googleuserconten
       exp: t.expired ? iat - 3600 : iat + 3600,
       nonce: t.nonce ?? claims.nonce,
       email: 'never-stored@example.test',
-      name: 'Never Stored',
+      name: g.name,
+      // The profile scope's picture: a Google photo address unless a test sets another (null leaves it out).
+      ...(g.picture === null ? {} : { picture: g.picture }),
     };
     const data = `${Buffer.from(JSON.stringify(header)).toString('base64url')}.${Buffer.from(JSON.stringify(payload)).toString('base64url')}`;
     const signature = sign('RSA-SHA256', Buffer.from(data), t.badSignature ? otherKey : privateKey).toString('base64url');
@@ -617,7 +645,11 @@ export const OWNER_TOKEN = 'owner-token-standin-0123456789abcdef012345678';
  * database: { service: [...], owner: [...] }. The "test" role may run every op.
  */
 export function roleOps() {
-  const sql = readFileSync(join(here, '..', 'sql', '001_storage.sql'), 'utf8');
+  // The files run in order, and each definition replaces the one before: the last file that defines it wins, as in the database.
+  const dir = join(here, '..', 'sql');
+  const files = readdirSync(dir).filter((f) => /^\d{3}_.*\.sql$/.test(f)).sort();
+  const defining = files.map((f) => readFileSync(join(dir, f), 'utf8')).filter((sql) => /create or replace function flowship\.role_ops/.test(sql));
+  const sql = defining.at(-1);
   const body = /create or replace function flowship\.role_ops[\s\S]*?\$\$([\s\S]*?)\$\$/.exec(sql)[1];
   const out = {};
   for (const m of body.matchAll(/when '(\w+)' then array\[([^\]]*)\]/g)) out[m[1]] = [...m[2].matchAll(/'([a-z_]+)'/g)].map((x) => x[1]);
@@ -765,12 +797,14 @@ export async function startAll(extraEnv = {}, { dbPath, mode = 'test', storage =
   const stripeApi = live ? stripe.url : undefined;
   // `names: null` runs it as without brand.json; a function gets the stand-in provider's address.
   const names = given === undefined ? standInNames(upstream.url) : typeof given === 'function' ? given(upstream.url) : given;
-  const service = createService({ config, store, snapshot, now: clock.now, sleep: clock.sleep, stripeApi, log, names });
+  const photos = photoStandIn();
+  const service = createService({ config, store, snapshot, now: clock.now, sleep: clock.sleep, stripeApi, log, names, photoFetch: photos.fetch });
   await service.ready;
   holder.handler = service.handler;
   return {
     /** Starts a second copy of the service on the same database, as after a restart. */
-    restart: () => createService({ config, store: sqliteStore(openDb(path)), snapshot, now: clock.now, sleep: clock.sleep, stripeApi, names, log }),
+    restart: () => createService({ config, store: sqliteStore(openDb(path)), snapshot, now: clock.now, sleep: clock.sleep, stripeApi, names, log, photoFetch: photos.fetch }),
+    photos,
     dbPath: path,
     mode,
     webhookSecret,

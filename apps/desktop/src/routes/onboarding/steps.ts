@@ -14,8 +14,10 @@ export const FLOW = brand.assistantName;
 /**
  * The setup downloads in one place: the pass in the This Mac (This PC) step, right after the choice it downloads for
  * (builder-device). There is no separate step for the speech model and the voices: they are lines of that pass.
+ * The account step (sign in with Google, or continue free) comes right after hello. Step names are lower case letters
+ * only: the setup remembers its step by name across restarts (system_onboarding_remember checks that).
  */
-export const STEPS = ['hello', 'permissions', 'key', 'device', 'chat', 'modes', 'ready'] as const;
+export const STEPS = ['hello', 'account', 'permissions', 'key', 'device', 'chat', 'modes', 'ready'] as const;
 export type StepId = (typeof STEPS)[number];
 export type Platform = 'macos' | 'windows';
 
@@ -23,6 +25,8 @@ export function stepTitle(step: StepId, platform: Platform): string {
   switch (step) {
     case 'hello':
       return 'Hello';
+    case 'account':
+      return 'Account';
     case 'permissions':
       return 'Permissions';
     case 'key':
@@ -110,6 +114,8 @@ export function stepAttention(input: { permissions: PermissionStatus | null; set
   const { permissions, settings, plan, platform } = input;
   return {
     hello: true,
+    // Never needs attention: continuing free is a finished choice.
+    account: true,
     permissions: permissionsOk(permissions, platform),
     key: keyOk(permissions, settings, platform),
     device: installOk(plan),

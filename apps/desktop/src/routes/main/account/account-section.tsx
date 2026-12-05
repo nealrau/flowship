@@ -16,6 +16,9 @@ import { usePlan } from './use-plan';
 import { PREMIUM, PREMIUM_ROUTE, PREMIUM_ROUTE_WORDS, premiumRunsOn } from '@/lib/model-names';
 import { NameWithPlan } from './name-with-plan';
 import { AccountPlanLogo } from './plan-logo';
+import { AccountBadge } from './account-badge';
+import { UsernameField } from './username-field';
+import { usePhoto } from './use-photo';
 
 /** The account number, with a copy button and what it is for. The service keeps no name or email. */
 export function AccountNumber({ id }: { id: string }) {
@@ -58,6 +61,7 @@ function PlanCard({ which, current, children }: { which: 'free' | 'premium'; cur
 export function AccountSection() {
   const { settings } = useMain();
   const { view, setView } = usePlan();
+  const photo = usePhoto(view);
   const [busy, setBusy] = useState<'' | 'sign-in' | 'sign-out' | 'checkout' | 'manage'>('');
   const [problem, setProblem] = useState('');
   const [hint, setHint] = useState('');
@@ -116,11 +120,12 @@ export function AccountSection() {
               </div>
             )}
             <div className="flex flex-wrap items-center gap-3">
-              <PixelIcon name="user" className="text-ink" />
+              <AccountBadge view={view} photo={photo} size={48} />
               <p className="text-[14px] leading-6 text-ink">
                 <NameWithPlan name={name || 'Signed in'} plan={view.plan} />
               </p>
             </div>
+            <UsernameField username={view.username} onSave={(username) => bridge.plan.setUsername(username)} onSaved={setView} />
             <p className="text-[14px] leading-6 text-ink-muted">
               {premium && view.grant
                 ? `Premium is active, given by FlowShip. Agent and Flow use ${PREMIUM.strong.name} and ${PREMIUM.fast.name}, Premium’s models, when no key is marked In use.`

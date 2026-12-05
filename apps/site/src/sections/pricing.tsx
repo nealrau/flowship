@@ -9,6 +9,7 @@
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { PLANS } from '@ui/PlanBadge';
+import { PixelAvatar } from '@ui/components/pixel-avatar';
 import { PremiumLogo } from '@art/PremiumLogo.tsx';
 import { brand, CLOUD_URL, links, models, premiumRoute } from '@site/brand';
 import { useSound } from '@site/lib/sound';
@@ -27,6 +28,47 @@ interface Account {
   account?: string;
   /** Premium given by FlowShip, not bought. */
   grant?: boolean;
+  /** The @username without "@". */
+  username?: string | null;
+  /** True when the service can show the account's Google photo (GET /account/photo). */
+  hasPhoto?: boolean;
+}
+
+/**
+ * The signed-in account: the pixel avatar and the @username. The photo comes
+ * from the service with the session cookie (it fetches it from Google and
+ * keeps no copy), as an object URL that is let go when this leaves the page.
+ * No photo, a 204 or any failure shows the letter tile.
+ */
+export function AccountProfile({ username, hasPhoto, cloud = CLOUD }: { username: string | null; hasPhoto: boolean; cloud?: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    if (!hasPhoto || !cloud) return;
+    let live = true;
+    let url: string | null = null;
+    (async () => {
+      try {
+        const res = await fetch(`${cloud}/account/photo`, { credentials: 'include' });
+        if (!res.ok || res.status === 204) return;
+        const blob = await res.blob();
+        if (!live || !blob.size) return;
+        url = URL.createObjectURL(blob);
+        setSrc(url);
+      } catch {
+        /* the letter tile stays */
+      }
+    })();
+    return () => {
+      live = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [hasPhoto, cloud]);
+  return (
+    <div className="flex items-center gap-3">
+      <PixelAvatar src={src} username={username} size={48} />
+      {username && <span className="font-pixel text-[16px] text-ink">@{username}</span>}
+    </div>
+  );
 }
 
 /** The account number with a copy button and what it is for. The service keeps no name or email. */
@@ -273,6 +315,7 @@ export function Pricing() {
               {premium && <p className="font-pixel text-[16px] text-ink">Your plan</p>}
               <div className="mt-auto grid gap-4">
                 {action}
+                {account?.signedIn ? <AccountProfile username={account.username ?? null} hasPhoto={Boolean(account.hasPhoto)} /> : null}
                 {account?.signedIn && account.account ? <AccountNumber id={account.account} /> : null}
               </div>
             </div>

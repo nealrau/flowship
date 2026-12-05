@@ -1,5 +1,6 @@
 // The remote store: the same storage interface as sqliteStore (db.mjs), over
-// the one door the database opens (services/cloud/sql/001_storage.sql):
+// the one door the database opens (services/cloud/sql/001_storage.sql, and
+// 003_profiles.sql for the profile ops):
 //   POST {SUPABASE_URL}/rest/v1/rpc/flowship_rpc
 //   apikey: {SUPABASE_PUBLISHABLE_KEY}   (a public key)
 //   x-flowship-token: {FLOWSHIP_DB_TOKEN} (the service's secret)
@@ -54,6 +55,8 @@ export const OPS = {
   accountById: { op: 'account_by_id', read: true, toArgs: (id) => ({ id }), fromArgs: (a) => [a.id] },
   accountByCustomer: { op: 'account_by_customer', read: true, toArgs: (customer) => ({ customer }), fromArgs: (a) => [a.customer] },
   insertAccount: { op: 'insert_account', toArgs: (id, subjectHash, now) => ({ id, subject_hash: subjectHash, now }), fromArgs: (a) => [a.id, a.subject_hash, a.now] },
+  setHandle: { op: 'set_handle', toArgs: (id, handle, now) => ({ id, handle, now }), fromArgs: (a) => [a.id, a.handle, a.now] },
+  setPicture: { op: 'set_picture', toArgs: (id, pictureUrl, now) => ({ id, picture_url: pictureUrl ?? null, now }), fromArgs: (a) => [a.id, a.picture_url ?? null, a.now] },
   setCustomer: { op: 'set_customer', toArgs: (id, customer, now) => ({ id, customer, now }), fromArgs: (a) => [a.id, a.customer, a.now] },
   setSubscription: {
     op: 'set_subscription',

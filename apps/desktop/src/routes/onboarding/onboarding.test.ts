@@ -3,7 +3,7 @@ import type { PermissionKind, PermissionStatus, Settings } from '@/bridge/types'
 import { CONVERSATION, mockQuestion, WAKE_YES } from '@/bridge/areas/privacy';
 import { actionFor, currentPermission, knowsFrom, needsRestart, passFinished, passGranted, permissionPass } from './permission-pass';
 import { mockAnswer } from './chat-learn';
-import { permissionsOk, STEPS, stepTitle } from './steps';
+import { permissionsOk, stepFromRoute, STEPS, stepTitle } from './steps';
 
 function status(granted: PermissionKind[]): PermissionStatus {
   const s = (k: PermissionKind) => (granted.includes(k) ? 'granted' : 'not-determined');
@@ -20,8 +20,10 @@ function status(granted: PermissionKind[]): PermissionStatus {
 }
 
 describe('onboarding steps', () => {
-  it('asks every permission in one pass first, and downloads only after the device choice', () => {
-    expect(STEPS.indexOf('permissions')).toBe(1);
+  it('asks every permission in one pass first, right after hello and the account choice, and downloads only after the device choice', () => {
+    // Eight steps: the account step (sign in with Google, or continue free) sits between hello and the permissions.
+    expect([...STEPS]).toEqual(['hello', 'account', 'permissions', 'key', 'device', 'chat', 'modes', 'ready']);
+    expect(STEPS.indexOf('permissions')).toBe(2);
     expect(STEPS).toContain('device');
     // The device step holds the choice and then the one pass that downloads what it chose (the speech model and the
     // voices are lines of that pass), so no separate models step follows it.
@@ -29,6 +31,13 @@ describe('onboarding steps', () => {
     expect(STEPS.indexOf('device')).toBeLessThan(STEPS.indexOf('chat'));
     expect(stepTitle('device', 'macos')).toBe('This Mac');
     expect(stepTitle('device', 'windows')).toBe('This PC');
+  });
+
+  it('names every step in lower case letters only, so the setup can remember it across restarts', () => {
+    // system_onboarding_remember (src-tauri/src/commands.rs) keeps only names of 1 to 20 lower case letters.
+    for (const step of STEPS) expect(step).toMatch(/^[a-z]{1,20}$/);
+    expect(stepFromRoute('/onboarding/account')).toBe('account');
+    expect(stepTitle('account', 'macos')).toBe('Account');
   });
 
   it('never blocks the setup on Screen Recording', () => {

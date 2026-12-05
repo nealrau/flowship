@@ -130,6 +130,11 @@ export function openDb(path = ':memory:') {
   // Databases made before the past-due grace existed (plan.mjs, pastDueGraceDays).
   const accountCols = db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name);
   if (!accountCols.includes('past_due_since')) db.exec('ALTER TABLE accounts ADD COLUMN past_due_since INTEGER');
+  // The profile (services/cloud/sql/003_profiles.sql): the username the person chose and the address of their
+  // Google picture. The column is "handle" so no column of the account is ever called a name.
+  if (!accountCols.includes('handle')) db.exec('ALTER TABLE accounts ADD COLUMN handle TEXT');
+  if (!accountCols.includes('picture_url')) db.exec('ALTER TABLE accounts ADD COLUMN picture_url TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS accounts_handle ON accounts(lower(handle))');
   // The first write made the -wal and -shm files: tighten them too.
   for (const f of files) if (existsSync(f)) chmodSync(f, 0o600);
   return wrap(db);
@@ -147,6 +152,8 @@ function wrap(db) {
     removeGrant: q('DELETE FROM grants WHERE account_id = ?'),
     allGrants: q('SELECT * FROM grants ORDER BY created_at'),
     setCustomer: q('UPDATE accounts SET stripe_customer = ?, updated_at = ? WHERE id = ?'),
+    setHandle: q('UPDATE accounts SET handle = ?, updated_at = ? WHERE id = ?'),
+    setPicture: q('UPDATE accounts SET picture_url = ?, updated_at = ? WHERE id = ?'),
     setSubscription: q('UPDATE accounts SET subscription_id = ?, subscription_status = ?, premium = ?, past_due_since = ?, updated_at = ? WHERE id = ?'),
     insertSession: q('INSERT INTO sessions (token_hash, account_id, kind, created_at, expires_at) VALUES (?, ?, ?, ?, ?)'),
     sessionByHash: q('SELECT * FROM sessions WHERE token_hash = ?'),
@@ -312,6 +319,17 @@ export function sqliteStore(db) {
       return true;
     },
     setCustomer: async (id, customer, now) => s.setCustomer.run(customer, now, id).changes === 1,
+    /** The username (lower case, checked by profile.mjs). A username another account has is a StorageConflict. As op_set_handle. */
+    setHandle: async (id, handle, now) => {
+      try {
+        return s.setHandle.run(handle, now, id).changes === 1;
+      } catch (error) {
+        if (/UNIQUE constraint/.test(String(error?.message))) throw new StorageConflict('set_handle');
+        throw error;
+      }
+    },
+    /** The Google picture's address, or null. As op_set_picture. */
+    setPicture: async (id, pictureUrl, now) => s.setPicture.run(pictureUrl ?? null, now, id).changes === 1,
     setSubscription: async (id, subscriptionId, status, premium, now, pastDueSince = null) => s.setSubscription.run(subscriptionId, status, premium ? 1 : 0, pastDueSince, now, id).changes === 1,
     grantFor: async (accountId) => plain(db.grantFor(accountId)),
     putGrant: async (accountId, note, now) => {

@@ -23,7 +23,9 @@ export function authorizationUrl(google, { redirectUri, state, challenge, nonce 
   url.searchParams.set('client_id', google.clientId);
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('response_type', 'code');
-  url.searchParams.set('scope', 'openid');
+  // openid and profile: both non-sensitive. profile gives the name (only to suggest a username, never stored)
+  // and the picture address. Never email.
+  url.searchParams.set('scope', 'openid profile');
   url.searchParams.set('state', state);
   url.searchParams.set('nonce', nonce);
   url.searchParams.set('code_challenge', challenge);
