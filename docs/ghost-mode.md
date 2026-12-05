@@ -1,0 +1,51 @@
+# Ghost mode and the approval queue
+
+Flow can work in two ways, and it can ask your OK in one place. This page says what each does and what Flow asks before it acts.
+
+## Watch and Ghost
+
+Choose how Flow works in Settings, Agent.
+
+- **Watch.** Apps come forward, Flow's cursor shows each step, and a yellow ring marks the screen. Press Esc to stop.
+- **Ghost.** Steps run in the background while you keep working. Flow's own cursor shows where it is. Your mouse and keyboard stay yours. The only sign on screen is a small indicator just under the top edge, below the notch on a Mac that has one. It says that Flow is working and in which app.
+
+You can also say "in ghost mode" or "in watch mode" when you ask Flow by voice, to choose for that one task.
+
+If both Ghost and Rogue (the permission mode that does not ask) are on, Flow warns you in plain words, because you may not see what it did until it is done.
+
+## Where Ghost mode types
+
+In Ghost mode Flow never types into whatever happens to have the focus. Its keys and text go only into a field it focused itself, or typed into by name. If it has none, a key or typing step does nothing, and Flow is told to focus a field first. This keeps Flow's keys out of what you are writing.
+
+- **A field that already holds your text.** If Flow is about to change a field that holds text it did not write, it asks you first, in the approval queue. The card offers Allow and Deny only, and a standing answer never covers it. If you do not answer, the answer is no. The card shows you the start of your text and says that, if you allow, Flow's model will read it. Flow's refusals never quote the text, and the model cannot approve itself by asking again. Reading the screen sends what the fields that are not secret hold, as [the privacy page](privacy.md) says.
+- **Menu commands.** A command that edits the selection or the caret (cut, copy, paste, select all, undo) follows the same rule as typing. A command that works on a window, such as Save or Send, runs only when that window is one Flow typed into or opened itself, or when the command is for the whole app. So it cannot save or send your own draft. Anything refused says what to do instead, such as switching to Watch mode for that step.
+- **Passwords.** Flow never types into a password field or any other secret field, in any mode.
+- **Spending and installing.** Buying, paying, and installing software always wait for your OK, in every mode.
+
+On Windows, Ghost mode does not open apps, pages, or Settings yet. Those steps stop and tell you to switch to Watch mode.
+
+## The approval queue
+
+When Flow, or another agent you allowed, needs your OK, a card appears in a small queue at the right edge of the screen. The queue never takes the focus, so it never steals what you are typing.
+
+Each card says which app wants to do what, and why. You can:
+
+- **Allow** this one request.
+- **Deny** it.
+- **Allow All**, which allows this request and later requests of the same kind for one hour. Esc ends every Allow All, and Stop ends the stopped task's.
+
+Some requests offer only Allow and Deny: spending money, installing software, starting Buddies, allowing a new app to use Flow, a field that holds your text, and anything Flow only heard. A question left unanswered counts as a no. Most questions wait 2 minutes, and a step of a task or plan waits up to 5 minutes.
+
+The same question may also show on the Agent screen. Whichever you answer first counts, and the other card goes away.
+
+## Buddies
+
+For a large task, Flow can call Buddies, helpers that do parts of it at the same time. Flow asks first. The card says in plain words that this task will use your usage about a number of times faster, and gives an estimate. Deny, and Flow does the task alone. Buddies take turns on the screen, follow your permission mode, and stop on their own at a limit. A small Mac runs fewer at once, up to 4 on any Mac.
+
+## What Flow heard
+
+If you turned on the wake word without a key, a request that Flow only heard (not typed or keyed by you) is handled more carefully. Its card says "Flow heard this nearby. It did not come from your keyboard." and offers Allow and Deny only. See [the wake word](wake-word.md).
+
+## Other agents
+
+Claude Code, Codex, and other agents you allow use the same queue and the same rules. See [Flow MCP](mcp.md).

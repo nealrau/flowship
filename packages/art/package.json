@@ -14,6 +14,8 @@
     "./PixelScene": "./src/PixelScene.tsx",
     "./ShipLogo": "./src/ShipLogo.tsx",
     "./LogoBadge": "./src/LogoBadge.tsx",
+    "./PremiumLogo": "./src/PremiumLogo.tsx",
+    "./premium": "./src/premium.ts",
     "./badge": "./src/badge.ts",
     "./wordmark": "./src/wordmark.ts",
     "./layers": "./src/layers.ts",
@@ -28,7 +30,8 @@
     "./strip": "./src/strip.ts",
     "./banner": "./src/banner.ts",
     "./Laptop": "./src/Laptop.tsx",
-    "./laptop": "./src/laptop.ts"
+    "./laptop": "./src/laptop.ts",
+    "./install-window": "./src/install-window.ts"
   },
   "files": [
     "src"
@@ -36,6 +39,8 @@
   "scripts": {
     "preview": "node scripts/preview.mjs",
     "logo": "node scripts/logo.mjs && node scripts/badge.mjs",
+    "premium": "node scripts/premium.mjs",
+    "install-window": "node scripts/install-window.mjs",
     "og": "node scripts/og.mjs",
     "test": "node --test test/",
     "typecheck": "tsc -p tsconfig.json"

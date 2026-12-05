@@ -5,6 +5,16 @@
  * Rust mirrors these shapes with serde (camelCase).
  */
 
+import type { BrowserBridge, BrowserEvents, BrowserSettings } from './areas/browser';
+import type { BuddyBridge, BuddyEvents, BuddySettings } from './areas/buddies';
+import type { DeviceBridge, DeviceEvents, DeviceSettings } from './areas/device';
+import type { GhostBridge, GhostEvents, GhostSettings } from './areas/ghost';
+import type { PlanBridge, PlanEvents, PlanSettings } from './areas/plan';
+import type { PrivacyBridge, PrivacyEvents, PrivacySettings } from './areas/privacy';
+import type { ProviderBridge, ProviderEvents, ProviderSettings } from './areas/providers';
+import type { TriggerBridge, TriggerEvents, TriggerSettings } from './areas/triggers';
+import type { UpdateSettings } from './areas/updates';
+
 export type Mode = 'scribe' | 'agent' | 'code';
 
 /* ---------- Dictation ---------- */
@@ -34,6 +44,24 @@ export interface BubbleSnapshot {
   smartLabel?: string;
   /** A button on an error that fixes it; the bubble calls dictation.action() for it. */
   action?: BubbleAction;
+  /** The live transcript is on (Settings, Speech): the popup shows the transcript box. */
+  live?: boolean;
+  /**
+   * The text after each step that changed it, from what was heard to what is
+   * inserted (live transcript only). The last stage is exactly the text inserted.
+   */
+  transcript?: TranscriptStage[];
+  /** The words will appear while the person speaks (live words); otherwise they appear at the end. */
+  liveWords?: boolean;
+  /** The field is a password field: no word is sent, and `message` says so. */
+  secure?: boolean;
+}
+
+/** One step of the dictation pipeline (`flowship_core::pipeline::Stage`). */
+export interface TranscriptStage {
+  /** "heard", or the edit: "filler words", "backtrack", "punctuation", "polish", "wake word", ... */
+  kind: string;
+  text: string;
 }
 
 /**
@@ -43,7 +71,7 @@ export interface BubbleSnapshot {
  * retry: the model did not load (loads it again and finishes the recording that was waiting).
  */
 export interface BubbleAction {
-  kind: 'download' | 'retry';
+  kind: 'download' | 'retry' | 'stop-heard';
   /** The button's text, such as "Download" or "Retry". */
   label: string;
   modelId?: string;
@@ -105,8 +133,8 @@ export type StyleTone = 'formal' | 'casual' | 'very-casual' | 'excited';
 
 /* ---------- Settings ---------- */
 
-/** How Agent runs: Watch takes the foreground with a yellow screen ring; Ninja works in the background. */
-export type AgentExecution = 'watch' | 'ninja';
+/** How Agent runs: Watch takes the foreground with a yellow screen ring; Ghost works in the background. */
+export type AgentExecution = 'watch' | 'ghost';
 
 /**
  * When Agent pauses for your OK.
@@ -158,7 +186,7 @@ export interface Settings {
   displayName: string;
   checkForUpdates: boolean;
   updateChannel: UpdateChannel;
-  /** Agent execution mode. Watch: apps come forward, Flow's pixel cursor shows each step, a yellow ring marks the screen, Esc stops. Ninja: work happens in the background, Flow's cursor moves on its own, your mouse and keyboard stay yours. */
+  /** Agent execution mode. Watch: apps come forward, Flow's pixel cursor shows each step, a yellow ring marks the screen, Esc stops. Ghost: work happens in the background, Flow's cursor moves on its own, your mouse and keyboard stay yours. */
   agentExecution: AgentExecution;
   /** Agent permission mode. Defaults to Auto. */
   agentPermission: AgentPermission;
@@ -188,6 +216,16 @@ export interface Settings {
   wakeEnabled: boolean;
   /** "Hey Flow" unless the user chose their own words. */
   wakeWord: string;
+  /* Flow upgrade areas: one file per area under ./settings (docs/flow-upgrade/contracts.md). */
+  triggers: TriggerSettings;
+  ghost: GhostSettings;
+  providers: ProviderSettings;
+  buddies: BuddySettings;
+  plan: PlanSettings;
+  device: DeviceSettings;
+  privacy: PrivacySettings;
+  browser: BrowserSettings;
+  updates: UpdateSettings;
 }
 
 /* ---------- What Flow knows (D83) ---------- */
@@ -265,7 +303,7 @@ export interface KnownQuery {
 
 /* ---------- Permissions and system ---------- */
 
-export type PermissionKind = 'microphone' | 'accessibility' | 'inputMonitoring' | 'automation';
+export type PermissionKind = 'microphone' | 'accessibility' | 'inputMonitoring' | 'automation' | 'screenRecording' | 'contacts' | 'fullDiskAccess';
 export type PermissionState = 'granted' | 'denied' | 'not-determined' | 'restricted';
 
 export interface PermissionStatus {
@@ -273,6 +311,12 @@ export interface PermissionStatus {
   accessibility: PermissionState;
   inputMonitoring: PermissionState;
   automation: PermissionState;
+  /** Flow's look at a window (macOS Screen Recording). Granted on Windows. */
+  screenRecording: PermissionState;
+  /** Names for "What Flow knows" (macOS). */
+  contacts: PermissionState;
+  /** Safari's history for "What Flow knows" (macOS Full Disk Access). */
+  fullDiskAccess: PermissionState;
   /** What the Globe/fn key does in System Settings: we need "Do Nothing". */
   globeKeyAction: 'do-nothing' | 'emoji' | 'input-source' | 'dictation' | 'unknown';
 }
@@ -296,7 +340,10 @@ export type ModelKind = 'speech' | 'language' | 'voice';
 export interface ModelInfo {
   id: string;
   kind: ModelKind;
+  /** Our name (brand.json, L42), such as "Sounder". */
   name: string;
+  /** "Runs on <real model>, an open model (size).": the real model, always shown under ours. */
+  runsOn?: string;
   /** Where it comes from, shown plainly in the UI. */
   source: 'built-into-macos' | 'download';
   sizeBytes: number;
@@ -503,7 +550,12 @@ export interface UpdateStatus {
   version?: string;
   notes?: string;
   progress?: number; // 0..1 while downloading
+  /** A plain sentence. Only present after a check the person asked for failed, or an install did not work. */
   message?: string;
+  /** When the last check reached the server, in milliseconds since 1970. */
+  lastCheckedAt?: number;
+  /** A version that did not start and was replaced by the one before it. Shown once, then dismissed. */
+  rolledBack?: { version: string; restored: string };
 }
 
 /* ---------- Screen tasks ---------- */
@@ -519,8 +571,10 @@ export type AgentTaskEvent =
 
 /* ---------- Events pushed from native ---------- */
 
-export interface BridgeEvents {
+export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents {
   bubble: BubbleSnapshot;
+  /** The popup's own snapshot, with the live transcript's stages; only the popup listens (the others get "bubble" without them). */
+  'bubble-popup': BubbleSnapshot;
   level: number; // smoothed mic RMS 0..1, ~30 Hz while listening
   history: HistoryEntry;
   'model-progress': { id: string; progress: number; status: ModelInfo['status'] };
@@ -539,8 +593,8 @@ export interface BridgeEvents {
   'context-status': ContextStatus;
   /** The wake word started an Agent plan (D85); `running` while it runs. */
   'agent-wake': { plan: AgentPlan; running: boolean };
-  /** The wake word asked for coding work: Code takes the request (D85). */
-  'flow-wake': { target: 'code'; request: string };
+  /** The wake word asked for coding work: Code takes the request (D85). `heard`: the always-on listener heard it, so Code only fills the task box (L13). */
+  'flow-wake': { target: 'code'; request: string; heard?: boolean };
   speech: SpeechState;
   /** Usage changed after a dictation. */
   stats: UsageStats;
@@ -614,7 +668,9 @@ export interface Bridge {
   };
   models: {
     list(): Promise<ModelInfo[]>;
+    /** Runs the setup's pass for this one model (the one download engine); rejects in words when another pass is running. */
     download(id: string): Promise<void>;
+    /** Stops this one model; a pass fetching others goes on. */
     cancel(id: string): Promise<void>;
     remove(id: string): Promise<void>;
   };
@@ -667,8 +723,12 @@ export interface Bridge {
   updates: {
     status(): Promise<UpdateStatus>;
     check(): Promise<UpdateStatus>;
-    /** Installs the downloaded update and relaunches FlowShip. */
+    /** Installs the downloaded update and relaunches FlowShip ("Reload to update"). */
     installAndRelaunch(): Promise<void>;
+    /** The network came back: check at once if the last check did not work. Quiet. */
+    networkBack(): Promise<void>;
+    /** The window has shown the "went back to the previous version" notice. */
+    dismissNotice(): Promise<void>;
   };
   code: {
     keys(): Promise<ProviderKeyStatus[]>;
@@ -683,8 +743,18 @@ export interface Bridge {
     setModel(provider: ProviderId, model: string): Promise<ProviderKeyStatus>;
     shapeTask(spoken: string): Promise<StructuredTask>;
     start(task: StructuredTask | string, projectDir: string): Promise<{ sessionId: string }>;
-    respond(sessionId: string, requestId: string, allow: boolean): Promise<void>;
+    /** `always`: the user chose to allow this kind of request for the rest of the session. */
+    respond(sessionId: string, requestId: string, allow: boolean, always?: boolean): Promise<void>;
     stop(sessionId: string): Promise<void>;
     pickProject(): Promise<string | null>;
   };
+  /* Flow upgrade areas: one file per area under ./areas (docs/flow-upgrade/contracts.md). */
+  triggers: TriggerBridge;
+  ghost: GhostBridge;
+  providers: ProviderBridge;
+  buddies: BuddyBridge;
+  plan: PlanBridge;
+  device: DeviceBridge;
+  privacy: PrivacyBridge;
+  browser: BrowserBridge;
 }

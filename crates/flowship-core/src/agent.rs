@@ -49,22 +49,8 @@ pub struct Tool {
 }
 
 pub const TOOLS: &[Tool] = &[
-    Tool {
-        name: "system.default_browser",
-        description: "Find the user's default web browser.",
-        parameters: r#"{"type":"object","properties":{}}"#,
-        risk: Risk::Read,
-        macos: true,
-        windows: true,
-    },
-    Tool {
-        name: "system.frontmost_app",
-        description: "Find which app is in front.",
-        parameters: r#"{"type":"object","properties":{}}"#,
-        risk: Risk::Read,
-        macos: true,
-        windows: true,
-    },
+    Tool { name: "system.default_browser", description: "Find the user's default web browser.", parameters: r#"{"type":"object","properties":{}}"#, risk: Risk::Read, macos: true, windows: true },
+    Tool { name: "system.frontmost_app", description: "Find which app is in front.", parameters: r#"{"type":"object","properties":{}}"#, risk: Risk::Read, macos: true, windows: true },
     Tool {
         name: "knowledge.extensions",
         description: "Look up a well-regarded browser extension for a purpose (for example ad blocking) and the official store page for a given browser.",
@@ -184,9 +170,7 @@ pub fn tool(name: &str) -> Option<&'static Tool> {
 }
 
 /// Commands `shell.run` may execute: read-only, no arguments that write.
-pub const SHELL_ALLOWLIST: &[&str] = &[
-    "ls", "pwd", "df", "date", "uptime", "sw_vers", "whoami", "du", "cal", "hostname", "dir", "ver",
-];
+pub const SHELL_ALLOWLIST: &[&str] = &["ls", "pwd", "df", "date", "uptime", "sw_vers", "whoami", "du", "cal", "hostname", "dir", "ver"];
 
 pub fn shell_allowed(command: &str) -> bool {
     let cmd = command.trim();
@@ -212,8 +196,7 @@ pub struct Recommendation {
 pub fn recommend_extension(purpose: &str, browser: &str) -> Option<Recommendation> {
     let p = purpose.to_ascii_lowercase();
     let b = browser.to_ascii_lowercase();
-    let ad_block =
-        p.contains("ad") && (p.contains("block") || p.contains("blocker")) || p.contains("ublock");
+    let ad_block = p.contains("ad") && (p.contains("block") || p.contains("blocker")) || p.contains("ublock");
     if !ad_block {
         return None;
     }
@@ -287,23 +270,12 @@ pub fn validate(steps: &[StepDraft], windows: bool) -> Result<Vec<ValidStep>, Pl
                 return Err(PlanError::NotOnThisSystem(s.tool.clone()));
             }
             if t.name == "shell.run" {
-                let cmd = s
-                    .args
-                    .iter()
-                    .find(|(k, _)| k == "command")
-                    .map(|(_, v)| v.as_str())
-                    .unwrap_or("");
+                let cmd = s.args.iter().find(|(k, _)| k == "command").map(|(_, v)| v.as_str()).unwrap_or("");
                 if !shell_allowed(cmd) {
                     return Err(PlanError::ShellNotAllowed(cmd.to_string()));
                 }
             }
-            Ok(ValidStep {
-                title: s.title.clone(),
-                tool: t.name,
-                args: s.args.clone(),
-                risk: t.risk,
-                needs_approval: t.risk.needs_approval(),
-            })
+            Ok(ValidStep { title: s.title.clone(), tool: t.name, args: s.args.clone(), risk: t.risk, needs_approval: t.risk.needs_approval() })
         })
         .collect()
 }
@@ -313,61 +285,23 @@ pub fn validate(steps: &[StepDraft], windows: bool) -> Result<Vec<ValidStep>, Pl
 /// documented acceptance test ("install the best ad blocker").
 pub fn fallback_plan(request: &str) -> Option<Vec<StepDraft>> {
     let r = request.to_ascii_lowercase();
-    let step = |title: &str, tool: &str, args: &[(&str, &str)]| StepDraft {
-        title: title.to_string(),
-        tool: tool.to_string(),
-        args: args
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect(),
-    };
-    if (r.contains("ad block")
-        || r.contains("adblock")
-        || r.contains("ad-block")
-        || r.contains("ad blocker"))
-        && (r.contains("install") || r.contains("extension") || r.contains("add"))
-    {
+    let step =
+        |title: &str, tool: &str, args: &[(&str, &str)]| StepDraft { title: title.to_string(), tool: tool.to_string(), args: args.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+    if (r.contains("ad block") || r.contains("adblock") || r.contains("ad-block") || r.contains("ad blocker")) && (r.contains("install") || r.contains("extension") || r.contains("add")) {
         return Some(vec![
             step("Find your default browser", "system.default_browser", &[]),
-            step(
-                "Choose a well-regarded ad blocker for it",
-                "knowledge.extensions",
-                &[("purpose", "ad blocker"), ("browser", "{default_browser}")],
-            ),
-            step(
-                "Open the official store page",
-                "open.url",
-                &[("url", "{recommendation.url}")],
-            ),
-            step(
-                "Install it (you click Install in the store)",
-                "handoff.install",
-                &[
-                    ("what", "{recommendation.name}"),
-                    ("url", "{recommendation.url}"),
-                ],
-            ),
+            step("Choose a well-regarded ad blocker for it", "knowledge.extensions", &[("purpose", "ad blocker"), ("browser", "{default_browser}")]),
+            step("Open the official store page", "open.url", &[("url", "{recommendation.url}")]),
+            step("Install it (you click Install in the store)", "handoff.install", &[("what", "{recommendation.name}"), ("url", "{recommendation.url}")]),
         ]);
     }
     if let Some(rest) = r.strip_prefix("open ") {
         let target = rest.trim().trim_end_matches('.');
         if target.contains('.') && !target.contains(' ') {
-            let url = if target.starts_with("http") {
-                target.to_string()
-            } else {
-                format!("https://{target}")
-            };
-            return Some(vec![StepDraft {
-                title: format!("Open {target}"),
-                tool: "open.url".into(),
-                args: vec![("url".into(), url)],
-            }]);
+            let url = if target.starts_with("http") { target.to_string() } else { format!("https://{target}") };
+            return Some(vec![StepDraft { title: format!("Open {target}"), tool: "open.url".into(), args: vec![("url".into(), url)] }]);
         }
-        return Some(vec![StepDraft {
-            title: format!("Open {target}"),
-            tool: "open.app".into(),
-            args: vec![("name".into(), target.to_string())],
-        }]);
+        return Some(vec![StepDraft { title: format!("Open {target}"), tool: "open.app".into(), args: vec![("name".into(), target.to_string())] }]);
     }
     None
 }
@@ -378,9 +312,7 @@ mod tests {
 
     #[test]
     fn ad_blocker_acceptance_plan() {
-        let plan =
-            fallback_plan("Use my settings and install an extension that is the best ad blocker")
-                .expect("plan");
+        let plan = fallback_plan("Use my settings and install an extension that is the best ad blocker").expect("plan");
         let valid = validate(&plan, false).expect("valid");
         assert_eq!(valid[0].tool, "system.default_browser");
         assert_eq!(valid[2].tool, "open.url");
@@ -391,46 +323,17 @@ mod tests {
         let rec = recommend_extension("ad blocker", "Safari").unwrap();
         assert!(rec.url.starts_with("https://apps.apple.com/"));
         assert!(!rec.reason.is_empty());
-        assert!(
-            recommend_extension("ad blocker", "Google Chrome")
-                .unwrap()
-                .url
-                .contains("chromewebstore.google.com")
-        );
+        assert!(recommend_extension("ad blocker", "Google Chrome").unwrap().url.contains("chromewebstore.google.com"));
     }
 
     #[test]
     fn risk_comes_from_the_catalog() {
-        let plan = vec![StepDraft {
-            title: "tidy".into(),
-            tool: "files.trash".into(),
-            args: vec![("path".into(), "~/Downloads/a.zip".into())],
-        }];
+        let plan = vec![StepDraft { title: "tidy".into(), tool: "files.trash".into(), args: vec![("path".into(), "~/Downloads/a.zip".into())] }];
         let v = validate(&plan, false).unwrap();
         assert_eq!(v[0].risk, Risk::Delete);
         assert!(v[0].needs_approval);
-        assert!(
-            validate(
-                &[StepDraft {
-                    title: "x".into(),
-                    tool: "rm.rf".into(),
-                    args: vec![]
-                }],
-                false
-            )
-            .is_err()
-        );
-        assert!(
-            validate(
-                &[StepDraft {
-                    title: "x".into(),
-                    tool: "shortcuts.run".into(),
-                    args: vec![]
-                }],
-                true
-            )
-            .is_err()
-        );
+        assert!(validate(&[StepDraft { title: "x".into(), tool: "rm.rf".into(), args: vec![] }], false).is_err());
+        assert!(validate(&[StepDraft { title: "x".into(), tool: "shortcuts.run".into(), args: vec![] }], true).is_err());
     }
 
     #[test]

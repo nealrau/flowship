@@ -57,6 +57,9 @@ export interface PlateColors {
   readonly text: string;
 }
 
+/** What a plate is drawn with: the colors without the name's ink. */
+export type PlateSurface = Omit<PlateColors, 'text'>;
+
 /**
  * Plate greys per theme (neutral, equal red, green and blue): a light face
  * with a near-black border by day, a dark face with a near-white border at
@@ -110,11 +113,11 @@ const rgb = (hex: string): [number, number, number] => {
  * included), one image pixel per plate pixel. The image is larger by the
  * depth and the shadow on the right and bottom.
  */
-export function drawPlate(w: number, h: number, palette: PaletteName): PlateImage {
+export function drawPlate(w: number, h: number, palette: PaletteName, colors: PlateSurface = PLATE_COLORS[palette]): PlateImage {
   const { border: B, depth: D, shadow: S, notch } = PLATE;
   const W = w + D + S;
   const H = h + D + S;
-  const col = PLATE_COLORS[palette];
+  const col = colors;
   const front = (x: number, y: number): boolean => stepped(x, y, w, h, notch);
   const inner = (x: number, y: number): boolean => stepped(x - B, y - B, w - 2 * B, h - 2 * B, notch.slice(1));
   const extruded = (x: number, y: number): boolean => {

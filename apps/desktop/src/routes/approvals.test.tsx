@@ -1,0 +1,99 @@
+import { describe, expect, it, vi } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { applyAnswer, ghostMock, sampleApprovals, type ApprovalCard, type GhostEmit } from '@/bridge/areas/ghost';
+import { ApprovalQueue, HEARD_LINE, VISIBLE_CARDS, choiceButtons, heading, sendAnswer, timeLeft } from './approvals';
+
+const NOW = 1_800_000_000_000;
+
+describe('approval queue page', () => {
+  it('shows each request with what, why, which app, and Allow, Deny and Allow all', () => {
+    const cards = sampleApprovals(NOW);
+    const html = renderToStaticMarkup(<ApprovalQueue cards={cards} onAnswer={() => {}} now={NOW} />);
+    for (const card of cards) {
+      expect(html).toContain(card.title.replace(/"/g, '&quot;'));
+      expect(html).toContain(card.detail);
+    }
+    expect(html).toContain('Flow in Mail');
+    expect(html).toContain('Claude Code');
+    expect(html.match(/>Allow</g)).toHaveLength(3);
+    expect(html.match(/>Deny</g)).toHaveLength(3);
+    // A payment offers no Allow all.
+    expect(html.match(/>Allow all</g)).toHaveLength(2);
+    expect(html).toContain('This one always waits for your answer.');
+    expect(html).toContain('5 min left');
+  });
+
+  it('offers the buttons in order and names what Allow all covers', () => {
+    const [task, mcp, pay] = sampleApprovals(NOW);
+    expect(choiceButtons(task!).map((b) => b.label)).toEqual(['Allow', 'Deny', 'Allow all']);
+    expect(choiceButtons(task!)[2]!.aria).toBe("Allow the rest of this task's steps (payments and installs still ask)");
+    expect(choiceButtons(mcp!)[2]!.aria).toBe('Allow everything Claude Code asks for in the next hour');
+    expect(choiceButtons(pay!).map((b) => b.choice)).toEqual(['allow', 'deny']);
+    expect(heading(mcp!)).toBe('Claude Code');
+    expect(heading(pay!)).toBe('Flow in Safari');
+  });
+
+  it('sends the choice for the card', async () => {
+    const [task] = sampleApprovals(NOW);
+    const answer = vi.fn(async () => 1);
+    await sendAnswer({ answer }, task!, 'allowAll');
+    expect(answer).toHaveBeenCalledWith('demo-1', 'allowAll');
+  });
+
+  it('answers like the queue: Allow all clears its scope only, never a payment', async () => {
+    const cards = sampleApprovals(NOW);
+    const all = applyAnswer(cards, 'demo-1', 'allowAll');
+    expect(all.left.map((c) => c.id)).toEqual(['demo-2', 'demo-3']);
+    expect(applyAnswer(cards, 'demo-2', 'deny').left.map((c) => c.id)).toEqual(['demo-1', 'demo-3']);
+    expect(applyAnswer(cards, 'nope', 'allow').settled).toBe(0);
+    const events: ApprovalCard[][] = [];
+    const mock = ghostMock(((event: string, payload: unknown) => {
+      if (event === 'approvals') events.push(payload as ApprovalCard[]);
+    }) as GhostEmit);
+    expect(await mock.answer('demo-2', 'allow')).toBe(1);
+    expect(events.at(-1)!.map((c) => c.id)).toEqual(['demo-1', 'demo-3']);
+    await expect(mock.answer('demo-2', 'allow')).rejects.toThrow();
+  });
+
+  it('says on the card that a request was heard, right before the buttons, and only then', () => {
+    const [own] = sampleApprovals(NOW);
+    const heard: ApprovalCard = { ...own!, id: 'heard-1', title: 'Send the mail to Sam', heard: true };
+    expect(HEARD_LINE).toBe('Flow heard this nearby. It did not come from your keyboard.');
+    const html = renderToStaticMarkup(<ApprovalQueue cards={[heard]} onAnswer={() => {}} now={NOW} />);
+    expect(html).toContain(HEARD_LINE);
+    // The line stands after what and why, and before the first button.
+    expect(html.indexOf(HEARD_LINE)).toBeGreaterThan(html.indexOf(heard.detail));
+    expect(html.indexOf(HEARD_LINE)).toBeLessThan(html.indexOf('<button'));
+    // The person's own request, and a card that says nothing about it, never show the line.
+    const mine = renderToStaticMarkup(<ApprovalQueue cards={[own!, { ...own!, id: 'own-2', heard: false }]} onAnswer={() => {}} now={NOW} />);
+    expect(mine).not.toContain(HEARD_LINE);
+    expect(mine).not.toContain('data-heard');
+    // Two cards, one heard: the line shows once, on the heard card.
+    const both = renderToStaticMarkup(<ApprovalQueue cards={[own!, heard]} onAnswer={() => {}} now={NOW} />);
+    expect(both.split(HEARD_LINE)).toHaveLength(2);
+    expect(both.indexOf(HEARD_LINE)).toBeGreaterThan(both.indexOf('data-approval="heard-1"'));
+  });
+
+  it('shows four cards and counts the rest', () => {
+    const base = sampleApprovals(NOW)[0]!;
+    const many = Array.from({ length: VISIBLE_CARDS + 2 }, (_, i) => ({ ...base, id: `r${i}`, title: `Step ${i}` }));
+    const html = renderToStaticMarkup(<ApprovalQueue cards={many} onAnswer={() => {}} now={NOW} />);
+    expect(html.match(/data-approval=/g)).toHaveLength(VISIBLE_CARDS);
+    expect(html).toContain('2 more wait');
+    expect(timeLeft(NOW + 30_000, NOW)).toBe('30 s left');
+    expect(timeLeft(NOW - 1, NOW)).toBe('');
+  });
+});
+
+describe('allow all says what it covers', () => {
+  it('uses words that are true for each kind of request', () => {
+    const base = sampleApprovals(NOW)[0]!;
+    const words = (source: ApprovalCard['source']) => choiceButtons({ ...base, source, client: source === 'mcp' ? 'Codex' : undefined }).find((b) => b.choice === 'allowAll')!.aria;
+    expect(words('agent')).toContain('this task');
+    expect(words('mcp')).toBe('Allow everything Codex asks for in the next hour');
+    expect(words('buddies')).toContain('Buddies');
+    expect(words('buddies')).not.toContain("task's steps");
+    expect(words('disclosure')).toContain('these same details');
+    expect(words('disclosure')).toContain('cloud model');
+  });
+});

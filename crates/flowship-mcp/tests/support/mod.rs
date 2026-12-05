@@ -51,17 +51,7 @@ pub fn modern_call(name: &str, args: Value) -> Value {
 
 /// The text blocks of a tool result, joined.
 pub fn text_of(result: &Value) -> String {
-    result["content"]
-        .as_array()
-        .map(|blocks| {
-            blocks
-                .iter()
-                .filter(|b| b["type"] == "text")
-                .filter_map(|b| b["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default()
+    result["content"].as_array().map(|blocks| blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default()
 }
 
 /* ------------------------------------------------------------ MCP session */
@@ -82,8 +72,7 @@ impl Mcp {
         flowship_mcp::set_log_level(flowship_mcp::Level::Error);
         let (in_r, in_w) = std::io::pipe().expect("pipe");
         let (out_r, out_w) = std::io::pipe().expect("pipe");
-        let server =
-            thread::spawn(move || flowship_mcp::serve(BufReader::new(in_r), out_w, config));
+        let server = thread::spawn(move || flowship_mcp::serve(BufReader::new(in_r), out_w, config));
         let (tx, rx) = mpsc::channel();
         let raw = Arc::new(Mutex::new(Vec::new()));
         let raw_lines = Arc::clone(&raw);
@@ -91,20 +80,13 @@ impl Mcp {
             for line in BufReader::new(out_r).lines() {
                 let Ok(line) = line else { break };
                 raw_lines.lock().unwrap().push(line.clone());
-                let msg =
-                    serde_json::from_str(&line).unwrap_or_else(|_| json!({ "unparsable": line }));
+                let msg = serde_json::from_str(&line).unwrap_or_else(|_| json!({ "unparsable": line }));
                 if tx.send(msg).is_err() {
                     break;
                 }
             }
         });
-        Mcp {
-            input: Some(in_w),
-            rx,
-            seen: Vec::new(),
-            raw,
-            server: Some(server),
-        }
+        Mcp { input: Some(in_w), rx, seen: Vec::new(), raw, server: Some(server) }
     }
 
     pub fn send(&mut self, msg: Value) {
@@ -134,10 +116,7 @@ impl Mcp {
         let deadline = Instant::now() + WAIT;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            let msg = self
-                .rx
-                .recv_timeout(left)
-                .unwrap_or_else(|_| panic!("no response to {id}; saw {:?}", self.seen));
+            let msg = self.rx.recv_timeout(left).unwrap_or_else(|_| panic!("no response to {id}; saw {:?}", self.seen));
             if Self::is_response_to(&msg, id) {
                 return msg;
             }
@@ -159,10 +138,7 @@ impl Mcp {
         let deadline = Instant::now() + WAIT;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            let msg = self
-                .rx
-                .recv_timeout(left)
-                .unwrap_or_else(|_| panic!("no {method}; saw {:?}", self.seen));
+            let msg = self.rx.recv_timeout(left).unwrap_or_else(|_| panic!("no {method}; saw {:?}", self.seen));
             if msg["method"] == method {
                 return msg;
             }
@@ -174,10 +150,7 @@ impl Mcp {
     pub fn drain(&mut self, d: Duration) -> Vec<Value> {
         let deadline = Instant::now() + d;
         let mut got = Vec::new();
-        while let Ok(msg) = self
-            .rx
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        {
+        while let Ok(msg) = self.rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             got.push(msg);
         }
         self.seen.extend(got.iter().cloned());
@@ -185,11 +158,7 @@ impl Mcp {
     }
 
     pub fn notifications(&self, method: &str) -> Vec<Value> {
-        self.seen
-            .iter()
-            .filter(|m| m["method"] == method)
-            .cloned()
-            .collect()
+        self.seen.iter().filter(|m| m["method"] == method).cloned().collect()
     }
 
     pub fn raw_lines(&self) -> Vec<String> {
@@ -204,9 +173,7 @@ impl Mcp {
         thread::spawn(move || {
             let _ = tx.send(handle.join());
         });
-        rx.recv_timeout(WAIT)
-            .expect("serve returns after stdin closes")
-            .expect("serve did not panic")
+        rx.recv_timeout(WAIT).expect("serve returns after stdin closes").expect("serve did not panic")
     }
 
     /// The 2025 handshake as a client named test-client ("Test Client").
@@ -239,6 +206,10 @@ pub enum Hello {
     Ask,
     /// Refuse the connection with this error code and message.
     Refuse(&'static str, &'static str),
+    /// Approve, and report whether FlowShip's first-time setup is finished.
+    Interview {
+        complete: bool,
+    },
 }
 
 /// One call the fake app received, with ways to answer it.
@@ -271,11 +242,7 @@ impl Responder {
     }
 
     pub fn error(&self, code: &str, message: &str, verdict: Option<Verdict>) {
-        let body = ErrorBody {
-            code: code.into(),
-            message: message.into(),
-            data: None,
-        };
+        let body = ErrorBody { code: code.into(), message: message.into(), data: None };
         self.write(&wire::reply_error(self.id, &body, verdict.as_ref()));
     }
 
@@ -288,20 +255,12 @@ impl Responder {
     }
 
     pub fn hang_up(&self) {
-        let _ = self
-            .stream
-            .lock()
-            .unwrap()
-            .shutdown(std::net::Shutdown::Both);
+        let _ = self.stream.lock().unwrap().shutdown(std::net::Shutdown::Both);
     }
 }
 
 pub fn verdict(decision: &str, reason: &str, answer: Option<&str>) -> Verdict {
-    Verdict {
-        decision: decision.into(),
-        reason: reason.into(),
-        answer: answer.map(Into::into),
-    }
+    Verdict { decision: decision.into(), reason: reason.into(), answer: answer.map(Into::into) }
 }
 
 type Handler = dyn Fn(Responder) + Send + Sync;
@@ -320,10 +279,7 @@ impl FakeApp {
         FakeApp::start_with(Hello::Approve, handler)
     }
 
-    pub fn start_with(
-        hello: Hello,
-        handler: impl Fn(Responder) + Send + Sync + 'static,
-    ) -> FakeApp {
+    pub fn start_with(hello: Hello, handler: impl Fn(Responder) + Send + Sync + 'static) -> FakeApp {
         use std::os::unix::fs::PermissionsExt;
         use std::os::unix::net::UnixListener;
 
@@ -342,11 +298,7 @@ impl FakeApp {
                     break;
                 }
                 let Ok(conn) = conn else { continue };
-                let (log, handler, hello) = (
-                    Arc::clone(&accept_log),
-                    Arc::clone(&handler),
-                    Arc::clone(&hello),
-                );
+                let (log, handler, hello) = (Arc::clone(&accept_log), Arc::clone(&handler), Arc::clone(&hello));
                 thread::spawn(move || serve_connection(conn, &hello, &handler, &log));
             }
         });
@@ -358,10 +310,7 @@ impl FakeApp {
     }
 
     pub fn count(&self, method: &str) -> usize {
-        self.messages()
-            .iter()
-            .filter(|m| m["method"] == method)
-            .count()
+        self.messages().iter().filter(|m| m["method"] == method).count()
     }
 
     /// Waits until the app has received a message matching `pred`.
@@ -374,11 +323,7 @@ impl FakeApp {
                 return m.clone();
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            assert!(
-                !left.is_zero(),
-                "the fake app never received {what}; it got {:?}",
-                *log
-            );
+            assert!(!left.is_zero(), "the fake app never received {what}; it got {:?}", *log);
             log = cv.wait_timeout(log, left).unwrap().0;
         }
     }
@@ -392,12 +337,7 @@ impl Drop for FakeApp {
     }
 }
 
-fn serve_connection(
-    stream: std::os::unix::net::UnixStream,
-    hello: &Hello,
-    handler: &Arc<Handler>,
-    log: &Log,
-) {
+fn serve_connection(stream: std::os::unix::net::UnixStream, hello: &Hello, handler: &Arc<Handler>, log: &Log) {
     let writer = Arc::new(Mutex::new(stream.try_clone().expect("clone the stream")));
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { break };
@@ -412,24 +352,18 @@ fn serve_connection(
         match (msg["method"].as_str(), msg["id"].as_u64()) {
             (Some("hello"), Some(id)) => {
                 let reply = match hello {
-                    Hello::Approve | Hello::Ask => wire::reply_ok(
-                        id,
-                        json!({
+                    Hello::Approve | Hello::Ask | Hello::Interview { .. } => {
+                        let mut result = json!({
                             "protocolVersion": 1,
                             "app": { "name": "FlowShip", "version": "0.0.0-test" },
                             "clientApproval": if matches!(hello, Hello::Ask) { "ask" } else { "approved" }
-                        }),
-                        None,
-                    ),
-                    Hello::Refuse(code, message) => wire::reply_error(
-                        id,
-                        &ErrorBody {
-                            code: (*code).into(),
-                            message: (*message).into(),
-                            data: None,
-                        },
-                        None,
-                    ),
+                        });
+                        if let Hello::Interview { complete } = hello {
+                            result["interviewComplete"] = json!(complete);
+                        }
+                        wire::reply_ok(id, result, None)
+                    }
+                    Hello::Refuse(code, message) => wire::reply_error(id, &ErrorBody { code: (*code).into(), message: (*message).into(), data: None }, None),
                 };
                 let mut w = writer.lock().unwrap();
                 let _ = writeln!(w, "{reply}");
@@ -439,11 +373,7 @@ fn serve_connection(
                 }
             }
             (Some("call"), Some(id)) => {
-                let responder = Responder {
-                    id,
-                    params: msg["params"].clone(),
-                    stream: Arc::clone(&writer),
-                };
+                let responder = Responder { id, params: msg["params"].clone(), stream: Arc::clone(&writer) };
                 let handler = Arc::clone(handler);
                 thread::spawn(move || handler(responder));
             }

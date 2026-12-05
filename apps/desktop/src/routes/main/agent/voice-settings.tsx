@@ -166,7 +166,7 @@ export function VoiceSettings() {
   );
 }
 
-/** The voices' shared download in one line: its size and a button, progress, or done. */
+/** The voices' shared download in one line: its size and a button, progress, or done. Download runs the setup's pass for the voices alone, and Cancel stops only them. */
 function VoiceDownload() {
   const [model, setModel] = useState<ModelInfo | null>(null);
   const [busy, setBusy] = useState(false);
@@ -204,7 +204,7 @@ function VoiceDownload() {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {model.status === 'downloading' ? (
           <>
-            <span className="text-[13px] leading-5 text-ink">Downloading the voices, {pct}%</span>
+            <span className="text-[13px] leading-5 text-ink">Downloading {model.name}, {pct}%</span>
             <ProgressBar value={pct} max={100} valueText={`${pct} percent`} aria-label="Voice download" className="w-40" />
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => bridge.models.cancel(model.id))}>
               Cancel
@@ -214,23 +214,26 @@ function VoiceDownload() {
           <>
             <span className="flex items-center gap-1.5 text-[13px] leading-5 text-ink">
               <PixelIcon name="check" className="shrink-0" />
-              Voices downloaded, {size}
+              {model.name} downloaded, {size}
             </span>
             <Button size="sm" variant="ghost" icon={<PixelIcon name="trash" />} loading={busy} onClick={() => void run(() => bridge.models.remove(model.id))}>
               Remove
             </Button>
           </>
         ) : model.status === 'unsupported' ? (
-          <span className="text-[13px] leading-5 text-ink-muted">The voices do not run on this Mac. {FLOW} uses the Mac voice.</span>
+          <span className="text-[13px] leading-5 text-ink-muted">{model.name} does not run on this Mac. {FLOW} uses the Mac voice.</span>
         ) : (
           <>
-            <span className="text-[13px] leading-5 text-ink-muted">The five voices are one {size} download. {model.license}.</span>
+            <span className="text-[13px] leading-5 text-ink-muted">
+              The five voices are {model.name}, one {size} download. {model.license}.
+            </span>
             <Button size="sm" icon={<PixelIcon name="download" />} loading={busy} onClick={() => void run(() => bridge.models.download(model.id))}>
               Download
             </Button>
           </>
         )}
       </div>
+      {model.runsOn && <p className="text-[12px] leading-4 text-ink-muted">{model.runsOn}</p>}
       {error && (
         <p role="alert" className="flex items-start gap-2 text-[13px] leading-5 text-ink">
           <PixelIcon name="warning" className="mt-[2px] shrink-0" />

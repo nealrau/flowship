@@ -43,13 +43,7 @@ fn edit_script_with_limit(old: &[&str], new: &[&str], limit: usize) -> Vec<Edit>
     // Common prefix and suffix need no search; most edits touch a few lines.
     let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let max_suffix = old.len().min(new.len()) - prefix;
-    let suffix = old
-        .iter()
-        .rev()
-        .zip(new.iter().rev())
-        .take(max_suffix)
-        .take_while(|(a, b)| a == b)
-        .count();
+    let suffix = old.iter().rev().zip(new.iter().rev()).take(max_suffix).take_while(|(a, b)| a == b).count();
     let a = &old[prefix..old.len() - suffix];
     let b = &new[prefix..new.len() - suffix];
 
@@ -68,10 +62,7 @@ fn edit_script_with_limit(old: &[&str], new: &[&str], limit: usize) -> Vec<Edit>
 
 /// Every old line removed, then every new line added.
 fn replace_all(n: usize, m: usize) -> Vec<Edit> {
-    (0..n)
-        .map(Edit::Delete)
-        .chain((0..m).map(Edit::Insert))
-        .collect()
+    (0..n).map(Edit::Delete).chain((0..m).map(Edit::Insert)).collect()
 }
 
 /// Myers' greedy forward search (1986). `None` when more than `limit`
@@ -87,11 +78,7 @@ fn myers(a: &[&str], b: &[&str], limit: usize) -> Option<Vec<Edit>> {
     for d in 0..=max as isize {
         for k in (-d..=d).step_by(2) {
             let at = |k: isize| (k + offset) as usize;
-            let mut x = if k == -d || (k != d && v[at(k - 1)] < v[at(k + 1)]) {
-                v[at(k + 1)]
-            } else {
-                v[at(k - 1)] + 1
-            };
+            let mut x = if k == -d || (k != d && v[at(k - 1)] < v[at(k + 1)]) { v[at(k + 1)] } else { v[at(k - 1)] + 1 };
             let mut y = x - k;
             while x < n && y < m && a[x as usize] == b[y as usize] {
                 x += 1;
@@ -116,11 +103,7 @@ fn backtrack(trace: &[Vec<isize>], n: isize, m: isize) -> Vec<Edit> {
         let prev = &trace[(d - 1) as usize];
         let get = |k: isize| prev[(k + d - 1) as usize];
         let k = x - y;
-        let prev_k = if k == -d || (k != d && get(k - 1) < get(k + 1)) {
-            k + 1
-        } else {
-            k - 1
-        };
+        let prev_k = if k == -d || (k != d && get(k - 1) < get(k + 1)) { k + 1 } else { k - 1 };
         let prev_x = get(prev_k);
         let prev_y = prev_x - prev_k;
         while x > prev_x && y > prev_y {
@@ -164,13 +147,7 @@ pub fn stats(old: &str, new: &str) -> DiffStats {
 /// each change. Empty when the texts are equal. `old_name` and `new_name` go on
 /// the `---` and `+++` lines (for example `a/src/main.rs` and `b/src/main.rs`,
 /// or `/dev/null` for a file that does not exist yet).
-pub fn unified_diff(
-    old: &str,
-    new: &str,
-    old_name: &str,
-    new_name: &str,
-    context: usize,
-) -> String {
+pub fn unified_diff(old: &str, new: &str, old_name: &str, new_name: &str, context: usize) -> String {
     if old == new {
         return String::new();
     }
@@ -203,28 +180,12 @@ fn hunks(edits: &[Edit], context: usize) -> Vec<(usize, usize)> {
 }
 
 fn write_hunk(out: &mut String, edits: &[Edit], start: usize, end: usize, a: &[&str], b: &[&str]) {
-    let old_before = edits[..start]
-        .iter()
-        .filter(|e| !matches!(e, Edit::Insert(_)))
-        .count();
-    let new_before = edits[..start]
-        .iter()
-        .filter(|e| !matches!(e, Edit::Delete(_)))
-        .count();
+    let old_before = edits[..start].iter().filter(|e| !matches!(e, Edit::Insert(_))).count();
+    let new_before = edits[..start].iter().filter(|e| !matches!(e, Edit::Delete(_))).count();
     let part = &edits[start..end];
-    let old_count = part
-        .iter()
-        .filter(|e| !matches!(e, Edit::Insert(_)))
-        .count();
-    let new_count = part
-        .iter()
-        .filter(|e| !matches!(e, Edit::Delete(_)))
-        .count();
-    out.push_str(&format!(
-        "@@ -{} +{} @@\n",
-        range(old_before, old_count),
-        range(new_before, new_count)
-    ));
+    let old_count = part.iter().filter(|e| !matches!(e, Edit::Insert(_))).count();
+    let new_count = part.iter().filter(|e| !matches!(e, Edit::Delete(_))).count();
+    out.push_str(&format!("@@ -{} +{} @@\n", range(old_before, old_count), range(new_before, new_count)));
     for e in part {
         let (mark, line) = match *e {
             Edit::Equal(x, _) => (' ', a[x]),
@@ -270,10 +231,7 @@ mod tests {
         // Split on \n only: str::lines would also drop a \r the file keeps.
         let mut lines = diff.split_terminator('\n').skip(2).peekable();
         while let Some(header) = lines.next() {
-            assert!(
-                header.starts_with("@@ -"),
-                "expected a hunk header, got {header:?}"
-            );
+            assert!(header.starts_with("@@ -"), "expected a hunk header, got {header:?}");
             let old_part = header[4..].split(' ').next().unwrap();
             let mut nums = old_part.split(',');
             let start: usize = nums.next().unwrap().parse().unwrap();
@@ -319,11 +277,7 @@ mod tests {
         let mut dp = vec![vec![0usize; b.len() + 1]; a.len() + 1];
         for i in (0..a.len()).rev() {
             for j in (0..b.len()).rev() {
-                dp[i][j] = if a[i] == b[j] {
-                    dp[i + 1][j + 1] + 1
-                } else {
-                    dp[i + 1][j].max(dp[i][j + 1])
-                };
+                dp[i][j] = if a[i] == b[j] { dp[i + 1][j + 1] + 1 } else { dp[i + 1][j].max(dp[i][j + 1]) };
             }
         }
         dp[0][0]
@@ -333,10 +287,7 @@ mod tests {
     struct Lcg(u64);
     impl Lcg {
         fn next(&mut self) -> u64 {
-            self.0 = self
-                .0
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             self.0 >> 33
         }
         fn text(&mut self, max_lines: u64, alphabet: u64) -> String {
@@ -364,30 +315,17 @@ mod tests {
     fn one_changed_line_with_three_lines_of_context() {
         let old = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
         let new = "1\n2\n3\n4\nfive\n6\n7\n8\n9\n10\n";
-        let expected =
-            "--- a/n.txt\n+++ b/n.txt\n@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+five\n 6\n 7\n 8\n";
+        let expected = "--- a/n.txt\n+++ b/n.txt\n@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+five\n 6\n 7\n 8\n";
         assert_eq!(unified_diff(old, new, "a/n.txt", "b/n.txt", 3), expected);
-        assert_eq!(
-            stats(old, new),
-            DiffStats {
-                added: 1,
-                removed: 1
-            }
-        );
+        assert_eq!(stats(old, new), DiffStats { added: 1, removed: 1 });
     }
 
     #[test]
     fn new_file_and_deleted_file() {
         let created = unified_diff("", "a\nb\n", "/dev/null", "b/new.rs", 3);
-        assert_eq!(
-            created,
-            "--- /dev/null\n+++ b/new.rs\n@@ -0,0 +1,2 @@\n+a\n+b\n"
-        );
+        assert_eq!(created, "--- /dev/null\n+++ b/new.rs\n@@ -0,0 +1,2 @@\n+a\n+b\n");
         let emptied = unified_diff("a\nb\n", "", "a/old.rs", "b/old.rs", 3);
-        assert_eq!(
-            emptied,
-            "--- a/old.rs\n+++ b/old.rs\n@@ -1,2 +0,0 @@\n-a\n-b\n"
-        );
+        assert_eq!(emptied, "--- a/old.rs\n+++ b/old.rs\n@@ -1,2 +0,0 @@\n-a\n-b\n");
         let one = unified_diff("", "only\n", "/dev/null", "b/one", 3);
         assert_eq!(one, "--- /dev/null\n+++ b/one\n@@ -0,0 +1 @@\n+only\n");
     }
@@ -395,31 +333,21 @@ mod tests {
     #[test]
     fn marks_a_missing_final_newline() {
         let d = unified_diff("a\nb", "a\nc", "a/f", "b/f", 3);
-        assert_eq!(
-            d,
-            "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n"
-        );
+        assert_eq!(d, "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n");
         let added_newline = unified_diff("a", "a\n", "a/f", "b/f", 3);
-        assert_eq!(
-            added_newline,
-            "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+a\n"
-        );
+        assert_eq!(added_newline, "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+a\n");
         assert_eq!(apply("a\nb", &d), "a\nc");
     }
 
     #[test]
     fn distant_changes_make_two_hunks_and_near_ones_merge() {
         let old: String = (1..=20).map(|i| format!("{i}\n")).collect();
-        let two = old
-            .replace("\n2\n", "\ntwo\n")
-            .replace("\n19\n", "\nnineteen\n");
+        let two = old.replace("\n2\n", "\ntwo\n").replace("\n19\n", "\nnineteen\n");
         let d = unified_diff(&old, &two, "a/f", "b/f", 3);
         assert_eq!(d.matches("@@ -").count(), 2, "{d}");
         assert!(d.contains("@@ -1,5 +1,5 @@"), "{d}");
         assert!(d.contains("@@ -16,5 +16,5 @@"), "{d}");
-        let near = old
-            .replace("\n5\n", "\nfive\n")
-            .replace("\n9\n", "\nnine\n");
+        let near = old.replace("\n5\n", "\nfive\n").replace("\n9\n", "\nnine\n");
         let d = unified_diff(&old, &near, "a/f", "b/f", 3);
         assert_eq!(d.matches("@@ -").count(), 1, "{d}");
         assert!(d.contains("@@ -2,11 +2,11 @@"), "{d}");
@@ -443,22 +371,11 @@ mod tests {
             let new = rng.text(14, 5);
             let (a, b) = (split_lines(&old), split_lines(&new));
             let script = edit_script(&a, &b);
-            let changes = script
-                .iter()
-                .filter(|e| !matches!(e, Edit::Equal(..)))
-                .count();
-            assert_eq!(
-                changes,
-                a.len() + b.len() - 2 * lcs_len(&a, &b),
-                "not minimal for {old:?} -> {new:?}"
-            );
+            let changes = script.iter().filter(|e| !matches!(e, Edit::Equal(..))).count();
+            assert_eq!(changes, a.len() + b.len() - 2 * lcs_len(&a, &b), "not minimal for {old:?} -> {new:?}");
             for context in [0, 1, 3] {
                 let d = unified_diff(&old, &new, "a/f", "b/f", context);
-                assert_eq!(
-                    apply(&old, &d),
-                    new,
-                    "diff did not apply for {old:?} -> {new:?}:\n{d}"
-                );
+                assert_eq!(apply(&old, &d), new, "diff did not apply for {old:?} -> {new:?}:\n{d}");
             }
         }
     }
@@ -477,13 +394,7 @@ mod tests {
         mixed_new.push_str("shared tail\n");
         let d = unified_diff(&mixed, &mixed_new, "a/f", "b/f", 3);
         assert_eq!(apply(&mixed, &d), mixed_new);
-        assert_eq!(
-            stats(&mixed, &mixed_new),
-            DiffStats {
-                added: 40,
-                removed: 50
-            }
-        );
+        assert_eq!(stats(&mixed, &mixed_new), DiffStats { added: 40, removed: 50 });
     }
 
     #[test]

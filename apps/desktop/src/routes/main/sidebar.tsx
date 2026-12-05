@@ -9,7 +9,7 @@ import { cn } from '@ui/components/cn';
 import { ModeSwitcher } from '@ui/components/segmented-control';
 import { FrameLayer, type FlowMode } from '@ui/components/pixel';
 import { PixelIcon, type IconName } from '@ui/icons/PixelIcon';
-import { LogoBadge } from '@art/LogoBadge.tsx';
+import { SidebarLogo } from './account/plan-logo';
 import { isNative } from '@/bridge';
 import { Keys } from './kit';
 import { StreakChip } from './streak';
@@ -116,7 +116,7 @@ export function Sidebar({
       )}
     >
       <div className="flex shrink-0 items-center px-1">
-        <LogoBadge size="md" />
+        <SidebarLogo />
       </div>
 
       <button

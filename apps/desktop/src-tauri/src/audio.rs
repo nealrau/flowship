@@ -167,11 +167,7 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Vec<f32>, String> {
         _ => return Err(format!("unsupported WAV encoding (format {kind}, {bits} bits)")),
     };
     let mono = downmix(&interleaved, channels);
-    if rate == SAMPLE_RATE {
-        Ok(mono)
-    } else {
-        Ok(Resampler::new(rate).process(&mono))
-    }
+    if rate == SAMPLE_RATE { Ok(mono) } else { Ok(Resampler::new(rate).process(&mono)) }
 }
 
 /// Length of 16 kHz samples in milliseconds.

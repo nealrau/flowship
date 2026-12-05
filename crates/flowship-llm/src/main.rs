@@ -14,13 +14,18 @@
 //! | `{"id":2,"method":"llm.polish","params":{...}}` (also `llm.edit`, `llm.plan`, `llm.shapeTask`) | the task's result plus `latencyMs` |
 //! | `{"id":3,"method":"shutdown"}` | `{}`, then the process exits; so does closing stdin |
 //!
-//! Errors are `{"id":..,"error":{code, message}}`. Requests run one at a time.
+//! Errors are `{"id":..,"error":{code, message}}`. Requests run one at a time. A request over the
+//! profile's limit is not refused: the kept context is let go for it and taken back after its answer
+//! is sent; only a request over 16,384 tokens fails (`too_long`, with what to do about it). A voice
+//! edit whose answer ran out of room fails with `cut_off`: the part written is never sent as the edit.
 
-#[cfg(target_os = "macos")]
+// llama.cpp: on Metal on macOS; on the processor on Windows when FlowShip builds the worker for it (`windows-cpu`, W43).
+#[cfg(any(target_os = "macos", all(windows, feature = "windows-cpu")))]
 mod llama;
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
+#[cfg(any(target_os = "macos", all(windows, feature = "windows-cpu")))]
 use std::time::Instant;
 
 fn send(value: &Value) {
@@ -36,7 +41,7 @@ fn fail(id: &Value, code: &str, message: &str) {
 }
 
 fn main() {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", all(windows, feature = "windows-cpu")))]
     let mut runtime: Option<llama::Llama> = None;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -54,7 +59,7 @@ fn main() {
             send(&json!({ "id": id, "result": {} }));
             return;
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", all(windows, feature = "windows-cpu")))]
         {
             if runtime.is_none() {
                 match llama::Llama::new() {
@@ -85,7 +90,9 @@ fn main() {
                 _ if llama.loaded().is_none() => fail(&id, "not_loaded", "Load a model first."),
                 _ => {
                     let started = Instant::now();
-                    match flowship_llm::run(llama, method, &params) {
+                    // After the answer is out, a request that let go of the kept context gets it back, also when it
+                    // failed (the next request waits for this, about 0.4 s). A failure there costs speed only.
+                    flowship_llm::serve(llama, method, &params, |result| match result {
                         Ok(mut result) => {
                             if let Some(o) = result.as_object_mut() {
                                 o.insert("latencyMs".into(), json!(started.elapsed().as_millis()));
@@ -93,14 +100,14 @@ fn main() {
                             send(&json!({ "id": id, "result": result }));
                         }
                         Err(e) => fail(&id, e.code, &e.message),
-                    }
+                    });
                 }
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", all(windows, feature = "windows-cpu"))))]
         {
             let _ = params;
-            fail(&id, "unsupported", "Flow's on-device language model runs on macOS for now.");
+            fail(&id, "unsupported", "This build of Flow's on-device language model has no model runtime.");
         }
     }
 }

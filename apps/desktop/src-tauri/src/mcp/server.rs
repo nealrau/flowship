@@ -1,4 +1,5 @@
-//! The Unix socket the `flowship-mcp` bridge talks to (docs/mcp-protocol.md):
+//! The Unix socket the `flowship-mcp` bridge talks to (docs/mcp-protocol.md;
+//! on Windows the per-user named pipe in `super::pipe`):
 //! JSON lines, `hello` first, then concurrent `call`s matched by id, `cancel`
 //! notifications, and `waiting`, `progress`, and `closing` events. It listens
 //! only while "Let other agents use Flow" is on; the socket file is mode 0600
@@ -18,7 +19,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+use tokio::net::UnixStream;
 use tokio::sync::{Notify, mpsc, oneshot};
 
 /// How long a question to the user waits (the bridge waits as long).
@@ -37,11 +39,18 @@ pub struct Ask {
     pub plan_id: String,
     /// The client's display name.
     pub client: String,
+    /// The client's own id from its handshake ("claude-code"), which keys its Allow All.
+    pub client_id: String,
     /// What it wants done, as a step title: "Press \"Send\" in Mail".
     pub title: String,
     /// "ui.press" and friends.
     pub tool: String,
     pub reason: String,
+    /// A question only the person may answer, about a field that holds text
+    /// Flow did not write (decision L37): the detail for their card, which
+    /// may show that text. It never goes to the client. Such a question
+    /// offers Allow and Deny only.
+    pub person_only: Option<String>,
 }
 
 /// What the socket server needs from the rest of FlowShip.
@@ -59,7 +68,7 @@ pub trait AppSide: Send + Sync + 'static {
     fn screen_recording(&self) -> BoxFuture<'static, bool>;
     fn load_clients(&self) -> Option<String>;
     fn save_clients(&self, json: &str);
-    /// A client's entry changed; `asking` brings FlowShip forward so the user can answer.
+    /// A client's entry changed; `asking` puts the question in the approval queue (no focus change).
     fn client_changed(&self, client: &McpClient, asking: bool);
     /// Shows an action that waits for the user's OK.
     fn ask(&self, ask: &Ask);
@@ -72,6 +81,18 @@ pub trait AppSide: Send + Sync + 'static {
     /// Opens an app ("app"), an address ("url"), or a settings page ("settings").
     fn open(&self, kind: &str, target: &str, background: bool) -> Result<String, String>;
     fn front_app(&self) -> Option<AppRef>;
+    /// The first-time interview (`crate::interview`), always as this MCP
+    /// client, never as the setup window: `{"complete", "answered", "remaining", "permissions"}`.
+    fn interview_status(&self, client: &ClientInfo) -> Value;
+    /// The next question for this client, or None when the interview is complete.
+    fn interview_next(&self, client: &ClientInfo) -> Option<Value>;
+    /// Saves this client's answer: `{"saidBack", "complete", "next"}`. A change
+    /// that needs the person (turning the always-on listener on, opening a
+    /// permission's pane, replacing something saved) waits for their answer in
+    /// the approval queue first, so this can block for as long as that wait:
+    /// call it off the async workers.
+    fn interview_answer(&self, client: &ClientInfo, id: &str, answer: &str) -> Result<Value, String>;
+    fn interview_skip(&self, client: &ClientInfo, id: &str) -> Result<Value, String>;
 }
 
 /// Ends a call early: Esc, Stop, mcp stop, the bridge's cancel, the setting turned off.
@@ -110,9 +131,30 @@ impl Cancel {
 pub struct Events {
     tx: mpsc::UnboundedSender<String>,
     id: u64,
+    /// The connection the call came in on: one session of one client.
+    conn: u64,
+}
+
+/// What the see-and-act layer keeps for every caller on one connection
+/// starts with this (`session_key`), so it can be forgotten when it closes.
+pub(super) fn session_prefix(conn: u64) -> String {
+    format!("mcp:{conn}:")
+}
+
+/// The run key of one MCP client's session: the connection and the client's
+/// handshake id. Ghost mode keeps each caller's own elements and its "Use it
+/// now" under it, so one client's keys never go to a field another client,
+/// or another session of the same client, typed into (decision L25).
+pub(super) fn session_key(conn: u64, client: &str) -> String {
+    format!("{}{client}", session_prefix(conn))
 }
 
 impl Events {
+    /// The run key of the client's session this call belongs to.
+    pub fn session(&self, client: &ClientInfo) -> String {
+        session_key(self.conn, &client.name)
+    }
+
     pub fn waiting(&self, reason: &str) {
         let _ = self.tx.send(wire::event("waiting", Some(self.id), json!({ "reason": reason })).to_string());
     }
@@ -134,6 +176,8 @@ struct Conn {
 }
 
 struct Listening {
+    /// The socket file (removed on close); on Windows the pipe's name.
+    #[cfg_attr(windows, allow(dead_code))]
     path: PathBuf,
     stop: Arc<Notify>,
 }
@@ -179,7 +223,22 @@ impl Server {
         &self.side
     }
 
+    /// Windows: listens on the per-user named pipe at `path` (`super::pipe`, idea 9).
+    #[cfg(windows)]
+    pub fn listen(self: &Arc<Self>, path: &Path) -> Result<(), String> {
+        let mut listening = lock(&self.listening);
+        if listening.is_some() {
+            return Ok(());
+        }
+        let stop = Arc::new(Notify::new());
+        super::pipe::listen(self.clone(), path, stop.clone())?;
+        *listening = Some(Listening { path: path.to_path_buf(), stop });
+        log::info!("mcp: listening for other agents");
+        Ok(())
+    }
+
     /// Opens the socket at `path` (mode 0600), replacing a file a crash left behind.
+    #[cfg(unix)]
     pub fn listen(self: &Arc<Self>, path: &Path) -> Result<(), String> {
         let mut listening = lock(&self.listening);
         if listening.is_some() {
@@ -188,14 +247,7 @@ impl Server {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
         }
-        if path.exists() {
-            std::fs::remove_file(path).map_err(|e| format!("could not remove the old socket: {e}"))?;
-        }
-        let listener = UnixListener::bind(path).map_err(|e| format!("could not listen at {}: {e}", path.display()))?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("could not protect the socket: {e}"))?;
-        }
+        let listener = super::socket::bind_private(path).map_err(|e| format!("could not listen at {}: {e}", path.display()))?;
         let owner = {
             use std::os::unix::fs::MetadataExt;
             std::fs::metadata(path).ok().map(|m| m.uid())
@@ -235,10 +287,12 @@ impl Server {
             let _ = conn.tx.send(wire::event("closing", None, json!({ "reason": reason })).to_string());
             conn.shutdown.notify_one();
         }
+        #[cfg(unix)]
         let _ = std::fs::remove_file(&listening.path);
         log::info!("mcp: stopped listening ({reason})");
     }
 
+    #[cfg(unix)]
     async fn serve(self: Arc<Self>, stream: UnixStream, owner: Option<u32>) {
         if let (Some(uid), Ok(peer)) = (owner, stream.peer_cred())
             && peer.uid() != uid
@@ -246,8 +300,17 @@ impl Server {
             log::warn!("mcp: refused a connection from another user");
             return;
         }
+        let (read, write) = stream.into_split();
+        self.serve_halves(read, write).await;
+    }
+
+    /// One connection, after its peer was checked: the socket on macOS, the named pipe on Windows.
+    pub(super) async fn serve_halves<R, W>(self: Arc<Self>, read: R, mut write: W)
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+        W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
         let conn = self.next_conn.fetch_add(1, Ordering::SeqCst);
-        let (read, mut write) = stream.into_split();
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let shutdown = Arc::new(Notify::new());
         lock(&self.conns).insert(conn, Conn { tx: tx.clone(), shutdown: shutdown.clone() });
@@ -319,6 +382,9 @@ impl Server {
         for call in lock(&self.calls).values().filter(|c| c.conn == conn) {
             call.cancel.fire(code::CANCELLED, "The connection closed.");
         }
+        // The client is gone: Ghost mode forgets the elements its session made
+        // its own and its "Use it now" (decision L25).
+        self.side.uia().forget_runs(&session_prefix(conn));
         lock(&self.conns).remove(&conn);
         drop(tx);
         let _ = writer.await;
@@ -342,10 +408,12 @@ impl Server {
             _ => "ask",
         };
         log::info!("mcp: {} connected (MCP {})", hello.client.display_name, hello.mcp_protocol_version);
+        let interview_complete = self.side.interview_status(&hello.client).get("complete").and_then(Value::as_bool);
         Ok(HelloResult {
             protocol_version: wire::PROTOCOL_VERSION,
             app: Software { name: crate::brand::app_name().to_string(), version: self.side.version() },
             client_approval: approval.into(),
+            interview_complete,
         })
     }
 
@@ -359,7 +427,7 @@ impl Server {
         };
         let cancel = Arc::new(Cancel::default());
         lock(&self.calls).insert((conn, id), Call { conn, client: call.client.name.clone(), cancel: cancel.clone() });
-        let events = Events { tx: tx.clone(), id };
+        let events = Events { tx: tx.clone(), id, conn };
         let outcome = tools::run(&self, &call, &cancel, &events).await;
         lock(&self.calls).remove(&(conn, id));
         let line = match outcome {
@@ -440,6 +508,14 @@ impl Server {
         }
     }
 
+    /// Another agent is in the middle of something right now: a call of its
+    /// is in flight (it reads, waits for an answer, or acts), or an action
+    /// has the turn. In Watch mode nothing else shows this: no run is going
+    /// and no element is held. The updater's probe reads it (`agent::Work`).
+    pub fn working(&self) -> bool {
+        self.acting.try_lock().is_err() || !lock(&self.calls).is_empty()
+    }
+
     /// Counts a finished action for the client's entry.
     pub fn used(&self, client: &ClientInfo, acted: bool) {
         let entry = lock(&self.clients).used(&client.name, acted, &now());
@@ -455,8 +531,23 @@ impl Server {
 
     /// Asks the user about one action. Ok(true) approved, Ok(false) declined.
     pub async fn ask_user(&self, client: &str, title: &str, tool: &str, reason: &str, cancel: &Cancel, events: &Events) -> Result<bool, ErrorBody> {
+        self.ask_with(client, title, tool, reason, None, cancel, events).await
+    }
+
+    /// `ask_user` for a question only the person may answer (decision L37):
+    /// `reason` goes to the client and holds nothing of the field's text;
+    /// `detail` is for the person's card alone.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn ask_person_only(&self, client: &str, title: &str, tool: &str, reason: &str, detail: &str, cancel: &Cancel, events: &Events) -> Result<bool, ErrorBody> {
+        self.ask_with(client, title, tool, reason, Some(detail.to_string()), cancel, events).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn ask_with(&self, client: &str, title: &str, tool: &str, reason: &str, person_only: Option<String>, cancel: &Cancel, events: &Events) -> Result<bool, ErrorBody> {
         let plan_id = format!("mcp-{}", self.next_ask.fetch_add(1, Ordering::SeqCst));
-        let ask = Ask { plan_id: plan_id.clone(), client: client.into(), title: title.into(), tool: tool.into(), reason: reason.into() };
+        // The client's own id, from the call this question belongs to; its display name is only for showing.
+        let client_id = lock(&self.calls).values().find(|c| std::ptr::eq(Arc::as_ptr(&c.cancel), cancel)).map(|c| c.client.clone()).unwrap_or_else(|| client.to_string());
+        let ask = Ask { plan_id: plan_id.clone(), client: client.into(), client_id, title: title.into(), tool: tool.into(), reason: reason.into(), person_only };
         let (tx, rx) = oneshot::channel();
         lock(&self.asks).insert(plan_id.clone(), (ask.clone(), tx));
         self.side.ask(&ask);

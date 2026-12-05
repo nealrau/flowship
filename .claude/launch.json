@@ -12,6 +12,12 @@
       "runtimeExecutable": "pnpm",
       "runtimeArgs": ["--filter", "@flowship/site", "dev"],
       "port": 4321
+    },
+    {
+      "name": "cloud",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["--env-file-if-exists=.env", "services/cloud/src/server.mjs"],
+      "port": 8787
     }
   ]
 }

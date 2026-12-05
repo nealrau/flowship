@@ -6,9 +6,9 @@ Models, all pinned in `apps/desktop/src-tauri/src/models.rs` (repository revisio
 
 | Model | File | Size | Languages | License |
 |---|---|---|---|---|
-| NVIDIA Parakeet TDT 0.6B v2 | `parakeet-tdt-0.6b-v2-Q4_K_M.gguf` from handy-computer/parakeet-tdt-0.6b-v2-gguf at 58239cf6 | 475,491,840 bytes | English | CC-BY-4.0 |
-| NVIDIA Parakeet TDT 0.6B v3 | `parakeet-tdt-0.6b-v3-Q4_K_M.gguf` from handy-computer/parakeet-tdt-0.6b-v3-gguf at d8d8c32c | 485,425,504 bytes | 25 European languages | CC-BY-4.0 |
-| OpenAI Whisper large-v3-turbo | `whisper-large-v3-turbo-Q4_K_M.gguf` from handy-computer/whisper-large-v3-turbo-gguf at 18ada752 | 536,069,696 bytes | about 100 | MIT |
+| NVIDIA Parakeet TDT 0.6B v2 (Sounder) | `parakeet-tdt-0.6b-v2-Q4_K_M.gguf` from handy-computer/parakeet-tdt-0.6b-v2-gguf at 58239cf6 | 475,491,840 bytes | English | CC-BY-4.0 |
+| NVIDIA Parakeet TDT 0.6B v3 (Sounder Europe) | `parakeet-tdt-0.6b-v3-Q4_K_M.gguf` from handy-computer/parakeet-tdt-0.6b-v3-gguf at d8d8c32c | 485,425,504 bytes | 25 European languages | CC-BY-4.0 |
+| OpenAI Whisper large-v3-turbo (Sounder World) | `whisper-large-v3-turbo-Q4_K_M.gguf` from handy-computer/whisper-large-v3-turbo-gguf at 18ada752 | 536,069,696 bytes | about 100 | MIT |
 | Silero VAD v6.2 (the gate) | `silero-vad-v6.2-F32.gguf` from handy-computer/silero-vad-v6.2-gguf at a9b2d61c | 1,241,056 bytes | any | MIT |
 
 Q4_K_M was chosen for all three: the converter's own LibriSpeech test-clean figures put it within 0.03 WER points of Q8_0 (v2 1.72% against 1.69%; Whisper turbo 2.04% against 2.01%) at about two thirds of the size.
@@ -82,7 +82,7 @@ The first comparison, same machine and fixtures (scoring then kept apostrophes, 
 
 Apple rows from `apps/desktop/engine/BENCHMARK.md` (`flowship-engine bench`). That comparison made Apple speech the default for its names and zero download; D74 reversed it at the user's request after the measurements above.
 
-# Phonon 31M voices (spoken Agent replies, D70)
+# Phonon 31M voices, Hailer (spoken Agent replies, D70)
 
 Machine: the same Mac (Apple M6, 12 cores, 16 GB, macOS 27.2.1), 2026-12-02, while other builds were running (load average 8 to 14), so treat these as conservative. Build: dev profile with the voice runtime crates (`ptts` 0.8.0, `xn` 0.2.15 and its gemm crates) at opt-level 3, the same as release. CPU only, q8_0 weights (`model.q8.gguf`), the five stock voices from `gradium/phonon-voices`, all pinned in `apps/desktop/src-tauri/src/models.rs` (66 MB in all, every file checked against its SHA-256 after download).
 
@@ -139,3 +139,27 @@ The allocator had nothing free to return, so the memory is still held: xn keeps 
 How: `cargo test -p flowship phonon_memory -- --ignored --nocapture` (app and worker resident size from `ps`, idle close shortened to 3 s) and `phonon_plays_through_the_helper` (the real Swift helper, playback, the caption, a stop, the idle close, and a reply after it), with `FLOWSHIP_PHONON_DIR` and `FLOWSHIP_ENGINE_PATH` set. The worker is a dev build with the runtime crates at opt-level 3, as above.
 
 Getting the runtime: static.crates.io resolved to a blocked address for most of the session. `cargo fetch` was retried and succeeded on the 29th attempt; nothing was fetched through a mirror. `ptts` is built with default features off (no `hf`, no `hub`): FlowShip downloads and verifies the files itself, and tokenizes with its own reader.
+
+## The one-time check of a model file (idea 11)
+
+When a model file is not vouched for (after an update from a version without the signed record, after it changed on the disk, or in a launch where the vault is not open so the record cannot be checked), FlowShip hashes it again before it counts, one file at a time, the speech model in use first. Until then the model counts as missing, and dictation says "... is being checked on this computer. Try again in a moment." This is how long that moment is.
+
+Machine: this build Mac (Apple M6, 16 GB), 2026-12-04, other agents' builds running the whole time (12 cores), so the figures are conservative. How: the hashing loop of `hash_file` in `apps/desktop/src-tauri/src/models.rs` (a 1 MB buffer), built alone with the workspace's release profile (opt-level 3, thin LTO, one codegen unit), over files of random bytes made with `head -c N /dev/urandom` in the session's scratch folder, never a real download, deleted afterwards. Three runs each; the files had just been written, so they were read from memory: a read from the SSD adds little beside the hash. Both versions gave the same digest for each file.
+
+First measurement, sha2 0.10.9 only (load average 16.1 before, 13.2 after):
+
+| File | sha2 0.10.9 | Throughput |
+|---|---|---|
+| 500,000,000 bytes (about Parakeet v2, 476 MB) | 1.28 s, 1.11 s, 1.02 s | 390 to 490 MB/s |
+| 2,500,000,000 bytes (about Helm, which runs on Qwen3 4B Instruct, 2.50 GB) | 7.10 s, 7.26 s, 6.54 s | 345 to 380 MB/s |
+
+sha2 0.10.9 hashes in software on Apple silicon: its ARM SHA backend needs the `asm` feature and the `sha2-asm` crate, which is not available offline. sha2 0.11.3 (already in Cargo.lock as another crate's dependency) uses the chip's SHA instructions without it, so model files are now hashed with it (lead decision L50; the rest of the app keeps 0.10, and a test compares the two and known SHA-256 values: `file_hashing_uses_the_chips_sha256_and_gives_the_same_digests`).
+
+Second measurement, both versions on the same new files (load average 15.1 before, 12.5 after):
+
+| File | sha2 0.10.9 (before) | sha2 0.11.3 (now) |
+|---|---|---|
+| 500,000,000 bytes | 0.95 s, 0.94 s, 1.04 s (480 to 530 MB/s) | 0.18 s, 0.18 s, 0.18 s (2,800 MB/s) |
+| 2,500,000,000 bytes | 4.74 s, 4.09 s, 4.12 s (530 to 610 MB/s) | 0.83 s, 0.92 s, 1.07 s (2,330 to 3,020 MB/s) |
+
+So with the hashing the app now uses, the moment is a fifth to a third of a second for the speech model, which the launch checks first, and one to two seconds for the 4B language model (Medium cleanup works like Light until it passes): about five times shorter than with sha2 0.10.9 in this run, three to four times in a run of 0.11.3 alone a few minutes earlier (0.28, 0.36, 0.36 s and 2.08, 1.95, 1.55 s, load average 12.2 before and 12.9 after). On a Mac whose vault is not opened at launch (no saved API keys), this is the cost of each launch for the models in use, in the background.

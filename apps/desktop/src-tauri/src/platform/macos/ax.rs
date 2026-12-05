@@ -16,17 +16,12 @@ use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use accessibility_sys::{
-    AXUIElementCopyAttributeValue, AXUIElementCopyAttributeValues,
-    AXUIElementCopyParameterizedAttributeValue, AXUIElementCreateApplication,
-    AXUIElementCreateSystemWide, AXUIElementGetPid, AXUIElementGetTypeID, AXUIElementIsAttributeSettable,
-    AXUIElementRef, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, AXValueCreate,
-    AXValueGetTypeID, AXValueGetValue, AXValueRef, kAXErrorCannotComplete, kAXErrorSuccess,
-    kAXValueTypeCFRange,
+    AXUIElementCopyAttributeValue, AXUIElementCopyAttributeValues, AXUIElementCopyParameterizedAttributeValue, AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetPid,
+    AXUIElementGetTypeID, AXUIElementIsAttributeSettable, AXUIElementRef, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, AXValueCreate, AXValueGetTypeID, AXValueGetValue, AXValueRef,
+    kAXErrorCannotComplete, kAXErrorSuccess, kAXValueTypeCFRange,
 };
 use core_foundation::array::{CFArrayGetCount, CFArrayGetValueAtIndex, CFArrayRef};
-use core_foundation::base::{
-    CFEqual, CFGetTypeID, CFRange, CFRelease, CFRetain, CFType, CFTypeRef, TCFType,
-};
+use core_foundation::base::{CFEqual, CFGetTypeID, CFRange, CFRelease, CFRetain, CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringGetCharacters, CFStringGetLength};
@@ -114,9 +109,7 @@ impl AxElement {
         let name = CFString::new(attribute);
         let mut settable: u8 = 0;
         // SAFETY: live element, live CFString, valid out pointer.
-        let err = unsafe {
-            AXUIElementIsAttributeSettable(self.0, name.as_concrete_TypeRef(), &mut settable)
-        };
+        let err = unsafe { AXUIElementIsAttributeSettable(self.0, name.as_concrete_TypeRef(), &mut settable) };
         err == kAXErrorSuccess && settable != 0
     }
 
@@ -124,9 +117,7 @@ impl AxElement {
         let name = CFString::new(attribute);
         let value = CFString::new(value);
         // SAFETY: live element and CF objects; AX copies the value.
-        let err = unsafe {
-            AXUIElementSetAttributeValue(self.0, name.as_concrete_TypeRef(), value.as_CFTypeRef())
-        };
+        let err = unsafe { AXUIElementSetAttributeValue(self.0, name.as_concrete_TypeRef(), value.as_CFTypeRef()) };
         err == kAXErrorSuccess
     }
 
@@ -134,9 +125,7 @@ impl AxElement {
         let name = CFString::new(attribute);
         let value = CFBoolean::from(value);
         // SAFETY: live element and CF objects; AX copies the value.
-        let err = unsafe {
-            AXUIElementSetAttributeValue(self.0, name.as_concrete_TypeRef(), value.as_CFTypeRef())
-        };
+        let err = unsafe { AXUIElementSetAttributeValue(self.0, name.as_concrete_TypeRef(), value.as_CFTypeRef()) };
         err == kAXErrorSuccess
     }
 }
@@ -149,10 +138,7 @@ pub(crate) struct AxReader {
 
 impl AxReader {
     pub(crate) fn new(budget: Duration) -> Self {
-        Self {
-            deadline: Instant::now() + budget,
-            dead: Cell::new(false),
-        }
+        Self { deadline: Instant::now() + budget, dead: Cell::new(false) }
     }
 
     pub(crate) fn alive(&self) -> bool {
@@ -172,9 +158,7 @@ impl AxReader {
         let name = CFString::new(attribute);
         let mut value: CFTypeRef = ptr::null();
         // SAFETY: live element and name; on success `value` is a +1 reference.
-        let err = unsafe {
-            AXUIElementCopyAttributeValue(element.0, name.as_concrete_TypeRef(), &mut value)
-        };
+        let err = unsafe { AXUIElementCopyAttributeValue(element.0, name.as_concrete_TypeRef(), &mut value) };
         if err != kAXErrorSuccess {
             self.note_error(err);
             return None;
@@ -192,18 +176,11 @@ impl AxReader {
     }
 
     pub(crate) fn string(&self, element: &AxElement, attribute: &str) -> Option<String> {
-        self.copy(element, attribute)?
-            .downcast::<CFString>()
-            .map(|s| s.to_string())
+        self.copy(element, attribute)?.downcast::<CFString>().map(|s| s.to_string())
     }
 
     /// The attribute as UTF-16 code units, if it is a string of at most `cap` units.
-    pub(crate) fn utf16(
-        &self,
-        element: &AxElement,
-        attribute: &str,
-        cap: usize,
-    ) -> Option<Vec<u16>> {
+    pub(crate) fn utf16(&self, element: &AxElement, attribute: &str, cap: usize) -> Option<Vec<u16>> {
         let value = self.copy(element, attribute)?.downcast::<CFString>()?;
         cfstring_utf16(&value, cap)
     }
@@ -221,17 +198,11 @@ impl AxReader {
         if let Some(b) = value.downcast::<CFBoolean>() {
             return Some(bool::from(b));
         }
-        value
-            .downcast::<CFNumber>()
-            .and_then(|n| n.to_i64())
-            .map(|n| n != 0)
+        value.downcast::<CFNumber>().and_then(|n| n.to_i64()).map(|n| n != 0)
     }
 
     pub(crate) fn count(&self, element: &AxElement, attribute: &str) -> Option<usize> {
-        let n = self
-            .copy(element, attribute)?
-            .downcast::<CFNumber>()?
-            .to_i64()?;
+        let n = self.copy(element, attribute)?.downcast::<CFNumber>()?.to_i64()?;
         usize::try_from(n).ok()
     }
 
@@ -255,25 +226,13 @@ impl AxReader {
         if unsafe { CFGetTypeID(raw) != AXValueGetTypeID() } {
             return None;
         }
-        let mut range = CFRange {
-            location: 0,
-            length: 0,
-        };
+        let mut range = CFRange { location: 0, length: 0 };
         // SAFETY: `raw` is an AXValue; `range` is a properly sized out buffer.
-        let ok = unsafe {
-            AXValueGetValue(
-                raw as AXValueRef,
-                kAXValueTypeCFRange,
-                (&raw mut range).cast::<c_void>(),
-            )
-        };
+        let ok = unsafe { AXValueGetValue(raw as AXValueRef, kAXValueTypeCFRange, (&raw mut range).cast::<c_void>()) };
         if !ok {
             return None;
         }
-        Some((
-            usize::try_from(range.location).ok()?,
-            usize::try_from(range.length).ok()?,
-        ))
+        Some((usize::try_from(range.location).ok()?, usize::try_from(range.length).ok()?))
     }
 
     /// A URL-valued attribute (`AXURL`, `AXDocument`) as a string.
@@ -286,20 +245,11 @@ impl AxReader {
     }
 
     /// `AXStringForRange` for `(location, length)` in UTF-16 units.
-    pub(crate) fn string_for_range_utf16(
-        &self,
-        element: &AxElement,
-        location: usize,
-        length: usize,
-        cap: usize,
-    ) -> Option<Vec<u16>> {
+    pub(crate) fn string_for_range_utf16(&self, element: &AxElement, location: usize, length: usize, cap: usize) -> Option<Vec<u16>> {
         if !self.alive() {
             return None;
         }
-        let range = CFRange {
-            location: isize::try_from(location).ok()?,
-            length: isize::try_from(length).ok()?,
-        };
+        let range = CFRange { location: isize::try_from(location).ok()?, length: isize::try_from(length).ok()? };
         // SAFETY: AXValueCreate copies the range; we own the +1 result.
         let parameter = unsafe { AXValueCreate(kAXValueTypeCFRange, (&raw const range).cast()) };
         if parameter.is_null() {
@@ -309,12 +259,7 @@ impl AxReader {
         let mut result: CFTypeRef = ptr::null();
         // SAFETY: live element, name and parameter; on success `result` is +1.
         let err = unsafe {
-            let err = AXUIElementCopyParameterizedAttributeValue(
-                element.0,
-                name.as_concrete_TypeRef(),
-                parameter as CFTypeRef,
-                &mut result,
-            );
+            let err = AXUIElementCopyParameterizedAttributeValue(element.0, name.as_concrete_TypeRef(), parameter as CFTypeRef, &mut result);
             CFRelease(parameter as CFTypeRef);
             err
         };
@@ -336,15 +281,7 @@ impl AxReader {
         let name = CFString::new("AXChildren");
         let mut array: CFArrayRef = ptr::null();
         // SAFETY: live element and name; on success `array` is a +1 CFArray.
-        let err = unsafe {
-            AXUIElementCopyAttributeValues(
-                element.0,
-                name.as_concrete_TypeRef(),
-                0,
-                isize::try_from(max).unwrap_or(isize::MAX),
-                &mut array,
-            )
-        };
+        let err = unsafe { AXUIElementCopyAttributeValues(element.0, name.as_concrete_TypeRef(), 0, isize::try_from(max).unwrap_or(isize::MAX), &mut array) };
         if err != kAXErrorSuccess || array.is_null() {
             self.note_error(err);
             return out;
@@ -378,10 +315,7 @@ fn cfstring_utf16(string: &CFString, cap: usize) -> Option<Vec<u16>> {
     }
     let mut units = vec![0u16; length];
     if length > 0 {
-        let range = CFRange {
-            location: 0,
-            length: isize::try_from(length).ok()?,
-        };
+        let range = CFRange { location: 0, length: isize::try_from(length).ok()? };
         // SAFETY: `units` holds exactly `length` code units.
         unsafe { CFStringGetCharacters(raw, range, units.as_mut_ptr()) };
     }

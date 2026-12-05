@@ -32,6 +32,11 @@ impl Chord {
         let plain = self.flags & !SHIFT == 0;
         plain && matches!(self.code, TAB | ESCAPE | LEFT | RIGHT | DOWN | UP)
     }
+    /// Tab and Shift+Tab: the keys whose job is to move the keyboard focus to
+    /// another field.
+    pub fn leaves_field(&self) -> bool {
+        self.code == TAB && self.flags & !SHIFT == 0
+    }
 }
 
 /// Several shortcuts separated by spaces.

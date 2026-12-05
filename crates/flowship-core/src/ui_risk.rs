@@ -113,6 +113,47 @@ pub struct UiAction<'a> {
     pub secure: bool,
 }
 
+/// The modes a running task is judged in (lead decision L33): the one it started with and the one set now, each
+/// with its Custom rules. A switch to a stricter mode during the task counts at the next judgment; a switch to a
+/// looser one never loosens a task that is already running. From strictest: Manual, then Custom and Auto (a switch
+/// between those two is stricter only where the new rules ask for more), then Rogue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningModes {
+    pub started: PermissionMode,
+    pub started_rules: CustomRules,
+    pub now: PermissionMode,
+    pub now_rules: CustomRules,
+}
+
+impl RunningModes {
+    /// No switch: the same mode and rules from start to now.
+    pub fn same(mode: PermissionMode, rules: CustomRules) -> RunningModes {
+        RunningModes { started: mode, started_rules: rules.clone(), now: mode, now_rules: rules }
+    }
+
+    /// The verdict for an action: the stricter of the two modes' verdicts (Block, then Pause, then Run).
+    pub fn decide(&self, action: &UiAction) -> Verdict {
+        let started = decide_ui(action, self.started, &self.started_rules);
+        let now = decide_ui(action, self.now, &self.now_rules);
+        let rank = |v: &Verdict| match v {
+            Verdict::Block(_) => 2,
+            Verdict::Pause(_) => 1,
+            Verdict::Run(_) => 0,
+        };
+        if rank(&now) > rank(&started) { now } else { started }
+    }
+
+    /// Rogue asks nothing, and only while both modes are Rogue.
+    pub fn asks_nothing(&self) -> bool {
+        self.started == PermissionMode::Rogue && self.now == PermissionMode::Rogue
+    }
+
+    /// Every action waits for the person's OK anyway: one of the two modes is Manual.
+    pub fn asks_every_action(&self) -> bool {
+        self.started == PermissionMode::Manual || self.now == PermissionMode::Manual
+    }
+}
+
 /// Decides whether a UI action runs, pauses, or is blocked under a mode.
 /// Mirrors `permissions::decide`.
 pub fn decide_ui(action: &UiAction, mode: PermissionMode, rules: &CustomRules) -> Verdict {
@@ -128,28 +169,16 @@ pub fn decide_ui(action: &UiAction, mode: PermissionMode, rules: &CustomRules) -
         PermissionMode::Rogue => Verdict::Run("Rogue mode runs every step without pausing.".into()),
         PermissionMode::Auto => auto_verdict(a),
         PermissionMode::Custom => {
-            if rules
-                .always_ask_tools
-                .iter()
-                .any(|t| t == action.kind.tool())
-            {
-                return Verdict::Pause(
-                    "Your custom rules always ask before this kind of step.".into(),
-                );
+            if rules.always_ask_tools.iter().any(|t| t == action.kind.tool()) {
+                return Verdict::Pause("Your custom rules always ask before this kind of step.".into());
             }
             if a.class == Class::Unsure {
                 return Verdict::Pause(a.reason);
             }
             let risk = a.class.risk();
             match rule_for(rules, risk) {
-                Rule::Allow => Verdict::Run(format!(
-                    "Your custom rules allow {} steps without asking.",
-                    risk_words(risk)
-                )),
-                Rule::Ask => Verdict::Pause(format!(
-                    "Your custom rules ask before {} steps.",
-                    risk_words(risk)
-                )),
+                Rule::Allow => Verdict::Run(format!("Your custom rules allow {} steps without asking.", risk_words(risk))),
+                Rule::Ask => Verdict::Pause(format!("Your custom rules ask before {} steps.", risk_words(risk))),
             }
         }
     }
@@ -162,6 +191,19 @@ pub fn classify(action: &UiAction) -> Verdict {
         Some(reason) => Verdict::Block(reason),
         None => auto_verdict(a),
     }
+}
+
+/// The action waits for its own answer in every mode (spending money,
+/// installing software): an "Allow All" in the approval queue never covers it.
+pub fn always_asks(action: &UiAction) -> bool {
+    assess(action).class.always_asks()
+}
+
+/// True for the reasons a verdict gives when its action always waits for the
+/// user (from `decide_ui` or `permissions::decide`), for callers that only
+/// kept the reason.
+pub fn always_asks_reason(reason: &str) -> bool {
+    reason == SPEND_REASON || reason == INSTALL_REASON || reason == "Installing software changes your Mac." || reason == "Spending money always needs your OK."
 }
 
 /// The kind of step an action is, for Custom mode's rules.
@@ -179,11 +221,7 @@ pub fn decision_id(verdict: &Verdict) -> &'static str {
 }
 
 fn auto_verdict(a: Assessment) -> Verdict {
-    if a.class.always_asks() || a.class.auto_pauses() {
-        Verdict::Pause(a.reason)
-    } else {
-        Verdict::Run(a.reason)
-    }
+    if a.class.always_asks() || a.class.auto_pauses() { Verdict::Pause(a.reason) } else { Verdict::Run(a.reason) }
 }
 
 fn rule_for(rules: &CustomRules, risk: Risk) -> Rule {
@@ -274,20 +312,12 @@ struct Assessment {
 
 impl Assessment {
     fn new(class: Class, reason: impl Into<String>) -> Assessment {
-        Assessment {
-            class,
-            block: None,
-            reason: reason.into(),
-        }
+        Assessment { class, block: None, reason: reason.into() }
     }
 
     fn blocked(reason: impl Into<String>) -> Assessment {
         let reason = reason.into();
-        Assessment {
-            class: Class::Unsure,
-            block: Some(reason.clone()),
-            reason,
-        }
+        Assessment { class: Class::Unsure, block: Some(reason.clone()), reason }
     }
 
     fn severity(&self) -> u8 {
@@ -315,10 +345,7 @@ fn risky(class: Class, what: &str) -> Assessment {
     match class {
         Class::Spend => spend(),
         Class::Install => install(),
-        _ => Assessment::new(
-            class,
-            format!("{what} {}, so Flow checks with you first.", class.effect()),
-        ),
+        _ => Assessment::new(class, format!("{what} {}, so Flow checks with you first.", class.effect())),
     }
 }
 
@@ -327,13 +354,7 @@ fn risky_here(class: Class, what: &str) -> Assessment {
     match class {
         Class::Spend => spend(),
         Class::Install => install(),
-        _ => Assessment::new(
-            class,
-            format!(
-                "{what} here {}, so Flow checks with you first.",
-                class.effect()
-            ),
-        ),
+        _ => Assessment::new(class, format!("{what} here {}, so Flow checks with you first.", class.effect())),
     }
 }
 
@@ -350,10 +371,7 @@ fn ordinary(reason: impl Into<String>) -> Assessment {
 }
 
 fn settings_change() -> Assessment {
-    Assessment::new(
-        Class::Settings,
-        "Changing System Settings changes how your Mac works, so Flow checks with you first.",
-    )
+    Assessment::new(Class::Settings, "Changing System Settings changes how your Mac works, so Flow checks with you first.")
 }
 
 fn assess(a: &UiAction) -> Assessment {
@@ -378,10 +396,7 @@ fn assess(a: &UiAction) -> Assessment {
 
 fn hard_limit(a: &UiAction, role: &str, combo: Option<&Combo>) -> Option<String> {
     if app_matches(a, PASSWORD_APPS, PASSWORD_APP_IDS) || has(&words(a.app), "password") {
-        return Some(
-            "Flow never types, reads, or changes passwords, so it stays out of password apps."
-                .into(),
-        );
+        return Some("Flow never types, reads, or changes passwords, so it stays out of password apps.".into());
     }
     if app_matches(a, AUTH_APPS, AUTH_APP_IDS) {
         return Some("Flow never answers password or administrator prompts.".into());
@@ -394,9 +409,7 @@ fn hard_limit(a: &UiAction, role: &str, combo: Option<&Combo>) -> Option<String>
         UiKind::Press | UiKind::Menu => false,
     };
     if enters_text {
-        let secret = a.secure
-            || role == "securetextfield"
-            || ((is_text(role) || role.is_empty()) && any_phrase(&label, SECRET_FIELDS));
+        let secret = a.secure || role == "securetextfield" || secret_by_words(role, a.label, &label);
         if secret {
             return Some("Flow never types into password fields or other secret fields.".into());
         }
@@ -404,16 +417,11 @@ fn hard_limit(a: &UiAction, role: &str, combo: Option<&Combo>) -> Option<String>
     if is_terminal(a, role, &label) {
         let runs_command = match a.kind {
             UiKind::Type | UiKind::SetValue => true,
-            UiKind::Key => combo.is_some_and(|c| {
-                c.key == "return" || c.is_paste() || (c.ctrl && matches!(c.key.as_str(), "m" | "j"))
-            }),
+            UiKind::Key => combo.is_some_and(|c| c.key == "return" || c.is_paste() || (c.ctrl && matches!(c.key.as_str(), "m" | "j"))),
             UiKind::Press | UiKind::Menu => false,
         };
         if runs_command {
-            return Some(
-                "Flow does not type or press Return in a terminal: shell commands stay on the read-only list."
-                    .into(),
-            );
+            return Some("Flow does not type or press Return in a terminal: shell commands stay on the read-only list.".into());
         }
     }
     if matches!(a.kind, UiKind::Press | UiKind::Menu) && any_phrase(&label, REVEAL_SECRETS) {
@@ -440,9 +448,7 @@ fn assess_press(a: &UiAction, role: &str, label: &str, context: &str, what: &str
     if let Some(class @ (Class::Spend | Class::Install)) = found {
         return risky(class, what);
     }
-    if app_matches(a, &["installer"], &["com.apple.installer"])
-        && !INSTALLER_SAFE.contains(&trimmed)
-    {
+    if app_matches(a, &["installer"], &["com.apple.installer"]) && !INSTALLER_SAFE.contains(&trimmed) {
         return install();
     }
     if MENU_OPENERS.contains(&role) || matches!(action, "show_menu" | "raise" | "cancel") {
@@ -464,18 +470,12 @@ fn assess_press(a: &UiAction, role: &str, label: &str, context: &str, what: &str
         return risky(class, what);
     }
     if any_phrase(&w, PASSWORD_WORDS) {
-        return unsure(format!(
-            "{what} touches a password, so Flow checks with you first."
-        ));
+        return unsure(format!("{what} touches a password, so Flow checks with you first."));
     }
     if settings_app && !NAV_ROLES.contains(&role) && !SETTINGS_NAV_LABELS.contains(&trimmed) {
         return settings_change();
     }
-    if NAV_ROLES.contains(&role) {
-        navigate("Ordinary navigation: nothing is sent, bought, or deleted.")
-    } else {
-        ordinary("An ordinary press: nothing is sent, bought, or deleted.")
-    }
+    if NAV_ROLES.contains(&role) { navigate("Ordinary navigation: nothing is sent, bought, or deleted.") } else { ordinary("An ordinary press: nothing is sent, bought, or deleted.") }
 }
 
 /// "OK", "Yes", "Continue", and Return on a dialog take their meaning from the
@@ -493,9 +493,7 @@ fn assess_confirm(label: &str, context: &str, what: &str) -> Assessment {
         return risky_here(Class::Delete, what);
     }
     if matches!(label, "confirm" | "proceed") || cw.trim().is_empty() {
-        return unsure(format!(
-            "Flow cannot tell what {what} confirms, so it checks with you first."
-        ));
+        return unsure(format!("Flow cannot tell what {what} confirms, so it checks with you first."));
     }
     ordinary(format!("{what} confirms something ordinary."))
 }
@@ -507,10 +505,7 @@ fn assess_menu(a: &UiAction, role: &str) -> Assessment {
         return item;
     }
     let parents = words(a.context);
-    if any_phrase(
-        &parents,
-        &["share", "send", "teilen", "partager", "compartir"],
-    ) {
+    if any_phrase(&parents, &["share", "send", "teilen", "partager", "compartir"]) {
         return risky(Class::Send, &what);
     }
     if has(&parents, "services") {
@@ -528,10 +523,7 @@ fn assess_type(a: &UiAction, role: &str) -> Assessment {
     let label = words(a.label);
     let line_break = a.text.contains(['\n', '\r']);
     if line_break && (is_messaging(a) || (is_text(role) && is_message_field(&label))) {
-        return Assessment::new(
-            Class::Send,
-            "A line break can send the message here, so Flow checks with you first.",
-        );
+        return Assessment::new(Class::Send, "A line break can send the message here, so Flow checks with you first.");
     }
     if is_settings_app(a) && !is_search(role, &label) {
         return settings_change();
@@ -571,21 +563,7 @@ struct Combo {
 
 impl Combo {
     fn is_navigation(&self) -> bool {
-        !self.cmd
-            && !self.ctrl
-            && matches!(
-                self.key.as_str(),
-                "tab"
-                    | "escape"
-                    | "up"
-                    | "down"
-                    | "left"
-                    | "right"
-                    | "home"
-                    | "end"
-                    | "page_up"
-                    | "page_down"
-            )
+        !self.cmd && !self.ctrl && matches!(self.key.as_str(), "tab" | "escape" | "up" | "down" | "left" | "right" | "home" | "end" | "page_up" | "page_down")
     }
 
     fn is_paste(&self) -> bool {
@@ -601,10 +579,7 @@ fn parse_combo(raw: &str) -> Option<Combo> {
         return None;
     }
     if s.chars().count() == 1 || named_key(&s.to_lowercase().replace('-', "_")).is_some() {
-        return Some(Combo {
-            key: normalize_key(s),
-            ..Combo::default()
-        });
+        return Some(Combo { key: normalize_key(s), ..Combo::default() });
     }
     let sep = if s.contains('+') { '+' } else { '-' };
     let (mods, key) = if let Some(rest) = s.strip_suffix(sep) {
@@ -616,10 +591,7 @@ fn parse_combo(raw: &str) -> Option<Combo> {
             None => ("", s),
         }
     };
-    let mut combo = Combo {
-        key: normalize_key(key),
-        ..Combo::default()
-    };
+    let mut combo = Combo { key: normalize_key(key), ..Combo::default() };
     for m in mods.split(sep).map(str::trim).filter(|m| !m.is_empty()) {
         match m.to_lowercase().as_str() {
             "cmd" | "command" | "meta" | "super" | "\u{2318}" => combo.cmd = true,
@@ -688,97 +660,51 @@ fn assess_keys(a: &UiAction, role: &str) -> Assessment {
 
 fn assess_combo(a: &UiAction, role: &str, c: &Combo, raw: &str) -> Assessment {
     if c.unknown_modifier {
-        return unsure(format!(
-            "Flow cannot read the keys {raw}, so it checks with you first."
-        ));
+        return unsure(format!("Flow cannot read the keys {raw}, so it checks with you first."));
     }
     let label = words(a.label);
-    if is_terminal(a, role, &label)
-        && c.ctrl
-        && !c.cmd
-        && c.key.len() == 1
-        && c.key.chars().all(|ch| ch.is_ascii_alphabetic())
-    {
-        return unsure(format!(
-            "{raw} goes straight to the program running in the terminal, so Flow checks with you first."
-        ));
+    if is_terminal(a, role, &label) && c.ctrl && !c.cmd && c.key.len() == 1 && c.key.chars().all(|ch| ch.is_ascii_alphabetic()) {
+        return unsure(format!("{raw} goes straight to the program running in the terminal, so Flow checks with you first."));
     }
     if matches!(c.key.as_str(), "power" | "eject") {
-        return Assessment::new(
-            Class::Settings,
-            format!(
-                "{raw} can sleep, restart, or shut down the Mac, so Flow checks with you first."
-            ),
-        );
+        return Assessment::new(Class::Settings, format!("{raw} can sleep, restart, or shut down the Mac, so Flow checks with you first."));
     }
     if c.cmd && c.key == "q" {
         if c.ctrl {
-            return Assessment::new(
-                Class::Settings,
-                format!("{raw} locks the screen, so Flow checks with you first."),
-            );
+            return Assessment::new(Class::Settings, format!("{raw} locks the screen, so Flow checks with you first."));
         }
         if c.shift {
-            return Assessment::new(
-                Class::Settings,
-                format!("{raw} logs you out, so Flow checks with you first."),
-            );
+            return Assessment::new(Class::Settings, format!("{raw} logs you out, so Flow checks with you first."));
         }
-        return Assessment::new(
-            Class::Quit,
-            format!("{raw} quits the app, so Flow checks with you first."),
-        );
+        return Assessment::new(Class::Quit, format!("{raw} quits the app, so Flow checks with you first."));
     }
     if c.cmd && c.option && c.key == "escape" {
-        return Assessment::new(
-            Class::Quit,
-            format!("{raw} opens Force Quit, so Flow checks with you first."),
-        );
+        return Assessment::new(Class::Quit, format!("{raw} opens Force Quit, so Flow checks with you first."));
     }
     if c.cmd && matches!(c.key.as_str(), "delete" | "forward_delete") {
-        let effect = if c.shift {
-            "empties the Trash or clears data"
-        } else {
-            "deletes the selection or moves it to the Trash"
-        };
-        return Assessment::new(
-            Class::Delete,
-            format!("{raw} {effect}, so Flow checks with you first."),
-        );
+        let effect = if c.shift { "empties the Trash or clears data" } else { "deletes the selection or moves it to the Trash" };
+        return Assessment::new(Class::Delete, format!("{raw} {effect}, so Flow checks with you first."));
     }
     if (c.cmd || c.ctrl) && c.key == "return" {
-        return Assessment::new(
-            Class::Send,
-            format!("{raw} often sends or submits, so Flow checks with you first."),
-        );
+        return Assessment::new(Class::Send, format!("{raw} often sends or submits, so Flow checks with you first."));
     }
     if c.cmd && c.shift && c.key == "d" && is_mail(a) {
-        return Assessment::new(
-            Class::Send,
-            format!("{raw} sends the message, so Flow checks with you first."),
-        );
+        return Assessment::new(Class::Send, format!("{raw} sends the message, so Flow checks with you first."));
     }
     if c.cmd || c.ctrl {
         return ordinary("An ordinary shortcut: nothing is sent, bought, or deleted.");
     }
     match c.key.as_str() {
         "return" if !c.shift && !c.option => assess_return(a, role),
-        "space" if !c.shift && !c.option && BUTTONISH.contains(&role) => {
-            assess_press(a, role, a.label, a.context, &quoted(a.label))
-        }
+        "space" if !c.shift && !c.option && BUTTONISH.contains(&role) => assess_press(a, role, a.label, a.context, &quoted(a.label)),
         "delete" | "forward_delete" => {
             if is_text(role) {
                 ordinary("Deletes text, which Undo can reverse.")
             } else {
-                Assessment::new(
-                    Class::Delete,
-                    "Delete may remove the selected item here, so Flow checks with you first.",
-                )
+                Assessment::new(Class::Delete, "Delete may remove the selected item here, so Flow checks with you first.")
             }
         }
-        _ if c.is_navigation() => {
-            navigate("Moves focus or the view: nothing is sent, bought, or deleted.")
-        }
+        _ if c.is_navigation() => navigate("Moves focus or the view: nothing is sent, bought, or deleted."),
         _ => ordinary("An ordinary key: nothing is sent, bought, or deleted."),
     }
 }
@@ -786,10 +712,7 @@ fn assess_combo(a: &UiAction, role: &str, c: &Combo, raw: &str) -> Assessment {
 fn assess_return(a: &UiAction, role: &str) -> Assessment {
     let label = words(a.label);
     if is_messaging(a) || (is_text(role) && is_message_field(&label)) {
-        return Assessment::new(
-            Class::Send,
-            "Return sends the message here, so Flow checks with you first.",
-        );
+        return Assessment::new(Class::Send, "Return sends the message here, so Flow checks with you first.");
     }
     if BUTTONISH.contains(&role) {
         return assess_press(a, role, a.label, a.context, &quoted(a.label));
@@ -868,65 +791,39 @@ fn word_class(w: &str) -> Option<Class> {
         return Some(Class::Delete);
     }
     let w = strip(w, BENIGN);
-    [
-        (SPEND, Class::Spend),
-        (INSTALL, Class::Install),
-        (DELETE, Class::Delete),
-        (SEND, Class::Send),
-        (SETTINGS, Class::Settings),
-        (QUIT, Class::Quit),
-    ]
-    .into_iter()
-    .find(|(list, _)| any_phrase(&w, list))
-    .map(|(_, class)| class)
+    [(SPEND, Class::Spend), (INSTALL, Class::Install), (DELETE, Class::Delete), (SEND, Class::Send), (SETTINGS, Class::Settings), (QUIT, Class::Quit)]
+        .into_iter()
+        .find(|(list, _)| any_phrase(&w, list))
+        .map(|(_, class)| class)
 }
 
 /// A currency sign next to a digit, such as "$4.99", "4,99 \u{20ac}", or "\u{00a3} 5".
 fn mentions_price(s: &str) -> bool {
-    const CURRENCY: &[char] = &[
-        '$', '\u{20ac}', '\u{00a3}', '\u{00a5}', '\u{00a2}', '\u{20b9}', '\u{20a9}', '\u{20bd}',
-        '\u{20ba}', '\u{0e3f}', '\u{20ab}', '\u{20b1}', '\u{20b4}', '\u{20aa}', '\u{20a6}',
-    ];
+    const CURRENCY: &[char] =
+        &['$', '\u{20ac}', '\u{00a3}', '\u{00a5}', '\u{00a2}', '\u{20b9}', '\u{20a9}', '\u{20bd}', '\u{20ba}', '\u{0e3f}', '\u{20ab}', '\u{20b1}', '\u{20b4}', '\u{20aa}', '\u{20a6}'];
     let chars: Vec<char> = s.chars().collect();
-    let digit = |i: Option<usize>| {
-        i.and_then(|i| chars.get(i))
-            .is_some_and(char::is_ascii_digit)
-    };
+    let digit = |i: Option<usize>| i.and_then(|i| chars.get(i)).is_some_and(char::is_ascii_digit);
     let space = |i: Option<usize>| i.and_then(|i| chars.get(i)).is_some_and(|c| *c == ' ');
     chars.iter().enumerate().any(|(i, c)| {
-        CURRENCY.contains(c)
-            && (digit(i.checked_add(1))
-                || (space(i.checked_add(1)) && digit(i.checked_add(2)))
-                || digit(i.checked_sub(1))
-                || (space(i.checked_sub(1)) && digit(i.checked_sub(2))))
+        CURRENCY.contains(c) && (digit(i.checked_add(1)) || (space(i.checked_add(1)) && digit(i.checked_add(2))) || digit(i.checked_sub(1)) || (space(i.checked_sub(1)) && digit(i.checked_sub(2))))
     })
 }
 
 fn quoted(label: &str) -> String {
-    let clean: String = label
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
+    let clean: String = label.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let clean = clean.trim();
     if clean.is_empty() {
         return "This".into();
     }
     let short: String = clean.chars().take(40).collect();
-    if short.len() < clean.len() {
-        format!("\"{}...\"", short.trim_end())
-    } else {
-        format!("\"{short}\"")
-    }
+    if short.len() < clean.len() { format!("\"{}...\"", short.trim_end()) } else { format!("\"{short}\"") }
 }
 
 /* ------------------------------------------------------- roles and apps */
 
 fn role_of(a: &UiAction) -> String {
     let sub = norm_role(a.subrole);
-    if matches!(
-        sub.as_str(),
-        "securetextfield" | "searchfield" | "switch" | "tabbutton"
-    ) {
+    if matches!(sub.as_str(), "securetextfield" | "searchfield" | "switch" | "tabbutton") {
         return sub;
     }
     norm_role(a.role)
@@ -935,10 +832,7 @@ fn role_of(a: &UiAction) -> String {
 fn norm_role(s: &str) -> String {
     let t = s.trim();
     let t = t.strip_prefix("AX").unwrap_or(t);
-    t.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 fn is_text(role: &str) -> bool {
@@ -956,19 +850,11 @@ fn is_message_field(label: &str) -> bool {
 fn app_matches(a: &UiAction, names: &[&str], ids: &[&str]) -> bool {
     let name = a.app.trim().to_lowercase();
     let id = a.bundle_id.trim().to_lowercase();
-    (!name.is_empty() && names.iter().any(|n| name == *n))
-        || (!id.is_empty()
-            && ids
-                .iter()
-                .any(|b| id == *b || (id.starts_with(b) && id[b.len()..].starts_with('.'))))
+    (!name.is_empty() && names.iter().any(|n| name == *n)) || (!id.is_empty() && ids.iter().any(|b| id == *b || (id.starts_with(b) && id[b.len()..].starts_with('.'))))
 }
 
 fn is_settings_app(a: &UiAction) -> bool {
-    app_matches(
-        a,
-        &["system settings", "system preferences"],
-        &["com.apple.systempreferences", "com.apple.settings"],
-    )
+    app_matches(a, &["system settings", "system preferences"], &["com.apple.systempreferences", "com.apple.settings"])
 }
 
 fn is_messaging(a: &UiAction) -> bool {
@@ -1061,18 +947,8 @@ const BENIGN: &[&str] = &[
 ];
 
 /// Cancelling a plan or an order is a loss, not a purchase.
-const CANCEL_PLANS: &[&str] = &[
-    "cancel subscription",
-    "cancel membership",
-    "cancel plan",
-    "cancel order",
-    "cancel booking",
-    "cancel reservation",
-    "cancel account",
-    "close account",
-    "delete account",
-    "deactivate account",
-];
+const CANCEL_PLANS: &[&str] =
+    &["cancel subscription", "cancel membership", "cancel plan", "cancel order", "cancel booking", "cancel reservation", "cancel account", "close account", "delete account", "deactivate account"];
 
 const INSTALL: &[&str] = &[
     "install",
@@ -1096,28 +972,10 @@ const INSTALL: &[&str] = &[
 ];
 
 /// Labels that install in the App Store and in System Settings' Software Update.
-const STORE_INSTALLS: &[&str] = &[
-    "get",
-    "update",
-    "update all",
-    "update now",
-    "upgrade now",
-    "install",
-    "reinstall",
-];
+const STORE_INSTALLS: &[&str] = &["get", "update", "update all", "update now", "upgrade now", "install", "reinstall"];
 
 /// Buttons in Installer that do not install.
-const INSTALLER_SAFE: &[&str] = &[
-    "go back",
-    "back",
-    "cancel",
-    "close",
-    "disagree",
-    "print",
-    "save",
-    "customize",
-    "quit",
-];
+const INSTALLER_SAFE: &[&str] = &["go back", "back", "cancel", "close", "disagree", "print", "save", "customize", "quit"];
 
 const DELETE: &[&str] = &[
     "delete",
@@ -1258,16 +1116,7 @@ const SETTINGS: &[&str] = &[
     "afmelden",
 ];
 
-const QUIT: &[&str] = &[
-    "quit",
-    "force quit",
-    "exit",
-    "beenden",
-    "quitter",
-    "salir",
-    "esci",
-    "sair",
-];
+const QUIT: &[&str] = &["quit", "force quit", "exit", "beenden", "quitter", "salir", "esci", "sair"];
 
 /// Whole labels that decline or close without changing anything.
 const REFUSALS: &[&str] = &[
@@ -1292,18 +1141,7 @@ const REFUSALS: &[&str] = &[
 ];
 
 /// Whole labels that confirm whatever the dialog says.
-const CONFIRMS: &[&str] = &[
-    "ok",
-    "okay",
-    "yes",
-    "no",
-    "continue",
-    "proceed",
-    "confirm",
-    "go",
-    "i understand",
-    "understood",
-];
+const CONFIRMS: &[&str] = &["ok", "okay", "yes", "no", "continue", "proceed", "confirm", "go", "i understand", "understood"];
 
 /// Labels that reveal or copy a secret; pressing them is blocked.
 const REVEAL_SECRETS: &[&str] = &[
@@ -1330,6 +1168,109 @@ const REVEAL_SECRETS: &[&str] = &[
 
 /// Presses that touch passwords pause even when they look harmless.
 const PASSWORD_WORDS: &[&str] = &["password", "passwords", "passcode", "passkey", "keychain"];
+
+/// Whether a field's own label asks for a secret. A single-line field (or one of unknown kind) is judged by
+/// every phrase of `SECRET_FIELDS` (`words` is the label made by `words`). A multi-line box is where people
+/// write, so it is judged by `is_secret_box`; a search box is for finding, so no words count.
+fn secret_by_words(role: &str, label: &str, words: &str) -> bool {
+    match role {
+        "searchfield" | "searchbox" => false,
+        "textarea" => is_secret_box(label, "", ""),
+        _ => (is_text(role) || role.is_empty()) && any_phrase(words, SECRET_FIELDS),
+    }
+}
+
+/// Words a multi-line box's label is often padded with, which say nothing about what goes in it.
+const BOX_FILLER: &[&str] = &["enter", "paste", "your", "the", "here", "below", "a", "an"];
+
+/// Whether a multi-line box asks for a secret. Its own `label` is short (three words or fewer once filler words
+/// are dropped, words split only at spaces, so a channel called `#secret-santa` is one word) and holds a secret
+/// word: "Password", "Paste your API key here", "Client secret". Or a secret word is in its own `attributes`
+/// (name, id, test id, autocomplete), or a wallet's words or a key are anywhere in its label or its other own
+/// words (`own`). A longer label that merely contains such a word ("Comment on the token guide") is a box for
+/// writing. On the Mac only the label is known; the browser passes the rest.
+pub fn is_secret_box(label: &str, own: &str, attributes: &str) -> bool {
+    if any_phrase(&words(label), SECRET_BOXES) || any_phrase(&words(own), SECRET_BOXES) || names_a_secret(attributes) {
+        return true;
+    }
+    let kept: Vec<String> = label.split_whitespace().map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).filter(|t| !t.is_empty() && !BOX_FILLER.contains(&t.as_str())).collect();
+    let short = format!(" {} ", kept.join(" "));
+    !kept.is_empty() && kept.len() <= 3 && any_phrase(&short, SECRET_FIELDS)
+}
+
+/// Whether some words name a secret, as whole words (punctuation and camelCase split, so `api_key` and
+/// `passwordInput` count): a phrase of `SECRET_FIELDS` or `SECRET_BOXES`.
+pub fn names_a_secret(text: &str) -> bool {
+    let w = words(text);
+    any_phrase(&w, SECRET_FIELDS) || any_phrase(&w, SECRET_BOXES)
+}
+
+/// Whether the text in a box is a credential, so it is never shown: a PEM block (also when its lines were
+/// joined); a known key form with its real shape anywhere in it (`sk-`, `sk_`, or `rk_` and 20 or more key
+/// characters, `ghp_` and its siblings with their 36, `github_pat_` with its 82, `xox` with one of its letters, a
+/// dash and digits, `AKIA` or `ASIA` with 16 capitals and digits, `eyJ` with two more dot-separated parts); or
+/// nothing but one token of 32 or more key characters that mixes letters and digits (also when wrapped over lines
+/// at one width). Ordinary text is shown: "xoxo", "sk-learn", a long hash inside a sentence, a web address.
+pub fn holds_credential(text: &str) -> bool {
+    pem_block(text) || text.split(|c: char| !key_char(c)).any(known_key) || text.split(|c: char| !key_char(c) && c != '.').any(json_web_token) || one_key_token(text)
+}
+
+fn key_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+fn pem_block(text: &str) -> bool {
+    text.match_indices("-----BEGIN ").any(|(at, start)| {
+        let rest = &text[at + start.len()..];
+        rest.find("-----").is_some_and(|end| end > 0 && rest[..end].chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == ' '))
+    })
+}
+
+/// One run of key characters in a known key's shape. Runs hold only ASCII, so byte positions are characters.
+fn known_key(t: &str) -> bool {
+    let all = |s: &str, ok: fn(&char) -> bool| s.chars().all(|c| ok(&c));
+    if let Some(rest) = ["sk-", "sk_", "rk_"].iter().find_map(|p| t.strip_prefix(p)) {
+        return rest.len() >= 20;
+    }
+    if t.len() == 40 && ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"].iter().any(|p| t.starts_with(p)) && all(&t[4..], char::is_ascii_alphanumeric) {
+        return true;
+    }
+    if let Some(rest) = t.strip_prefix("github_pat_") {
+        return rest.len() >= 82 && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    }
+    let b = t.as_bytes();
+    if b.len() > 5 && t.starts_with("xox") && matches!(b[3], b'a' | b'b' | b'e' | b'p' | b'r' | b's') && b[4] == b'-' && b[5].is_ascii_digit() {
+        return true;
+    }
+    t.len() == 20 && (t.starts_with("AKIA") || t.starts_with("ASIA")) && t[4..].chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+fn json_web_token(t: &str) -> bool {
+    let parts: Vec<&str> = t.split('.').collect();
+    parts.len() == 3 && parts[0].starts_with("eyJ") && parts.iter().all(|p| p.len() >= 8)
+}
+
+/// The whole text, apart from spaces and line breaks around it, is one token of key characters (base64 and hex
+/// included) of 32 or more, with letters and digits. A token wrapped over lines counts when every line but the
+/// last has the same width, of 16 or more.
+fn one_key_token(text: &str) -> bool {
+    let chunks: Vec<&str> = text.split_whitespace().collect();
+    let Some((last, body)) = chunks.split_last() else { return false };
+    if let Some(first) = body.first() {
+        let width = first.chars().count();
+        if width < 16 || body.iter().any(|c| c.chars().count() != width) || last.chars().count() > width {
+            return false;
+        }
+    }
+    let token = chunks.concat();
+    token.chars().count() >= 32
+        && token.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-'))
+        && token.chars().any(|c| c.is_ascii_alphabetic())
+        && token.chars().any(|c| c.is_ascii_digit())
+}
+
+/// Labels of a multi-line box that ask for a secret: a wallet's recovery words or a key are pasted into one.
+const SECRET_BOXES: &[&str] = &["seed phrase", "recovery phrase", "private key", "secret key", "mnemonic", "recovery key"];
 
 /// Field labels that ask for a secret; typing into them is blocked.
 const SECRET_FIELDS: &[&str] = &[
@@ -1375,56 +1316,17 @@ const SECRET_FIELDS: &[&str] = &[
     "contrasena",
 ];
 
-const SEARCH_WORDS: &[&str] = &[
-    "search",
-    "address",
-    "url",
-    "find",
-    "filter",
-    "location",
-    "go to",
-    "address and search bar",
-    "smart search field",
-];
+const SEARCH_WORDS: &[&str] = &["search", "address", "url", "find", "filter", "location", "go to", "address and search bar", "smart search field"];
 
-const MESSAGE_FIELD_WORDS: &[&str] = &[
-    "message", "messages", "reply", "chat", "comment", "post", "tweet", "compose",
-];
+const MESSAGE_FIELD_WORDS: &[&str] = &["message", "messages", "reply", "chat", "comment", "post", "tweet", "compose"];
 
-const TEXT_ROLES: &[&str] = &[
-    "textfield",
-    "textarea",
-    "searchfield",
-    "combobox",
-    "textbox",
-    "searchbox",
-    "securetextfield",
-    "textinput",
-    "editabletext",
-];
+const TEXT_ROLES: &[&str] = &["textfield", "textarea", "searchfield", "combobox", "textbox", "searchbox", "securetextfield", "textinput", "editabletext"];
 
 /// Roles where a press is the same as a click on a control.
-const BUTTONISH: &[&str] = &[
-    "button",
-    "menuitem",
-    "checkbox",
-    "radiobutton",
-    "link",
-    "popupbutton",
-    "menubutton",
-    "switch",
-    "tabbutton",
-    "disclosuretriangle",
-    "togglebutton",
-];
+const BUTTONISH: &[&str] = &["button", "menuitem", "checkbox", "radiobutton", "link", "popupbutton", "menubutton", "switch", "tabbutton", "disclosuretriangle", "togglebutton"];
 
 /// Roles whose press only opens a menu or a list.
-const MENU_OPENERS: &[&str] = &[
-    "menubaritem",
-    "menubar",
-    "popupbutton",
-    "disclosuretriangle",
-];
+const MENU_OPENERS: &[&str] = &["menubaritem", "menubar", "popupbutton", "disclosuretriangle"];
 
 /// Roles whose press moves around without changing anything.
 const NAV_ROLES: &[&str] = &[
@@ -1457,24 +1359,8 @@ const NAV_ROLES: &[&str] = &[
 ];
 
 /// System Settings buttons that only move around.
-const SETTINGS_NAV_LABELS: &[&str] = &[
-    "back",
-    "forward",
-    "done",
-    "cancel",
-    "close",
-    "details",
-    "learn more",
-    "show",
-    "open",
-    "search",
-    "info",
-    "help",
-    "about",
-    "show all",
-    "more info",
-    "show details",
-];
+const SETTINGS_NAV_LABELS: &[&str] =
+    &["back", "forward", "done", "cancel", "close", "details", "learn more", "show", "open", "search", "info", "help", "about", "show all", "more info", "show details"];
 
 const PASSWORD_APPS: &[&str] = &[
     "keychain access",
@@ -1511,25 +1397,9 @@ const PASSWORD_APP_IDS: &[&str] = &[
 
 const AUTH_APPS: &[&str] = &["securityagent", "coreautha", "authorization"];
 
-const AUTH_APP_IDS: &[&str] = &[
-    "com.apple.securityagent",
-    "com.apple.coreautha",
-    "com.apple.localauthentication.uiagent",
-];
+const AUTH_APP_IDS: &[&str] = &["com.apple.securityagent", "com.apple.coreautha", "com.apple.localauthentication.uiagent"];
 
-const TERMINAL_APPS: &[&str] = &[
-    "terminal",
-    "iterm",
-    "iterm2",
-    "warp",
-    "ghostty",
-    "kitty",
-    "alacritty",
-    "wezterm",
-    "hyper",
-    "tabby",
-    "rio",
-];
+const TERMINAL_APPS: &[&str] = &["terminal", "iterm", "iterm2", "warp", "ghostty", "kitty", "alacritty", "wezterm", "hyper", "tabby", "rio"];
 
 const TERMINAL_APP_IDS: &[&str] = &[
     "com.apple.terminal",
@@ -1591,67 +1461,26 @@ const MESSAGING_APP_IDS: &[&str] = &[
 mod tests {
     use super::*;
 
-    const MODES: [PermissionMode; 4] = [
-        PermissionMode::Manual,
-        PermissionMode::Auto,
-        PermissionMode::Rogue,
-        PermissionMode::Custom,
-    ];
+    const MODES: [PermissionMode; 4] = [PermissionMode::Manual, PermissionMode::Auto, PermissionMode::Rogue, PermissionMode::Custom];
 
     fn allow_everything() -> CustomRules {
-        CustomRules {
-            read: Rule::Allow,
-            change: Rule::Allow,
-            install: Rule::Allow,
-            delete: Rule::Allow,
-            send: Rule::Allow,
-            spend: Rule::Allow,
-            settings: Rule::Allow,
-            ..CustomRules::default()
-        }
+        CustomRules { read: Rule::Allow, change: Rule::Allow, install: Rule::Allow, delete: Rule::Allow, send: Rule::Allow, spend: Rule::Allow, settings: Rule::Allow, ..CustomRules::default() }
     }
 
     fn press(label: &str) -> UiAction<'_> {
-        UiAction {
-            kind: UiKind::Press,
-            role: "AXButton",
-            label,
-            app: "TextEdit",
-            ..UiAction::default()
-        }
+        UiAction { kind: UiKind::Press, role: "AXButton", label, app: "TextEdit", ..UiAction::default() }
     }
 
     fn menu<'a>(parents: &'a str, item: &'a str) -> UiAction<'a> {
-        UiAction {
-            kind: UiKind::Menu,
-            role: "AXMenuItem",
-            label: item,
-            context: parents,
-            app: "Safari",
-            ..UiAction::default()
-        }
+        UiAction { kind: UiKind::Menu, role: "AXMenuItem", label: item, context: parents, app: "Safari", ..UiAction::default() }
     }
 
     fn key(keys: &str) -> UiAction<'_> {
-        UiAction {
-            kind: UiKind::Key,
-            role: "AXTextArea",
-            label: "Document",
-            keys,
-            app: "TextEdit",
-            ..UiAction::default()
-        }
+        UiAction { kind: UiKind::Key, role: "AXTextArea", label: "Document", keys, app: "TextEdit", ..UiAction::default() }
     }
 
     fn typing<'a>(role: &'a str, label: &'a str, text: &'a str) -> UiAction<'a> {
-        UiAction {
-            kind: UiKind::Type,
-            role,
-            label,
-            text,
-            app: "Safari",
-            ..UiAction::default()
-        }
+        UiAction { kind: UiKind::Type, role, label, text, app: "Safari", ..UiAction::default() }
     }
 
     fn auto(a: &UiAction) -> Verdict {
@@ -1669,19 +1498,9 @@ mod tests {
     #[test]
     fn manual_pauses_and_rogue_runs_ordinary_actions() {
         let r = CustomRules::default();
-        for a in [
-            press("Bold"),
-            key("cmd+s"),
-            typing("AXTextField", "Name", "Ada"),
-        ] {
-            assert_eq!(
-                decide_ui(&a, PermissionMode::Manual, &r),
-                Verdict::Pause("Manual mode asks before every step.".into())
-            );
-            assert_eq!(
-                decide_ui(&a, PermissionMode::Rogue, &r),
-                Verdict::Run("Rogue mode runs every step without pausing.".into())
-            );
+        for a in [press("Bold"), key("cmd+s"), typing("AXTextField", "Name", "Ada")] {
+            assert_eq!(decide_ui(&a, PermissionMode::Manual, &r), Verdict::Pause("Manual mode asks before every step.".into()));
+            assert_eq!(decide_ui(&a, PermissionMode::Rogue, &r), Verdict::Run("Rogue mode runs every step without pausing.".into()));
         }
         let send = press("Send");
         assert!(runs(&decide_ui(&send, PermissionMode::Rogue, &r)));
@@ -1690,57 +1509,21 @@ mod tests {
 
     #[test]
     fn auto_runs_navigation_and_text_entry() {
-        let link = UiAction {
-            role: "AXLink",
-            label: "Pull requests",
-            ..press("")
-        };
-        let tab = UiAction {
-            role: "AXRadioButton",
-            subrole: "AXTabButton",
-            label: "General",
-            ..press("")
-        };
+        let link = UiAction { role: "AXLink", label: "Pull requests", ..press("") };
+        let tab = UiAction { role: "AXRadioButton", subrole: "AXTabButton", label: "General", ..press("") };
         let field = typing("AXTextField", "Title", "Quarterly notes");
-        let value = UiAction {
-            kind: UiKind::SetValue,
-            role: "AXTextField",
-            label: "Subject",
-            text: "Hello",
-            ..UiAction::default()
-        };
-        let slider = UiAction {
-            kind: UiKind::SetValue,
-            role: "AXSlider",
-            label: "Font size",
-            text: "14",
-            ..UiAction::default()
-        };
+        let value = UiAction { kind: UiKind::SetValue, role: "AXTextField", label: "Subject", text: "Hello", ..UiAction::default() };
+        let slider = UiAction { kind: UiKind::SetValue, role: "AXSlider", label: "Font size", text: "14", ..UiAction::default() };
         let export = menu("File", "Export...");
         let bold = press("Bold");
         for a in [link, tab, field, value, slider, export, bold] {
             let v = auto(&a);
             assert!(runs(&v), "{a:?} gave {v:?}");
         }
-        for keys in [
-            "cmd+s",
-            "tab",
-            "shift+tab",
-            "escape",
-            "down",
-            "cmd+t",
-            "a",
-            "page_down",
-        ] {
+        for keys in ["cmd+s", "tab", "shift+tab", "escape", "down", "cmd+t", "a", "page_down"] {
             assert!(runs(&auto(&key(keys))), "{keys}");
         }
-        assert_eq!(
-            risk(&UiAction {
-                role: "link",
-                ..press("Docs")
-            }),
-            Risk::Read
-        );
+        assert_eq!(risk(&UiAction { role: "link", ..press("Docs") }), Risk::Read);
         assert_eq!(risk(&press("Bold")), Risk::Change);
     }
 
@@ -1798,91 +1581,34 @@ mod tests {
 
     #[test]
     fn auto_pauses_risky_shortcuts() {
-        for keys in [
-            "cmd+q",
-            "cmd+delete",
-            "cmd+backspace",
-            "cmd+shift+delete",
-            "cmd+option+escape",
-            "Command-Option-Esc",
-            "cmd+shift+q",
-            "ctrl+cmd+q",
-            "cmd+return",
-            "cmd+s cmd+q",
-        ] {
+        for keys in ["cmd+q", "cmd+delete", "cmd+backspace", "cmd+shift+delete", "cmd+option+escape", "Command-Option-Esc", "cmd+shift+q", "ctrl+cmd+q", "cmd+return", "cmd+s cmd+q"] {
             let v = auto(&key(keys));
             assert!(v.pauses(), "{keys} gave {v:?}");
         }
         assert!(auto(&key("cmd+q")).reason().contains("quits the app"));
-        let mail = UiAction {
-            app: "Mail",
-            bundle_id: "com.apple.mail",
-            ..key("cmd+shift+d")
-        };
+        let mail = UiAction { app: "Mail", bundle_id: "com.apple.mail", ..key("cmd+shift+d") };
         assert!(auto(&mail).pauses());
         assert!(runs(&auto(&key("cmd+shift+d"))));
     }
 
     #[test]
     fn hard_limits_block_in_every_mode() {
-        let secure_sub = UiAction {
-            subrole: "AXSecureTextField",
-            ..typing("AXTextField", "", "hunter2")
-        };
-        let secure_flag = UiAction {
-            secure: true,
-            ..typing("AXTextField", "Name", "x")
-        };
+        let secure_sub = UiAction { subrole: "AXSecureTextField", ..typing("AXTextField", "", "hunter2") };
+        let secure_flag = UiAction { secure: true, ..typing("AXTextField", "Name", "x") };
         let password_label = typing("AXTextField", "Password", "x");
         let otp = typing("text field", "One-time code", "123456");
         let card = typing("AXTextField", "Card number", "4111");
-        let passcode_value = UiAction {
-            kind: UiKind::SetValue,
-            role: "AXTextField",
-            label: "Passcode",
-            text: "1234",
-            ..UiAction::default()
-        };
-        let key_in_password = UiAction {
-            subrole: "AXSecureTextField",
-            label: "Password",
-            ..key("a")
-        };
-        let paste_in_password = UiAction {
-            subrole: "AXSecureTextField",
-            ..key("cmd+v")
-        };
+        let passcode_value = UiAction { kind: UiKind::SetValue, role: "AXTextField", label: "Passcode", text: "1234", ..UiAction::default() };
+        let key_in_password = UiAction { subrole: "AXSecureTextField", label: "Password", ..key("a") };
+        let paste_in_password = UiAction { subrole: "AXSecureTextField", ..key("cmd+v") };
         let reveal = press("Show Password");
-        let one_password = UiAction {
-            app: "1Password",
-            ..press("Open")
-        };
-        let keychain = UiAction {
-            bundle_id: "com.apple.keychainaccess",
-            app: "",
-            ..press("Show")
-        };
-        let admin = UiAction {
-            app: "SecurityAgent",
-            ..press("OK")
-        };
-        let terminal_type = UiAction {
-            app: "Terminal",
-            bundle_id: "com.apple.Terminal",
-            ..typing("AXTextArea", "shell", "rm -rf ~")
-        };
-        let terminal_return = UiAction {
-            app: "iTerm2",
-            ..key("return")
-        };
-        let terminal_paste = UiAction {
-            app: "Ghostty",
-            ..key("cmd+v")
-        };
-        let ide_terminal = UiAction {
-            app: "Code",
-            ..typing("AXTextArea", "Terminal 1, zsh", "ls")
-        };
+        let one_password = UiAction { app: "1Password", ..press("Open") };
+        let keychain = UiAction { bundle_id: "com.apple.keychainaccess", app: "", ..press("Show") };
+        let admin = UiAction { app: "SecurityAgent", ..press("OK") };
+        let terminal_type = UiAction { app: "Terminal", bundle_id: "com.apple.Terminal", ..typing("AXTextArea", "shell", "rm -rf ~") };
+        let terminal_return = UiAction { app: "iTerm2", ..key("return") };
+        let terminal_paste = UiAction { app: "Ghostty", ..key("cmd+v") };
+        let ide_terminal = UiAction { app: "Code", ..typing("AXTextArea", "Terminal 1, zsh", "ls") };
         let cases = [
             secure_sub,
             secure_flag,
@@ -1910,84 +1636,33 @@ mod tests {
             }
             assert!(blocked(&classify(&a)));
         }
-        assert!(
-            classify(&typing("AXTextField", "Password", "x"))
-                .reason()
-                .contains("password")
-        );
+        assert!(classify(&typing("AXTextField", "Password", "x")).reason().contains("password"));
         // Moving away from a password field, focusing it, or typing elsewhere is fine.
-        let tab_out = UiAction {
-            subrole: "AXSecureTextField",
-            ..key("tab")
-        };
+        let tab_out = UiAction { subrole: "AXSecureTextField", ..key("tab") };
         assert!(runs(&auto(&tab_out)));
-        let focus = UiAction {
-            role: "AXTextField",
-            subrole: "AXSecureTextField",
-            ..press("")
-        };
+        let focus = UiAction { role: "AXTextField", subrole: "AXSecureTextField", ..press("") };
         assert!(!blocked(&auto(&focus)));
-        let terminal_tab = UiAction {
-            app: "Terminal",
-            ..key("cmd+t")
-        };
+        let terminal_tab = UiAction { app: "Terminal", ..key("cmd+t") };
         assert!(runs(&auto(&terminal_tab)));
-        let terminal_interrupt = UiAction {
-            app: "Terminal",
-            ..key("ctrl+c")
-        };
+        let terminal_interrupt = UiAction { app: "Terminal", ..key("ctrl+c") };
         assert!(auto(&terminal_interrupt).pauses());
-        let remember = UiAction {
-            kind: UiKind::SetValue,
-            role: "AXCheckBox",
-            label: "Remember password",
-            text: "true",
-            app: "Safari",
-            ..UiAction::default()
-        };
+        let remember = UiAction { kind: UiKind::SetValue, role: "AXCheckBox", label: "Remember password", text: "true", app: "Safari", ..UiAction::default() };
         assert!(!blocked(&auto(&remember)));
     }
 
     #[test]
     fn spending_pauses_in_every_mode() {
-        let place_order = UiAction {
-            app: "Safari",
-            ..press("Place order")
-        };
+        let place_order = UiAction { app: "Safari", ..press("Place order") };
         let pay_menu = menu("Store", "Pay");
-        let price = UiAction {
-            app: "App Store",
-            ..press("$4.99")
-        };
+        let price = UiAction { app: "App Store", ..press("$4.99") };
         let euro = press("Jetzt kaufen 9,99 \u{20ac}");
         let send_money = press("Send Money");
-        let confirm_purchase = UiAction {
-            context: "Confirm your purchase of Pro for \u{00a3}5 a month",
-            ..press("OK")
-        };
-        let checkout_return = UiAction {
-            kind: UiKind::Key,
-            role: "AXButton",
-            label: "Checkout",
-            keys: "return",
-            ..UiAction::default()
-        };
-        for a in [
-            place_order,
-            pay_menu,
-            price,
-            euro,
-            send_money,
-            confirm_purchase,
-            checkout_return,
-        ] {
+        let confirm_purchase = UiAction { context: "Confirm your purchase of Pro for \u{00a3}5 a month", ..press("OK") };
+        let checkout_return = UiAction { kind: UiKind::Key, role: "AXButton", label: "Checkout", keys: "return", ..UiAction::default() };
+        for a in [place_order, pay_menu, price, euro, send_money, confirm_purchase, checkout_return] {
             for mode in MODES {
                 for rules in [CustomRules::default(), allow_everything()] {
-                    assert_eq!(
-                        decide_ui(&a, mode, &rules),
-                        Verdict::Pause(SPEND_REASON.into()),
-                        "{a:?} in {mode:?}"
-                    );
+                    assert_eq!(decide_ui(&a, mode, &rules), Verdict::Pause(SPEND_REASON.into()), "{a:?} in {mode:?}");
                 }
             }
             assert_eq!(risk(&a), Risk::Spend);
@@ -1995,217 +1670,92 @@ mod tests {
         assert_eq!(SPEND_REASON, "Spending money always waits for your OK.");
         // Password hard limits still win over spending.
         let cvv = typing("AXTextField", "CVV", "123");
-        assert!(blocked(&decide_ui(
-            &cvv,
-            PermissionMode::Rogue,
-            &allow_everything()
-        )));
+        assert!(blocked(&decide_ui(&cvv, PermissionMode::Rogue, &allow_everything())));
     }
 
     #[test]
     fn installs_pause_in_every_mode() {
         let install_button = press("Install");
-        let store_get = UiAction {
-            app: "App Store",
-            bundle_id: "com.apple.AppStore",
-            ..press("Get")
-        };
-        let extension = UiAction {
-            app: "Google Chrome",
-            ..press("Add to Chrome")
-        };
-        let installer = UiAction {
-            app: "Installer",
-            ..press("Continue")
-        };
+        let store_get = UiAction { app: "App Store", bundle_id: "com.apple.AppStore", ..press("Get") };
+        let extension = UiAction { app: "Google Chrome", ..press("Add to Chrome") };
+        let installer = UiAction { app: "Installer", ..press("Continue") };
         for a in [install_button, store_get, extension, installer] {
             for mode in MODES {
-                assert_eq!(
-                    decide_ui(&a, mode, &allow_everything()),
-                    Verdict::Pause(INSTALL_REASON.into()),
-                    "{a:?} in {mode:?}"
-                );
+                assert_eq!(decide_ui(&a, mode, &allow_everything()), Verdict::Pause(INSTALL_REASON.into()), "{a:?} in {mode:?}");
             }
         }
-        let installer_back = UiAction {
-            app: "Installer",
-            ..press("Go Back")
-        };
+        let installer_back = UiAction { app: "Installer", ..press("Go Back") };
         assert!(runs(&auto(&installer_back)));
         // "Get Info" outside the App Store is ordinary.
-        let get_info = UiAction {
-            app: "Finder",
-            ..menu("File", "Get Info")
-        };
+        let get_info = UiAction { app: "Finder", ..menu("File", "Get Info") };
         assert!(runs(&auto(&get_info)));
     }
 
     #[test]
     fn custom_uses_the_users_rules_per_kind_of_step() {
-        let rules = CustomRules {
-            send: Rule::Allow,
-            change: Rule::Allow,
-            ..CustomRules::default()
-        };
-        assert!(runs(&decide_ui(
-            &press("Send"),
-            PermissionMode::Custom,
-            &rules
-        )));
+        let rules = CustomRules { send: Rule::Allow, change: Rule::Allow, ..CustomRules::default() };
+        assert!(runs(&decide_ui(&press("Send"), PermissionMode::Custom, &rules)));
         let delete = decide_ui(&press("Delete"), PermissionMode::Custom, &rules);
-        assert_eq!(
-            delete,
-            Verdict::Pause("Your custom rules ask before delete steps.".into())
-        );
-        assert!(runs(&decide_ui(
-            &press("Bold"),
-            PermissionMode::Custom,
-            &rules
-        )));
-        let ask_presses = CustomRules {
-            always_ask_tools: vec![UiKind::Press.tool().into()],
-            ..rules.clone()
-        };
+        assert_eq!(delete, Verdict::Pause("Your custom rules ask before delete steps.".into()));
+        assert!(runs(&decide_ui(&press("Bold"), PermissionMode::Custom, &rules)));
+        let ask_presses = CustomRules { always_ask_tools: vec![UiKind::Press.tool().into()], ..rules.clone() };
         assert!(decide_ui(&press("Bold"), PermissionMode::Custom, &ask_presses).pauses());
-        assert!(runs(&decide_ui(
-            &key("cmd+s"),
-            PermissionMode::Custom,
-            &ask_presses
-        )));
+        assert!(runs(&decide_ui(&key("cmd+s"), PermissionMode::Custom, &ask_presses)));
         // Flow cannot tell what this OK confirms, so Custom pauses even when changes are allowed.
         let ok = press("OK");
         assert!(decide_ui(&ok, PermissionMode::Custom, &allow_everything()).pauses());
-        let link = UiAction {
-            role: "AXLink",
-            ..press("Docs")
-        };
-        let read_ask = CustomRules {
-            read: Rule::Ask,
-            ..CustomRules::default()
-        };
+        let link = UiAction { role: "AXLink", ..press("Docs") };
+        let read_ask = CustomRules { read: Rule::Ask, ..CustomRules::default() };
         assert!(decide_ui(&link, PermissionMode::Custom, &read_ask).pauses());
     }
 
     #[test]
     fn when_unsure_it_pauses() {
         assert!(auto(&press("OK")).pauses());
-        let delete_ok = UiAction {
-            context: "Are you sure you want to delete 3 items?",
-            ..press("OK")
-        };
+        let delete_ok = UiAction { context: "Are you sure you want to delete 3 items?", ..press("OK") };
         let v = auto(&delete_ok);
         assert!(v.reason().contains("\"OK\" here deletes"), "{v:?}");
-        let save_no = UiAction {
-            context: "Do you want to save the changes you made?",
-            ..press("No")
-        };
+        let save_no = UiAction { context: "Do you want to save the changes you made?", ..press("No") };
         assert!(auto(&save_no).pauses());
-        let benign_ok = UiAction {
-            context: "The document was exported.",
-            ..press("OK")
-        };
+        let benign_ok = UiAction { context: "The document was exported.", ..press("OK") };
         assert!(runs(&auto(&benign_ok)));
-        let form_return = UiAction {
-            role: "AXTextField",
-            label: "Email",
-            ..key("return")
-        };
+        let form_return = UiAction { role: "AXTextField", label: "Email", ..key("return") };
         assert!(auto(&form_return).pauses());
-        let search_return = UiAction {
-            role: "AXTextField",
-            subrole: "AXSearchField",
-            label: "Search",
-            ..key("return")
-        };
+        let search_return = UiAction { role: "AXTextField", subrole: "AXSearchField", label: "Search", ..key("return") };
         assert!(runs(&auto(&search_return)));
-        let address_return = UiAction {
-            role: "AXTextField",
-            label: "Address and Search Bar",
-            app: "Safari",
-            ..key("return")
-        };
+        let address_return = UiAction { role: "AXTextField", label: "Address and Search Bar", app: "Safari", ..key("return") };
         assert!(runs(&auto(&address_return)));
-        let messages_return = UiAction {
-            app: "Messages",
-            bundle_id: "com.apple.MobileSMS",
-            ..key("return")
-        };
+        let messages_return = UiAction { app: "Messages", bundle_id: "com.apple.MobileSMS", ..key("return") };
         assert!(auto(&messages_return).pauses());
-        let slack_web = UiAction {
-            app: "Safari",
-            label: "Message #general",
-            ..key("return")
-        };
+        let slack_web = UiAction { app: "Safari", label: "Message #general", ..key("return") };
         assert!(auto(&slack_web).pauses());
-        assert!(
-            runs(&auto(&key("return"))),
-            "Return in a text area adds a line"
-        );
-        let list_delete = UiAction {
-            role: "AXRow",
-            label: "Invoice.pdf",
-            app: "Finder",
-            ..key("delete")
-        };
+        assert!(runs(&auto(&key("return"))), "Return in a text area adds a line");
+        let list_delete = UiAction { role: "AXRow", label: "Invoice.pdf", app: "Finder", ..key("delete") };
         assert!(auto(&list_delete).pauses());
         assert!(runs(&auto(&key("backspace"))));
-        let line_break = UiAction {
-            app: "Slack",
-            ..typing("AXTextArea", "Message", "hi\nthere")
-        };
+        let line_break = UiAction { app: "Slack", ..typing("AXTextArea", "Message", "hi\nthere") };
         assert!(auto(&line_break).pauses());
         assert!(auto(&key("hyper+k")).pauses());
-        assert!(
-            auto(&UiAction {
-                keys: "  ",
-                ..key("")
-            })
-            .pauses()
-        );
-        let space_on_send = UiAction {
-            role: "AXButton",
-            label: "Send",
-            ..key("space")
-        };
+        assert!(auto(&UiAction { keys: "  ", ..key("") }).pauses());
+        let space_on_send = UiAction { role: "AXButton", label: "Send", ..key("space") };
         assert!(auto(&space_on_send).pauses());
     }
 
     #[test]
     fn harmless_lookalikes_run() {
-        for label in [
-            "Don't Allow",
-            "Cancel",
-            "Not Now",
-            "Sort Order",
-            "Sender",
-            "Payment Methods",
-            "Reorder",
-            "Forgot your username?",
-            "Tips",
-            "Reject All",
-        ] {
+        for label in ["Don't Allow", "Cancel", "Not Now", "Sort Order", "Sender", "Payment Methods", "Reorder", "Forgot your username?", "Tips", "Reject All"] {
             let v = auto(&press(label));
             assert!(runs(&v), "{label} gave {v:?}");
         }
         assert!(runs(&auto(&menu("Format", "Bold"))));
         assert!(runs(&auto(&menu("View", "Exit Full Screen"))));
-        let menu_bar = UiAction {
-            role: "AXMenuBarItem",
-            label: "Format",
-            ..press("")
-        };
+        let menu_bar = UiAction { role: "AXMenuBarItem", label: "Format", ..press("") };
         assert!(runs(&auto(&menu_bar)));
-        let show_menu = UiAction {
-            action: "show_menu",
-            ..press("Delete")
-        };
+        let show_menu = UiAction { action: "show_menu", ..press("Delete") };
         assert!(runs(&auto(&show_menu)));
         let cancel_plan = press("Cancel Subscription");
         let v = decide_ui(&cancel_plan, PermissionMode::Rogue, &CustomRules::default());
-        assert!(
-            runs(&v),
-            "cancelling a plan is a delete, not a purchase: {v:?}"
-        );
+        assert!(runs(&v), "cancelling a plan is a delete, not a purchase: {v:?}");
         assert!(auto(&cancel_plan).pauses());
     }
 
@@ -2225,30 +1775,12 @@ mod tests {
         assert!(runs(&auto(&settings("AXRow", "", "Wi-Fi"))));
         assert!(runs(&auto(&settings("AXButton", "", "Details..."))));
         assert!(runs(&auto(&settings("AXButton", "", "Back"))));
-        let search = UiAction {
-            kind: UiKind::Type,
-            role: "AXTextField",
-            subrole: "AXSearchField",
-            label: "Search",
-            text: "display",
-            app: "System Settings",
-            ..UiAction::default()
-        };
+        let search = UiAction { kind: UiKind::Type, role: "AXTextField", subrole: "AXSearchField", label: "Search", text: "display", app: "System Settings", ..UiAction::default() };
         assert!(runs(&auto(&search)));
-        let name = UiAction {
-            kind: UiKind::SetValue,
-            role: "AXTextField",
-            label: "Name",
-            text: "Ada's Mac",
-            app: "System Settings",
-            ..UiAction::default()
-        };
+        let name = UiAction { kind: UiKind::SetValue, role: "AXTextField", label: "Name", text: "Ada's Mac", app: "System Settings", ..UiAction::default() };
         assert!(auto(&name).pauses());
         let update = settings("AXButton", "", "Update Now");
-        assert_eq!(
-            decide_ui(&update, PermissionMode::Rogue, &CustomRules::default()),
-            Verdict::Pause(INSTALL_REASON.into())
-        );
+        assert_eq!(decide_ui(&update, PermissionMode::Rogue, &CustomRules::default()), Verdict::Pause(INSTALL_REASON.into()));
     }
 
     #[test]
@@ -2287,23 +1819,149 @@ mod tests {
         assert!(!mentions_price("Save 50%"));
         assert_eq!(UiKind::parse("set_value"), Some(UiKind::SetValue));
         assert_eq!(UiKind::parse("drag"), None);
-        for kind in [
-            UiKind::Press,
-            UiKind::SetValue,
-            UiKind::Type,
-            UiKind::Key,
-            UiKind::Menu,
-        ] {
+        for kind in [UiKind::Press, UiKind::SetValue, UiKind::Type, UiKind::Key, UiKind::Menu] {
             assert_eq!(UiKind::parse(kind.id()), Some(kind));
             assert!(kind.tool().starts_with("ui."));
         }
         assert_eq!(decision_id(&classify(&press("Bold"))), "run");
         assert_eq!(decision_id(&classify(&press("Send"))), "pause");
-        assert_eq!(
-            decision_id(&classify(&typing("AXSecureTextField", "", "x"))),
-            "block"
-        );
+        assert_eq!(decision_id(&classify(&typing("AXSecureTextField", "", "x"))), "block");
         assert_eq!(quoted(""), "This");
         assert!(quoted(&"x".repeat(80)).ends_with("...\""));
+    }
+
+    #[test]
+    fn secret_words_count_for_single_line_fields_and_only_wallet_words_for_a_box() {
+        fn typing_in<'a>(role: &'a str, subrole: &'a str, label: &'a str) -> UiAction<'a> {
+            UiAction { kind: UiKind::Type, role, subrole, label, text: "hello", app: "Google Chrome", bundle_id: "com.google.Chrome", ..UiAction::default() }
+        }
+        let blocked = |a: &UiAction| matches!(decide_ui(a, PermissionMode::Rogue, &CustomRules::default()), Verdict::Block(_));
+        // A one-line field whose own label asks for a secret: blocked, as before.
+        for label in ["PIN", "Security code", "CVC", "Verification code", "Passcode", "Password", "API token"] {
+            assert!(blocked(&typing_in("text field", "", label)), "{label}");
+            assert!(blocked(&typing_in("AXTextField", "", label)), "{label}");
+        }
+        // A box for writing whose longer label merely holds such a word: not a secret field.
+        for label in ["Message #secret-santa", "Comment on the token guide", "Reply to: your PIN arrived", "Notes", "Wish list for the Secret Santa"] {
+            assert!(!blocked(&typing_in("text area", "", label)), "{label}");
+            assert!(!blocked(&typing_in("AXTextArea", "", label)), "{label}");
+        }
+        // A box whose own short label asks for a secret, filler words dropped: blocked.
+        for label in ["Password", "Paste your API key here", "Client secret", "Enter the PIN below", "Token:"] {
+            assert!(blocked(&typing_in("text area", "", label)), "{label}");
+            assert!(blocked(&typing_in("AXTextArea", "", label)), "{label}");
+        }
+        // A wallet's recovery words or a key in a box: still blocked.
+        for label in ["Secret recovery phrase", "Seed phrase", "Private key"] {
+            assert!(blocked(&typing_in("text area", "", label)), "{label}");
+        }
+        // A search box: never a secret field by its words, even one labelled exactly "Secret Santa".
+        assert!(!blocked(&typing_in("search field", "", "Search PIN codes and tokens")));
+        assert!(!blocked(&typing_in("search field", "", "Secret Santa")));
+        assert!(!blocked(&typing_in("AXTextField", "AXSearchField", "Secret Santa")));
+        assert!(!blocked(&typing_in("AXTextField", "AXSearchField", "Search passwords")));
+        // A field marked secure stays blocked whatever its kind.
+        assert!(blocked(&UiAction { secure: true, ..typing_in("text area", "", "Notes") }));
+        assert!(blocked(&UiAction { secure: true, ..typing_in("search field", "", "Search") }));
+    }
+
+    #[test]
+    fn secret_box_rule_by_label_attributes_and_wallet_words() {
+        // (a) A short own label, filler words dropped.
+        for label in ["Password", "Paste your API key here", "Client secret", "Your recovery code"] {
+            assert!(is_secret_box(label, "", ""), "{label}");
+        }
+        for label in ["Comment on the token guide", "Message #secret-santa", "Notes about the secret plan", ""] {
+            assert!(!is_secret_box(label, "", ""), "{label:?}");
+        }
+        // Every phrase of the single-line list, as the short label of a box.
+        for phrase in SECRET_FIELDS {
+            assert!(is_secret_box(&format!("Paste your {phrase} here"), "", ""), "{phrase}");
+        }
+        // (b) A secret word in the box's own attributes, whatever its label.
+        for attributes in ["password-input", "api_key", "user pin", "clientSecret"] {
+            assert!(is_secret_box("Notes", "", attributes), "{attributes}");
+        }
+        // The browser joins name, id, test id, and autocomplete: a secret word in the id alone, or in the autocomplete alone.
+        assert!(is_secret_box("Notes", "", "recovery-code"), "an id of recovery-code");
+        assert!(is_secret_box("Notes", "", "api-token"), "an autocomplete of api-token");
+        assert!(!is_secret_box("Notes", "", "comment-body new_comment_field"));
+        // Wallet and key phrases anywhere in its own words, as before.
+        assert!(is_secret_box("Import", "Paste the seed phrase of your wallet", ""));
+        assert!(is_secret_box("Secret recovery phrase for the wallet you are importing today", "", ""));
+    }
+
+    /// Fake keys in each real shape, put together here so that no scanner reads a key in the source.
+    pub(crate) fn fake_credentials() -> Vec<String> {
+        let pem = ["-----BEGIN ", "EXAMPLE KEY-----\nMIIBVwIBADANBgkqhkiG9w0BAQEFAASCAUEwggE9AgEAAkEAq7\n-----END ", "EXAMPLE KEY-----"].concat();
+        vec![
+            pem.clone(),
+            pem.replace('\n', " "),
+            ["sk", "-", &"Ab1".repeat(8)].concat(),
+            ["sk", "_", &"Cd2".repeat(8)].concat(),
+            ["rk", "_", &"Ef3".repeat(8)].concat(),
+            ["gh", "p_", &"A1".repeat(18)].concat(),
+            ["gh", "s_", &"B2".repeat(18)].concat(),
+            ["github", "_pat_", &"C3d".repeat(28)].concat(),
+            ["xo", "xb-", "1234567890", "-abcdefghij"].concat(),
+            ["AK", "IA", &"A1B2".repeat(4)].concat(),
+            ["ey", "JhbGciOiJIUzI1NiJ9", ".", "eyJzdWIiOiIxMjM0In0", ".", "c2lnbmF0dXJlLWV4YW1wbGU"].concat(),
+            format!("Here it is: {} keep it safe", ["sk", "-", &"Xy9".repeat(8)].concat()),
+            "a1B2".repeat(10),
+            format!("\n  {}  \n", "Zz9".repeat(12)),
+            ["a1B2c3D4e5F6g7H8", "\n", "i9J0k1L2m3N4o5P6", "\n", "q7R8s9"].concat(),
+        ]
+    }
+
+    #[test]
+    fn a_box_that_holds_a_credential_is_known_and_ordinary_text_is_not() {
+        for key in fake_credentials() {
+            assert!(holds_credential(&key), "{key:?}");
+        }
+        for plain in [
+            "xoxo",
+            "sk-learn is a good library",
+            "The commit 3f2a9c4e8b1d7f6a0c5e2b9d4f8a1c3e7b5d9f2a fixed it.",
+            "https://example.com/abcdefghijkl",
+            &"Q".repeat(40),
+            &"7".repeat(40),
+            "hello world",
+            "",
+            "risk-assessment-for-the-second-quarter-of-the-year",
+            "xoxb without digits",
+        ] {
+            assert!(!holds_credential(plain), "{plain:?}");
+        }
+    }
+
+    #[test]
+    fn a_running_task_follows_the_stricter_of_its_starting_mode_and_the_mode_set_now() {
+        let send = UiAction { app: "Mail", bundle_id: "com.apple.mail", ..press("Send") };
+        let save = press("Save");
+        let rules = CustomRules::default;
+        let switched = |started, now| RunningModes { started, started_rules: rules(), now, now_rules: rules() };
+        let pauses = |v: Verdict| matches!(v, Verdict::Pause(_));
+        // Rogue to Auto: the next risky step asks.
+        assert!(pauses(switched(PermissionMode::Rogue, PermissionMode::Auto).decide(&send)));
+        // Auto to Rogue: nothing changes for the running task.
+        assert!(pauses(switched(PermissionMode::Auto, PermissionMode::Rogue).decide(&send)));
+        assert!(!switched(PermissionMode::Auto, PermissionMode::Rogue).asks_nothing());
+        // Manual to Auto: still asks before every step, as Manual.
+        assert!(pauses(switched(PermissionMode::Manual, PermissionMode::Auto).decide(&save)));
+        assert!(switched(PermissionMode::Manual, PermissionMode::Auto).asks_every_action());
+        // Auto to Manual: every step asks from the next one.
+        assert!(pauses(switched(PermissionMode::Auto, PermissionMode::Manual).decide(&save)));
+        // Auto and Custom: stricter only where the new rules ask for more, and never looser than the start.
+        let strict = CustomRules { change: Rule::Ask, ..allow_everything() };
+        let loose = CustomRules { change: Rule::Allow, send: Rule::Allow, ..CustomRules::default() };
+        let to_custom = |r: CustomRules| RunningModes { started: PermissionMode::Auto, started_rules: rules(), now: PermissionMode::Custom, now_rules: r };
+        assert!(pauses(to_custom(strict).decide(&save)), "the new rules ask before a change, so it asks");
+        assert!(pauses(to_custom(loose.clone()).decide(&send)), "the new rules would allow sending; Auto's question stays");
+        assert!(!pauses(to_custom(loose).decide(&save)));
+        // A hard limit holds whatever the modes, and Rogue alone asks nothing.
+        let password = UiAction { kind: UiKind::Type, role: "AXTextField", subrole: "AXSecureTextField", label: "Password", text: "x", app: "Safari", ..UiAction::default() };
+        assert!(matches!(switched(PermissionMode::Rogue, PermissionMode::Rogue).decide(&password), Verdict::Block(_)));
+        assert!(RunningModes::same(PermissionMode::Rogue, rules()).asks_nothing());
+        assert!(matches!(RunningModes::same(PermissionMode::Rogue, rules()).decide(&send), Verdict::Run(_)));
     }
 }

@@ -12,6 +12,7 @@ import { Button } from '@ui/components/button';
 import { cn } from '@ui/components/cn';
 import { FrameLayer, PixelSpinner } from '@ui/components/pixel';
 import { PixelIcon } from '@ui/icons/PixelIcon';
+import { BuddiesCard } from './buddies-card';
 import { FLOW } from './flow';
 import { createStore, useStore } from './store';
 
@@ -88,6 +89,7 @@ export function TaskFeed({ planId }: { planId: string }) {
 
   return (
     <section aria-label={`What ${FLOW} is doing`} aria-live="polite" className="flex flex-col gap-2 border-t border-ink px-4 py-3">
+      <BuddiesCard planId={planId} />
       {hidden > 0 && <p className="font-pixel text-px-1 text-ink-faint">{hidden} earlier {hidden === 1 ? 'entry' : 'entries'}</p>}
       <ol className="flex flex-col gap-2">
         {shown.map((e) => {
@@ -122,7 +124,7 @@ export function TaskFeed({ planId }: { planId: string }) {
               return (
                 <li key={e.key} className={cn('flex flex-col gap-2 border-2 border-ink bg-paper px-3 py-2', e.answered && 'opacity-60')}>
                   <p className="font-pixel text-px-1 text-ink">Needs your OK: {e.title}</p>
-                  <p className="text-[14px] leading-5 text-ink-muted">{e.reason}</p>
+                  <p className="break-words text-[14px] leading-5 text-ink-muted">{e.reason}</p>
                   {!e.answered && !finished && (
                     <span className="flex gap-2">
                       <Button size="sm" loading={busy === e.requestId} onClick={() => void answer(e.requestId, true)}>

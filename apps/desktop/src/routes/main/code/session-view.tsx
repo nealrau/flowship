@@ -13,15 +13,16 @@ import { Terminal } from '@ui/components/terminal';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import type { RiskLevel } from '@/bridge/types';
 import { useRemainingHeight } from '../pages';
+import { WORDS } from '@/lib/system-words';
 import type { CodeSession, Prompt } from './use-code-session';
 import { usageText } from './terminal-format';
 
 const RISK_LINE: Partial<Record<RiskLevel, string>> = {
-  install: 'This installs software on your Mac.',
+  install: `This installs software on your ${WORDS.computer}.`,
   delete: 'This deletes files, and they may not come back.',
   send: 'This sends something over the network.',
   spend: 'This can cost money.',
-  settings: 'This changes a setting on your Mac.',
+  settings: `This changes a setting on your ${WORDS.computer}.`,
 };
 
 function promptTitle(prompt: Prompt): string {

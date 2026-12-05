@@ -8,23 +8,7 @@ use flowship_mcp::schema;
 use serde_json::{Value, json};
 use support::*;
 
-const NAMES: [&str; 15] = [
-    "status",
-    "screen",
-    "find",
-    "press",
-    "type",
-    "set_value",
-    "key",
-    "scroll",
-    "menu",
-    "open",
-    "tabs",
-    "look",
-    "point",
-    "say",
-    "log",
-];
+const NAMES: [&str; 15] = ["status", "screen", "find", "press", "type", "set_value", "key", "scroll", "menu", "open", "tabs", "look", "point", "say", "log"];
 const READ_ONLY: [&str; 5] = ["status", "screen", "find", "look", "log"];
 const NOT_DESTRUCTIVE: [&str; 5] = ["scroll", "open", "tabs", "point", "say"];
 
@@ -37,17 +21,20 @@ fn listed_tools() -> Vec<Value> {
 }
 
 #[test]
+fn status_advertises_watch_and_ghost_only() {
+    let tools = listed_tools();
+    let status = tools.iter().find(|t| t["name"] == "status").expect("status");
+    assert_eq!(status["outputSchema"]["properties"]["execution_mode"]["enum"], json!(["watch", "ghost"]), "the old name stays out of the advertised enum");
+}
+
+#[test]
 fn names_follow_the_mcp_rules_and_stay_short() {
     let tools = listed_tools();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, NAMES, "deterministic order, no flow_ prefix");
     for name in names {
         assert!(!name.is_empty() && name.len() <= 64, "{name}");
-        assert!(
-            name.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c)),
-            "{name}"
-        );
+        assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c)), "{name}");
     }
 }
 
@@ -62,38 +49,17 @@ fn descriptions_are_factual() {
         let description = t["description"].as_str().unwrap();
         assert!(description.len() > 60, "{name}");
         let lower = format!(" {} ", description.to_lowercase());
-        for imperative in [
-            " you ",
-            " your ",
-            "you'",
-            "always use",
-            "never try",
-            "make sure",
-            "be sure",
-            " please ",
-            "call this",
-            "use this tool",
-        ] {
-            assert!(
-                !lower.contains(imperative),
-                "{name} tells the model what to do: {imperative:?}"
-            );
+        for imperative in [" you ", " your ", "you'", "always use", "never try", "make sure", "be sure", " please ", "call this", "use this tool"] {
+            assert!(!lower.contains(imperative), "{name} tells the model what to do: {imperative:?}");
         }
         assert!(!description.contains('\u{2014}'), "{name} has an em dash");
     }
     let mut mcp = Mcp::start(config(&temp_socket("none")));
     let init = mcp.init_legacy("2025-11-25");
     mcp.close().unwrap();
-    let instructions = init["result"]["instructions"]
-        .as_str()
-        .unwrap()
-        .to_lowercase();
+    let instructions = init["result"]["instructions"].as_str().unwrap().to_lowercase();
     assert!(!instructions.contains(" you "), "{instructions}");
-    assert!(
-        instructions.len() <= 600,
-        "keep the instructions short: {}",
-        instructions.len()
-    );
+    assert!(instructions.len() <= 600, "keep the instructions short: {}", instructions.len());
 }
 
 #[test]
@@ -104,19 +70,13 @@ fn schemas_are_valid_and_examples_match() {
         schema::check(input).unwrap_or_else(|e| panic!("{name} input: {e}"));
         assert_eq!(input["type"], "object", "{name}");
         assert_eq!(input["additionalProperties"], false, "{name}");
-        assert!(
-            input.get("anyOf").is_none() && input.get("oneOf").is_none(),
-            "{name}: keep schemas plain"
-        );
+        assert!(input.get("anyOf").is_none() && input.get("oneOf").is_none(), "{name}: keep schemas plain");
         schema::validate(input, &sample_args(name)).unwrap_or_else(|e| panic!("{name} args: {e}"));
 
         let output = &t["outputSchema"];
         schema::check(output).unwrap_or_else(|e| panic!("{name} output: {e}"));
         assert_eq!(output["type"], "object", "{name}");
-        assert!(
-            output["properties"]["verdict"].is_object(),
-            "{name} reports the verdict"
-        );
+        assert!(output["properties"]["verdict"].is_object(), "{name} reports the verdict");
         let mut example = sample_result(name);
         if name == "look" {
             example["image"].as_object_mut().unwrap().remove("data");
@@ -130,12 +90,7 @@ fn annotations_are_explicit() {
     for t in listed_tools() {
         let name = t["name"].as_str().unwrap();
         let a = &t["annotations"];
-        for hint in [
-            "readOnlyHint",
-            "destructiveHint",
-            "idempotentHint",
-            "openWorldHint",
-        ] {
+        for hint in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] {
             assert!(a[hint].is_boolean(), "{name} {hint}");
         }
         if READ_ONLY.contains(&name) {
@@ -144,11 +99,7 @@ fn annotations_are_explicit() {
             assert_eq!(a["openWorldHint"], false, "{name}");
         } else {
             assert_eq!(a["readOnlyHint"], false, "{name}");
-            assert_eq!(
-                a["destructiveHint"],
-                !NOT_DESTRUCTIVE.contains(&name),
-                "{name}"
-            );
+            assert_eq!(a["destructiveHint"], !NOT_DESTRUCTIVE.contains(&name), "{name}");
         }
     }
 }

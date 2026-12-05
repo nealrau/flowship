@@ -5,8 +5,8 @@
  * The ring: a band in `mark` yellow frames the whole screen (a solid band that
  * breathes between 2 and 4 px in 600 ms steps, a two-band dithered inner edge,
  * stepped inner corners). It stays up for as long as Flow works on a task, in
- * Watch and Ninja mode (user request: "ALL while Flow is working, the borders
- * should be there"); Ninja's band holds still at 3 px. After five minutes on
+ * Watch and Ghost mode (user request: "ALL while Flow is working, the borders
+ * should be there"); Ghost's band holds still at 3 px. After five minutes on
  * one task it turns rainbow, the hues stepping around the screen. On a display
  * with a notch the band bends down around the notch, with stepped corners.
  *
@@ -17,8 +17,10 @@
  * curve at the display's frame rate, waits where it last acted while Flow
  * thinks, and its first move comes out from the banner, so it never jumps
  * across the screen. A tag sits beside it; it plays click and think, and the
- * target gets a stepped dotted outline. Ninja mode: the ring, a smaller banner while Flow
- * works on a task, and the cursor with a smaller tag; no outline.
+ * target gets a stepped dotted outline. Ghost mode (idea 3): one sign only, the
+ * indicator under the notch (ghost-indicator.tsx) with the app Flow is using and
+ * Stop; no ring, no banner, no cursor, no outline, no caption. When Flow waits
+ * to use the app the user is in, the indicator says so and offers Use it now.
  *
  * Nothing takes clicks except the banner (pointer-events none everywhere else;
  * the native window takes clicks only while the pointer is over the banner,
@@ -43,11 +45,32 @@ import { FlowCursor, flowCursorHotspot, type FlowCursorState } from '@ui/icons/F
 import { glideMs, glidePoint } from './cursor-motion';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from '@/routes/main/agent/flow';
+import type { GhostApp, GhostWait } from '@/bridge/areas/ghost';
+import { GhostIndicator, WARNING_MS, indicatorPlace, overlayParts } from './ghost-indicator';
+import { ghostRogueWarning } from '@/routes/main/agent/execution';
 import { splitAtRange, stopSpeaking, useSpeech } from '@/routes/main/agent/speech';
 
 type CursorAction = NonNullable<AgentVisual['cursor']>['action'];
 
 /* ------------------------------------------------------------- the feed */
+
+/**
+ * Windows covers each monitor with an overlay window of its own (builder-windows, W39): the main one loads
+ * #/overlay, every other one #/overlay?screen=<id>, and each picture Windows sends for another monitor carries
+ * that monitor's id, in that monitor's own pixels. A page keeps only its own pictures. Only the main overlay has
+ * the banner and takes clicks. macOS has one overlay and sends no id, so nothing changes there.
+ */
+export function overlayScreen(route: string): string | null {
+  const query = route.split('?')[1];
+  return query ? new URLSearchParams(query).get('screen') : null;
+}
+
+/** The picture is meant for the overlay of `screen` (null: the main one). */
+export function meantFor(visual: AgentVisual, screen: string | null): boolean {
+  return ((visual as AgentVisual & { screen?: string }).screen ?? null) === screen;
+}
+
+const OWN_SCREEN = typeof window === 'undefined' ? null : overlayScreen(currentRoute());
 
 // Kept outside React, so a screen that mounts mid-run (or the overlay window
 // after a reload) starts from the latest picture instead of a blank one.
@@ -92,6 +115,7 @@ function prefersReducedMotion(): boolean {
 }
 
 function receive(visual: AgentVisual) {
+  if (!meantFor(visual, OWN_SCREEN)) return;
   const wait = holdUntil - Date.now();
   if (wait <= 0) {
     window.clearTimeout(holdTimer);
@@ -113,14 +137,38 @@ function receive(visual: AgentVisual) {
 // Flow working on a task, from start to end: the ring stays up between actions.
 let working: AgentWorking = { active: false, mode: 'watch', since: 0 };
 const workingListeners = new Set<() => void>();
+// Ghost mode's indicator: the app Flow last used while it works, and what it waits for.
+let ghost: { app: GhostApp; wait: GhostWait } = { app: {}, wait: { active: false } };
+// Browser preview only: "?ghost=Safari" shows Ghost mode's indicator working in that app, "&wait" waiting for it.
+if (!isNative && typeof location !== 'undefined') {
+  const q = new URLSearchParams(location.search);
+  const app = q.get('ghost');
+  if (app !== null) {
+    const name = app || 'Safari';
+    working = { active: true, mode: 'ghost', since: Date.now(), planId: 'preview' };
+    ghost = { app: { app: name, appId: 'com.apple.Safari' }, wait: q.has('wait') ? { active: true, app: name, appId: 'com.apple.Safari' } : { active: false } };
+  }
+}
+const setGhost = (next: Partial<typeof ghost>) => {
+  ghost = { ...ghost, ...next };
+  workingListeners.forEach((listener) => listener());
+};
 
 const unlisten = [
-  bridge.on('agent-visual', receive),
+  bridge.on('agent-visual', (visual) => {
+    const named = visual as AgentVisual & GhostApp;
+    if (visual.active && named.app) setGhost({ app: { app: named.app, appId: named.appId } });
+    receive(visual);
+  }),
   bridge.on('agent-working', (next) => {
     working = next;
-    if (!next.active) lastSpot = null;
+    if (!next.active) {
+      lastSpot = null;
+      ghost = { app: {}, wait: { active: false } };
+    }
     workingListeners.forEach((listener) => listener());
   }),
+  bridge.on('ghost-wait', (wait) => setGhost({ wait })),
   // Flow's own plans only: another agent's "mcp-" questions are stopped through bridge.mcp.
   bridge.on('agent-plan', (plan) => {
     if (!plan.id.startsWith('mcp-')) publish({ planId: plan.id });
@@ -141,6 +189,23 @@ const subscribeWorking = (listener: () => void) => {
   return () => workingListeners.delete(listener);
 };
 const useWorking = () => useSyncExternalStore(subscribeWorking, () => working, () => working);
+const useGhost = () => useSyncExternalStore(subscribeWorking, () => ghost, () => ghost);
+
+/** The Ghost and Rogue warning while a run that has both is in its first moments. */
+function useStartWarning(work: AgentWorking): string | null {
+  const rogue = (work as AgentWorking & { rogue?: boolean }).rogue === true;
+  const text = work.active && rogue ? ghostRogueWarning(work.mode, 'rogue') : null;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!text) return;
+    setNow(Date.now());
+    const left = work.since + WARNING_MS - Date.now();
+    if (left <= 0) return;
+    const id = window.setTimeout(() => setNow(Date.now()), left + 50);
+    return () => window.clearTimeout(id);
+  }, [text, work.since]);
+  return text && now - work.since < WARNING_MS ? text : null;
+}
 
 /** True once Flow has worked on the current task for five minutes. */
 function useRainbow(work: AgentWorking): boolean {
@@ -182,7 +247,7 @@ function useNotch(wanted: boolean): ScreenNotch | null {
 
 /**
  * Flow's pixel mouse (FlowCursor, packages/ui). Think twinkles at 6 fps; a click
- * plays its two frames once (100 ms each) and then rests on point. Ninja mode
+ * plays its two frames once (100 ms each) and then rests on point. Ghost mode
  * stays calm: no click ripple. Reduced motion: one still frame per state.
  */
 function CursorSprite({ action, seq, scale, calm, reduced }: { action: CursorAction; seq: number; scale: number; calm: boolean; reduced: boolean }) {
@@ -558,6 +623,7 @@ export interface AgentOverlayProps {
 export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps = {}) {
   const { visual, seq, planId: lastPlanId } = useFeed();
   const work = useWorking();
+  const ghostState = useGhost();
   const reduced = useReducedMotion();
   const { w, h } = useViewport();
   const onOverlayPage = currentRoute().startsWith('/overlay');
@@ -583,16 +649,24 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   // Flow's own task keeps the overlay up from start to finish, between actions too.
   const ownWork = work.active && !client;
   // `when` is the Agent screen's word on its own plan; another agent's run shows regardless.
-  const shown = (client ? true : when) && (visual.active || ownWork) && stoppedAt !== seq && !(client && client === stoppedClient);
-  const watch = (visual.active ? visual.mode : work.mode) === 'watch';
+  const waiting = ghostState.wait.active;
+  const shown = (client ? true : when) && (visual.active || ownWork || waiting) && stoppedAt !== seq && !(client && client === stoppedClient);
+  const mode = visual.active ? visual.mode : work.active ? work.mode : waiting ? 'ghost' : visual.mode;
+  const watch = mode === 'watch';
+  // Ghost mode: the indicator and nothing else (idea 3).
+  const parts = overlayParts(mode);
+  // Ghost and Rogue for this run (a request may ask for Ghost): the warning shows on the indicator as the run starts.
+  const ghostWarning = useStartWarning(work);
   const scale = watch ? 2 : 1;
   const rainbow = longWork && ownWork;
-  const bannerUp = shown && (watch || ownWork);
+  // The banner is on the main overlay only (Windows has one overlay per monitor). In Ghost mode it is the indicator.
+  const bannerUp = shown && (parts.indicator || watch || ownWork) && OWN_SCREEN === null;
   const bannerRef = useRef<HTMLDivElement | null>(null);
 
   // The native window takes clicks only over the banner; tell it where the banner is.
   useLayoutEffect(() => {
-    if (!onOverlayPage) return;
+    // Another monitor's overlay never takes clicks, and must not clear the main one's.
+    if (!onOverlayPage || OWN_SCREEN !== null) return;
     const node = bannerRef.current;
     const clear = () => void bridge.agent.overlayHits([]).catch(() => {});
     if (!bannerUp || !node) {
@@ -610,7 +684,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
       observer.disconnect();
       clear();
     };
-  }, [bannerUp, onOverlayPage, notch?.height]);
+  }, [bannerUp, onOverlayPage, notch?.height, parts.indicator, waiting]);
 
   // As its own page (the native overlay window), the page itself must be see-through.
   useEffect(() => {
@@ -654,7 +728,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
     return () => window.removeEventListener('keydown', onKey, true);
   }, [shown, watch]);
 
-  const cursor = shown ? visual.cursor : undefined;
+  const cursor = shown && parts.cursor ? visual.cursor : undefined;
   // Between actions the cursor waits where it last acted (in Watch mode it shows,
   // thinking), so the next move starts there instead of jumping across the screen.
   const parked = shown && ownWork && !cursor;
@@ -707,7 +781,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
     const id = window.setTimeout(() => setLingering(false), 1200);
     return () => window.clearTimeout(id);
   }, [speech]);
-  const captioned = Boolean(speech && ours && captionAt && (speech.state === 'speaking' || lingering));
+  const captioned = parts.caption && Boolean(speech && ours && captionAt && (speech.state === 'speaking' || lingering));
 
   if (!shown && !captioned) return null;
 
@@ -732,11 +806,11 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
 
   const overlay = (
     <div className="pointer-events-none fixed inset-0 z-[1200]" data-agent-overlay={shown ? visual.mode : 'caption'}>
-      {shown && (watch || ownWork) && <Ring w={w} h={h} reduced={reduced} notch={notch} rainbow={rainbow} calm={!watch} />}
-      {shown && watch && visual.target && <TargetOutline target={visual.target} reduced={reduced} />}
+      {shown && parts.ring && (watch || ownWork) && <Ring w={w} h={h} reduced={reduced} notch={notch} rainbow={rainbow} calm={!watch} />}
+      {shown && parts.outline && watch && visual.target && <TargetOutline target={visual.target} reduced={reduced} />}
       {captioned && speech && captionStyle && <Caption speech={speech} style={captionStyle} watch={watch} />}
 
-      {shown && pos && (
+      {shown && parts.cursor && pos && (
         <>
           <div aria-hidden className="fixed" style={{ left: pos.x - hotspot.x, top: pos.y - hotspot.y }}>
             <CursorSprite action={action === 'click' && !arrived ? 'move' : action} seq={seq} scale={scale} calm={!watch} reduced={reduced} />
@@ -758,7 +832,22 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
         </>
       )}
 
-      {bannerUp && (
+ {bannerUp && parts.indicator && (
+        <GhostIndicator
+          ref={bannerRef}
+          app={ghostState.app.app}
+          appId={ghostState.app.appId}
+          client={client}
+          waitingFor={waiting ? (ghostState.wait.app ?? null) : null}
+          waitingForId={waiting ? (ghostState.wait.appId ?? null) : null}
+          style={indicatorPlace(w, notch)}
+          onStop={() => stopRef.current()}
+          warning={ghostWarning}
+          onUseNow={() => void bridge.ghost.useAppNow(ghostState.wait.planId ?? '').catch(() => {})}
+        />
+      )}
+
+      {bannerUp && parts.banner && (
         <div className="fixed inset-x-0 top-0 flex justify-center px-4" style={{ paddingTop: notch ? Math.round(notch.height) + 10 : 14 }}>
           <div ref={bannerRef} className="pointer-events-auto relative isolate flex max-w-[min(680px,100%)] items-center gap-3 py-1.5 pr-1.5 pl-3" data-overlay-banner>
             <FrameLayer lg shadow />

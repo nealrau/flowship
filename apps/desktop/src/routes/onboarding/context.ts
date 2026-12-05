@@ -10,14 +10,17 @@ import type {
 import type { ApprovalDecision } from '@ui/components/approval-card';
 import type { FlowMode } from '@ui/components/pixel';
 import type { Practice } from './use-practice';
-import type { LearnedItem } from './chat-learn';
+import type { InterviewQuestion, LearnedItem } from '@/bridge/areas/privacy';
 import type { Platform, StepId } from './steps';
 
 export interface Memory {
   /** Getting to know you: where the conversation is, the answer being written, and what Flow learned. */
   chat: {
     phase: 'intro' | 'ask' | 'react' | 'summary';
-    index: number;
+    /** The question being asked, from the interview engine. */
+    question: InterviewQuestion | null;
+    /** The question after the reaction, or null when the interview is complete. */
+    pending: InterviewQuestion | null;
     answer: string;
     /** The last spoken answer, for pace and fillers. */
     heard: HistoryEntry | null;
@@ -52,7 +55,7 @@ export const SPOKEN_TASK =
 
 export function initialMemory(): Memory {
   return {
-    chat: { phase: 'intro', index: 0, answer: '', heard: null, reaction: '', learned: [] },
+    chat: { phase: 'intro', question: null, pending: null, answer: '', heard: null, reaction: '', learned: [] },
     practice: { entry: null, text: '', lessons: { talk: false, handsFree: false, cancel: false } },
     modes: { tab: 'scribe' },
     scribe: { entry: null, text: '' },
@@ -71,6 +74,8 @@ export interface OnboardingEnv {
   permissions: PermissionStatus | null;
   settings: Settings | null;
   updateSettings: (patch: Partial<Settings>) => Promise<void>;
+  /** Reads the settings again after the interview changed them in the app. */
+  reloadSettings: () => Promise<void>;
   models: ModelInfo[];
   reduced: boolean;
   practice: Practice;
@@ -81,6 +86,8 @@ export interface OnboardingEnv {
   goTo: (step: StepId) => void;
   /** The current step's heading, focused when the step changes. */
   headingRef: RefObject<HTMLHeadingElement | null>;
+  /** FlowShip stopped in the middle of setup and is back on the step it was on (a restart for a permission, most often). */
+  cameBack: boolean;
 }
 
 export const OnboardingContext = createContext<OnboardingEnv | null>(null);

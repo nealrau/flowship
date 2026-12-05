@@ -16,14 +16,7 @@ use support::*;
 const BIN: &str = env!("CARGO_BIN_EXE_flowship-mcp");
 
 fn spawn(socket: &std::path::Path) -> Child {
-    Command::new(BIN)
-        .env("FLOWSHIP_SOCKET", socket)
-        .env("FLOWSHIP_MCP_LOG", "debug")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start flowship-mcp")
+    Command::new(BIN).env("FLOWSHIP_SOCKET", socket).env("FLOWSHIP_MCP_LOG", "debug").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start flowship-mcp")
 }
 
 fn wait_exit(child: &mut Child) -> std::process::ExitStatus {
@@ -32,10 +25,7 @@ fn wait_exit(child: &mut Child) -> std::process::ExitStatus {
         if let Some(status) = child.try_wait().unwrap() {
             return status;
         }
-        assert!(
-            Instant::now() < deadline,
-            "flowship-mcp did not exit after stdin closed"
-        );
+        assert!(Instant::now() < deadline, "flowship-mcp did not exit after stdin closed");
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -85,9 +75,7 @@ fn stdout_carries_only_json_rpc() {
     let deadline = Instant::now() + WAIT;
     while answered.len() < 9 {
         let left = deadline.saturating_duration_since(Instant::now());
-        let line = rx
-            .recv_timeout(left)
-            .unwrap_or_else(|_| panic!("missing answers; got {lines:?}"));
+        let line = rx.recv_timeout(left).unwrap_or_else(|_| panic!("missing answers; got {lines:?}"));
         if let Ok(v) = serde_json::from_str::<Value>(&line)
             && (v.get("result").is_some() || v.get("error").is_some())
         {
@@ -102,38 +90,18 @@ fn stdout_carries_only_json_rpc() {
     let log = err_reader.join().unwrap();
 
     for line in &lines {
-        let v: Value = serde_json::from_str(line)
-            .unwrap_or_else(|e| panic!("stdout line is not JSON ({e}): {line}"));
+        let v: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("stdout line is not JSON ({e}): {line}"));
         assert_eq!(v["jsonrpc"], "2.0", "{line}");
-        let is_response =
-            v.get("id").is_some() && (v.get("result").is_some() != v.get("error").is_some());
+        let is_response = v.get("id").is_some() && (v.get("result").is_some() != v.get("error").is_some());
         let is_notification = v.get("id").is_none() && v["method"].is_string();
-        assert!(
-            is_response || is_notification,
-            "not a JSON-RPC message: {line}"
-        );
-        assert!(
-            !line.contains("flowship-mcp info"),
-            "a log line reached stdout: {line}"
-        );
+        assert!(is_response || is_notification, "not a JSON-RPC message: {line}");
+        assert!(!line.contains("flowship-mcp info"), "a log line reached stdout: {line}");
     }
-    assert!(
-        log.contains("flowship-mcp info: serving MCP on stdio"),
-        "{log}"
-    );
-    assert!(
-        log.contains("flowship-mcp debug: request tools/call"),
-        "{log}"
-    );
-    assert!(
-        !log.contains("hello\nworld") && !log.contains("hello\\nworld"),
-        "tool arguments are never logged"
-    );
+    assert!(log.contains("flowship-mcp info: serving MCP on stdio"), "{log}");
+    assert!(log.contains("flowship-mcp debug: request tools/call"), "{log}");
+    assert!(!log.contains("hello\nworld") && !log.contains("hello\\nworld"), "tool arguments are never logged");
     for line in log.lines() {
-        assert!(
-            line.starts_with("flowship-mcp "),
-            "stray stderr output: {line}"
-        );
+        assert!(line.starts_with("flowship-mcp "), "stray stderr output: {line}");
     }
 }
 
@@ -147,12 +115,7 @@ fn exits_cleanly_when_flowship_is_missing() {
     stdout.read_line(&mut line).unwrap();
     let v: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(v["result"]["isError"], true);
-    assert!(
-        v["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("open FlowShip")
-    );
+    assert!(v["result"]["content"][0]["text"].as_str().unwrap().contains("open FlowShip"));
     drop(stdin);
     assert!(wait_exit(&mut child).success());
 }
@@ -161,17 +124,11 @@ fn exits_cleanly_when_flowship_is_missing() {
 fn version_and_help_flags() {
     let out = Command::new(BIN).arg("--version").output().unwrap();
     assert!(out.status.success());
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap().trim(),
-        format!("flowship-mcp {}", env!("CARGO_PKG_VERSION"))
-    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), format!("flowship-mcp {}", env!("CARGO_PKG_VERSION")));
     let out = Command::new(BIN).arg("--help").output().unwrap();
     assert!(out.status.success());
     let help = String::from_utf8(out.stdout).unwrap();
-    assert!(
-        help.contains("FLOWSHIP_SOCKET") && help.contains("never starts FlowShip"),
-        "{help}"
-    );
+    assert!(help.contains("FLOWSHIP_SOCKET") && help.contains("never starts FlowShip"), "{help}");
     assert!(!help.contains('{'), "brand placeholders are filled: {help}");
     let out = Command::new(BIN).arg("--bogus").output().unwrap();
     assert_eq!(out.status.code(), Some(2));

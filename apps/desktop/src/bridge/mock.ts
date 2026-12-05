@@ -4,13 +4,22 @@
  * Nothing here touches the network, the microphone, or the clipboard.
  */
 import type {
-  UpdateStatus,
   ActionLogEntry, AgentExecution, AgentPlan, Bridge, BridgeEvents, BubbleSnapshot, CodeEvent, DictionaryEntry, HistoryEntry,
   ModelInfo, PermissionKind, PermissionState, PermissionStatus, PlanStep, ProviderId, ProviderKeyStatus, Settings,
   McpClient, Snippet, SpeechState, StructuredTask, SystemInfo, UsageDay, VoiceInfo,
 } from './types';
 import { PROVIDERS, detectProvider, maskKey } from '@/lib/providers';
+import { runsOnLine, shownName } from '@/lib/model-names';
 import { mockContext, mockContextSettings } from './mock-context';
+import { browserDefaults, browserMock } from './areas/browser';
+import { buddyDefaults, buddyMock } from './areas/buddies';
+import { deviceDefaults, deviceMock } from './areas/device';
+import { ghostDefaults, ghostMock } from './areas/ghost';
+import { planDefaults, planMock } from './areas/plan';
+import { privacyDefaults, privacyMock } from './areas/privacy';
+import { providerDefaults, providerMock } from './areas/providers';
+import { triggerDefaults, triggerMock } from './areas/triggers';
+import { updateDefaults, updatesMock } from './areas/updates';
 import { shapeSpokenTask } from '@/lib/task-shaper';
 import { applyPermissions, DEFAULT_CUSTOM_RULES } from '@/lib/permissions';
 import { CALENDAR_DAYS, estimateTokens, localDate, usageStats } from '@/lib/streak';
@@ -105,6 +114,15 @@ let settings: Settings = {
   context: mockContextSettings(),
   wakeEnabled: true,
   wakeWord: 'Hey Flow',
+  triggers: triggerDefaults,
+  ghost: ghostDefaults,
+  providers: providerDefaults,
+  buddies: buddyDefaults,
+  plan: planDefaults,
+  device: deviceDefaults,
+  privacy: privacyDefaults,
+  browser: browserDefaults,
+  updates: updateDefaults,
 };
 
 const contextMock = mockContext(emit, () => settings.context);
@@ -114,12 +132,15 @@ let permissions: PermissionStatus = {
   accessibility: 'not-determined',
   inputMonitoring: 'not-determined',
   automation: 'not-determined',
+  screenRecording: 'not-determined',
+  contacts: 'not-determined',
+  fullDiskAccess: 'not-determined',
   globeKeyAction: 'emoji',
 };
 
 const system: SystemInfo = {
   platform: 'macos',
-  appVersion: '0.1.2',
+  appVersion: '0.2.0',
   macOS: '27.2',
   chip: 'Apple M-series',
   memoryGb: 16,
@@ -130,27 +151,27 @@ const system: SystemInfo = {
 
 let models: ModelInfo[] = [
   {
-    id: 'parakeet-tdt-0.6b-v2', kind: 'speech', name: 'Parakeet TDT 0.6B v2', source: 'download', sizeBytes: 476_732_896,
+    id: 'parakeet-tdt-0.6b-v2', kind: 'speech', name: shownName('parakeet-tdt-0.6b-v2', 'Speech model'), runsOn: runsOnLine('parakeet-tdt-0.6b-v2'), source: 'download', sizeBytes: 476_732_896,
     languages: 'English', license: 'CC-BY-4.0', status: 'available', recommended: true,
     note: 'Best for English: the most accurate on names and fast enough to feel instant. By NVIDIA under CC-BY-4.0.',
   },
   {
-    id: 'parakeet-tdt-0.6b-v3', kind: 'speech', name: 'Parakeet TDT 0.6B v3', source: 'download', sizeBytes: 486_000_000,
+    id: 'parakeet-tdt-0.6b-v3', kind: 'speech', name: shownName('parakeet-tdt-0.6b-v3', 'Speech model'), runsOn: runsOnLine('parakeet-tdt-0.6b-v3'), source: 'download', sizeBytes: 486_000_000,
     languages: '25 European languages', license: 'CC-BY-4.0', status: 'available',
     note: 'Best for the 25 European languages, English included. By NVIDIA under CC-BY-4.0.',
   },
   {
-    id: 'whisper-large-v3-turbo', kind: 'speech', name: 'Whisper large-v3-turbo', source: 'download', sizeBytes: 537_310_752,
+    id: 'whisper-large-v3-turbo', kind: 'speech', name: shownName('whisper-large-v3-turbo', 'Speech model'), runsOn: runsOnLine('whisper-large-v3-turbo'), source: 'download', sizeBytes: 537_310_752,
     languages: 'About 100 languages', license: 'MIT', status: 'available',
-    note: 'Best for the languages Parakeet does not cover, about 100 in all. By OpenAI under MIT.',
+    note: 'Best for the languages the other two do not cover, about 100 in all. By OpenAI under MIT.',
   },
   {
-    id: 'qwen3-4b-instruct-2507', kind: 'language', name: 'Flow on-device model (Qwen3 4B Instruct)', source: 'download', sizeBytes: 2_497_281_120,
+    id: 'qwen3-4b-instruct-2507', kind: 'language', name: shownName('qwen3-4b-instruct-2507', 'Language model'), runsOn: runsOnLine('qwen3-4b-instruct-2507'), source: 'download', sizeBytes: 2_497_281_120,
     languages: 'English and about 100 more', license: 'Apache-2.0', status: 'ready', recommended: true,
     note: 'Best for this Mac: a 4 billion parameter open model that runs on its GPU. It fixes grammar and punctuation in dictation, edits text by voice, and plans Agent requests, all on device.',
   },
   {
-    id: VOICE_MODEL_ID, kind: 'voice', name: 'Phonon 31M voices', source: 'download', sizeBytes: VOICE_MODEL_BYTES,
+    id: VOICE_MODEL_ID, kind: 'voice', name: shownName(VOICE_MODEL_ID, 'Voices'), runsOn: runsOnLine(VOICE_MODEL_ID), source: 'download', sizeBytes: VOICE_MODEL_BYTES,
     languages: 'English (US and UK)', license: 'Apache-2.0', status: 'available', recommended: true,
     note: 'Five voices for Agent replies: Hadley, Preston, Hugh, Bryony, and Zoey. Runs on your Mac. Until it is here, Flow uses the Mac voice.',
   },
@@ -358,25 +379,8 @@ async function runCodeSession(sessionId: string) {
 
 /* ---------- Updates simulation ---------- */
 
-let update: UpdateStatus = { state: 'idle', channel: 'stable', currentVersion: '0.1.2' };
-
-function setUpdate(next: UpdateStatus) {
-  update = next;
-  emit('update', next);
-}
-
-async function simulateUpdateCheck(): Promise<UpdateStatus> {
-  setUpdate({ ...update, state: 'checking', channel: settings.updateChannel });
-  await wait(600);
-  const version = settings.updateChannel === 'dev' ? '0.2.0-dev.14' : '0.1.1';
-  setUpdate({ ...update, state: 'downloading', version, progress: 0 });
-  for (let p = 0.2; p <= 1.0001; p += 0.2) {
-    await wait(200);
-    setUpdate({ ...update, state: 'downloading', version, progress: Math.min(1, p) });
-  }
-  setUpdate({ ...update, state: 'ready', version, progress: 1, notes: settings.updateChannel === 'dev' ? 'Unstable build from the dev branch.' : 'Faster cleanup, better names from context, and fixes.' });
-  return update;
-}
+// The updater pretends to check, download and relaunch (bridge/areas/updates.ts).
+const updatesApi = updatesMock((status) => emit('update', status), () => settings.updateChannel);
 
 /* ---------- Voice simulation ---------- */
 
@@ -697,7 +701,7 @@ export const mockBridge: Bridge = {
       const contextBefore = settings.context;
       settings = { ...settings, ...patch, context: { ...settings.context, ...patch.context } };
       if (patch.context) contextMock.settingsChanged(contextBefore, settings.context);
-      if (channelChanged) void simulateUpdateCheck();
+      if (channelChanged) void updatesApi.channelChanged();
       if (mcpTurnedOn) startMcpDemo();
       if (patch.mcpEnabled === false) clearTimeout(mcpDemoTimer);
       return settings;
@@ -727,6 +731,11 @@ export const mockBridge: Bridge = {
       if (pane === 'keyboard') {
         await wait(permissionDelay);
         permissions = { ...permissions, globeKeyAction: 'do-nothing' };
+        emit('permissions', permissions);
+      } else if (pane === 'fullDiskAccess') {
+        // No prompt exists for it: the preview pretends the switch was turned on.
+        await wait(permissionDelay);
+        permissions = { ...permissions, fullDiskAccess: 'granted' };
         emit('permissions', permissions);
       }
     },
@@ -976,17 +985,7 @@ export const mockBridge: Bridge = {
       stopSpeech();
     },
   },
-  updates: {
-    async status() {
-      return update;
-    },
-    async check() {
-      return simulateUpdateCheck();
-    },
-    async installAndRelaunch() {
-      setUpdate({ state: 'idle', channel: settings.updateChannel, currentVersion: update.version ?? update.currentVersion });
-    },
-  },
+  updates: updatesApi,
   code: {
     async keys() {
       return keys;
@@ -1048,4 +1047,12 @@ export const mockBridge: Bridge = {
       return '~/Projects/example-app';
     },
   },
+  triggers: triggerMock(emit),
+  ghost: ghostMock(emit),
+  providers: providerMock(emit),
+  buddies: buddyMock(emit),
+  plan: planMock(emit),
+  device: deviceMock(emit),
+  privacy: privacyMock(emit),
+  browser: browserMock(emit),
 };

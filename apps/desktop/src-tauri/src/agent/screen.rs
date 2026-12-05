@@ -19,10 +19,7 @@ pub fn front_window_frame() -> Option<Rect> {
     use core_foundation::dictionary::CFDictionary;
     use core_foundation::number::CFNumber;
     use core_foundation::string::{CFString, CFStringRef};
-    use core_graphics::window::{
-        copy_window_info, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
-        kCGWindowOwnerPID,
-    };
+    use core_graphics::window::{copy_window_info, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly, kCGWindowOwnerPID};
     use std::ffi::c_void;
 
     fn value(dict: &CFDictionary, key: *const c_void) -> Option<CFType> {
@@ -67,7 +64,14 @@ pub fn front_window_frame() -> Option<Rect> {
     None
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Windows: the frontmost ordinary window by z-order (idea 9, `platform::windows`).
+#[cfg(target_os = "windows")]
+pub fn front_window_frame() -> Option<Rect> {
+    let (x, y, width, height) = crate::platform::windows::front_window_frame(150.0)?;
+    Some(Rect { x, y, width, height })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn front_window_frame() -> Option<Rect> {
     None
 }

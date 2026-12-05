@@ -29,13 +29,7 @@ pub enum KnownKind {
 }
 
 impl KnownKind {
-    pub const ALL: [KnownKind; 5] = [
-        KnownKind::Person,
-        KnownKind::App,
-        KnownKind::Site,
-        KnownKind::Place,
-        KnownKind::Word,
-    ];
+    pub const ALL: [KnownKind; 5] = [KnownKind::Person, KnownKind::App, KnownKind::Site, KnownKind::Place, KnownKind::Word];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -68,13 +62,7 @@ pub struct Known {
 
 impl Known {
     pub fn new(kind: KnownKind, name: &str) -> Known {
-        Known {
-            kind,
-            name: name.trim().to_string(),
-            detail: None,
-            app: None,
-            uses: 0,
-        }
+        Known { kind, name: name.trim().to_string(), detail: None, app: None, uses: 0 }
     }
 
     pub fn detail(mut self, detail: &str) -> Known {
@@ -96,19 +84,41 @@ impl Known {
 /// Lowercase letters and digits only: "DeltaMath", "delta math" and
 /// "Delta-Math" all give "deltamath".
 pub fn squash(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 /* ---------------------------------------------------------------- lexicon */
 
 /// Words people use often that older word lists lack.
 const MODERN: &[&str] = &[
-    "app", "apps", "blog", "email", "emails", "emoji", "google", "hashtag", "inbox", "internet",
-    "laptop", "login", "logout", "okay", "online", "password", "podcast", "selfie", "smartphone",
-    "texting", "texted", "update", "updates", "upload", "download", "username", "website", "wifi",
+    "app",
+    "apps",
+    "blog",
+    "email",
+    "emails",
+    "emoji",
+    "google",
+    "hashtag",
+    "inbox",
+    "internet",
+    "laptop",
+    "login",
+    "logout",
+    "okay",
+    "online",
+    "password",
+    "podcast",
+    "selfie",
+    "smartphone",
+    "texting",
+    "texted",
+    "update",
+    "updates",
+    "upload",
+    "download",
+    "username",
+    "website",
+    "wifi",
 ];
 
 /// Ordinary English words, to tell a word from a name: "Will" and "Mark" are
@@ -129,12 +139,7 @@ impl fmt::Debug for Lexicon {
 
 impl Lexicon {
     pub fn from_lines(list: &str) -> Lexicon {
-        let mut words: Vec<&str> = list
-            .lines()
-            .map(str::trim)
-            .filter(|w| w.len() >= 2 && w.chars().all(|c| c.is_ascii_lowercase()))
-            .chain(MODERN.iter().copied())
-            .collect();
+        let mut words: Vec<&str> = list.lines().map(str::trim).filter(|w| w.len() >= 2 && w.chars().all(|c| c.is_ascii_lowercase())).chain(MODERN.iter().copied()).collect();
         words.sort_unstable();
         words.dedup();
         let mut text = String::with_capacity(words.iter().map(|w| w.len()).sum());
@@ -176,30 +181,12 @@ impl Lexicon {
     /// -ing, -ly, -er and possessives ("Wills", "hoping", "Mark's").
     pub fn is_word(&self, word: &str) -> bool {
         let w = lower(word);
-        let w = w
-            .strip_suffix("'s")
-            .or_else(|| w.strip_suffix("\u{2019}s"))
-            .unwrap_or(&w);
+        let w = w.strip_suffix("'s").or_else(|| w.strip_suffix("\u{2019}s")).unwrap_or(&w);
         if self.has(w) {
             return true;
         }
-        const ENDINGS: &[(&str, &str)] = &[
-            ("ies", "y"),
-            ("es", ""),
-            ("s", ""),
-            ("ied", "y"),
-            ("ed", ""),
-            ("ed", "e"),
-            ("ing", ""),
-            ("ing", "e"),
-            ("ly", ""),
-            ("er", ""),
-            ("est", ""),
-        ];
-        ENDINGS.iter().any(|(ending, add)| {
-            w.strip_suffix(ending)
-                .is_some_and(|stem| stem.len() >= 2 && self.has(&format!("{stem}{add}")))
-        })
+        const ENDINGS: &[(&str, &str)] = &[("ies", "y"), ("es", ""), ("s", ""), ("ied", "y"), ("ed", ""), ("ed", "e"), ("ing", ""), ("ing", "e"), ("ly", ""), ("er", ""), ("est", "")];
+        ENDINGS.iter().any(|(ending, add)| w.strip_suffix(ending).is_some_and(|stem| stem.len() >= 2 && self.has(&format!("{stem}{add}"))))
     }
 }
 
@@ -212,10 +199,7 @@ fn ordinary(lexicon: Option<&Lexicon>, word: &str) -> bool {
 
 /// Letters, digits and inner apostrophes only: not addresses, emails, or files.
 fn plain(word: &str) -> bool {
-    word.chars().any(char::is_alphabetic)
-        && word
-            .chars()
-            .all(|c| c.is_alphanumeric() || c == '\'' || c == '\u{2019}')
+    word.chars().any(char::is_alphabetic) && word.chars().all(|c| c.is_alphanumeric() || c == '\'' || c == '\u{2019}')
 }
 
 /// "ashlee's" gives ("ashlee", "'s").
@@ -231,10 +215,8 @@ fn split_possessive(word: &str) -> (&str, &str) {
 }
 
 /// Small words that make a phrase part of ordinary speech ("find my", "out of").
-const FUNCTION_WORDS: &[&str] = &[
-    "a", "an", "the", "my", "your", "our", "his", "her", "their", "its", "me", "you", "it", "of",
-    "in", "on", "at", "to", "for", "and", "or", "with", "from", "by", "up", "out", "is", "be",
-];
+const FUNCTION_WORDS: &[&str] =
+    &["a", "an", "the", "my", "your", "our", "his", "her", "their", "its", "me", "you", "it", "of", "in", "on", "at", "to", "for", "and", "or", "with", "from", "by", "up", "out", "is", "be"];
 
 /// Capitals inside the word, as in DeltaMath, GitHub, iCloud and FaceTime.
 fn camel(name: &str) -> bool {
@@ -254,11 +236,7 @@ fn by_uses(known: &[Known]) -> Vec<&Known> {
 /// "GitHub", "figma" becomes "Figma", "khan academy" becomes "Khan Academy".
 /// Names that are ordinary words ("Notes", "Find My", "Canvas") are left
 /// alone, and so are words inside addresses and file names.
-pub fn apply_known_terms(
-    toks: Vec<Tok>,
-    known: &[Known],
-    lexicon: Option<&Lexicon>,
-) -> (Vec<Tok>, bool) {
+pub fn apply_known_terms(toks: Vec<Tok>, known: &[Known], lexicon: Option<&Lexicon>) -> (Vec<Tok>, bool) {
     let mut joined: HashMap<String, &str> = HashMap::new();
     let mut exact: HashMap<String, &str> = HashMap::new();
     let mut phrases: Vec<(Vec<String>, Vec<&str>)> = Vec::new();
@@ -270,8 +248,7 @@ pub fn apply_known_terms(
         let parts: Vec<&str> = name.split_whitespace().collect();
         if parts.len() == 1 {
             let key = lower(name);
-            if !plain(name) || name.chars().count() < 3 || name == key || ordinary(lexicon, &key)
-            {
+            if !plain(name) || name.chars().count() < 3 || name == key || ordinary(lexicon, &key) {
                 continue;
             }
             if camel(name) && k.kind != KnownKind::Person && squash(name).len() >= 5 {
@@ -328,10 +305,7 @@ pub fn apply_known_terms(
         for n in [3usize, 2] {
             if (0..n).all(|k| word_at(i + k).is_some()) {
                 let (last, suffix) = split_possessive(word_at(i + n - 1).unwrap_or_default());
-                let key: String = (0..n - 1)
-                    .map(|k| squash(word_at(i + k).unwrap_or_default()))
-                    .chain(std::iter::once(squash(last)))
-                    .collect();
+                let key: String = (0..n - 1).map(|k| squash(word_at(i + k).unwrap_or_default())).chain(std::iter::once(squash(last))).collect();
                 if let Some(name) = joined.get(&key) {
                     out.push(Tok::Word(format!("{name}{suffix}")));
                     changed = true;
@@ -362,11 +336,7 @@ pub fn apply_known_terms(
 /// capitalized words that are not ordinary English words are respelled
 /// ("Will" and "Mark" stay), and only when one known name fits, or one is
 /// used far more than the others.
-pub fn apply_known_people(
-    toks: Vec<Tok>,
-    known: &[Known],
-    lexicon: Option<&Lexicon>,
-) -> (Vec<Tok>, bool) {
+pub fn apply_known_people(toks: Vec<Tok>, known: &[Known], lexicon: Option<&Lexicon>) -> (Vec<Tok>, bool) {
     let Some(lexicon) = lexicon else {
         return (toks, false);
     };
@@ -375,10 +345,7 @@ pub fn apply_known_people(
     for k in known.iter().filter(|k| k.kind == KnownKind::Person) {
         for part in k.name.split_whitespace() {
             let part = part.trim_matches(|c: char| !c.is_alphabetic());
-            if part.chars().count() < 3
-                || !part.chars().next().is_some_and(char::is_uppercase)
-                || !part.chars().all(|c| c.is_alphabetic() || c == '\'' || c == '-')
-            {
+            if part.chars().count() < 3 || !part.chars().next().is_some_and(char::is_uppercase) || !part.chars().all(|c| c.is_alphabetic() || c == '\'' || c == '-') {
                 continue;
             }
             let entry = parts.entry(lower(part)).or_insert_with(|| (part.to_string(), 0));
@@ -399,10 +366,7 @@ pub fn apply_known_people(
         .map(|t| {
             let Tok::Word(w) = &t else { return t };
             let (core, suffix) = split_possessive(w);
-            if core.chars().count() < 3
-                || !core.chars().next().is_some_and(char::is_uppercase)
-                || !core.chars().all(char::is_alphabetic)
-            {
+            if core.chars().count() < 3 || !core.chars().next().is_some_and(char::is_uppercase) || !core.chars().all(char::is_alphabetic) {
                 return t;
             }
             let lw = lower(core);
@@ -441,17 +405,11 @@ pub fn apply_known_people(
 /// The parts of known names that appear in `text` as written, so later steps
 /// (styles, fitting to the cursor) keep their capitals.
 pub fn known_in(text: &str, known: &[Known]) -> Vec<String> {
-    let present: HashSet<&str> = text
-        .split(|c: char| !c.is_alphanumeric() && c != '\'')
-        .filter(|w| !w.is_empty())
-        .collect();
+    let present: HashSet<&str> = text.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
     let mut out: Vec<String> = Vec::new();
     for k in known {
         for part in k.name.split_whitespace() {
-            if part.chars().any(char::is_uppercase)
-                && present.contains(part)
-                && !out.iter().any(|o| o == part)
-            {
+            if part.chars().any(char::is_uppercase) && present.contains(part) && !out.iter().any(|o| o == part) {
                 out.push(part.to_string());
             }
         }
@@ -462,10 +420,7 @@ pub fn known_in(text: &str, known: &[Known]) -> Vec<String> {
 /* ------------------------------------------------------------------ agent */
 
 /// Words that point at an app, site or folder by name: "in Notes", "open Music".
-const POINTERS: &[&str] = &[
-    "open", "launch", "quit", "close", "in", "on", "using", "use", "with", "from", "into", "to",
-    "switch", "start", "at", "via",
-];
+const POINTERS: &[&str] = &["open", "launch", "quit", "close", "in", "on", "using", "use", "with", "from", "into", "to", "switch", "start", "at", "via"];
 
 /// How many names a request can bring along.
 pub const MAX_MENTIONS: usize = 10;
@@ -476,10 +431,7 @@ pub const MAX_MENTIONS: usize = 10;
 /// ("Notes", "Canvas") count only when the request points at them ("in
 /// Notes", "open Canvas") or writes them with a capital.
 pub fn mentions<'a>(text: &str, known: &'a [Known], lexicon: Option<&Lexicon>) -> Vec<&'a Known> {
-    let original: Vec<&str> = text
-        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}')
-        .filter(|w| !w.is_empty())
-        .collect();
+    let original: Vec<&str> = text.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}').filter(|w| !w.is_empty()).collect();
     let words: Vec<String> = original.iter().map(|w| lower(split_possessive(w).0)).collect();
     if words.is_empty() {
         return Vec::new();

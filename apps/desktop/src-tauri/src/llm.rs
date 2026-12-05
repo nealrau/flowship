@@ -7,23 +7,27 @@
 //! without a key, and shapes spoken Code tasks, with the same params and
 //! results the Swift engine used for Apple's model (crates/flowship-llm).
 //!
-//! The model for this Mac comes from its memory: 16 GB or more gets Qwen3 4B
+//! The model for this Mac comes from its memory: 12 GB or more gets Qwen3 4B
 //! Instruct (2.5 GB, the best quality that still answers a dictation in about a
-//! second); less gets Qwen3 1.7B (1.1 GB). The worker starts on first use,
-//! keeps the model loaded while Flow is busy, and closes after five quiet minutes.
+//! second); less gets Qwen3 1.7B (1.1 GB). The device setup (`crate::device`,
+//! ideas 10 and 11) can choose the smaller one on a bigger Mac for the battery
+//! preference, and sets how large a context the worker keeps and how long it
+//! stays open (`tune`); the defaults are the ones D80 and D86 measured. The
+//! worker starts on first use, keeps the model loaded while Flow is busy, and
+//! closes after five quiet minutes (balanced).
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
 
-/// The larger model, for Macs with 16 GB of memory or more.
+/// The larger model, for Macs with 12 GB of memory or more (D80).
 pub const QWEN3_4B: &str = "qwen3-4b-instruct-2507";
 /// The smaller one, for Macs with less.
 pub const QWEN3_1_7B: &str = "qwen3-1.7b";
@@ -31,8 +35,148 @@ pub const QWEN3_1_7B: &str = "qwen3-1.7b";
 const LARGE_MODEL_GB: u32 = 12;
 /// Loading reads the whole file from disk the first time.
 const LOAD_WAIT: Duration = Duration::from_secs(90);
-/// The worker closes after this long without a request.
+/// Flow's model can run on this system at all. Not on Windows yet (idea 9):
+/// the worker is built there without llama.cpp and answers every request with
+/// an error (crates/flowship-llm/Cargo.toml). It is in the Windows bundle
+/// (tauri.windows.conf.json) but FlowShip never starts it there: with this
+/// false, `worker_binary` finds none and `available` is false.
+pub const RUNS_HERE: bool = cfg!(target_os = "macos");
+/// The worker closes after this long without a request (balanced, D80).
 const IDLE: Duration = Duration::from_secs(300);
+/// The kept context's first and largest size in tokens (D86).
+const CONTEXT: (u32, u32) = (2_048, 4_096);
+
+/// What the device setup chose for the worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tuning {
+    /// None: the model for this Mac's memory.
+    pub model: Option<&'static str>,
+    /// The kept context's first and largest size in tokens.
+    pub context: (u32, u32),
+    /// How many tokens a request may take before the worker handles it alone: it lets go of the kept
+    /// context, runs the request, and takes the kept context back. A longer request is never refused,
+    /// up to the worker's own limit of 16,384 tokens.
+    pub request_max: u32,
+    /// The kept context is let go while a request with a context of its own runs.
+    pub release_kept: bool,
+    pub idle: Duration,
+}
+
+impl Tuning {
+    /// What the worker did before the device setup, which is what it keeps doing until the user chooses (D80, D86).
+    pub const DEFAULT: Tuning = Tuning { model: None, context: CONTEXT, request_max: 16_384, release_kept: false, idle: IDLE };
+
+    /// What a device profile asks of the worker.
+    pub fn of(profile: &flowship_core::device::Profile) -> Tuning {
+        Tuning {
+            model: Some(known_model(profile.language.id())),
+            context: (profile.context_start, profile.context_max),
+            request_max: profile.request_max,
+            release_kept: profile.release_kept,
+            idle: profile.language_idle,
+        }
+    }
+
+    /// What a running worker was started with: the things only a start can set.
+    fn start_settings(&self) -> StartSettings {
+        (self.context.0, self.context.1, self.request_max, self.release_kept)
+    }
+}
+
+/// The kept context's two sizes, the request limit and the release switch, as the worker was started with them.
+type StartSettings = (u32, u32, u32, bool);
+
+static TUNING: Mutex<Tuning> = Mutex::new(Tuning::DEFAULT);
+
+fn tuning() -> Tuning {
+    *lock(&TUNING)
+}
+
+/// The id as one of this module's two constants (the default when it is neither).
+pub fn known_model(id: &str) -> &'static str {
+    if id == QWEN3_4B {
+        QWEN3_4B
+    } else if id == QWEN3_1_7B {
+        QWEN3_1_7B
+    } else {
+        model_for_this_mac()
+    }
+}
+
+/// The worker's own words when it refused a request as too long, which already say why and what to do
+/// ("That selection is too long ... Select less text and try again."). None for any other failure.
+pub fn too_long_message(error: &str) -> Option<&str> {
+    error.strip_prefix("too_long: ").map(str::trim).filter(|m| !m.is_empty())
+}
+
+/// The model ran out of room before it finished its answer (`cut_off` from the worker); the part it wrote is not sent.
+pub fn cut_off(error: &str) -> bool {
+    error.starts_with("cut_off:")
+}
+
+/// The request did not finish in the time it was given (`Worker::call`).
+pub fn timed_out(error: &str) -> bool {
+    error.contains("did not answer")
+}
+
+/// Sets the model, the kept context, the request limit and the idle time for the worker. A worker
+/// that is running with other start settings closes once its requests are done (never in the middle
+/// of one), so the next request starts it with these; the model and the idle time apply at once.
+pub fn tune(next: Tuning) {
+    let stale = {
+        let mut current = lock(&TUNING);
+        let stale = current.start_settings() != next.start_settings();
+        *current = next;
+        stale
+    };
+    if stale {
+        tauri::async_runtime::spawn(retire_stale_worker());
+    }
+}
+
+/// Closes the running worker if it was started with other settings than the current ones, as soon as
+/// no request is using it (waits up to a minute).
+async fn retire_stale_worker() {
+    for _ in 0..300 {
+        {
+            let mut slot = WORKER.lock().await;
+            // A request takes its worker while holding this lock, so none can start between the check and the close.
+            if BUSY.load(Ordering::SeqCst) == 0 {
+                let stale = lock(&STARTED_WITH).is_some_and(|started| started != tuning().start_settings());
+                if stale && let Some(w) = slot.take() {
+                    let _ = w.call("shutdown", json!({}), Duration::from_secs(2)).await;
+                    w.kill();
+                    log::info!("llm: closed the model worker (its settings changed)");
+                }
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Requests using the worker now.
+static BUSY: AtomicUsize = AtomicUsize::new(0);
+
+struct Busy;
+
+impl Busy {
+    fn new() -> Busy {
+        BUSY.fetch_add(1, Ordering::SeqCst);
+        Busy
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The model Flow uses now: the device setup's choice, else the one for this Mac's memory.
+pub fn active_model() -> &'static str {
+    tuning().model.unwrap_or_else(model_for_this_mac)
+}
 
 /// The model Flow uses on this Mac.
 pub fn model_for(memory_gb: u32) -> &'static str {
@@ -55,15 +199,18 @@ fn worker_binary() -> Option<&'static Path> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOUND
         .get_or_init(|| {
-            if !cfg!(target_os = "macos") {
+            // macOS only: on Windows the worker is built without llama.cpp
+            // (crates/flowship-llm/Cargo.toml) and answers every request with an
+            // error, so it does not count as available there (idea 9, not yet).
+            if !RUNS_HERE {
                 return None;
             }
             let mut candidates: Vec<PathBuf> = std::env::var_os("FLOWSHIP_LLM_PATH").map(PathBuf::from).into_iter().collect();
             if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
-                candidates.push(dir.join("flowship-llm"));
+                candidates.push(dir.join(format!("flowship-llm{}", std::env::consts::EXE_SUFFIX)));
             }
             if cfg!(debug_assertions) {
-                candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries").join(concat!("flowship-llm-", env!("FLOWSHIP_TARGET_TRIPLE"))));
+                candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries").join(format!(concat!("flowship-llm-", env!("FLOWSHIP_TARGET_TRIPLE"), "{}"), std::env::consts::EXE_SUFFIX)));
             }
             candidates.into_iter().find(|p| is_worker(p))
         })
@@ -81,9 +228,19 @@ pub fn available() -> bool {
     worker_binary().is_some()
 }
 
-/// The downloaded model file for this Mac, when it is all there.
+/// The downloaded model Flow runs now, with its file: the chosen one when it is all there; when it is
+/// not (it is still downloading), a smaller one meanwhile, and a larger one only where D80 allows the
+/// large model at all (`large_ok`: 12 GB or more). Never a larger model on a Mac below that line.
+pub fn resolve(models_dir: &Path, chosen: &str, large_ok: bool) -> Option<(&'static str, PathBuf)> {
+    let chosen = known_model(chosen);
+    let other = if chosen == QWEN3_4B { QWEN3_1_7B } else { QWEN3_4B };
+    let other_allowed = other == QWEN3_1_7B || large_ok;
+    crate::models::ready_path(models_dir, chosen).map(|p| (chosen, p)).or_else(|| if other_allowed { crate::models::ready_path(models_dir, other).map(|p| (other, p)) } else { None })
+}
+
+/// The downloaded model file Flow uses now (`resolve`).
 pub fn model_path(models_dir: &Path) -> Option<PathBuf> {
-    crate::models::ready_path(models_dir, model_for_this_mac())
+    resolve(models_dir, active_model(), model_for_this_mac() == QWEN3_4B).map(|(_, path)| path)
 }
 
 /// Flow's model can run now: the worker ships and the model is downloaded.
@@ -102,23 +259,29 @@ struct Worker {
 impl Worker {
     async fn start() -> Result<Arc<Worker>, String> {
         let binary = worker_binary().ok_or("This build of FlowShip has no on-device model worker.")?;
-        let mut child = Command::new(binary)
+        let tuned = tuning();
+        // No console window on Windows (`flowship_mcp::process`): the worker is a console program.
+        let child = Command::from(flowship_mcp::process::command(binary))
+            .env("FLOWSHIP_LLM_CACHE_TOKENS", format!("{},{}", tuned.context.0, tuned.context.1))
+            .env("FLOWSHIP_LLM_REQUEST_TOKENS", tuned.request_max.to_string())
+            .env("FLOWSHIP_LLM_RELEASE_KEPT", if tuned.release_kept { "1" } else { "0" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| format!("the model worker could not start: {e}"))?;
+        *lock(&STARTED_WITH) = Some(tuned.start_settings());
+        Worker::adopt(child)
+    }
+
+    /// A worker around a running child process: its pipes are taken, and its answers are read as they come.
+    fn adopt(mut child: Child) -> Result<Arc<Worker>, String> {
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err("the model worker could not start".into());
         };
-        let worker = Arc::new(Worker {
-            stdin: tokio::sync::Mutex::new(stdin),
-            pending: Mutex::new(HashMap::new()),
-            next_id: AtomicU64::new(1),
-            child: Mutex::new(Some(child)),
-            loaded: Mutex::new(None),
-        });
+        let worker =
+            Arc::new(Worker { stdin: tokio::sync::Mutex::new(stdin), pending: Mutex::new(HashMap::new()), next_id: AtomicU64::new(1), child: Mutex::new(Some(child)), loaded: Mutex::new(None) });
         tauri::async_runtime::spawn(read_replies(worker.clone(), stdout));
         Ok(worker)
     }
@@ -169,11 +332,9 @@ async fn read_replies(worker: Arc<Worker>, stdout: tokio::process::ChildStdout) 
         let Some(done) = lock(&worker.pending).remove(&id) else { continue };
         let result = match (message.get("result"), message.get("error")) {
             (Some(result), _) => Ok(result.clone()),
-            (None, Some(error)) => Err(format!(
-                "{}: {}",
-                error.get("code").and_then(Value::as_str).unwrap_or("failed"),
-                error.get("message").and_then(Value::as_str).unwrap_or("the on-device model failed")
-            )),
+            (None, Some(error)) => {
+                Err(format!("{}: {}", error.get("code").and_then(Value::as_str).unwrap_or("failed"), error.get("message").and_then(Value::as_str).unwrap_or("the on-device model failed")))
+            }
             (None, None) => Err("the model worker sent an empty answer".into()),
         };
         let _ = done.send(result);
@@ -189,30 +350,35 @@ async fn read_replies(worker: Arc<Worker>, stdout: tokio::process::ChildStdout) 
 
 static WORKER: tokio::sync::Mutex<Option<Arc<Worker>>> = tokio::sync::Mutex::const_new(None);
 static LAST_USE: Mutex<Option<Instant>> = Mutex::new(None);
+/// The kept context size the running worker was started with.
+static STARTED_WITH: Mutex<Option<StartSettings>> = Mutex::new(None);
 
 /// Runs one task (`llm.polish`, `llm.edit`, `llm.plan`, `llm.shapeTask`) on
 /// Flow's model, starting the worker and loading the model as needed.
 pub async fn request(models_dir: &Path, method: &str, params: Value, wait: Duration) -> Result<Value, String> {
     let path = model_path(models_dir).ok_or("Flow's on-device model is not downloaded yet.")?;
-    let worker = {
+    // Counted while the worker is taken under its lock, so a change of settings waits for this request to end.
+    let (worker, _busy) = {
         let mut slot = WORKER.lock().await;
-        match slot.as_ref() {
+        let worker = match slot.as_ref() {
             Some(w) => w.clone(),
             None => {
                 let w = Worker::start().await?;
                 *slot = Some(w.clone());
                 w
             }
-        }
+        };
+        (worker, Busy::new())
     };
     *lock(&LAST_USE) = Some(Instant::now());
     worker.load(&path).await?;
     let result = worker.call(method, params, wait).await;
     *lock(&LAST_USE) = Some(Instant::now());
     // Close after a quiet spell, unless something used it meanwhile.
+    let idle = tuning().idle;
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(IDLE).await;
-        let quiet = lock(&LAST_USE).is_some_and(|t| t.elapsed() >= IDLE);
+        tokio::time::sleep(idle).await;
+        let quiet = lock(&LAST_USE).is_some_and(|t| t.elapsed() >= idle);
         if quiet && let Some(w) = WORKER.lock().await.take() {
             let _ = w.call("shutdown", json!({}), Duration::from_secs(2)).await;
             w.kill();
@@ -250,13 +416,160 @@ pub async fn warm(models_dir: &Path) {
     }
 }
 
+/// A stand-in for the model worker, for tests of what the app does with an answer, without a model file: a shell
+/// that answers each request with `reply`, the line the real worker would send (`{"id":1,"result":..}` or
+/// `{"id":1,"error":..}`). Runs one call through the same reading of replies as the real worker.
+#[cfg(all(test, unix))]
+pub(crate) fn stand_in_call(reply: &Value, method: &str, params: Value) -> Result<Value, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let file = std::env::temp_dir().join(format!("flowship-llm-stand-in-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    std::fs::write(&file, format!("{reply}\n")).map_err(|e| e.to_string())?;
+    let script = format!("while IFS= read -r line; do cat '{}'; done", file.display());
+    let result = tauri::async_runtime::block_on(async {
+        let child = Command::new("/bin/sh").arg("-c").arg(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn().map_err(|e| e.to_string())?;
+        let worker = Worker::adopt(child)?;
+        let result = worker.call(method, params, Duration::from_secs(5)).await;
+        worker.kill();
+        result
+    });
+    let _ = std::fs::remove_file(&file);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn a_change_of_start_settings_is_told_from_one_that_applies_at_once() {
+        let base = Tuning::DEFAULT;
+        // The idle time and the model apply without a restart; the kept context, the request limit and the release switch need one.
+        assert_eq!(Tuning { idle: Duration::from_secs(60), model: Some(QWEN3_1_7B), ..base }.start_settings(), base.start_settings());
+        assert_ne!(Tuning { context: (1_536, 3_072), ..base }.start_settings(), base.start_settings());
+        assert_ne!(Tuning { request_max: 4_096, ..base }.start_settings(), base.start_settings());
+        assert_ne!(Tuning { release_kept: true, ..base }.start_settings(), base.start_settings());
+    }
+
+    /// The worker's globals (the slot, the count of requests, the settings it was started with) are shared by
+    /// the tests that use them, which therefore run one at a time.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    /// Puts the worker's globals back as they were, even when a test fails.
+    struct Reset;
+
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *lock(&TUNING) = Tuning::DEFAULT;
+            *lock(&STARTED_WITH) = None;
+            if let Some(w) = tauri::async_runtime::block_on(WORKER.lock()).take() {
+                w.kill();
+            }
+        }
+    }
+
+    #[test]
+    fn low_power_a_request_in_progress_is_counted_so_a_restart_waits_for_it() {
+        let _one = lock(&SERIAL);
+        let before = BUSY.load(Ordering::SeqCst);
+        let busy = Busy::new();
+        assert_eq!(BUSY.load(Ordering::SeqCst), before + 1);
+        drop(busy);
+        assert_eq!(BUSY.load(Ordering::SeqCst), before);
+    }
+
+    /// A worker that is a shell script: it answers every line with `{"id":1,"result":{}}` (the first call's id, which is the
+    /// only call these tests make) and writes the file `mark` when it is asked to shut down.
+    #[cfg(unix)]
+    fn fake_worker(mark: &Path) -> Arc<Worker> {
+        let script = format!("while IFS= read -r line; do case \"$line\" in *shutdown*) : > '{}' ;; esac; printf '{{\"id\":1,\"result\":{{}}}}\\n'; done", mark.display());
+        let child = Command::new("/bin/sh").arg("-c").arg(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn().expect("a shell starts");
+        Worker::adopt(child).expect("its pipes are there")
+    }
+
+    #[cfg(unix)]
+    fn mark_file(label: &str) -> PathBuf {
+        let mark = std::env::temp_dir().join(format!("flowship-llm-test-{}-{label}", std::process::id()));
+        let _ = std::fs::remove_file(&mark);
+        mark
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn low_power_a_request_running_when_the_choice_changes_finishes_and_the_worker_restarts_only_after_it() {
+        let _one = lock(&SERIAL);
+        let _reset = Reset;
+        let mark = mark_file("changed");
+        tauri::async_runtime::block_on(async {
+            let started_with = Tuning::DEFAULT;
+            *lock(&TUNING) = started_with;
+            *WORKER.lock().await = Some(fake_worker(&mark));
+            *lock(&STARTED_WITH) = Some(started_with.start_settings());
+
+            // A request is using the worker, and the person chooses another setting: a smaller kept context, requests handled alone.
+            let request = Busy::new();
+            tune(Tuning { context: (1_536, 3_072), request_max: 4_096, release_kept: true, ..started_with });
+            // Several checks of the waiting loop (200 ms each) pass: the worker is neither closed nor asked to shut down.
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            assert!(WORKER.lock().await.is_some(), "the worker stays open while a request is running");
+            assert!(!mark.exists(), "and is not asked to shut down in the middle of the request");
+
+            // The request ends: only now the worker is closed, so the next request starts it with the new settings.
+            drop(request);
+            let closed = tokio::time::timeout(Duration::from_secs(5), async {
+                while WORKER.lock().await.is_some() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await;
+            assert!(closed.is_ok(), "the worker is closed once the request is done");
+            assert!(mark.exists(), "after being asked to shut down");
+        });
+        let _ = std::fs::remove_file(&mark);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn low_power_a_change_that_applies_at_once_does_not_restart_the_worker() {
+        let _one = lock(&SERIAL);
+        let _reset = Reset;
+        let mark = mark_file("same");
+        tauri::async_runtime::block_on(async {
+            let started_with = Tuning::DEFAULT;
+            *lock(&TUNING) = started_with;
+            *WORKER.lock().await = Some(fake_worker(&mark));
+            *lock(&STARTED_WITH) = Some(started_with.start_settings());
+            // The idle time and the model apply without a restart.
+            tune(Tuning { idle: Duration::from_secs(60), model: Some(QWEN3_1_7B), ..started_with });
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert!(WORKER.lock().await.is_some(), "the worker keeps running");
+            assert!(!mark.exists());
+            assert_eq!(tuning().idle, Duration::from_secs(60), "and the new idle time applies");
+        });
+        let _ = std::fs::remove_file(&mark);
+    }
+
+    #[test]
+    fn low_power_a_request_too_long_is_told_from_one_that_ran_out_of_time() {
+        assert_eq!(
+            too_long_message("too_long: That selection is too long for Flow's on-device model. Select less text and try again."),
+            Some("That selection is too long for Flow's on-device model. Select less text and try again.")
+        );
+        assert_eq!(too_long_message("too_long: "), None);
+        assert_eq!(too_long_message("model_failed: Making a context failed: out of memory"), None);
+        assert_eq!(too_long_message("the model worker stopped"), None);
+        assert!(timed_out("the on-device model did not answer llm.edit in time"));
+        assert!(!timed_out("too_long: That selection is too long"));
+        // An answer that ran out of room is its own case: not too long to start, not out of time.
+        let cut = "cut_off: The answer ran out of room before it was finished.";
+        assert!(cut_off(cut) && too_long_message(cut).is_none() && !timed_out(cut));
+        assert!(!cut_off("too_long: That selection is too long") && !cut_off("the model worker stopped"));
+    }
+
+    #[test]
     fn the_model_follows_the_macs_memory() {
         assert_eq!(model_for(8), QWEN3_1_7B);
+        assert_eq!(model_for(11), QWEN3_1_7B);
+        assert_eq!(model_for(12), QWEN3_4B, "D80 draws the line at 12 GB");
         assert_eq!(model_for(16), QWEN3_4B);
         assert_eq!(model_for(64), QWEN3_4B);
         assert_eq!(model_for(0), QWEN3_4B, "unknown memory gets the better model");

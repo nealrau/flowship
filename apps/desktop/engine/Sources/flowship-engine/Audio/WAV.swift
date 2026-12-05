@@ -8,7 +8,10 @@ final class WAVWriter {
     private var fd: Int32
     private var pending: [UInt8] = []
     private(set) var frames = 0
-    private static let flushBytes = 32_000  // about one second of audio
+    /// About 200 ms of audio: FlowShip's live words read the recording as it
+    /// grows (L45), so new audio is on disk within about a fifth of a second.
+    /// Only the size of each write changes; the file's bytes are the same.
+    static let flushBytes = 6_400
 
     init(url: URL) throws {
         self.url = url

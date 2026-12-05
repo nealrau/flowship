@@ -79,16 +79,7 @@ impl ClientInfo {
                 other => other.to_string(),
             },
         };
-        ClientInfo {
-            name: if name.is_empty() {
-                "mcp-client".into()
-            } else {
-                name
-            },
-            title,
-            version: clean(version, 50),
-            display_name: clean(&display_name, 64),
-        }
+        ClientInfo { name: if name.is_empty() { "mcp-client".into() } else { name }, title, version: clean(version, 50), display_name: clean(&display_name, 64) }
     }
 
     /// A client that did not say who it is.
@@ -99,20 +90,13 @@ impl ClientInfo {
     /// Reads an MCP `Implementation` object, tolerating missing fields.
     pub fn from_implementation(v: Option<&Value>) -> ClientInfo {
         let field = |k: &str| v.and_then(|v| v.get(k)).and_then(Value::as_str);
-        ClientInfo::new(
-            field("name").unwrap_or(""),
-            field("title"),
-            field("version").unwrap_or(""),
-        )
+        ClientInfo::new(field("name").unwrap_or(""), field("title"), field("version").unwrap_or(""))
     }
 }
 
 /// Self-reported names reach FlowShip's interface: no control characters, bounded length.
 fn clean(s: &str, max: usize) -> String {
-    let s: String = s
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
+    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     s.trim().chars().take(max).collect()
 }
 
@@ -143,6 +127,10 @@ pub struct HelloResult {
     /// "approved", or "ask" when the first call will ask the user.
     #[serde(default)]
     pub client_approval: String,
+    /// Whether FlowShip's first-time setup (the interview) is finished. Absent
+    /// from an older FlowShip; the bridge then offers no setup tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interview_complete: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -256,48 +244,67 @@ pub fn parse_incoming(line: &[u8]) -> Result<Incoming, String> {
         let id = data.get("id").and_then(Value::as_u64);
         return Ok(Incoming::Event { name, id, data });
     }
-    let id = obj
-        .get("id")
-        .and_then(Value::as_u64)
-        .ok_or("a reply needs an integer id")?;
+    let id = obj.get("id").and_then(Value::as_u64).ok_or("a reply needs an integer id")?;
     let verdict = match obj.get("verdict") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(
-            serde_json::from_value::<Verdict>(v.clone())
-                .map_err(|e| format!("bad verdict: {e}"))?,
-        ),
+        Some(v) => Some(serde_json::from_value::<Verdict>(v.clone()).map_err(|e| format!("bad verdict: {e}"))?),
     };
     let outcome = match (obj.get("result"), obj.get("error")) {
         (Some(result), None) => Ok(result.clone()),
-        (None, Some(error)) => Err(serde_json::from_value::<ErrorBody>(error.clone())
-            .map_err(|e| format!("bad error: {e}"))?),
+        (None, Some(error)) => Err(serde_json::from_value::<ErrorBody>(error.clone()).map_err(|e| format!("bad error: {e}"))?),
         _ => return Err("a reply needs exactly one of result or error".into()),
     };
-    Ok(Incoming::Reply(Reply {
-        id,
-        outcome,
-        verdict,
-    }))
+    Ok(Incoming::Reply(Reply { id, outcome, verdict }))
 }
 
 /// Where FlowShip listens: `FLOWSHIP_SOCKET` when set, otherwise `flow.sock` in
 /// FlowShip's data folder (`~/Library/Application Support/FlowShip` on macOS,
-/// `~/.local/share/FlowShip` on other Unix systems). `None` on Windows or
-/// without a home folder.
+/// `~/.local/share/FlowShip` on other Unix systems). On Windows, the named
+/// pipe `\\.\pipe\FlowShip-flow-<user SID>` (`winpipe`). `None` without a
+/// home folder or a known user.
 pub fn default_socket_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os(SOCKET_ENV).filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    if cfg!(not(unix)) {
-        return None;
+    #[cfg(windows)]
+    {
+        // A per-user named pipe instead of a socket file (idea 9).
+        crate::winpipe::default_pipe_path()
     }
-    let home = PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?);
-    let base = if cfg!(target_os = "macos") {
-        home.join("Library").join("Application Support")
-    } else {
-        home.join(".local").join("share")
-    };
-    Some(base.join(crate::brand::app_name()).join(SOCKET_FILE))
+    #[cfg(not(windows))]
+    {
+        if cfg!(not(unix)) {
+            return None;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?);
+        let base = if cfg!(target_os = "macos") { home.join("Library").join("Application Support") } else { home.join(".local").join("share") };
+        Some(base.join(crate::brand::app_name()).join(SOCKET_FILE))
+    }
+}
+
+/// File name of the Chrome extension's socket inside FlowShip's data folder.
+pub const CHROME_SOCKET_FILE: &str = "chrome.sock";
+/// Overrides the Chrome socket path (development and tests).
+pub const CHROME_SOCKET_ENV: &str = "FLOWSHIP_CHROME_SOCKET";
+
+/// Where FlowShip listens for the Chrome native messaging host (idea 12):
+/// `FLOWSHIP_CHROME_SOCKET` when set, otherwise `chrome.sock` next to `flow.sock`.
+/// On Windows, the per-user named pipe `\\.\pipe\FlowShip-chrome-<user SID>-<session>`
+/// (`winpipe`, the same rules as Flow MCP's pipe).
+pub fn chrome_socket_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(CHROME_SOCKET_ENV).filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    #[cfg(windows)]
+    {
+        crate::winpipe::default_chrome_pipe_path()
+    }
+    #[cfg(not(windows))]
+    {
+        // A development override for the other agents' socket moves this one beside it.
+        let flow = default_socket_path()?;
+        Some(flow.with_file_name(CHROME_SOCKET_FILE))
+    }
 }
 
 #[cfg(test)]
@@ -311,21 +318,14 @@ mod tests {
         let c = ClientInfo::new("x", Some("My\nAgent"), "1");
         assert_eq!(c.display_name, "My Agent");
         let c = ClientInfo::unknown();
-        assert_eq!(
-            (c.name.as_str(), c.display_name.as_str()),
-            ("mcp-client", "An MCP client")
-        );
+        assert_eq!((c.name.as_str(), c.display_name.as_str()), ("mcp-client", "An MCP client"));
         let long = "a".repeat(500);
         assert_eq!(ClientInfo::new(&long, None, "").display_name.len(), 64);
     }
 
     #[test]
     fn parses_replies_and_events() {
-        let v = Verdict {
-            decision: "pause".into(),
-            reason: "r".into(),
-            answer: Some("approved".into()),
-        };
+        let v = Verdict { decision: "pause".into(), reason: "r".into(), answer: Some("approved".into()) };
         let line = reply_ok(3, json!({"message": "ok"}), Some(&v)).to_string();
         match parse_incoming(line.as_bytes()).unwrap() {
             Incoming::Reply(r) => {
@@ -335,28 +335,11 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        let err = ErrorBody {
-            code: code::DENIED.into(),
-            message: "no".into(),
-            data: None,
-        };
+        let err = ErrorBody { code: code::DENIED.into(), message: "no".into(), data: None };
         let line = reply_error(4, &err, None).to_string();
-        assert!(matches!(
-            parse_incoming(line.as_bytes()).unwrap(),
-            Incoming::Reply(Reply {
-                outcome: Err(_),
-                ..
-            })
-        ));
+        assert!(matches!(parse_incoming(line.as_bytes()).unwrap(), Incoming::Reply(Reply { outcome: Err(_), .. })));
         let line = event("waiting", Some(5), json!({"reason": "r"})).to_string();
-        assert_eq!(
-            parse_incoming(line.as_bytes()).unwrap(),
-            Incoming::Event {
-                name: "waiting".into(),
-                id: Some(5),
-                data: json!({"reason": "r", "id": 5})
-            }
-        );
+        assert_eq!(parse_incoming(line.as_bytes()).unwrap(), Incoming::Event { name: "waiting".into(), id: Some(5), data: json!({"reason": "r", "id": 5}) });
         assert!(parse_incoming(b"{\"id\": 1}").is_err());
         assert!(parse_incoming(b"[]").is_err());
         assert!(parse_incoming(b"nope").is_err());

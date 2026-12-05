@@ -15,7 +15,7 @@ mod macos;
 use macos as imp;
 
 #[cfg(target_os = "windows")]
-mod windows;
+pub(crate) mod windows;
 #[cfg(target_os = "windows")]
 use windows as imp;
 
@@ -47,6 +47,12 @@ pub enum KeyEvent {
     Escape,
     /// Any other key while the trigger is held: an accidental chord, usually a cancel.
     OtherWithTrigger,
+    /// A key registered with `set_bound_keys` pressed while the trigger is
+    /// held, by its identity: a letter `a`-`z` or a digit `0`-`9`, the one
+    /// that key types on the user's keyboard layout (S35; a layout without
+    /// Latin letters gives the US position's). The key itself is swallowed
+    /// (idea 1).
+    BoundWithTrigger(char),
     /// The listener stopped working (permission revoked, tap disabled); the app should tell the user.
     ListenerLost,
 }
@@ -71,9 +77,40 @@ pub fn accessibility_checks() -> Option<(bool, bool)> {
     }
 }
 
+/// The user is at the computer: the screen is unlocked and awake, and they
+/// are not switched out to another account. The always-on wake word
+/// listener runs only then (idea 1). Windows: the session's lock and
+/// connection state, and the console display (`platform/windows/presence.rs`).
+pub fn user_present() -> bool {
+    imp::user_present()
+}
+
+/// This system can tell whether the user is at the computer (`user_present`
+/// means something). Where it cannot, the always-on wake word listener
+/// cannot be turned on (idea 1, L13). macOS and Windows: true.
+pub fn user_presence_known() -> bool {
+    imp::user_presence_known()
+}
+
+/// The letter or digit a key types on the user's keyboard layout, for
+/// bindings by the character the user sees (idea 1). Refreshed when the
+/// bound keys are set. macOS only: a Windows key already arrives translated
+/// with the focused app's layout, so there is nothing to refresh there.
+pub fn refresh_key_layout() {
+    imp::refresh_key_layout()
+}
+
 /// Changes the trigger key without restarting the app.
 pub fn set_trigger(trigger: Trigger) {
     imp::set_trigger(trigger)
+}
+
+/// The second keys that start a function with the trigger (letters and
+/// digits, lowercase). While the trigger is held, these are reported as
+/// `KeyEvent::BoundWithTrigger` and swallowed; any other key passes through
+/// as before (`OtherWithTrigger`).
+pub fn set_bound_keys(keys: &[char]) {
+    imp::set_bound_keys(keys)
 }
 
 /// While true, Esc is consumed (not passed to the front app) and reported as `KeyEvent::Escape`.
@@ -156,6 +193,20 @@ pub fn insert_text(text: &str, ctx: &FieldContext) -> Result<InsertMethod, Platf
     imp::insert_text(text, ctx)
 }
 
+/// Inserts `text` at the cursor of the focused field for Flow's own typing
+/// (the see-and-act layer, `crate::uia`). Like `insert_text`, with one
+/// difference: the user's clipboard always comes back. The paste is not done
+/// at all when the clipboard cannot be saved whole first, and when a paste
+/// cannot be done the text is never left on the clipboard: the call fails
+/// and the clipboard is as it was. Dictation keeps `insert_text`, which
+/// leaves the text there on purpose and tells the user.
+pub fn insert_text_only(text: &str, ctx: &FieldContext) -> Result<InsertMethod, PlatformError> {
+    if ctx.secure {
+        return Err(PlatformError::SecureField);
+    }
+    imp::insert_text_only(text, ctx)
+}
+
 /// Replaces the current selection (voice edits). Falls back to paste.
 pub fn replace_selection(text: &str, ctx: &FieldContext) -> Result<InsertMethod, PlatformError> {
     if ctx.secure {
@@ -187,10 +238,19 @@ pub enum PermissionKind {
     Accessibility,
     InputMonitoring,
     Automation,
+    /// Flow's look at a window (macOS Screen Recording). Asked in the setup's
+    /// permission pass, never first in the middle of a task.
+    ScreenRecording,
+    /// Names from Contacts, for "What Flow knows" (asked only when the user turned that on).
+    Contacts,
+    /// Safari's history, for "What Flow knows". macOS has no prompt for it: only the Settings switch.
+    FullDiskAccess,
 }
 
-/// Accessibility and Input Monitoring are checked here. Microphone is checked by the
-/// speech engine (macOS) or the OS audio stack (Windows); Automation is checked when used.
+/// Accessibility, Input Monitoring, Screen Recording, Contacts and Full Disk
+/// Access are checked here. Microphone is checked by the speech engine
+/// (macOS) or the OS audio stack (Windows); Automation is checked when used.
+/// Windows has none of the macOS-only ones and reports them granted.
 pub fn permission_state(kind: PermissionKind) -> PermissionState {
     imp::permission_state(kind)
 }
@@ -232,6 +292,9 @@ pub enum SettingsPane {
     Automation,
     Keyboard,
     SpeechAndDictation,
+    ScreenRecording,
+    Contacts,
+    FullDiskAccess,
 }
 
 /// Opens the system settings page for a pane (System Settings deep link on macOS, ms-settings: on Windows).
@@ -276,6 +339,13 @@ static OVERLAY_TAKES_CLICKS: std::sync::atomic::AtomicBool = std::sync::atomic::
 /// Lets the overlay take clicks (over its buttons) or pass them all through.
 pub fn set_overlay_interactive(window: &tauri::WebviewWindow, interactive: bool) -> Result<(), PlatformError> {
     OVERLAY_TAKES_CLICKS.store(interactive, std::sync::atomic::Ordering::SeqCst);
+    imp::set_overlay_interactive(window, interactive)
+}
+
+/// Lets the speech bubble's panel take clicks or pass them all through (its
+/// leave is decoration only). The same window call as `set_overlay_interactive`
+/// on both systems, without touching the agent overlay's flag above.
+pub fn set_bubble_interactive(window: &tauri::WebviewWindow, interactive: bool) -> Result<(), PlatformError> {
     imp::set_overlay_interactive(window, interactive)
 }
 

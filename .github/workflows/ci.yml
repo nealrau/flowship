@@ -1,14 +1,18 @@
 name: CI
 
+# Every push builds and tests on macOS, Windows and Linux. A pull request
+# from a fork runs the same jobs through `pull_request`, which gives it no
+# secrets and a read-only token. This workflow uses no secrets at all.
+# Only standard GitHub-hosted runners: they are free for public repositories.
 on:
+  push:
+    branches: ['**']
   pull_request:
     branches: [master, dev]
-  push:
-    branches: [dev]
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -19,13 +23,16 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  # A branch of this repository is tested by its push. The pull_request run
+  # is only for forks, so the same commit is not tested twice.
   web:
     name: Web (typecheck, tests, site build, design rules)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           cache: pnpm
@@ -33,10 +40,13 @@ jobs:
       - run: pnpm -r --if-present build:assets
       - run: pnpm -r --if-present typecheck
       - run: pnpm -r --if-present test
-      - run: node scripts/contrast.mjs
-      - run: node scripts/check-banned.mjs
-      - run: node scripts/check-brand.mjs
-      - run: node scripts/check-plugin.mjs
+      # The cloud service (accounts and Premium) has no build step; its tests use a stand-in for Stripe, Google and the model provider.
+      - run: node --test services/cloud/test/
+      # The Chrome extension's tests run on Node with a stand-in page and a stand-in connection.
+      - run: node --test extensions/chrome/test/
+      # Design rules, the prompt check, the release workflow check, the Windows bundle check, the pricing calculation,
+      # and the Chrome extension's package and upload instructions.
+      - run: pnpm check
       - run: pnpm --filter @flowship/site build
 
   # The platform-independent crates. flowship-mcp's tests use Unix sockets, so they run
@@ -44,34 +54,36 @@ jobs:
   # pure Rust with no system libraries; its model tests are ignored or skip without models.
   core:
     name: Rust core (fmt, clippy, tests)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
-      - run: cargo fmt -p flowship-core -p flowship-mcp -p flowship-voice -- --check
+      - run: cargo fmt --all -- --check
       - run: cargo clippy -p flowship-core -p flowship-mcp -p flowship-voice --all-targets -- -D warnings
       - run: cargo test -p flowship-core -p flowship-mcp -p flowship-voice
 
   app:
-    name: App compiles (${{ matrix.name }})
+    name: App builds and tests (${{ matrix.name }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: macOS arm64
-            os: macos-latest
+            os: macos-26
             target: aarch64-apple-darwin
-          - name: Windows x64 (experimental)
+          - name: Windows x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           cache: pnpm
@@ -80,19 +92,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+      # The font and the icons are built files (not in git); the UI imports them.
+      - run: pnpm -r --if-present build:assets
       - name: Build the UI the app embeds
         run: pnpm --filter @flowship/desktop build
       - name: cargo check
         run: cargo check -p flowship --target ${{ matrix.target }}
       - name: cargo test (app crate)
         run: cargo test -p flowship --target ${{ matrix.target }}
+      - name: Build the app (debug, unsigned)
+        run: pnpm --filter @flowship/desktop tauri build --debug --no-bundle --target ${{ matrix.target }}
 
   version:
     name: Version bumped for master
     if: github.event_name == 'pull_request' && github.base_ref == 'master'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - run: node scripts/check-version-bump.mjs origin/master

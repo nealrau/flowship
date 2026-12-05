@@ -1,0 +1,12 @@
+# Only what the function needs is uploaded to Vercel: an allowlist, never a
+# database, a settings file, a test or a script. Static files are served from
+# public/ alone (outputDirectory in vercel.json), which holds only robots.txt;
+# without it Vercel would serve this folder as it is, before the rewrite.
+# brand.json is the repository's, copied in by scripts/cloud-deploy.sh.
+/*
+!/api
+!/src
+!/pricing
+!/public
+!/brand.json
+!/vercel.json

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>FlowShip</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main>
+      <h1>FlowShip</h1>
+      <p id="link" role="status">Checking.</p>
+      <p id="sites"></p>
+      <div class="row">
+        <button id="allow" type="button" hidden>Allow on all sites</button>
+        <button id="retry" type="button" hidden>Try again</button>
+      </div>
+      <p class="small">This extension talks only to the FlowShip app on this computer, and makes no network requests of its own. When Flow works on a page, the text of that page goes to FlowShip, and FlowShip sends it on to the AI model you chose there (your own provider key, or FlowShip's service on Premium).</p>
+    </main>
+    <script src="popup.js" type="module"></script>
+  </body>
+</html>

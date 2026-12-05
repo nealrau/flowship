@@ -50,21 +50,26 @@ pub async fn dictation_undo(state: State<'_, AppState>) -> Res<()> {
 }
 
 /// The bubble's copy button and the menu's "Copy last transcript".
-/// The button on the error bubble. Download starts the speech model's
-/// download and opens Settings where its progress shows; Retry loads the
+/// The button on the error bubble. Download runs the setup's pass for what is
+/// missing and opens Settings, Performance, where its progress shows; Retry loads the
 /// model again and finishes the recording that was waiting for it.
 #[tauri::command]
 pub async fn dictation_action(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
     let Some(action) = state.bubble.action() else { return Ok(()) };
     match action.kind {
         crate::bubble::ActionKind::Download => {
-            let id = action.model_id.ok_or("There is no model to download.")?;
-            state.models.download(&app, &id)?;
+            // The one button for what is missing: the setup's pass fetches it, with its progress in Settings, Performance.
+            action.model_id.ok_or("There is no model to download.")?;
+            let app2 = app.clone();
+            tauri::async_runtime::spawn_blocking(move || crate::device::install::start(&app2, false)).await.map_err(|e| e.to_string())?;
             state.bubble.hide();
             crate::ui::show_main(&app);
-            let _ = app.emit("navigate", json!({ "route": "/settings/speech" }));
+            let _ = app.emit("navigate", json!({ "route": "/settings/performance" }));
         }
         crate::bubble::ActionKind::Retry => state.dictation.ui(UiCommand::Retry),
+        crate::bubble::ActionKind::StopHeard => {
+            crate::wake::cancel_heard();
+        }
     }
     Ok(())
 }
@@ -174,12 +179,15 @@ pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Val
     Ok(next)
 }
 
-fn apply_side_effects(app: &AppHandle, state: &AppState, previous: &Settings, next: &Settings) {
+pub(crate) fn apply_side_effects(app: &AppHandle, state: &AppState, previous: &Settings, next: &Settings) {
     if previous.push_key != next.push_key || previous.hands_free != next.hands_free {
         state.dictation.settings_changed();
     }
     if previous.bubble != next.bubble {
         state.bubble.set_mode(next.bubble);
+    }
+    if previous.triggers.live_transcript != next.triggers.live_transcript {
+        state.bubble.set_live(next.triggers.live_transcript);
     }
     if previous.launch_at_login != next.launch_at_login {
         set_launch_at_login(app, next.launch_at_login);
@@ -203,6 +211,15 @@ fn apply_side_effects(app: &AppHandle, state: &AppState, previous: &Settings, ne
     if previous.context != next.context {
         state.knowledge.settings_changed(&previous.context, &next.context);
     }
+    if previous.triggers.bindings != next.triggers.bindings {
+        // The bound second keys (idea 1).
+        state.dictation.settings_changed();
+    }
+    // The listener follows its switch, the wake word, and the device profile (idea 1).
+    if previous.triggers != next.triggers || previous.wake_word != next.wake_word || previous.device != next.device {
+        crate::listen::settings_changed(app);
+    }
+    crate::device::settings_changed(app, previous, next);
 }
 
 /// Registers or removes the login item.
@@ -238,23 +255,57 @@ pub struct SystemInfo {
     pub full_name: Option<String>,
 }
 
-struct Machine {
-    os_version: String,
-    chip: String,
-    memory_gb: u32,
+pub struct Machine {
+    pub os_version: String,
+    pub chip: String,
+    pub memory_gb: u32,
+    /// Logical cores (0 when unknown).
+    pub cores: u32,
 }
 
-fn run(program: &str, args: &[&str]) -> Option<String> {
-    let mut cmd = std::process::Command::new(program);
-    cmd.args(args);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: no console flashes from a windowed app.
-        cmd.creation_flags(0x0800_0000);
-    }
-    let out = cmd.output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+/// How long a command that reads the hardware may take: a stuck `pmset`, `df` or PowerShell must not hold anything up.
+#[cfg(not(target_os = "windows"))]
+const RUN_TIMEOUT: Duration = Duration::from_secs(4);
+/// PowerShell takes a few seconds to start on a cold computer.
+#[cfg(target_os = "windows")]
+const RUN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Runs a program with fixed arguments (no shell) and returns what it printed, trimmed. None when it
+/// failed, printed nothing, or took longer than `RUN_TIMEOUT` (it is stopped then).
+pub(crate) fn run(program: &str, args: &[&str]) -> Option<String> {
+    run_for(program, args, RUN_TIMEOUT)
+}
+
+pub(crate) fn run_for(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    // No console window flashes from a windowed app on Windows (CREATE_NO_WINDOW, `flowship_mcp::process`).
+    let mut cmd = flowship_mcp::process::command(program);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    // Read on a thread of its own, so a program that fills the pipe cannot stop the wait.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        let _ = sender.send(String::from_utf8_lossy(&bytes).into_owned());
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    // A program the child started may still hold the pipe after a kill: do not wait for it.
+    let text = receiver.recv_timeout(Duration::from_millis(500)).ok()?;
+    status.filter(|s| s.success()).map(|_| text.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// The Mac's memory in GB (0 when unknown), for sizing Flow's on-device model.
@@ -262,31 +313,41 @@ pub fn memory_gb() -> u32 {
     machine().memory_gb
 }
 
-fn machine() -> &'static Machine {
+/// What this computer is, read once: the chip, memory, cores and graphics do not change while FlowShip runs.
+pub fn machine() -> &'static Machine {
     static MACHINE: OnceLock<Machine> = OnceLock::new();
     MACHINE.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map(|n| u32::try_from(n.get()).unwrap_or(0)).unwrap_or(0);
         if cfg!(target_os = "macos") {
             let memory = run("/usr/sbin/sysctl", &["-n", "hw.memsize"]).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
             Machine {
                 os_version: run("/usr/bin/sw_vers", &["-productVersion"]).unwrap_or_default(),
                 chip: run("/usr/sbin/sysctl", &["-n", "machdep.cpu.brand_string"]).unwrap_or_else(|| "Apple silicon".into()),
                 memory_gb: gigabytes(memory),
+                cores,
             }
         } else {
-            let version = run("cmd", &["/C", "ver"]).map(|v| windows_version(&v)).unwrap_or_default();
-            let memory = run("powershell", &["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory"])
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(0);
-            Machine { os_version: version, chip: std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default(), memory_gb: gigabytes(memory) }
+            // Windows: the registry and Win32 calls, no PowerShell (builder-windows, W37).
+            windows_machine(cores)
         }
     })
+}
+
+#[cfg(target_os = "windows")]
+use crate::platform::windows::hardware::machine as windows_machine;
+/// Never called off Windows (the branch above is the Mac's); it only lets that branch compile.
+#[cfg(not(target_os = "windows"))]
+fn windows_machine(cores: u32) -> Machine {
+    Machine { os_version: String::new(), chip: String::new(), memory_gb: 0, cores }
 }
 
 pub fn gigabytes(bytes: u64) -> u32 {
     ((bytes as f64) / 1_073_741_824.0).round() as u32
 }
 
-/// "Microsoft Windows [Version 10.0.22631.4317]" gives "10.0.22631.4317".
+/// "Microsoft Windows [Version 10.0.22631.4317]" gives "10.0.22631.4317". Windows reads its version from the
+/// registry first (`platform::windows::hardware`, W37) and uses this only when that fails.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn windows_version(ver: &str) -> String {
     ver.split("Version").nth(1).map(|v| v.trim().trim_end_matches(']').trim().to_string()).unwrap_or_else(|| ver.trim().to_string())
 }
@@ -334,6 +395,12 @@ pub struct PermissionStatus {
     pub accessibility: PermissionState,
     pub input_monitoring: PermissionState,
     pub automation: PermissionState,
+    /// Flow's look at a window (macOS); always granted on Windows.
+    pub screen_recording: PermissionState,
+    /// Names for "What Flow knows" (macOS).
+    pub contacts: PermissionState,
+    /// Safari's history for "What Flow knows" (macOS).
+    pub full_disk_access: PermissionState,
     /// "do-nothing" | "emoji" | "input-source" | "dictation" | "unknown"
     pub globe_key_action: &'static str,
 }
@@ -365,13 +432,16 @@ pub async fn permission_status(state: &AppState) -> PermissionStatus {
             platform::permission_state(PermissionKind::Accessibility),
             platform::permission_state(PermissionKind::InputMonitoring),
             platform::permission_state(PermissionKind::Automation),
+            platform::permission_state(PermissionKind::ScreenRecording),
+            platform::permission_state(PermissionKind::Contacts),
+            platform::permission_state(PermissionKind::FullDiskAccess),
             globe_label(platform::globe_key_action()),
         )
     })
     .await;
-    let (accessibility, input_monitoring, automation, globe) =
-        rest.unwrap_or((PermissionState::NotDetermined, PermissionState::NotDetermined, PermissionState::NotDetermined, "unknown"));
-    PermissionStatus { microphone, accessibility, input_monitoring, automation, globe_key_action: globe }
+    let unknown = PermissionState::NotDetermined;
+    let (accessibility, input_monitoring, automation, screen_recording, contacts, full_disk_access, globe) = rest.unwrap_or((unknown, unknown, unknown, unknown, unknown, unknown, "unknown"));
+    PermissionStatus { microphone, accessibility, input_monitoring, automation, screen_recording, contacts, full_disk_access, globe_key_action: globe }
 }
 
 /// Sends the current permissions to every window.
@@ -434,6 +504,9 @@ pub fn settings_pane(pane: &str) -> Option<SettingsPane> {
         "automation" => Some(SettingsPane::Automation),
         "keyboard" => Some(SettingsPane::Keyboard),
         "speechAndDictation" | "speech-and-dictation" => Some(SettingsPane::SpeechAndDictation),
+        "screenRecording" | "screen-recording" => Some(SettingsPane::ScreenRecording),
+        "contacts" => Some(SettingsPane::Contacts),
+        "fullDiskAccess" | "full-disk-access" => Some(SettingsPane::FullDiskAccess),
         _ => None,
     }
 }
@@ -461,8 +534,54 @@ pub async fn system_fix_globe_key(app: AppHandle, state: State<'_, AppState>) ->
 #[tauri::command]
 pub async fn system_complete_onboarding(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
     state.db.kv_set(ONBOARDING_KEY, "true")?;
+    // Setup is done: there is no step to come back to.
+    let _ = state.db.kv_set(ONBOARDING_RESUME, "");
     crate::ui::finish_onboarding(&app);
+    // The wake word listener starts once setup is done, if the user said yes to it.
+    crate::listen::settings_changed(&app);
+    crate::vault::open_at_launch(&app);
     Ok(())
+}
+
+/// The setup step to come back to when FlowShip starts again before setup is done: after its own
+/// restart for a permission, after macOS's "Quit & Reopen" (macOS offers it itself when Screen
+/// Recording or Full Disk Access is switched on in System Settings, and FlowShip is not told), or
+/// after the person quit in the middle.
+const ONBOARDING_RESUME: &str = "onboarding.resume";
+
+fn setup_step_name(step: &str) -> bool {
+    !step.is_empty() && step.len() <= 20 && step.chars().all(|c| c.is_ascii_lowercase())
+}
+
+/// Remembers the setup step the person is on, each time it changes. macOS can quit and reopen
+/// FlowShip at any moment of the permission step without telling it, so the place is saved before
+/// that can happen, not when it happens.
+#[tauri::command]
+pub async fn system_onboarding_remember(state: State<'_, AppState>, step: String) -> Res<()> {
+    if !setup_step_name(&step) {
+        return Err("Unknown setup step.".into());
+    }
+    state.db.kv_set(ONBOARDING_RESUME, &step)?;
+    Ok(())
+}
+
+/// macOS applies Screen Recording only after FlowShip restarts: remembers the
+/// setup step and restarts, so the setup comes back to the same step.
+#[tauri::command]
+pub async fn system_restart_for_permission(app: AppHandle, state: State<'_, AppState>, step: String) -> Res<()> {
+    if !setup_step_name(&step) {
+        return Err("Unknown setup step.".into());
+    }
+    state.db.kv_set(ONBOARDING_RESUME, &step)?;
+    log::info!("restarting for a permission");
+    app.restart();
+}
+
+/// The setup step to show first when setup opens: the one the person was on when FlowShip last
+/// stopped. It stays until setup is done, so a second restart comes back to the right step too.
+#[tauri::command]
+pub async fn system_onboarding_resume(state: State<'_, AppState>) -> Res<Option<String>> {
+    Ok(state.db.kv_get(ONBOARDING_RESUME)?.filter(|s| setup_step_name(s)))
 }
 
 #[tauri::command]
@@ -484,14 +603,18 @@ pub async fn models_list(state: State<'_, AppState>) -> Res<Vec<ModelInfo>> {
     Ok(state.models.list(locales, intelligence.as_deref(), &crate::settings::system_languages()))
 }
 
+/// The model list's Download: the setup's pass for that one model (one download engine, one kind of progress).
 #[tauri::command]
-pub async fn models_download(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
-    state.models.download(&app, &id)
+pub async fn models_download(app: AppHandle, id: String) -> Res<()> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::device::install::start_only(&app2, &id).map(|_| ())).await.map_err(|e| e.to_string())?
 }
 
+/// The model list's Cancel: that one model stops; a pass fetching others goes on.
 #[tauri::command]
-pub async fn models_cancel(state: State<'_, AppState>, id: String) -> Res<()> {
+pub async fn models_cancel(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
     state.models.cancel(&id);
+    let _ = app.emit("model-progress", json!({ "id": id, "progress": 0.0, "status": "available" }));
     Ok(())
 }
 
@@ -549,11 +672,23 @@ mod tests {
             accessibility: PermissionState::Granted,
             input_monitoring: PermissionState::Denied,
             automation: PermissionState::Restricted,
+            screen_recording: PermissionState::Granted,
+            contacts: PermissionState::NotDetermined,
+            full_disk_access: PermissionState::Denied,
             globe_key_action: globe_label(GlobeKeyAction::NotApplicable),
         };
         assert_eq!(
             serde_json::to_value(s).unwrap(),
-            json!({ "microphone": "not-determined", "accessibility": "granted", "inputMonitoring": "denied", "automation": "restricted", "globeKeyAction": "do-nothing" })
+            json!({
+                "microphone": "not-determined",
+                "accessibility": "granted",
+                "inputMonitoring": "denied",
+                "automation": "restricted",
+                "screenRecording": "granted",
+                "contacts": "not-determined",
+                "fullDiskAccess": "denied",
+                "globeKeyAction": "do-nothing"
+            })
         );
     }
 
@@ -563,6 +698,7 @@ mod tests {
         assert_eq!(windows_version("Microsoft Windows [Version 10.0.22631.4317]"), "10.0.22631.4317");
         assert_eq!(settings_pane("inputMonitoring"), Some(SettingsPane::InputMonitoring));
         assert_eq!(settings_pane("keyboard"), Some(SettingsPane::Keyboard));
+        assert_eq!(settings_pane("screenRecording"), Some(SettingsPane::ScreenRecording));
         assert_eq!(settings_pane("nope"), None);
         if cfg!(target_os = "macos") {
             assert_eq!(apple_intelligence_label(Some("notEnabled")), "disabled");

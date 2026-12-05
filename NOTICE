@@ -28,11 +28,12 @@ Font License, Version 1.1. The full text is in packages/font/OFL.txt.
 Speech models
 -------------
 FlowShip dictates with open speech models that it downloads to your machine
-when you choose them or when onboarding recommends one. None of them is
-bundled with FlowShip or stored in this repository.
+during setup or when you choose them. None of them is bundled with FlowShip or
+stored in this repository. FlowShip shows each under its own name (in
+brackets below, from brand.json) with the open model it runs on.
 
-NVIDIA Parakeet TDT 0.6B v2 (English) and Parakeet TDT 0.6B v3 (25 European
-languages), copyright NVIDIA Corporation, licensed under Creative Commons
+NVIDIA Parakeet TDT 0.6B v2 (Sounder, English) and Parakeet TDT 0.6B v3
+(Sounder Europe, 25 European languages), copyright NVIDIA Corporation, licensed under Creative Commons
 Attribution 4.0 International (CC-BY-4.0):
 https://creativecommons.org/licenses/by/4.0/
 Originals: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2 and
@@ -43,7 +44,8 @@ and quantized to Q4_K_M by handy-computer
 https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf). The weights
 were not retrained or fine-tuned.
 
-OpenAI Whisper large-v3-turbo, for languages Parakeet does not cover.
+OpenAI Whisper large-v3-turbo (Sounder World), for languages Parakeet does
+not cover.
 Copyright (c) 2022 OpenAI, MIT License.
 https://huggingface.co/openai/whisper-large-v3-turbo
 Converted to GGUF and quantized to Q4_K_M by handy-computer
@@ -55,10 +57,28 @@ https://github.com/snakers4/silero-vad
 Converted to GGUF by handy-computer
 (https://huggingface.co/handy-computer/silero-vad-v6.2-gguf).
 
-The models run on transcribe.cpp (Copyright (c) 2026 The transcribe.cpp
+The speech models run on transcribe.cpp (Copyright (c) 2026 The transcribe.cpp
 authors, MIT License, https://github.com/handy-computer/transcribe.cpp) and
 ggml (Copyright (c) 2023-2026 The ggml authors, MIT License), compiled into
 FlowShip through the transcribe-cpp crate.
+
+Flow's language model
+---------------------
+Qwen3 4B Instruct 2507 (Helm) and Qwen3 1.7B (Tiller), by the Qwen team at
+Alibaba Cloud, licensed under the Apache License 2.0 (Apache-2.0).
+Originals: https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507 and
+https://huggingface.co/Qwen/Qwen3-1.7B
+Changes: the files FlowShip downloads were quantized to GGUF (Q4_K_M) by
+Unsloth (https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF and
+https://huggingface.co/unsloth/Qwen3-1.7B-GGUF). They run on llama.cpp
+(MIT License), compiled into FlowShip's language model worker.
+
+Flow's voices
+-------------
+Phonon 31M English and its voices (Hailer), by Gradium, weights and voices
+licensed under the Apache License 2.0 (Apache-2.0), runtime under MIT OR
+Apache-2.0: https://huggingface.co/gradium/phonon-31m-en and
+https://huggingface.co/gradium/phonon-voices
 
 Tauri
 -----

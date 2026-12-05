@@ -60,6 +60,7 @@ const TOP: Top[] = [
   { kind: 'link', label: 'Local', href: '#local' },
   { kind: 'link', label: 'Specs', href: '#specs' },
   { kind: 'link', label: 'Open source', href: links.source, github: true, srHint: ', on GitHub' },
+  { kind: 'link', label: 'Pricing', href: '#pricing' },
   {
     kind: 'menu',
     id: 'download',
@@ -81,6 +82,7 @@ const FLAT: { label: string; href: string; github?: boolean; srHint?: string; mo
   { label: 'Local', href: '#local' },
   { label: 'Specs', href: '#specs' },
   { label: 'Open source', href: links.source, github: true, srHint: ', on GitHub' },
+  { label: 'Pricing', href: '#pricing' },
   { label: 'Download', href: '#download' },
 ];
 

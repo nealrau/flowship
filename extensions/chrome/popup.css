@@ -1,0 +1,59 @@
+:root {
+  color-scheme: light dark;
+  --ink: #111;
+  --paper: #fff;
+  --muted: #555;
+  --rule: #111;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #f2f2f2;
+    --paper: #111;
+    --muted: #aaa;
+    --rule: #f2f2f2;
+  }
+}
+body {
+  margin: 0;
+  width: 300px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 13px/1.45 ui-monospace, 'SF Mono', Menlo, monospace;
+}
+main {
+  padding: 14px;
+}
+h1 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+p {
+  margin: 0 0 8px;
+}
+.small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.row {
+  display: flex;
+  gap: 8px;
+  margin: 10px 0;
+}
+button {
+  font: inherit;
+  color: var(--paper);
+  background: var(--ink);
+  border: 2px solid var(--rule);
+  border-radius: 0;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+[hidden] {
+  display: none;
+}

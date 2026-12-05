@@ -8,6 +8,7 @@
 import { useEffect, useRef } from 'react';
 import { bridge } from '@/bridge';
 import type { CodeEvent, StructuredTask } from '@/bridge/types';
+import { readWake, type WakeRequest } from './wake-take';
 import { errorText } from '../agent/panel';
 import { createStore, useStore } from '../agent/store';
 import {
@@ -18,6 +19,7 @@ import {
   isAutomatic,
   requestLine,
   resultLine,
+  type TokenUsage,
   sessionStart,
   stoppedLine,
   type Decision,
@@ -45,7 +47,7 @@ export interface SessionState {
   text: string;
   prompts: Prompt[];
   requests: Record<string, ToolRequest>;
-  usage?: { inputTokens: number; outputTokens: number };
+  usage?: TokenUsage;
   error?: string;
   startedAt?: number;
   finishedAt?: number;
@@ -66,7 +68,7 @@ export interface CardDraft {
 }
 
 /** The task being written: plain text, or a card shaped from speech or text. */
-export const taskDraft = createStore<{ text: string; card: CardDraft | null; heard: string | null }>({ text: '', card: null, heard: null });
+export const taskDraft = createStore<{ text: string; card: CardDraft | null; heard: string | null; offered: string | null }>({ text: '', card: null, heard: null, offered: null });
 
 // Events that arrive before start() resolves wait here, by session.
 const early = new Map<string, CodeEvent[]>();
@@ -89,7 +91,8 @@ function answer(requestId: string, decision: Decision, auto = false) {
     prompts: cur.prompts.map((p) => (p.request.id === requestId ? { ...p, decision, auto } : p)),
   });
   const sessionId = cur.id;
-  bridge.code.respond(sessionId, requestId, decision !== 'deny').catch((e: unknown) => {
+  // "Always" tells the session that later requests of this kind run without asking, so the model is told the truth.
+  bridge.code.respond(sessionId, requestId, decision !== 'deny', decision === 'always-allow').catch((e: unknown) => {
     const latest = now();
     if (latest.id !== sessionId) return;
     commit({ ...latest, text: latest.text + errorLine(`Your answer did not reach the session. ${errorText(e)}`) });
@@ -194,19 +197,21 @@ export function useCodeSession() {
   return { session: useStore(session), ...actions };
 }
 
-// A coding request said after the wake word while dictating (D85), kept until
-// the Code screen takes it: the window may still be opening when it arrives.
-let wakeRequest: string | null = null;
+// A coding request said after the wake word while dictating (D85), from a key,
+// or heard by the always-on listener (marked `heard`), kept until the Code
+// screen takes it: the window may still be opening when it arrives.
+let wakeRequest: WakeRequest | null = null;
 const WAKE_EVENT = 'flowship:code-wake';
-const unlistenWake = bridge.on('flow-wake', ({ target, request }) => {
-  if (target !== 'code') return;
-  wakeRequest = request;
+const unlistenWake = bridge.on('flow-wake', (payload) => {
+  const wake = readWake(payload);
+  if (!wake) return;
+  wakeRequest = wake;
   window.dispatchEvent(new Event(WAKE_EVENT));
 });
 import.meta.hot?.dispose(unlistenWake);
 
 /** Calls `take` with a wake-word request for Code once `ready`, now and whenever one arrives. */
-export function useWakeRequest(take: (request: string) => void, ready: boolean) {
+export function useWakeRequest(take: (wake: WakeRequest) => void, ready: boolean) {
   const latest = useRef(take);
   latest.current = take;
   useEffect(() => {

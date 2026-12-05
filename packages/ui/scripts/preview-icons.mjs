@@ -9,6 +9,7 @@
 //   brand.png         app icon at every size, and the menu bar icons
 //   modes.png         scribe, agent, code as the site tabs, ModeMark, and buttons color them
 //   connections.png   client-claude, client-openai, client-other with ember and muted ink
+//   apps.png          the ghost and every app icon in its own colors, light and dark, at 4x, 2x and 1x
 //   runs.png          runs-local and runs-cloud beside a title and their look-alikes
 //   cursor.png        every frame of Flow's pixel mouse on six backgrounds
 //   contact-sheet.png all of the above stacked in one image
@@ -21,7 +22,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { encodePng } from '../../../scripts/lib/png.mjs';
-import { icons, iconNames } from '../src/icons/icons.ts';
+import { icons, iconNames, iconPalettes } from '../src/icons/icons.ts';
 import { renderAppIcon } from './app-icon-raster.mjs';
 import { tray, trayStates } from '../src/icons/tray.ts';
 import { flowCursorLegend, flowCursorSprites, flowCursorStates, FLOW_CURSOR_HOTSPOT } from '../src/icons/cursor.ts';
@@ -109,6 +110,15 @@ function drawGrid(canvas, grid, x, y, scale, colors) {
   });
 }
 
+/** Tone colors of the theme plus the icon's own palette (app icons). */
+function colorsFor(name, t) {
+  const colors = { 1: t.tone1, 2: t.tone2 };
+  (iconPalettes[name] ?? []).forEach((hex, i) => {
+    colors['abcd'[i]] = rgb(hex);
+  });
+  return colors;
+}
+
 const COLS = 10;
 const CELL_W = 140;
 const CELL_H = 96;
@@ -122,8 +132,8 @@ function iconPanel(themeKey) {
   const height = MARGIN + HEADER + rows * CELL_H + MARGIN;
   const c = new Canvas(width, height, t.bg);
   text(c, `FlowShip pixel icons: ${iconNames.length} icons, ${t.name}. 4x, 2x, 1x`, MARGIN, MARGIN, t.tone1, 2);
-  const colors = { 1: t.tone1, 2: t.tone2 };
   iconNames.forEach((name, i) => {
+    const colors = colorsFor(name, t);
     const x = MARGIN + (i % COLS) * CELL_W;
     const y = MARGIN + HEADER + Math.floor(i / COLS) * CELL_H;
     // 4x tile: shaded live area, padding ring left as background.
@@ -365,6 +375,36 @@ function runsPanel() {
   return c;
 }
 
+
+// --- apps panel: the ghost and every app icon Flow can show ---------------------
+// Light on the left half, dark on the right half. Each icon at 4x, then at 2x
+// and 1x, the sizes the Ghost indicator really uses.
+function appsPanel() {
+  const names = ['mode-ghost', ...iconNames.filter((n) => n.startsWith('app-') && n !== 'app-window')];
+  const cols = 6;
+  const cellW = 120;
+  const cellH = 84;
+  const half = MARGIN * 2 + cols * cellW;
+  const rows = Math.ceil(names.length / cols);
+  const c = new Canvas(half * 2, MARGIN * 2 + 34 + rows * cellH, THEMES.light.bg);
+  ['light', 'dark'].forEach((key, side) => {
+    const t = THEMES[key];
+    c.rect(side * half, 0, half, c.height, t.bg);
+    text(c, `Ghost and app icons: ${names.length}, ${t.name}`, side * half + MARGIN, MARGIN, t.tone1, 2);
+    names.forEach((name, i) => {
+      const colors = colorsFor(name, t);
+      const x = side * half + MARGIN + (i % cols) * cellW;
+      const y = MARGIN + 34 + Math.floor(i / cols) * cellH;
+      c.rect(x + 2, y + 2, 60, 60, t.well);
+      drawGrid(c, icons[name], x, y, 4, colors);
+      drawGrid(c, icons[name], x + 68, y + 4, 2, colors);
+      drawGrid(c, icons[name], x + 104, y + 12, 1, colors);
+      text(c, name.replace('app-', ''), x, y + 68, t.label, 1);
+    });
+  });
+  return c;
+}
+
 function stack(canvases, bg) {
   const width = Math.max(...canvases.map((c) => c.width));
   const height = canvases.reduce((s, c) => s + c.height, 0);
@@ -385,15 +425,17 @@ const cursor = cursorPanel();
 const modes = modesPanel();
 const connections = connectionsPanel();
 const runs = runsPanel();
+const apps = appsPanel();
 const outputs = {
   'icons-light.png': light,
   'icons-dark.png': dark,
   'modes.png': modes,
   'connections.png': connections,
   'runs.png': runs,
+  'apps.png': apps,
   'brand.png': brand,
   'cursor.png': cursor,
-  'contact-sheet.png': stack([light, dark, modes, connections, runs, brand, cursor], THEMES.light.bg),
+  'contact-sheet.png': stack([light, dark, modes, connections, runs, apps, brand, cursor], THEMES.light.bg),
 };
 for (const [file, canvas] of Object.entries(outputs)) {
   writeFileSync(join(outDir, file), canvas.png());

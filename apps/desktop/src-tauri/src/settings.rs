@@ -8,6 +8,18 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
+// Flow upgrade areas: one file and one `Settings` field per area, so areas
+// change apart (docs/flow-upgrade/contracts.md).
+pub mod browser;
+pub mod buddies;
+pub mod device;
+pub mod ghost;
+pub mod plan;
+pub mod privacy;
+pub mod providers;
+pub mod triggers;
+pub mod updates;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PushKey {
@@ -145,14 +157,17 @@ pub enum Theme {
 }
 
 /// How Agent runs a plan (D66). Watch: apps come forward and Flow's cursor
-/// shows each step. Ninja: work stays in the background where the system
-/// allows. Neither mode moves the user's real cursor.
+/// shows each step. Ghost: work stays in the background where the system
+/// allows. Neither mode moves the user's real cursor. Ghost was called Ninja
+/// before: settings that still say "ninja" load as Ghost (alias) and are
+/// saved as "ghost".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AgentExecution {
     #[default]
     Watch,
-    Ninja,
+    #[serde(alias = "ninja")]
+    Ghost,
 }
 
 /// When Agent pauses for the user's OK (`flowship_core::permissions`).
@@ -210,15 +225,7 @@ pub struct RiskRules {
 
 impl Default for RiskRules {
     fn default() -> Self {
-        RiskRules {
-            read: RuleChoice::Allow,
-            change: RuleChoice::Ask,
-            install: RuleChoice::Ask,
-            delete: RuleChoice::Ask,
-            send: RuleChoice::Ask,
-            spend: RuleChoice::Ask,
-            settings: RuleChoice::Ask,
-        }
+        RiskRules { read: RuleChoice::Allow, change: RuleChoice::Ask, install: RuleChoice::Ask, delete: RuleChoice::Ask, send: RuleChoice::Ask, spend: RuleChoice::Ask, settings: RuleChoice::Ask }
     }
 }
 
@@ -284,8 +291,7 @@ pub const WHISPER_TURBO: &str = "whisper-large-v3-turbo";
 pub const APPLE_FOUNDATION: &str = "apple-foundation";
 
 /// The languages Parakeet TDT 0.6B v3 understands (ISO 639-1, its model card).
-pub const PARAKEET_V3_LANGUAGES: &[&str] =
-    &["bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "ru", "sk", "sl", "es", "sv", "uk"];
+pub const PARAKEET_V3_LANGUAGES: &[&str] = &["bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "ru", "sk", "sl", "es", "sv", "uk"];
 
 /// The open speech model FlowShip picks for a person whose system languages
 /// are these, most preferred first (D74). English: Parakeet v2, or v3 when
@@ -415,6 +421,26 @@ pub struct Settings {
     pub wake_enabled: bool,
     /// "Hey Flow" unless the user chose their own words.
     pub wake_word: String,
+    /// Trigger keys and the wake word (idea 1). A settings file from before
+    /// chords reads `upgraded()`, so the upgrade changes no key.
+    #[serde(default = "triggers::TriggerSettings::upgraded")]
+    pub triggers: triggers::TriggerSettings,
+    /// Ghost mode, its indicator and the approval queue (ideas 3 and 4).
+    pub ghost: ghost::GhostSettings,
+    /// Provider behavior and automatic model selection (ideas 5 and 6).
+    pub providers: providers::ProviderSettings,
+    /// Flow Buddies (idea 7).
+    pub buddies: buddies::BuddySettings,
+    /// The account and the Free and Premium tiers (idea 8).
+    pub plan: plan::PlanSettings,
+    /// The device setup (ideas 10 and 11).
+    pub device: device::DeviceSettings,
+    /// Personal data and what may go to a cloud model (idea 14).
+    pub privacy: privacy::PrivacySettings,
+    /// The Chrome extension and MCP setup (ideas 12 and 13).
+    pub browser: browser::BrowserSettings,
+    /// Updates and the Dev and Stable channels (idea 15).
+    pub updates: updates::UpdateSettings,
 }
 
 /// The wake word everyone starts with: "Hey" and the assistant's name (D85).
@@ -480,7 +506,12 @@ pub fn account_first_name() -> String {
         });
         first_name(&full)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        // The account's display name (idea 9).
+        crate::platform::windows::own_full_name().map(|full| first_name(&full)).unwrap_or_default()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         String::new()
     }
@@ -517,6 +548,8 @@ impl Default for Settings {
             // speech stays a choice in Settings on macOS; nothing switches to it.
             speech_engine: speech_engine_for(&system_languages()).into(),
             // Flow's own on-device model, the size that suits this Mac (D80).
+            // Flow's on-device model does not run on Windows yet (idea 9): its
+            // worker is built without llama.cpp there, so polish stays off.
             polish_model: if windows { "off".into() } else { crate::llm::model_for_this_mac().into() },
             history_retention_days: 30,
             launch_at_login: true,
@@ -539,6 +572,15 @@ impl Default for Settings {
             context: ContextSettings::default(),
             wake_enabled: true,
             wake_word: default_wake_word(),
+            triggers: Default::default(),
+            ghost: Default::default(),
+            providers: Default::default(),
+            buddies: Default::default(),
+            plan: Default::default(),
+            device: Default::default(),
+            privacy: Default::default(),
+            browser: Default::default(),
+            updates: Default::default(),
         }
     }
 }
@@ -557,13 +599,7 @@ impl Settings {
         if !is_speech_engine(self.speech_engine.trim()) {
             self.speech_engine = speech_engine_for(&system_languages()).into();
         }
-        if self.polish_model.trim().is_empty() {
-            self.polish_model = "off".into();
-        }
-        // Apple's model is no longer offered (D80); Flow's own takes its place.
-        if self.polish_model == APPLE_FOUNDATION || (self.polish_model != "off" && self.polish_model != crate::llm::QWEN3_4B && self.polish_model != crate::llm::QWEN3_1_7B) {
-            self.polish_model = crate::llm::model_for_this_mac().into();
-        }
+        self.polish_model = polish_model_for(&self.polish_model, crate::llm::RUNS_HERE);
         if !self.voice_pace.is_finite() {
             self.voice_pace = 1.2;
         }
@@ -589,12 +625,36 @@ impl Settings {
             self.wake_word = default_wake_word();
         }
         self.agent_folders = self.agent_folders.iter().map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect();
+        self.triggers = self.triggers.normalized();
+        self.ghost = self.ghost.normalized();
+        self.providers = self.providers.normalized();
+        self.buddies = self.buddies.normalized();
+        self.plan = self.plan.normalized();
+        self.device = self.device.normalized();
+        self.privacy = self.privacy.normalized();
+        self.browser = self.browser.normalized();
+        self.updates = self.updates.normalized();
         self
     }
 
     pub fn polish_enabled(&self) -> bool {
         self.polish_model != "off"
     }
+}
+
+/// The language model setting as this system can use it. Where Flow's model
+/// does not run (`runs_here` false: Windows, idea 9), every saved value is
+/// "off", so Settings never shows a model that never polishes. Elsewhere an
+/// empty value is "off", and Apple's model (no longer offered, D80) or an
+/// unknown value becomes Flow's own model for this Mac.
+fn polish_model_for(saved: &str, runs_here: bool) -> String {
+    if !runs_here || saved.trim().is_empty() {
+        return "off".into();
+    }
+    if saved == APPLE_FOUNDATION || (saved != "off" && saved != crate::llm::QWEN3_4B && saved != crate::llm::QWEN3_1_7B) {
+        return crate::llm::model_for_this_mac().into();
+    }
+    saved.into()
 }
 
 /// Merges a JSON patch (a partial `Settings` from the UI) into a full settings
@@ -768,12 +828,10 @@ mod tests {
         assert_eq!(v["agentVoice"], json!("phonon-hadley"));
         assert_eq!(v["voicePace"], json!(1.2));
         assert_eq!((v["wakeEnabled"].clone(), v["wakeWord"].clone()), (json!(true), json!("Hey Flow")));
-        assert_eq!(
-            v["context"],
-            json!({ "allowed": false, "asked": false, "contacts": true, "apps": true, "folders": true, "browser": true, "dictation": true, "tasks": true })
-        );
+        assert_eq!(v["context"], json!({ "allowed": false, "asked": false, "contacts": true, "apps": true, "folders": true, "browser": true, "dictation": true, "tasks": true }));
         if cfg!(target_os = "windows") {
             assert_eq!(v["pushKey"], json!("ctrl-win"));
+            assert_eq!(v["polishModel"], json!("off"));
         } else {
             assert_eq!(v["pushKey"], json!("fn"));
             assert_eq!(v["polishModel"], json!(crate::llm::model_for_this_mac()));
@@ -790,10 +848,53 @@ mod tests {
     fn every_ts_field_is_present() {
         let v = serde_json::to_value(Settings::default()).unwrap();
         let fields = [
-            "pushKey", "handsFree", "commandModifier", "sounds", "soundVolume", "bubble", "cleanup", "backtrack", "spokenFormatting", "smartMode",
-            "promptMode", "learnCorrections", "styles", "language", "speechEngine", "polishModel", "historyRetentionDays", "launchAtLogin", "theme", "displayName",
-            "checkForUpdates", "updateChannel", "agentExecution", "agentPermission", "agentCustomRules", "agentFolders", "agentRemoteModel",
-            "mcpEnabled", "mcpPermission", "speakReplies", "agentVoice", "voicePace", "voicePaceV2", "cleanupV2", "context", "wakeEnabled", "wakeWord",
+            "pushKey",
+            "handsFree",
+            "commandModifier",
+            "sounds",
+            "soundVolume",
+            "bubble",
+            "cleanup",
+            "backtrack",
+            "spokenFormatting",
+            "smartMode",
+            "promptMode",
+            "learnCorrections",
+            "styles",
+            "language",
+            "speechEngine",
+            "polishModel",
+            "historyRetentionDays",
+            "launchAtLogin",
+            "theme",
+            "displayName",
+            "checkForUpdates",
+            "updateChannel",
+            "agentExecution",
+            "agentPermission",
+            "agentCustomRules",
+            "agentFolders",
+            "agentRemoteModel",
+            "mcpEnabled",
+            "mcpPermission",
+            "speakReplies",
+            "agentVoice",
+            "voicePace",
+            "voicePaceV2",
+            "cleanupV2",
+            "context",
+            "wakeEnabled",
+            "wakeWord",
+            // One nested value per Flow upgrade area (bridge/areas/*.ts).
+            "triggers",
+            "ghost",
+            "providers",
+            "buddies",
+            "plan",
+            "device",
+            "privacy",
+            "browser",
+            "updates",
         ];
         let obj = v.as_object().unwrap();
         assert_eq!(obj.len(), fields.len());
@@ -876,11 +977,31 @@ mod tests {
         let s: Settings = serde_json::from_value(old).unwrap();
         let s = s.normalized();
         assert_eq!((s.cleanup, s.cleanup_v2), (CleanupLevel::Medium, true));
-        assert_eq!(s.polish_model, crate::llm::model_for_this_mac());
+        // Off where Flow's model does not run (Windows, idea 9).
+        assert_eq!(s.polish_model, if crate::llm::RUNS_HERE { crate::llm::model_for_this_mac() } else { "off" });
         // Chosen afterwards, Light and Off stay.
         let chosen = Settings { cleanup: CleanupLevel::Light, polish_model: "off".into(), ..s };
         let kept = chosen.normalized();
         assert_eq!((kept.cleanup, kept.polish_model.as_str()), (CleanupLevel::Light, "off"));
+    }
+
+    #[test]
+    fn language_model_setting_is_off_where_flows_model_does_not_run() {
+        // Windows (idea 9): a saved model, Apple's, or an unknown value all read as off.
+        for saved in [crate::llm::QWEN3_4B, crate::llm::QWEN3_1_7B, APPLE_FOUNDATION, "a-model-from-elsewhere", "", "off"] {
+            assert_eq!(polish_model_for(saved, false), "off", "saved {saved:?}");
+        }
+        // Where it runs: a chosen model and off stay; Apple's and unknown values become Flow's.
+        assert_eq!(polish_model_for(crate::llm::QWEN3_1_7B, true), crate::llm::QWEN3_1_7B);
+        assert_eq!(polish_model_for(crate::llm::QWEN3_4B, true), crate::llm::QWEN3_4B);
+        assert_eq!(polish_model_for("off", true), "off");
+        assert_eq!(polish_model_for("  ", true), "off");
+        assert_eq!(polish_model_for(APPLE_FOUNDATION, true), crate::llm::model_for_this_mac());
+        assert_eq!(polish_model_for("a-model-from-elsewhere", true), crate::llm::model_for_this_mac());
+        // This system's own rule, through normalized().
+        let saved = Settings { polish_model: crate::llm::QWEN3_4B.into(), ..Settings::default() }.normalized();
+        assert_eq!(saved.polish_model, if crate::llm::RUNS_HERE { crate::llm::QWEN3_4B } else { "off" });
+        assert_eq!(saved.polish_enabled(), crate::llm::RUNS_HERE);
     }
 
     #[test]
@@ -890,13 +1011,13 @@ mod tests {
         let next = merge_patch(
             &base,
             &json!({
-                "agentExecution": "ninja",
+                "agentExecution": "ghost",
                 "agentPermission": "custom",
                 "agentCustomRules": { "byRisk": { "change": "allow" }, "trustedSites": ["apple.com"], "alwaysAskTools": ["shell.run"] }
             }),
         )
         .unwrap();
-        assert_eq!(next.agent_execution, AgentExecution::Ninja);
+        assert_eq!(next.agent_execution, AgentExecution::Ghost);
         assert_eq!(next.agent_permission.core(), PermissionMode::Custom);
         let rules = next.agent_custom_rules.core();
         assert_eq!((rules.read, rules.change, rules.delete), (Rule::Allow, Rule::Allow, Rule::Ask), "a partial patch keeps the other rules");
@@ -910,6 +1031,22 @@ mod tests {
             assert_eq!(serde_json::to_value(s.agent_permission).unwrap(), json!(id));
         }
         assert!(merge_patch(&base, &json!({ "agentPermission": "yolo" })).is_err());
+    }
+
+    #[test]
+    fn old_ninja_execution_loads_as_ghost_and_saves_as_ghost() {
+        // Settings files from before the rename say "ninja" (alias).
+        let old: Settings = serde_json::from_str(r#"{ "agentExecution": "ninja" }"#).unwrap();
+        assert_eq!(old.agent_execution, AgentExecution::Ghost);
+        assert_eq!(serde_json::to_value(&old).unwrap()["agentExecution"], json!("ghost"));
+        // The new name loads and is written back as itself.
+        let new: Settings = serde_json::from_str(r#"{ "agentExecution": "ghost" }"#).unwrap();
+        assert_eq!(new.agent_execution, AgentExecution::Ghost);
+        assert_eq!(serde_json::to_value(AgentExecution::Ghost).unwrap(), json!("ghost"));
+        assert_eq!(serde_json::to_value(AgentExecution::Watch).unwrap(), json!("watch"));
+        // A patch that still sends the old name (alias) lands on Ghost too.
+        let patched = merge_patch(&Settings::default(), &json!({ "agentExecution": "ninja" })).unwrap();
+        assert_eq!(patched.agent_execution, AgentExecution::Ghost);
     }
 
     #[test]

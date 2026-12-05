@@ -20,18 +20,50 @@ macOS gives screen and control permissions to apps you approve, not to the progr
 
 - FlowShip for Mac (Apple Silicon, macOS 26 or later), in your Applications folder.
 - The Accessibility permission for FlowShip. Screen Recording is optional; only `look` needs it.
-- Windows is not supported yet.
+- Windows (experimental, not yet tried on a real PC): FlowShip for Windows 10 or later, 64-bit. The server is `flowship-mcp.exe` in FlowShip's folder (`%LOCALAPPDATA%\Programs\FlowShip`), and FlowShip and the server talk over a named pipe that only your Windows account can open. Settings, Other agents, Connect sets up Claude Code and Codex there (the same file names in your user folder, `%USERPROFILE%`); Claude Desktop is not set up from FlowShip on Windows yet, so its row shows the lines to add by hand. Ghost mode on Windows does not open apps, pages or Settings, and Windows needs no Accessibility or Screen Recording grant.
 
 ## Turn it on and allow an app
 
 1. Open FlowShip.
-2. Go to Settings, Other agents, and turn on "Let other agents use Flow". It is off until you turn it on.
-3. Connect an agent app (see below).
+2. Go to Settings, Other agents, Connect, and click Connect next to Claude Code, Claude Desktop, or Codex. That sets the app up and turns on "Let other agents use Flow" in one click. (The switch is off until then.)
+3. Start a new session in that app, or quit and reopen it.
 4. The first time that app uses Flow, FlowShip asks whether to allow it. Click Allow.
 
 FlowShip remembers your answer for each app. You can remove an app's access in Settings, Other agents, at any time.
 
 ## Connect an agent app
+
+### One click, or one command
+
+Settings, Other agents, Connect has a Connect button for Claude Code, Claude Desktop, and Codex. Each row says, before you click, what FlowShip will run (for Claude Code, `claude mcp add`, when `claude` is installed) and which file it will edit, and it edits that app's own config file and changes nothing else in it. The same thing from a terminal:
+
+```sh
+/Applications/FlowShip.app/Contents/MacOS/flowship-mcp install --client claude-code
+/Applications/FlowShip.app/Contents/MacOS/flowship-mcp install --client claude-desktop
+/Applications/FlowShip.app/Contents/MacOS/flowship-mcp install --client codex
+```
+
+`--client all` does all three. Running it twice changes nothing the second time. `uninstall` takes Flow out again, and `status` says what each app has. The command does not turn on "Let other agents use Flow"; turn it on in Settings, Other agents. It keeps no copy of the file: `uninstall` takes out exactly the entry it wrote and leaves every other byte alone (and the `mcpServers` table too, if it made that table and nothing else is in it). Uninstall right after install gives back the file exactly as it was, or no file if there was none. A `<name>.flowship-backup` that an older FlowShip left is never deleted; the message says it was left as it is. For Claude Code it uses Claude Code's own `claude mcp add` when `claude` is installed, runs it from your home folder, and edits the file otherwise; the message says which. It edits in place, keeps everything else in the file as it was (a symlinked config is written through the link), checks that the result still parses, and if it cannot do that safely it changes nothing and prints the lines to add yourself.
+
+**A `flow` entry you wrote yourself is yours.** FlowShip treats an entry as its own only if it wrote it (it keeps a small note, `<name>.flowship-record`, beside the file) or if it is exactly what it would write now. If the app already has some other `flow` entry, `install` and the Connect button change nothing and say so ("already set up by you"), the command prints what it would have written and exits with code 3 (0 is done, 1 is a failure, 2 is wrong use), and `uninstall` leaves it too. To use FlowShip's entry instead, run `install --replace` or click Replace with FlowShip's: your entry is kept in a copy of the file (`<name>.flowship-replaced`, the only copy FlowShip makes), and `uninstall` (or Disconnect) puts your entry back into the file as it is then, keeps any other change made since, and deletes the copy.
+
+| App | File it edits | What it writes |
+|---|---|---|
+| Claude Code | `~/.claude.json` (inside `$CLAUDE_CONFIG_DIR` when that is set) | `mcpServers.flow`, a stdio server |
+| Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` | `mcpServers.flow` |
+| Codex | `~/.codex/config.toml` (inside `$CODEX_HOME` when that is set) | a `[mcp_servers.flow]` table with `startup_timeout_sec = 20` and `tool_timeout_sec = 180` |
+
+To try it without touching your real config, add `--home /some/empty/folder`; every file is then written under that folder.
+
+### First-time setup from Claude or Codex
+
+While FlowShip's first-time setup is not finished, the server says so when the app connects, and lists three extra tools, `setup_next`, `setup_answer`, and `setup_skip`. The agent asks you the same questions the FlowShip window asks, in the chat, and passes your answers on. A question about a macOS permission opens the right System Settings pane; you grant it yourself. When the setup is done the three tools disappear. This needs FlowShip open with "Let other agents use Flow" on, like every other tool.
+
+### Chrome
+
+Flow can also work inside Chrome with its own extension, in a background tab in Ghost mode. In Settings, Other agents, Connect, click Connect Chrome, then add the FlowShip extension in Chrome and choose Allow on all sites in its popup. The extension talks to FlowShip only on this Mac, through Chrome's native messaging. Flow's tasks then get `browser_*` tools, and every action goes through your permission mode like any other.
+
+### By hand
 
 FlowShip's Settings shows these same steps, with the exact path to the server on your Mac. The commands below use the usual place, `/Applications/FlowShip.app/Contents/MacOS/flowship-mcp`. The server is named `flow`.
 
@@ -135,7 +167,7 @@ Agent apps show these with the server's name in front, for example `mcp__flow__p
 
 | Tool | What it does | Reads or acts | Can wait for your OK | Refuses |
 |---|---|---|---|---|
-| `status` | Shows whether FlowShip is ready: the setting, this app's access, permissions, your permission mode, Watch or Ninja, and whether Flow's voice is on. | Reads | Never | Nothing |
+| `status` | Shows whether FlowShip is ready: the setting, this app's access, permissions, your permission mode, Watch or Ghost, and whether Flow's voice is on. | Reads | Never | Nothing |
 | `screen` | Reads the front window as an outline of buttons, fields, and text. Each item has an id the other tools use. | Reads | First use | Never includes what is in a password field |
 | `find` | Finds items in the front window by their text or kind, such as button or link. | Reads | First use | Nothing |
 | `look` | Takes a picture of the front window or one item and reads its text on your Mac. | Reads | First use | Needs Screen Recording |
@@ -183,7 +215,7 @@ Ask the agent to stop and type a password yourself when one is needed.
 ### Seeing and stopping it
 
 - In Watch mode, apps come forward, Flow's cursor shows each step, and a yellow ring with the app's name marks the screen.
-- In Ninja mode, actions happen in the background where macOS allows.
+- In Ghost mode, actions happen in the background where macOS allows. Keys and text without an element go only to the text field the agent focused (`press` with the action `focus`) or typed into by its id, never to whatever has the focus, and so do menu commands that edit (cut, copy, paste, delete, select all, undo, find, format). Any other menu command acts on the window in front in that app, so it runs only when that window is one the agent typed into or opened itself with File, New, or when the command is for the whole app (About, Settings, File New). Help menu items and File Open bring the Help app or a file panel forward, so Ghost mode refuses them. Otherwise it is refused and the agent is told to press the window's own button or to use Watch mode. A field that already holds text Flow did not write is yours: before the agent may type there, set its value or press keys in it, Flow asks you in the approval queue with Allow and Deny only. The card shows the app, the window, the field and the text. No Allow all covers it, no answer within the time is a no, and Flow's question and its refusal do not quote the text to the agent: it is told that you were asked and what you answered. (An agent that read the screen has seen the text of the fields on it, except secret fields; the question is about changing it.) The card says so before its buttons: after an Allow the agent reads the text. A scroll needs an element. Each agent, and each of its sessions, has its own.
 - Flow never moves your own pointer.
 - Press Esc, or click Stop, to stop an agent at once. The agent is told that you stopped it.
 - Every action appears in FlowShip's activity log with the app's name.

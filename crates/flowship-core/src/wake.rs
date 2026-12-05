@@ -1,7 +1,7 @@
 //! The wake word (D85): "Hey Flow" (or the user's own words) said while
 //! dictating hands the rest of what was said to Flow. "Hey Ashlee, the deck
-//! is ready. Hey Flow, in ninja mode send this email to all of my staff" types
-//! the email as usual, then asks Flow to send it in Ninja mode.
+//! is ready. Hey Flow, in ghost mode send this email to all of my staff" types
+//! the email as usual, then asks Flow to send it in Ghost mode.
 //!
 //! Careful on purpose, so talking about the wake word never triggers it: the
 //! wake word must start a sentence or clause (after punctuation, or with a
@@ -17,11 +17,11 @@ use crate::known::{Known, KnownKind, Lexicon, apply_known_terms, mentions, squas
 use crate::text::edit_distance;
 use crate::token::{capitalize, lower, render, tokenize};
 
-/// Watch or Ninja, when the request says which ("in ninja mode").
+/// Watch or Ghost, when the request says which ("in ghost mode").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaidMode {
     Watch,
-    Ninja,
+    Ghost,
 }
 
 /// A dictation that ends with a request for Flow.
@@ -44,33 +44,123 @@ const ALIKE: &[&[&str]] = &[&["hey", "hay", "hei", "heh"], &["ok", "okay"], &["h
 
 /// Words a request does not start with; after them the wake word was talked
 /// about, not said to Flow ("hey Flow is the name", "and nothing happened").
-const NOT_A_REQUEST: &[&str] = &[
-    "is", "was", "and", "but", "or", "said", "says", "did", "didn't", "doesn't", "isn't", "wasn't", "nothing", "works", "worked", "thing", "feature",
-    "word", "trigger", "thanks", "thank",
-];
+const NOT_A_REQUEST: &[&str] =
+    &["is", "was", "and", "but", "or", "said", "says", "did", "didn't", "doesn't", "isn't", "wasn't", "nothing", "works", "worked", "thing", "feature", "word", "trigger", "thanks", "thank"];
 
 /// Words that start a request when said to Flow ("send this", "can you open").
 /// A request that starts with "the" or "a" needs one of them somewhere
 /// ("the CodeHS assignment, do it"), and so does a wake word said mid-sentence
 /// with no pause ("the deck is ready hey flow send this").
 const COMMANDS: &[&str] = &[
-    "do", "open", "send", "write", "reply", "make", "fix", "find", "check", "play", "pause", "finish", "complete", "solve", "answer", "fill", "book",
-    "schedule", "add", "create", "delete", "remove", "move", "read", "summarize", "summarise", "type", "click", "go", "show", "start", "close", "quit",
-    "turn", "set", "change", "put", "email", "text", "message", "call", "remind", "submit", "review", "look", "search", "take", "get", "grab", "help",
-    "please", "can", "could", "would", "will", "copy", "paste", "save", "share", "upload", "download", "order", "buy", "translate", "draft", "edit",
-    "rename", "sort", "clean", "tidy", "organize", "organise", "run", "install", "update", "research", "compare", "practice", "study", "watch",
-    "listen", "explain", "tell", "ask", "launch", "use", "pull", "bring", "switch", "refactor", "commit",
+    "do",
+    "open",
+    "send",
+    "write",
+    "reply",
+    "make",
+    "fix",
+    "find",
+    "check",
+    "play",
+    "pause",
+    "finish",
+    "complete",
+    "solve",
+    "answer",
+    "fill",
+    "book",
+    "schedule",
+    "add",
+    "create",
+    "delete",
+    "remove",
+    "move",
+    "read",
+    "summarize",
+    "summarise",
+    "type",
+    "click",
+    "go",
+    "show",
+    "start",
+    "close",
+    "quit",
+    "turn",
+    "set",
+    "change",
+    "put",
+    "email",
+    "text",
+    "message",
+    "call",
+    "remind",
+    "submit",
+    "review",
+    "look",
+    "search",
+    "take",
+    "get",
+    "grab",
+    "help",
+    "please",
+    "can",
+    "could",
+    "would",
+    "will",
+    "copy",
+    "paste",
+    "save",
+    "share",
+    "upload",
+    "download",
+    "order",
+    "buy",
+    "translate",
+    "draft",
+    "edit",
+    "rename",
+    "sort",
+    "clean",
+    "tidy",
+    "organize",
+    "organise",
+    "run",
+    "install",
+    "update",
+    "research",
+    "compare",
+    "practice",
+    "study",
+    "watch",
+    "listen",
+    "explain",
+    "tell",
+    "ask",
+    "launch",
+    "use",
+    "pull",
+    "bring",
+    "switch",
+    "refactor",
+    "commit",
 ];
 
 /// How the mode is said, at the start or the end of a request.
 const MODES: &[(&str, SaidMode)] = &[
-    ("in ninja mode", SaidMode::Ninja),
-    ("using ninja mode", SaidMode::Ninja),
-    ("use ninja mode", SaidMode::Ninja),
-    ("with ninja mode", SaidMode::Ninja),
-    ("ninja mode", SaidMode::Ninja),
-    ("in ninja", SaidMode::Ninja),
-    ("in the background", SaidMode::Ninja),
+    ("in ghost mode", SaidMode::Ghost),
+    ("using ghost mode", SaidMode::Ghost),
+    ("use ghost mode", SaidMode::Ghost),
+    ("with ghost mode", SaidMode::Ghost),
+    ("ghost mode", SaidMode::Ghost),
+    ("in ghost", SaidMode::Ghost),
+    ("in the background", SaidMode::Ghost),
+    // Ghost was called Ninja before; people still say it (alias).
+    ("in ninja mode", SaidMode::Ghost),
+    ("using ninja mode", SaidMode::Ghost),
+    ("use ninja mode", SaidMode::Ghost),
+    ("with ninja mode", SaidMode::Ghost),
+    ("ninja mode", SaidMode::Ghost),
+    ("in ninja", SaidMode::Ghost),
     ("in watch mode", SaidMode::Watch),
     ("using watch mode", SaidMode::Watch),
     ("use watch mode", SaidMode::Watch),
@@ -125,7 +215,7 @@ fn starts_clause(text: &str, word: &Span) -> bool {
     before.is_empty() || before.ends_with(['.', '!', '?', ',', ';', ':', '\n']) || word.capital
 }
 
-/// Takes "in ninja mode" from the start or the end of a request.
+/// Takes "in ghost mode" from the start or the end of a request.
 fn take_mode(request: &str) -> (String, Option<SaidMode>) {
     let trim = |s: &str| s.trim_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':' | '-')).to_string();
     let request = trim(request);
@@ -144,10 +234,7 @@ fn take_mode(request: &str) -> (String, Option<SaidMode>) {
 }
 
 /// Strong signs of coding work on a project ("fix the failing test in the flowship repo").
-const CODE_WORDS: &[&str] = &[
-    "codebase", "repo", "repos", "repository", "refactor", "refactoring", "commit", "compile", "compiler", "lint", "linter", "function", "npm", "pnpm",
-    "cargo", "git",
-];
+const CODE_WORDS: &[&str] = &["codebase", "repo", "repos", "repository", "refactor", "refactoring", "commit", "compile", "compiler", "lint", "linter", "function", "npm", "pnpm", "cargo", "git"];
 const CODE_PHRASES: &[&str] = &["pull request", "unit test", "unit tests", "test suite", "stack trace", "build error", "failing test", "failing tests"];
 /// "the code", "my code": code of the user's own. Not "the Code HS".
 const OWNERS: &[&str] = &["the", "my", "this", "our", "your", "that", "some"];
@@ -161,14 +248,10 @@ const POINTERS: &[&str] = &["in", "on", "using", "use", "with", "open", "from", 
 /// Work in a browser is Agent work.
 const WEB_WORDS: &[&str] = &["browser", "tab", "tabs", "website", "webpage", "web"];
 /// Schoolwork on a site is Agent work, even when the class is about coding.
-const SCHOOL_WORDS: &[&str] = &[
-    "homework", "assignment", "assignments", "quiz", "quizzes", "worksheet", "lesson", "lessons", "classwork", "exam", "course", "class",
-];
+const SCHOOL_WORDS: &[&str] = &["homework", "assignment", "assignments", "quiz", "quizzes", "worksheet", "lesson", "lessons", "classwork", "exam", "course", "class"];
 /// Sites for learning to code, squashed: work on them is Agent work.
-const LEARNING_SITES: &[&str] = &[
-    "codehs", "codecademy", "codeacademy", "leetcode", "replit", "codeorg", "hackerrank", "codewars", "freecodecamp", "w3schools", "khanacademy",
-    "scratch", "codeavengers", "tynker",
-];
+const LEARNING_SITES: &[&str] =
+    &["codehs", "codecademy", "codeacademy", "leetcode", "replit", "codeorg", "hackerrank", "codewars", "freecodecamp", "w3schools", "khanacademy", "scratch", "codeavengers", "tynker"];
 
 /// A word heard for a browser: exact after a pointer ("in arc"), or close
 /// enough when it has four letters or more ("safar", "chrom", "firefx").
@@ -212,10 +295,7 @@ pub fn wants_code(request: &str) -> bool {
     if words.first().is_some_and(|w| OPENS.contains(&w.as_str()) || w == "do") {
         return false;
     }
-    words.iter().enumerate().any(|(i, w)| {
-        CODE_WORDS.contains(&w.as_str())
-            || (w == "code" && i > 0 && OWNERS.contains(&words[i - 1].as_str()) && spans.get(i + 1).is_none_or(|next| !next.capital))
-    })
+    words.iter().enumerate().any(|(i, w)| CODE_WORDS.contains(&w.as_str()) || (w == "code" && i > 0 && OWNERS.contains(&words[i - 1].as_str()) && spans.get(i + 1).is_none_or(|next| !next.capital)))
 }
 
 /// Spells app names the way the Mac does where a request points at one ("in",
@@ -279,6 +359,27 @@ pub fn clean_request(request: &str, known: &[Known], lexicon: Option<&Lexicon>) 
     (cleaned, code)
 }
 
+/// The wake word at the very start of an utterance ("Hey Flow, open Safari"),
+/// and what follows it, trimmed. For the always-on listener (idea 1), where
+/// anything said before the wake word is not for Flow.
+pub fn wake_at_start(transcript: &str, wake_word: &str) -> Option<String> {
+    let wake: Vec<String> = spans(wake_word).into_iter().map(|s| s.core).collect();
+    let words = spans(transcript);
+    if wake.is_empty() || words.is_empty() {
+        return None;
+    }
+    let joined: String = wake.concat();
+    let len = if wake.len() <= words.len() && (0..wake.len()).all(|k| same_word(&words[k].core, &wake[k])) {
+        wake.len()
+    } else if wake.len() > 1 && same_word(&words[0].core, &joined) {
+        1
+    } else {
+        return None;
+    };
+    let rest = transcript[words[len - 1].end..].trim_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':' | '-' | '!' | '?'));
+    Some(rest.to_string())
+}
+
 /// Finds the wake word in a transcript and splits it into what to type and
 /// what to ask Flow. `wake_word` is "Hey Flow" or the user's own words.
 pub fn find_wake(transcript: &str, wake_word: &str) -> Option<Wake> {
@@ -330,19 +431,32 @@ mod tests {
 
     #[test]
     fn the_users_example() {
-        let wake = find_wake("Hey Ashlee, the deck is ready. Hey Flow, in ninja mode send this email to all of my staff.", HEY_FLOW).unwrap();
+        let wake = find_wake("Hey Ashlee, the deck is ready. Hey Flow, in ghost mode send this email to all of my staff.", HEY_FLOW).unwrap();
         assert_eq!(wake.before, "Hey Ashlee, the deck is ready.");
         assert_eq!(wake.request, "Send this email to all of my staff");
-        assert_eq!(wake.mode, Some(SaidMode::Ninja));
+        assert_eq!(wake.mode, Some(SaidMode::Ghost));
         assert!(!wake.code);
+    }
+
+    #[test]
+    fn the_old_ninja_name_still_picks_ghost_alias() {
+        let wake = find_wake("Hey Ashlee, the deck is ready. Hey Flow, in ninja mode send this email to all of my staff.", HEY_FLOW).unwrap();
+        assert_eq!(wake.before, "Hey Ashlee, the deck is ready.");
+        assert_eq!((wake.request.as_str(), wake.mode), ("Send this email to all of my staff", Some(SaidMode::Ghost)));
+        let wake = find_wake("Hey Flow, send this to my staff in ninja mode.", HEY_FLOW).unwrap();
+        assert_eq!((wake.request.as_str(), wake.mode), ("Send this to my staff", Some(SaidMode::Ghost)));
+        let wake = find_wake("Hey Flow, using ninja mode, reply to Ashlee.", HEY_FLOW).unwrap();
+        assert_eq!((wake.request.as_str(), wake.mode), ("Reply to Ashlee", Some(SaidMode::Ghost)));
     }
 
     #[test]
     fn requests_alone_modes_and_spellings() {
         let wake = find_wake("hey flow open deltamath", HEY_FLOW).unwrap();
         assert_eq!((wake.before.as_str(), wake.request.as_str(), wake.mode), ("", "Open deltamath", None));
-        let wake = find_wake("Hey Flow, send this to my staff in ninja mode.", HEY_FLOW).unwrap();
-        assert_eq!((wake.request.as_str(), wake.mode), ("Send this to my staff", Some(SaidMode::Ninja)));
+        let wake = find_wake("Hey Flow, send this to my staff in ghost mode.", HEY_FLOW).unwrap();
+        assert_eq!((wake.request.as_str(), wake.mode), ("Send this to my staff", Some(SaidMode::Ghost)));
+        let wake = find_wake("Hey Flow, using ghost mode, reply to Ashlee.", HEY_FLOW).unwrap();
+        assert_eq!((wake.request.as_str(), wake.mode), ("Reply to Ashlee", Some(SaidMode::Ghost)));
         let wake = find_wake("Hey Flow, in watch mode, do my DeltaMath homework.", HEY_FLOW).unwrap();
         assert_eq!((wake.request.as_str(), wake.mode), ("Do my DeltaMath homework", Some(SaidMode::Watch)));
         // What recognizers write for "Hey Flow".
@@ -419,11 +533,7 @@ mod tests {
 
     #[test]
     fn what_the_mac_knows_cleans_and_routes_the_request() {
-        let known = vec![
-            Known::new(KnownKind::Site, "CodeHS").detail("https://codehs.com").app("Safari").uses(30),
-            Known::new(KnownKind::App, "Spotify"),
-            Known::new(KnownKind::App, "Safari"),
-        ];
+        let known = vec![Known::new(KnownKind::Site, "CodeHS").detail("https://codehs.com").app("Safari").uses(30), Known::new(KnownKind::App, "Spotify"), Known::new(KnownKind::App, "Safari")];
         // "code hs" is the site the user visits: Agent work, spelled its way.
         let words = Lexicon::from_lines("do\nthe\ncode\nassignment\nfix\nproject\nplay\nmy\nliked\nsong\nin");
         assert_eq!(clean_request("Do the code hs assignment", &known, Some(&words)), ("Do the CodeHS assignment".to_string(), false));

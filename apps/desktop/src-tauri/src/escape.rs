@@ -1,6 +1,6 @@
 //! One Esc for the whole app, routed on the existing key listener (no second
 //! event tap). While dictating, Esc cancels dictation exactly as before.
-//! Otherwise, while an Agent run is on screen (Watch or Ninja), another agent
+//! Otherwise, while an Agent run is on screen (Watch or Ghost), another agent
 //! is acting through Flow (the `uia` layer), or Flow is speaking, Esc stops
 //! all of it, system-wide. Esc is captured (kept from the front app) only
 //! while one of those is true.
@@ -43,13 +43,40 @@ pub fn capture_for(dictation: bool, agent: bool, speaking: bool) -> bool {
     dictation || agent || speaking
 }
 
-/// An Agent run or a `uia` action has Esc.
-fn acting() -> bool {
-    AGENT.load(Ordering::SeqCst) || UI.load(Ordering::SeqCst)
+/// An Agent run, a `uia` action, or a request the always-on listener heard
+/// has Esc. The heard request counts from the start of its pause to the end
+/// of its run (`wake::HeardSlot`), and every run counts from Run or Approve
+/// until it returns (`agent::Going`), each on its own: none of them switches
+/// the Agent flag, so the end of a pause or of one run cannot turn Esc off
+/// for a run that is still going.
+pub(crate) fn acting() -> bool {
+    acting_for(AGENT.load(Ordering::SeqCst), UI.load(Ordering::SeqCst), crate::wake::heard_busy(), crate::agent::run_going())
+}
+
+/// Esc belongs to Agent while any of these is on screen or going.
+pub fn acting_for(agent: bool, ui: bool, heard: bool, going: bool) -> bool {
+    agent || ui || heard || going
+}
+
+/// The overlay's own flag (an Agent run is on screen), for tests.
+#[cfg(test)]
+pub(crate) fn agent_flag() -> bool {
+    AGENT.load(Ordering::SeqCst)
 }
 
 fn apply() {
     crate::platform::set_capture_escape(capture_for(DICTATION.load(Ordering::SeqCst), acting(), SPEAKING.load(Ordering::SeqCst)));
+}
+
+/// Something that counts in `acting` changed outside this module (a heard
+/// request took or left its slot): capture Esc, or let it go.
+pub fn refresh() {
+    apply();
+}
+
+/// Flow is speaking now.
+pub fn speaking() -> bool {
+    SPEAKING.load(Ordering::SeqCst)
 }
 
 /// Lets the router stop Agent runs and speech. Called once at startup.
@@ -90,6 +117,8 @@ pub fn route() -> Route {
 
 /// Esc while Agent or speech has it: stop the run on screen and the speech.
 pub fn stop_agent_and_speech() {
+    // The request the wake word listener heard, in its pause, being planned, or running (idea 1): first, and always.
+    crate::wake::cancel_heard();
     let Some(app) = APP.get() else { return };
     log::info!("escape: stopping the Agent run, actions through Flow, and speech");
     if let Some(agent) = app.try_state::<crate::agent::AgentState>() {
@@ -125,6 +154,17 @@ mod tests {
         assert_eq!(route_for(false, true, false), Route::StopAgent);
         assert_eq!(route_for(false, false, true), Route::StopAgent);
         assert_eq!(route_for(false, false, false), Route::Ignore);
+    }
+
+    #[test]
+    fn escape_counts_a_heard_request_on_its_own() {
+        // A heard request has Esc by itself, and nothing about it can take Esc from an Agent run.
+        assert!(acting_for(false, false, true, false), "a heard request in its pause, being planned, or running");
+        assert!(acting_for(true, false, false, false), "an Agent run, with or without a heard request");
+        assert!(acting_for(false, false, false, true), "a run that is going, whatever the overlay last showed");
+        assert!(acting_for(true, false, true, true) && acting_for(false, true, false, false));
+        assert!(!acting_for(false, false, false, false));
+        assert_eq!(route_for(false, acting_for(false, false, true, false), false), Route::StopAgent);
     }
 
     #[test]

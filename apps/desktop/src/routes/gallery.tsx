@@ -10,8 +10,11 @@ import { Waveform } from '@ui/components/waveform';
 import { createSimulatedLevel } from '@ui/lib/simulated-level';
 import { SpeechBubble, BUBBLE_STATES } from '@/components/speech-bubble';
 import { EXTRA_SECTIONS } from './gallery-sections';
+import { PopupMotionSection } from './gallery-popup';
+import { LiveTranscriptSection } from './gallery-transcript';
 
 import { Section, Specimen } from './gallery-kit';
+import { MODELS as NAMES } from '@/lib/model-names';
 
 const SWATCHES: { token: string; job: string }[] = [
   { token: 'paper', job: 'page' },
@@ -169,12 +172,16 @@ export function Gallery() {
           <SpeechBubble
             snapshot={{
               state: 'error',
-              message: 'Parakeet TDT 0.6B v2 is not downloaded yet.',
+              message: `${NAMES.sounder.name} is not downloaded yet.`,
               action: { kind: 'download', label: 'Download', modelId: 'parakeet-tdt-0.6b-v2' },
             }}
           />
         </Specimen>
       </Section>
+
+      <PopupMotionSection />
+
+      <LiveTranscriptSection />
 
       {EXTRA_SECTIONS.map((S, i) => (
         <S key={i} />

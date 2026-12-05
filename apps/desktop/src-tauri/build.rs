@@ -8,10 +8,10 @@
 //!    release profile a failed Swift build fails the build.
 //!    Set `FLOWSHIP_SKIP_ENGINE_BUILD=1` to skip the Swift build (a placeholder
 //!    is written only when no engine binary exists yet).
-//! 2. On macOS targets, builds the Rust sidecars with a nested `cargo build`
+//! 2. On macOS and Windows targets (idea 9), builds the Rust sidecars with a nested `cargo build`
 //!    each, into their own target folders (the outer build holds the lock on
 //!    the shared one), and copies them to `binaries/<name>-<target triple>`
-//!    for `externalBin`: the Phonon voice worker (`crates/flowship-voice`,
+//!    (`.exe` on Windows) for `externalBin`: the Phonon voice worker (`crates/flowship-voice`,
 //!    D73; with the `phonon-tts` feature) and the Flow MCP bridge
 //!    (`crates/flowship-mcp`, D72), and Flow's on-device language model
 //!    worker (`crates/flowship-llm`, D80). `FLOWSHIP_SKIP_VOICE_BUILD=1`,
@@ -35,14 +35,42 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into()));
     tray_icons(&manifest_dir);
 
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_os_is_windows = target_os == "windows";
+    if target_os == "macos" {
         engine(&manifest_dir, &target);
+    }
+    // Windows ships the voice worker and the Flow MCP bridge (idea 9;
+    // tauri.windows.conf.json). It has no Swift engine: `platform::windows::engine`
+    // does its jobs in process. The language model worker is built for Windows with
+    // llama.cpp on the processor (W43), but the app does not use it there until a
+    // run on a Windows PC confirms it, so a failed build of it never fails the app's.
+    if target_os == "macos" || target_os_is_windows {
         sidecar(&manifest_dir, &target, &VOICE);
         sidecar(&manifest_dir, &target, &MCP);
+    }
+    if target_os == "macos" {
         sidecar(&manifest_dir, &target, &LLM);
     }
+    if target_os_is_windows {
+        sidecar(&manifest_dir, &target, &LLM_WINDOWS);
+    }
 
-    tauri_build::build();
+    // Windows (MSVC): the application manifest asks for version 6 of the common controls, which the dialogs
+    // need. tauri-build puts it only into the app's own executable, so the test executables started without
+    // it and stopped before the first test (STATUS_ENTRYPOINT_NOT_FOUND on the first CI run on Windows). The
+    // same manifest (windows-app-manifest.xml, tauri-build's own file) is now given to the linker for every
+    // executable of this package, and tauri-build is told not to add its copy, since two would not link.
+    if target_os_is_windows && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        let manifest = manifest_dir.join("windows-app-manifest.xml");
+        println!("cargo::rerun-if-changed={}", manifest.display());
+        println!("cargo::rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo::rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+        let attributes = tauri_build::Attributes::new().windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest());
+        tauri_build::try_build(attributes).expect("the tauri build script failed");
+    } else {
+        tauri_build::build();
+    }
 }
 
 fn tray_icons(manifest_dir: &Path) {
@@ -144,20 +172,14 @@ fn build_swift(engine_dir: &Path, release: bool) -> Result<PathBuf, String> {
         return Err(format!("`swift build -c {config}` failed with {status}"));
     }
 
-    let output = Command::new("swift")
-        .args(["build", "-c", config, "--package-path", &package, "--show-bin-path"])
-        .output()
-        .map_err(|e| format!("could not ask SwiftPM for its output folder: {e}"))?;
+    let output =
+        Command::new("swift").args(["build", "-c", config, "--package-path", &package, "--show-bin-path"]).output().map_err(|e| format!("could not ask SwiftPM for its output folder: {e}"))?;
     if !output.status.success() {
         return Err("`swift build --show-bin-path` failed".to_string());
     }
     let bin_dir = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
     let product = bin_dir.join("flowship-engine");
-    if product.is_file() {
-        Ok(product)
-    } else {
-        Err(format!("SwiftPM reported success but {} does not exist", product.display()))
-    }
+    if product.is_file() { Ok(product) } else { Err(format!("SwiftPM reported success but {} does not exist", product.display())) }
 }
 
 /// A Rust binary of the workspace shipped next to the app as an `externalBin` sidecar.
@@ -171,6 +193,10 @@ struct Sidecar {
     placeholder: &'static str,
     /// What the app does without it, for the warning.
     without: &'static str,
+    /// Features of the package the build turns on.
+    features: &'static str,
+    /// A release build fails without it. False only for a worker the app does not use yet.
+    required: bool,
 }
 
 const VOICE: Sidecar = Sidecar {
@@ -183,6 +209,8 @@ const VOICE: Sidecar = Sidecar {
 exit 1
 "#,
     without: "Flow will speak with the Mac voice until it builds",
+    features: "",
+    required: true,
 };
 
 const MCP: Sidecar = Sidecar {
@@ -196,6 +224,8 @@ echo '{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"This build of
 exit 1
 "#,
     without: "other agents cannot reach Flow until it builds",
+    features: "",
+    required: true,
 };
 
 const LLM: Sidecar = Sidecar {
@@ -208,6 +238,21 @@ const LLM: Sidecar = Sidecar {
 exit 1
 "#,
     without: "dictation keeps its deterministic cleanup until it builds",
+    features: "",
+    required: true,
+};
+
+/// Flow's language model worker for Windows (W43): llama.cpp on the processor. Built and shipped, but the app does
+/// not start it on Windows until a run on a Windows PC confirms it (docs/flow-upgrade/owner-steps-windows.md), so a
+/// build that fails leaves a placeholder and a warning, never a failed release.
+const LLM_WINDOWS: Sidecar = Sidecar {
+    package: "flowship-llm",
+    feature: None,
+    skip_env: "FLOWSHIP_SKIP_LLM_BUILD",
+    placeholder: LLM.placeholder,
+    without: "the worker is not shipped working, which changes nothing yet: FlowShip does not use it on Windows",
+    features: "windows-cpu",
+    required: false,
 };
 
 fn sidecar(manifest_dir: &Path, target: &str, car: &Sidecar) {
@@ -218,10 +263,12 @@ fn sidecar(manifest_dir: &Path, target: &str, car: &Sidecar) {
     println!("cargo::rerun-if-env-changed={}", car.skip_env);
 
     let binaries = manifest_dir.join("binaries");
-    let dest = binaries.join(format!("{}-{target}", car.package));
+    // Tauri looks for `<name>-<triple>.exe` on Windows.
+    let dest = binaries.join(format!("{}-{target}{}", car.package, exe_suffix()));
     let release = env::var("PROFILE").as_deref() == Ok("release");
+    let release_needs_it = release && car.required;
     if let Err(e) = fs::create_dir_all(&binaries) {
-        fail_sidecar(release, car, &format!("could not create {}: {e}", binaries.display()));
+        fail_sidecar(release_needs_it, car, &format!("could not create {}: {e}", binaries.display()));
         return;
     }
     let placeholder = || {
@@ -237,19 +284,21 @@ fn sidecar(manifest_dir: &Path, target: &str, car: &Sidecar) {
         return;
     }
     if env::var(car.skip_env).is_ok_and(|v| !v.is_empty() && v != "0") {
-        if release {
+        if release && car.required {
             panic!("{} is set, but a release build needs {}.", car.skip_env, car.package);
         }
         placeholder();
         println!("cargo::warning=Skipped building {} ({} is set).", car.package, car.skip_env);
         return;
     }
-    match build_package(&workspace, car.package, target, release) {
+    match build_package(&workspace, car.package, target, release, car.features) {
         Ok(product) => {
             if let Err(e) = fs::copy(&product, &dest) {
-                fail_sidecar(release, car, &format!("could not copy {} to {}: {e}", product.display(), dest.display()));
+                fail_sidecar(release_needs_it, car, &format!("could not copy {} to {}: {e}", product.display(), dest.display()));
                 placeholder();
-            } else if release {
+            } else if release && exe_suffix().is_empty() {
+                // macOS only: MSVC builds keep symbols in a separate .pdb, and the
+                // release profile strips the executable already.
                 match Command::new("strip").arg("-x").arg(&dest).status() {
                     Ok(s) if s.success() => {}
                     Ok(s) => println!("cargo::warning=strip -x on {} exited with {s}; keeping it unstripped", car.package),
@@ -258,7 +307,7 @@ fn sidecar(manifest_dir: &Path, target: &str, car: &Sidecar) {
             }
         }
         Err(message) => {
-            fail_sidecar(release, car, &message);
+            fail_sidecar(release_needs_it, car, &message);
             // Keep a previously built binary if there is one; otherwise leave the placeholder.
             placeholder();
         }
@@ -268,7 +317,7 @@ fn sidecar(manifest_dir: &Path, target: &str, car: &Sidecar) {
 /// Builds one workspace package with the same cargo, profile, and target, in
 /// its own target folder (the outer build holds the lock on the shared one),
 /// and returns the built executable.
-fn build_package(workspace: &Path, package: &str, target: &str, release: bool) -> Result<PathBuf, String> {
+fn build_package(workspace: &Path, package: &str, target: &str, release: bool, features: &str) -> Result<PathBuf, String> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     // OUT_DIR sits under <target dir>/[<triple>/]<profile>/build/; the package gets
     // its own folder beside the profile folders.
@@ -286,6 +335,20 @@ fn build_package(workspace: &Path, package: &str, target: &str, release: bool) -
         if release {
             command.arg("--release");
         }
+        if !features.is_empty() {
+            command.args(["--features", features]);
+        }
+        // Windows (W44): the workers carry the C runtime inside them, like FlowShip.exe (Tauri links its
+        // VC runtime statically), so a PC without the Visual C++ runtime still starts them. llama.cpp's own
+        // C++ is built to match (LLAMA_STATIC_CRT), or the two runtimes would not link together.
+        if target.ends_with("windows-msvc") {
+            let mut flags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+            if !flags.is_empty() {
+                flags.push('\x1f');
+            }
+            flags.push_str("-C\x1ftarget-feature=+crt-static");
+            command.env("CARGO_ENCODED_RUSTFLAGS", flags).env("LLAMA_STATIC_CRT", "1");
+        }
         if offline {
             command.arg("--offline");
         }
@@ -300,8 +363,13 @@ fn build_package(workspace: &Path, package: &str, target: &str, release: bool) -
     if !status.success() {
         return Err(format!("`cargo build -p {package}` failed with {status}"));
     }
-    let product = target_dir.join(target).join(if release { "release" } else { "debug" }).join(package);
+    let product = target_dir.join(target).join(if release { "release" } else { "debug" }).join(format!("{package}{}", exe_suffix()));
     if product.is_file() { Ok(product) } else { Err(format!("cargo reported success but {} does not exist", product.display())) }
+}
+
+/// ".exe" when building for Windows (the build script itself may run elsewhere).
+fn exe_suffix() -> &'static str {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") { ".exe" } else { "" }
 }
 
 fn fail_sidecar(release: bool, car: &Sidecar, message: &str) {

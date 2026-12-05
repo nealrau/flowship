@@ -22,6 +22,8 @@ pub enum Mode {
     HandsFree,
     /// Voice edit of the selection ("make this more formal").
     Command,
+    /// What is said goes to Flow, the assistant (a bound chord, idea 1).
+    Assistant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +32,8 @@ pub enum Event {
     TriggerUp,
     SpaceWithTrigger,
     CommandWithTrigger,
+    /// A chord bound to the assistant, pressed while the trigger is held (idea 1).
+    AssistantWithTrigger,
     Escape,
     OtherWithTrigger,
     /// The bubble's stop button.
@@ -106,11 +110,7 @@ impl Default for Dictation {
 
 impl Dictation {
     pub fn new(max_ms: u64, double_tap_enabled: bool) -> Self {
-        Dictation {
-            state: State::Idle,
-            max_ms,
-            double_tap_enabled,
-        }
+        Dictation { state: State::Idle, max_ms, double_tap_enabled }
     }
 
     pub fn is_recording(&self) -> bool {
@@ -129,15 +129,9 @@ impl Dictation {
             (State::Idle | State::Cancelled { .. }, Event::TriggerDown) => {
                 out.push(StartRecording);
                 out.push(CaptureEscape(true));
-                State::Pressed {
-                    down_at: now,
-                    mic_live: false,
-                }
+                State::Pressed { down_at: now, mic_live: false }
             }
-            (State::Pressed { down_at, .. }, Event::MicLive) => State::Pressed {
-                down_at,
-                mic_live: true,
-            },
+            (State::Pressed { down_at, .. }, Event::MicLive) => State::Pressed { down_at, mic_live: true },
 
             /* ---------- tap vs hold ---------- */
             (State::Pressed { down_at, mic_live }, Event::TriggerUp) => {
@@ -162,28 +156,12 @@ impl Dictation {
                     State::Processing
                 }
             }
-            (State::Pressed { down_at, .. }, Event::Tick)
-                if now.saturating_sub(down_at) >= TAP_MS =>
-            {
-                State::Recording {
-                    mode: Mode::Hold,
-                    started_at: down_at,
-                    trigger_down: true,
-                    warned: false,
-                }
-            }
+            (State::Pressed { down_at, .. }, Event::Tick) if now.saturating_sub(down_at) >= TAP_MS => State::Recording { mode: Mode::Hold, started_at: down_at, trigger_down: true, warned: false },
             (State::AwaitSecondTap { .. }, Event::TriggerDown) => {
                 out.push(SetMode(Mode::HandsFree));
-                State::Recording {
-                    mode: Mode::HandsFree,
-                    started_at: now,
-                    trigger_down: true,
-                    warned: false,
-                }
+                State::Recording { mode: Mode::HandsFree, started_at: now, trigger_down: true, warned: false }
             }
-            (State::AwaitSecondTap { up_at }, Event::Tick)
-                if now.saturating_sub(up_at) >= DOUBLE_TAP_WINDOW_MS =>
-            {
+            (State::AwaitSecondTap { up_at }, Event::Tick) if now.saturating_sub(up_at) >= DOUBLE_TAP_WINDOW_MS => {
                 out.push(Cancel { undoable: false });
                 out.push(CaptureEscape(false));
                 out.push(HideBubble);
@@ -193,55 +171,27 @@ impl Dictation {
             /* ---------- chords while holding ---------- */
             (State::Pressed { down_at, .. }, Event::SpaceWithTrigger) => {
                 out.push(SetMode(Mode::HandsFree));
-                State::Recording {
-                    mode: Mode::HandsFree,
-                    started_at: down_at,
-                    trigger_down: true,
-                    warned: false,
-                }
+                State::Recording { mode: Mode::HandsFree, started_at: down_at, trigger_down: true, warned: false }
             }
-            (
-                State::Recording {
-                    mode: Mode::Hold,
-                    started_at,
-                    trigger_down,
-                    warned,
-                },
-                Event::SpaceWithTrigger,
-            ) => {
+            (State::Recording { mode: Mode::Hold, started_at, trigger_down, warned }, Event::SpaceWithTrigger) => {
                 out.push(SetMode(Mode::HandsFree));
-                State::Recording {
-                    mode: Mode::HandsFree,
-                    started_at,
-                    trigger_down,
-                    warned,
-                }
+                State::Recording { mode: Mode::HandsFree, started_at, trigger_down, warned }
             }
             (State::Pressed { down_at, .. }, Event::CommandWithTrigger) => {
                 out.push(SetMode(Mode::Command));
-                State::Recording {
-                    mode: Mode::Command,
-                    started_at: down_at,
-                    trigger_down: true,
-                    warned: false,
-                }
+                State::Recording { mode: Mode::Command, started_at: down_at, trigger_down: true, warned: false }
             }
-            (
-                State::Recording {
-                    mode: Mode::Hold,
-                    started_at,
-                    trigger_down,
-                    warned,
-                },
-                Event::CommandWithTrigger,
-            ) => {
+            (State::Recording { mode: Mode::Hold, started_at, trigger_down, warned }, Event::CommandWithTrigger) => {
                 out.push(SetMode(Mode::Command));
-                State::Recording {
-                    mode: Mode::Command,
-                    started_at,
-                    trigger_down,
-                    warned,
-                }
+                State::Recording { mode: Mode::Command, started_at, trigger_down, warned }
+            }
+            (State::Pressed { down_at, .. }, Event::AssistantWithTrigger) => {
+                out.push(SetMode(Mode::Assistant));
+                State::Recording { mode: Mode::Assistant, started_at: down_at, trigger_down: true, warned: false }
+            }
+            (State::Recording { mode: Mode::Hold, started_at, trigger_down, warned }, Event::AssistantWithTrigger) => {
+                out.push(SetMode(Mode::Assistant));
+                State::Recording { mode: Mode::Assistant, started_at, trigger_down, warned }
             }
             (State::Pressed { .. }, Event::OtherWithTrigger) => {
                 out.push(Cancel { undoable: false });
@@ -249,14 +199,7 @@ impl Dictation {
                 out.push(HideBubble);
                 State::Idle
             }
-            (
-                State::Recording {
-                    mode: Mode::Hold,
-                    started_at,
-                    ..
-                },
-                Event::OtherWithTrigger,
-            ) if now.saturating_sub(started_at) < STRAY_KEY_WINDOW_MS => {
+            (State::Recording { mode: Mode::Hold, started_at, .. }, Event::OtherWithTrigger) if now.saturating_sub(started_at) < STRAY_KEY_WINDOW_MS => {
                 out.push(Cancel { undoable: false });
                 out.push(CaptureEscape(false));
                 out.push(HideBubble);
@@ -264,13 +207,7 @@ impl Dictation {
             }
 
             /* ---------- finishing ---------- */
-            (
-                State::Recording {
-                    mode: Mode::Hold | Mode::Command,
-                    ..
-                },
-                Event::TriggerUp,
-            ) => {
+            (State::Recording { mode: Mode::Hold | Mode::Command | Mode::Assistant, .. }, Event::TriggerUp) => {
                 let mode = match self.state {
                     State::Recording { mode, .. } => mode,
                     _ => Mode::Hold,
@@ -279,50 +216,18 @@ impl Dictation {
                 out.push(CaptureEscape(false));
                 State::Processing
             }
-            (
-                State::Recording {
-                    mode: Mode::HandsFree,
-                    started_at,
-                    warned,
-                    ..
-                },
-                Event::TriggerUp,
-            ) => State::Recording {
-                mode: Mode::HandsFree,
-                started_at,
-                trigger_down: false,
-                warned,
-            },
-            (
-                State::Recording {
-                    mode: Mode::HandsFree,
-                    trigger_down: false,
-                    ..
-                },
-                Event::TriggerDown,
-            )
-            | (
-                State::Recording {
-                    mode: Mode::HandsFree,
-                    ..
-                },
-                Event::StopClicked,
-            ) => {
+            (State::Recording { mode: Mode::HandsFree, started_at, warned, .. }, Event::TriggerUp) => State::Recording { mode: Mode::HandsFree, started_at, trigger_down: false, warned },
+            (State::Recording { mode: Mode::HandsFree, trigger_down: false, .. }, Event::TriggerDown) | (State::Recording { mode: Mode::HandsFree, .. }, Event::StopClicked) => {
                 out.push(StopAndProcess(Mode::HandsFree));
                 out.push(CaptureEscape(false));
                 State::Processing
             }
 
             /* ---------- cancel and undo ---------- */
-            (
-                State::Pressed { .. } | State::Recording { .. },
-                Event::Escape | Event::CancelClicked,
-            ) => {
+            (State::Pressed { .. } | State::Recording { .. }, Event::Escape | Event::CancelClicked) => {
                 out.push(Cancel { undoable: true });
                 out.push(CaptureEscape(false));
-                State::Cancelled {
-                    until: now + UNDO_WINDOW_MS,
-                }
+                State::Cancelled { until: now + UNDO_WINDOW_MS }
             }
             (State::Cancelled { until }, Event::UndoClicked) if now <= until => {
                 out.push(Undo);
@@ -331,30 +236,15 @@ impl Dictation {
             (State::Cancelled { until }, Event::Tick) if now > until => State::Idle,
 
             /* ---------- time limit ---------- */
-            (
-                State::Recording {
-                    mode,
-                    started_at,
-                    trigger_down,
-                    warned,
-                },
-                Event::Tick,
-            ) => {
+            (State::Recording { mode, started_at, trigger_down, warned }, Event::Tick) => {
                 let elapsed = now.saturating_sub(started_at);
                 if elapsed >= self.max_ms {
                     out.push(StopAndProcess(mode));
                     out.push(CaptureEscape(false));
                     State::Processing
                 } else if !warned && elapsed + WARN_BEFORE_MAX_MS >= self.max_ms {
-                    out.push(WarnTimeLimit {
-                        remaining_ms: self.max_ms - elapsed,
-                    });
-                    State::Recording {
-                        mode,
-                        started_at,
-                        trigger_down,
-                        warned: true,
-                    }
+                    out.push(WarnTimeLimit { remaining_ms: self.max_ms - elapsed });
+                    State::Recording { mode, started_at, trigger_down, warned: true }
                 } else {
                     self.state
                 }
@@ -383,12 +273,7 @@ mod tests {
 
     #[test]
     fn hold_to_talk_inserts_on_release() {
-        let (d, a) = run(&[
-            (Event::TriggerDown, 0),
-            (Event::MicLive, 80),
-            (Event::Tick, 600),
-            (Event::TriggerUp, 2400),
-        ]);
+        let (d, a) = run(&[(Event::TriggerDown, 0), (Event::MicLive, 80), (Event::Tick, 600), (Event::TriggerUp, 2400)]);
         assert!(a.contains(&StartRecording));
         assert!(a.contains(&StopAndProcess(Mode::Hold)));
         assert!(!d.is_recording());
@@ -396,11 +281,7 @@ mod tests {
 
     #[test]
     fn short_tap_is_not_speech() {
-        let (d, a) = run(&[
-            (Event::TriggerDown, 0),
-            (Event::TriggerUp, 200),
-            (Event::Tick, 800),
-        ]);
+        let (d, a) = run(&[(Event::TriggerDown, 0), (Event::TriggerUp, 200), (Event::Tick, 800)]);
         assert!(a.contains(&Cancel { undoable: false }));
         assert!(a.contains(&HideBubble));
         assert!(d.is_idle());
@@ -408,74 +289,37 @@ mod tests {
 
     #[test]
     fn double_tap_latches_hands_free_and_tap_finishes() {
-        let (_, a) = run(&[
-            (Event::TriggerDown, 0),
-            (Event::TriggerUp, 150),
-            (Event::TriggerDown, 400),
-            (Event::TriggerUp, 480),
-            (Event::Tick, 5000),
-            (Event::TriggerDown, 9000),
-        ]);
+        let (_, a) = run(&[(Event::TriggerDown, 0), (Event::TriggerUp, 150), (Event::TriggerDown, 400), (Event::TriggerUp, 480), (Event::Tick, 5000), (Event::TriggerDown, 9000)]);
         assert!(a.contains(&SetMode(Mode::HandsFree)));
-        assert_eq!(
-            a.iter()
-                .filter(|x| matches!(x, StopAndProcess(Mode::HandsFree)))
-                .count(),
-            1
-        );
+        assert_eq!(a.iter().filter(|x| matches!(x, StopAndProcess(Mode::HandsFree))).count(), 1);
     }
 
     #[test]
     fn fn_space_latches_and_stop_button_finishes() {
-        let (_, a) = run(&[
-            (Event::TriggerDown, 0),
-            (Event::SpaceWithTrigger, 300),
-            (Event::TriggerUp, 500),
-            (Event::StopClicked, 4000),
-        ]);
+        let (_, a) = run(&[(Event::TriggerDown, 0), (Event::SpaceWithTrigger, 300), (Event::TriggerUp, 500), (Event::StopClicked, 4000)]);
         assert!(a.contains(&SetMode(Mode::HandsFree)));
         assert!(a.contains(&StopAndProcess(Mode::HandsFree)));
     }
 
     #[test]
     fn command_chord_processes_as_command() {
-        let (_, a) = run(&[
-            (Event::TriggerDown, 0),
-            (Event::MicLive, 50),
-            (Event::CommandWithTrigger, 200),
-            (Event::TriggerUp, 1500),
-        ]);
+        let (_, a) = run(&[(Event::TriggerDown, 0), (Event::MicLive, 50), (Event::CommandWithTrigger, 200), (Event::TriggerUp, 1500)]);
         assert!(a.contains(&StopAndProcess(Mode::Command)));
     }
 
     #[test]
     fn stray_key_early_in_a_hold_cancels() {
-        let (d, a) = run(&[
-            (Event::TriggerDown, 0),
-            (Event::Tick, 600),
-            (Event::OtherWithTrigger, 700),
-        ]);
+        let (d, a) = run(&[(Event::TriggerDown, 0), (Event::Tick, 600), (Event::OtherWithTrigger, 700)]);
         assert!(a.contains(&Cancel { undoable: false }));
         assert!(d.is_idle());
     }
 
     #[test]
     fn escape_cancels_with_undo_window() {
-        let (_, a) = run(&[
-            (Event::TriggerDown, 0),
-            (Event::Tick, 600),
-            (Event::Escape, 2000),
-            (Event::UndoClicked, 4000),
-        ]);
+        let (_, a) = run(&[(Event::TriggerDown, 0), (Event::Tick, 600), (Event::Escape, 2000), (Event::UndoClicked, 4000)]);
         assert!(a.contains(&Cancel { undoable: true }));
         assert!(a.contains(&Undo));
-        let (_, late) = run(&[
-            (Event::TriggerDown, 0),
-            (Event::Tick, 600),
-            (Event::Escape, 2000),
-            (Event::Tick, 5100),
-            (Event::UndoClicked, 5200),
-        ]);
+        let (_, late) = run(&[(Event::TriggerDown, 0), (Event::Tick, 600), (Event::Escape, 2000), (Event::Tick, 5100), (Event::UndoClicked, 5200)]);
         assert!(!late.contains(&Undo));
     }
 
@@ -500,13 +344,23 @@ mod tests {
 
     #[test]
     fn escape_is_captured_only_while_recording() {
-        let (_, a) = run(&[
-            (Event::TriggerDown, 0),
-            (Event::MicLive, 20),
-            (Event::Tick, 600),
-            (Event::TriggerUp, 1200),
-        ]);
+        let (_, a) = run(&[(Event::TriggerDown, 0), (Event::MicLive, 20), (Event::Tick, 600), (Event::TriggerUp, 1200)]);
         assert_eq!(a.iter().filter(|x| **x == CaptureEscape(true)).count(), 1);
         assert_eq!(a.iter().filter(|x| **x == CaptureEscape(false)).count(), 1);
+    }
+
+    #[test]
+    fn a_chord_bound_to_the_assistant_records_for_flow() {
+        let mut d = Dictation::new(DEFAULT_MAX_MS, true);
+        d.handle(Event::TriggerDown, 0);
+        assert_eq!(d.handle(Event::AssistantWithTrigger, 100), vec![Action::SetMode(Mode::Assistant)]);
+        d.handle(Event::MicLive, 150);
+        assert!(d.handle(Event::TriggerUp, 2_000).contains(&Action::StopAndProcess(Mode::Assistant)));
+        // Also from a hold already under way.
+        let mut d = Dictation::new(DEFAULT_MAX_MS, true);
+        d.handle(Event::TriggerDown, 0);
+        d.handle(Event::Tick, 600);
+        assert_eq!(d.handle(Event::AssistantWithTrigger, 700), vec![Action::SetMode(Mode::Assistant)]);
+        assert!(d.handle(Event::TriggerUp, 1_500).contains(&Action::StopAndProcess(Mode::Assistant)));
     }
 }

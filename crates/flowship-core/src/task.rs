@@ -13,69 +13,14 @@ pub struct StructuredTask {
     pub done_when: Vec<String>,
 }
 
-const GOAL: &[&str] = &[
-    "i want",
-    "i need",
-    "we need",
-    "can you",
-    "could you",
-    "please",
-    "let's",
-    "add ",
-    "fix ",
-    "build ",
-    "make ",
-    "create ",
-    "refactor ",
-    "write ",
-    "update ",
-    "remove ",
-    "rename ",
-    "implement ",
-];
-const CONSTRAINT: &[&str] = &[
-    "don't",
-    "do not",
-    "never",
-    "without",
-    "must",
-    "should not",
-    "shouldn't",
-    "only",
-    "keep ",
-    "avoid",
-    "make sure",
-    "no more than",
-    "at most",
-];
-const DONE: &[&str] = &[
-    "done when",
-    "when it",
-    "so that",
-    "until",
-    "should pass",
-    "tests pass",
-    "test passes",
-    "is green",
-    "works when",
-];
+const GOAL: &[&str] =
+    &["i want", "i need", "we need", "can you", "could you", "please", "let's", "add ", "fix ", "build ", "make ", "create ", "refactor ", "write ", "update ", "remove ", "rename ", "implement "];
+const CONSTRAINT: &[&str] = &["don't", "do not", "never", "without", "must", "should not", "shouldn't", "only", "keep ", "avoid", "make sure", "no more than", "at most"];
+const DONE: &[&str] = &["done when", "when it", "so that", "until", "should pass", "tests pass", "test passes", "is green", "works when"];
 
 fn tidy_sentence(s: &str) -> String {
-    let mut t = s
-        .trim()
-        .trim_matches(|c: char| c == ',' || c == ';')
-        .to_string();
-    const PREFIXES: [&str; 9] = [
-        "so ",
-        "okay ",
-        "ok ",
-        "right ",
-        "well ",
-        "i want you to ",
-        "can you ",
-        "could you ",
-        "please ",
-    ];
+    let mut t = s.trim().trim_matches(|c: char| c == ',' || c == ';').to_string();
+    const PREFIXES: [&str; 9] = ["so ", "okay ", "ok ", "right ", "well ", "i want you to ", "can you ", "could you ", "please "];
     let mut was_request = false;
     while let Some(p) = PREFIXES.iter().find(|p| t.to_lowercase().starts_with(**p)) {
         was_request |= matches!(*p, "can you " | "could you " | "please " | "i want you to ");
@@ -104,10 +49,7 @@ pub fn shape(spoken: &str) -> StructuredTask {
         }
     }
     let lower: Vec<String> = parts.iter().map(|p| p.to_lowercase()).collect();
-    let goal_idx = lower
-        .iter()
-        .position(|p| GOAL.iter().any(|g| p.contains(g)))
-        .unwrap_or(0);
+    let goal_idx = lower.iter().position(|p| GOAL.iter().any(|g| p.contains(g))).unwrap_or(0);
     let mut task = StructuredTask::default();
     let mut context = Vec::new();
     for (i, p) in parts.iter().enumerate() {
@@ -115,16 +57,8 @@ pub fn shape(spoken: &str) -> StructuredTask {
         if i == goal_idx {
             task.goal = tidy_sentence(p);
         } else if DONE.iter().any(|d| l.contains(d)) {
-            let cut = DONE
-                .iter()
-                .filter_map(|d| l.find(d).map(|at| at + d.len()))
-                .min()
-                .unwrap_or(0);
-            let rest = if l.contains("done when") {
-                &p[cut..]
-            } else {
-                p.as_str()
-            };
+            let cut = DONE.iter().filter_map(|d| l.find(d).map(|at| at + d.len())).min().unwrap_or(0);
+            let rest = if l.contains("done when") { &p[cut..] } else { p.as_str() };
             task.done_when.push(tidy_sentence(rest));
         } else if CONSTRAINT.iter().any(|c| l.contains(c)) {
             task.constraints.push(tidy_sentence(p));
@@ -133,8 +67,7 @@ pub fn shape(spoken: &str) -> StructuredTask {
         }
     }
     if task.done_when.is_empty() && !task.goal.is_empty() {
-        task.done_when
-            .push("The change works and existing tests still pass.".into());
+        task.done_when.push("The change works and existing tests still pass.".into());
     }
     task.context = context.join(" ");
     task
@@ -166,15 +99,10 @@ mod tests {
 
     #[test]
     fn shapes_rambling_speech() {
-        let t = shape(
-            "um okay so the profile page is flaky. can you add a retry to fetchProfile. don't touch the auth code. done when the profile tests pass",
-        );
+        let t = shape("um okay so the profile page is flaky. can you add a retry to fetchProfile. don't touch the auth code. done when the profile tests pass");
         assert_eq!(t.goal, "Add a retry to fetchProfile.");
         assert_eq!(t.context, "The profile page is flaky.");
-        assert_eq!(
-            t.constraints,
-            vec!["Don't touch the auth code.".to_string()]
-        );
+        assert_eq!(t.constraints, vec!["Don't touch the auth code.".to_string()]);
         assert_eq!(t.done_when, vec!["The profile tests pass.".to_string()]);
         assert!(to_prompt(&t).starts_with("Goal: Add a retry"));
     }

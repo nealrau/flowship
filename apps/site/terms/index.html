@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f0e6" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171512" />
+    <title>Terms: __BRAND_NAME__</title>
+    <meta name="description" content="The FlowShip terms of use, for the app, the website and Premium." />
+    <link rel="icon" href="/favicon-logo.png" type="image/png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Terms: __BRAND_NAME__" />
+    <meta property="og:description" content="The FlowShip terms of use, for the app, the website and Premium." />
+    <meta property="og:image" content="/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <!--
+      Paper and ink before any script or stylesheet loads, in both themes, so the
+      first paint never flashes the wrong color. Values match packages/ui/src/tokens.css.
+    -->
+    <style>
+      html { background: #f5f0e6; color: #1d1a16; }
+      @media (prefers-color-scheme: dark) {
+        html:not([data-theme="light"]) { background: #171512; color: #f2eadb; }
+      }
+      html[data-theme="dark"] { background: #171512; color: #f2eadb; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/terms.tsx"></script>
+  </body>
+</html>

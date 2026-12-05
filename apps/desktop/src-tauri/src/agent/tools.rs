@@ -12,7 +12,7 @@ use flowship_core::agent::{recommend_extension, shell_allowed};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const SHELL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -55,7 +55,7 @@ pub trait Host: Send + Sync {
     fn default_browser(&self) -> Option<AppInfo>;
     fn frontmost_app(&self) -> Option<AppInfo>;
     /// Opens a web address, in `browser` when given, else in the default browser.
-    /// `background` (Ninja) keeps it from coming forward where the system allows.
+    /// `background` (Ghost) keeps it from coming forward where the system allows.
     fn open_url(&self, url: &str, browser: Option<&str>, background: bool) -> Result<(), String>;
     fn open_app(&self, name: &str, background: bool) -> Result<(), String>;
     fn open_settings(&self, target: &SettingsTarget, background: bool) -> Result<(), String>;
@@ -67,9 +67,43 @@ pub trait Host: Send + Sync {
 
 pub struct ExecEnv {
     pub windows: bool,
-    /// Ninja: open things without bringing them forward.
+    /// Ghost: open things without bringing them forward.
     pub background: bool,
     pub files: FileEnv,
+}
+
+/// What a step opens, for the Ghost mode rule below.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenKind {
+    /// A web page in the browser.
+    Page,
+    /// A page of the system's settings.
+    Settings,
+    App,
+}
+
+/// Whether an open may go ahead (builder-windows, idea 9). In Ghost mode the person keeps using the computer, so
+/// nothing may come over their work. macOS opens everything in the background (`open -g`). On Windows a web page or
+/// Settings comes to the front and the person's next words would go into it (an address bar can send them to a search
+/// engine), and an app may too: `start /MIN` is only a request, an app that already runs usually brings its window
+/// forward, and Store apps ignore it. So each is refused with the way out until opening minimized has been tried on a
+/// real PC (docs/flow-upgrade/owner-steps-windows.md; for an app, the owner step "minimized open on a PC"). Watch mode
+/// opens everything as before.
+pub fn ghost_open_refusal(windows: bool, ghost: bool, kind: OpenKind) -> Option<String> {
+    if !windows || !ghost {
+        return None;
+    }
+    let flow = crate::brand::assistant_name();
+    Some(match kind {
+        OpenKind::App => format!("In Ghost mode on Windows, {flow} cannot open an app without bringing it forward. Switch to Watch mode for this step."),
+        OpenKind::Page => format!("In Ghost mode on Windows, {flow} cannot open a page without bringing the browser forward. Switch to Watch mode for this step."),
+        OpenKind::Settings => format!("In Ghost mode on Windows, {flow} cannot open Settings without bringing them forward. Switch to Watch mode for this step."),
+    })
+}
+
+/// Fails the step with the refusal, when there is one.
+fn ghost_may_open(env: &ExecEnv, kind: OpenKind) -> Result<(), String> {
+    ghost_open_refusal(env.windows, env.background, kind).map_or(Ok(()), Err)
 }
 
 /// Tools that bring an app or page up, so Watch mode can point at it.
@@ -122,18 +156,14 @@ pub fn checked_url(raw: &str) -> Result<String, String> {
     let url = raw.trim();
     let lower = url.to_ascii_lowercase();
     let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"));
-    let valid = rest.is_some_and(|r| r.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '['))
-        && url.len() <= 2048
-        && !url.chars().any(|c| c.is_whitespace() || c.is_control());
+    let valid = rest.is_some_and(|r| r.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '[')) && url.len() <= 2048 && !url.chars().any(|c| c.is_whitespace() || c.is_control());
     if valid { Ok(url.to_string()) } else { Err(format!("{} only opens web addresses that start with https:// or http://.", crate::brand::app_name())) }
 }
 
 /// App names go to `open -a` or `start` as one argument; keep them plain.
 fn checked_app_name(raw: &str) -> Result<String, String> {
     let name = raw.trim();
-    let valid = !name.is_empty()
-        && name.chars().count() <= 100
-        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_' | '\'' | '+'));
+    let valid = !name.is_empty() && name.chars().count() <= 100 && name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_' | '\'' | '+'));
     if valid { Ok(name.to_string()) } else { Err("That does not look like an app name.".into()) }
 }
 
@@ -291,8 +321,7 @@ fn run_tool(tool: &str, args: &Args, vars: &Vars, host: &dyn Host, env: &ExecEnv
     match tool {
         "system.default_browser" => {
             let browser = host.default_browser().filter(|b| !b.name.trim().is_empty()).ok_or("Your default browser could not be found.")?;
-            Ok(StepOutcome::done(browser.name.clone())
-                .with_vars(&[("default_browser", browser.name.as_str()), ("default_browser.id", browser.id.as_str())]))
+            Ok(StepOutcome::done(browser.name.clone()).with_vars(&[("default_browser", browser.name.as_str()), ("default_browser.id", browser.id.as_str())]))
         }
         "system.frontmost_app" => {
             let app = host.frontmost_app().filter(|a| !a.name.trim().is_empty()).ok_or("The app in front could not be found.")?;
@@ -307,8 +336,7 @@ fn run_tool(tool: &str, args: &Args, vars: &Vars, host: &dyn Host, env: &ExecEnv
                     None => host.default_browser().map(|b| b.name).ok_or("Your default browser could not be found.")?,
                 },
             };
-            let rec = recommend_extension(purpose, &browser)
-                .ok_or_else(|| format!("{} has no vetted pick for \"{purpose}\" yet.", crate::brand::app_name()))?;
+            let rec = recommend_extension(purpose, &browser).ok_or_else(|| format!("{} has no vetted pick for \"{purpose}\" yet.", crate::brand::app_name()))?;
             Ok(StepOutcome::done(format!("{} for {browser}. {}", rec.name, rec.reason)).with_vars(&[
                 ("recommendation.name", rec.name),
                 ("recommendation.url", rec.url),
@@ -318,6 +346,7 @@ fn run_tool(tool: &str, args: &Args, vars: &Vars, host: &dyn Host, env: &ExecEnv
         }
         "open.url" => {
             let url = checked_url(need("url")?)?;
+            ghost_may_open(env, OpenKind::Page)?;
             host.open_url(&url, None, env.background)?;
             let store = vars.get("recommendation.url").is_some_and(|u| u == &url);
             Ok(StepOutcome::done(match (store, vars.get("recommendation.name")) {
@@ -328,6 +357,7 @@ fn run_tool(tool: &str, args: &Args, vars: &Vars, host: &dyn Host, env: &ExecEnv
         "browser.open_tab" => {
             let url = checked_url(need("url")?)?;
             let browser = arg(args, "browser").map(checked_app_name).transpose()?;
+            ghost_may_open(env, OpenKind::Page)?;
             host.open_url(&url, browser.as_deref(), env.background)?;
             Ok(StepOutcome::done(match browser {
                 Some(b) => format!("Opened {url} in {b}."),
@@ -336,12 +366,15 @@ fn run_tool(tool: &str, args: &Args, vars: &Vars, host: &dyn Host, env: &ExecEnv
         }
         "open.app" => {
             let name = checked_app_name(need("name")?)?;
+            // Ghost on Windows: refused, since the app may come forward (`ghost_open_refusal`).
+            ghost_may_open(env, OpenKind::App)?;
             host.open_app(&name, env.background)?;
             Ok(StepOutcome::done(format!("Opened {name}.")))
         }
         "open.settings" => {
             let page = arg(args, "page").unwrap_or("");
             let target = settings_target(page, env.windows);
+            ghost_may_open(env, OpenKind::Settings)?;
             host.open_settings(&target, env.background)?;
             Ok(StepOutcome::done(match target {
                 SettingsTarget::Uri(_) => format!("Opened the {page} settings."),
@@ -423,6 +456,7 @@ fn run_tool(tool: &str, args: &Args, vars: &Vars, host: &dyn Host, env: &ExecEnv
             match arg(args, "url") {
                 Some(url) => {
                     let url = checked_url(url)?;
+                    ghost_may_open(env, OpenKind::Page)?;
                     host.open_url(&url, None, env.background)?;
                     Ok(StepOutcome::done(handoff_text()))
                 }
@@ -449,29 +483,25 @@ impl Host for SystemHost {
 
     fn open_url(&self, url: &str, browser: Option<&str>, background: bool) -> Result<(), String> {
         if cfg!(target_os = "macos") {
-            // `open -g` opens without bringing the app forward (Ninja).
-            let mut args: Vec<String> = Vec::new();
-            if background {
-                args.push("-g".into());
-            }
-            if let Some(b) = browser {
-                args.extend(["-a".to_string(), b.to_string()]);
-            }
-            args.push(url.to_string());
-            let out = run_with_timeout("open", &args, None, OPEN_TIMEOUT)?;
+            let out = run_with_timeout("open", &open_url_args(url, browser, background), None, OPEN_TIMEOUT)?;
             return if out.ok() { Ok(()) } else { Err(format!("The address did not open. {}", out.problem())) };
         }
-        // Windows has no reliable way to open a page without bringing it forward.
+        // Windows: the page comes to the front, so Ghost mode never gets here (`ghost_open_refusal`); Watch mode does.
         tauri_plugin_opener::open_url(url, browser).map_err(|e| format!("The address did not open: {e}."))
     }
 
     fn open_app(&self, name: &str, background: bool) -> Result<(), String> {
         let out = if cfg!(target_os = "windows") {
-            run_with_timeout("cmd", &["/C".into(), "start".into(), String::new(), name.to_string()], None, OPEN_TIMEOUT)?
+            // Ghost mode never gets here on Windows (`ghost_open_refusal`) until a minimized start is confirmed on a PC;
+            // the background open still asks for one (W18).
+            let mut args: Vec<String> = vec!["/C".into(), "start".into(), String::new()];
+            if background {
+                args.push("/MIN".into());
+            }
+            args.push(name.to_string());
+            run_with_timeout("cmd", &args, None, OPEN_TIMEOUT)?
         } else {
-            let mut args: Vec<String> = if background { vec!["-g".into()] } else { Vec::new() };
-            args.extend(["-a".to_string(), name.to_string()]);
-            run_with_timeout("open", &args, None, OPEN_TIMEOUT)?
+            run_with_timeout("open", &open_app_args(name, background), None, OPEN_TIMEOUT)?
         };
         if out.ok() { Ok(()) } else { Err(format!("{name} did not open. Check that the app is installed and the name is right.")) }
     }
@@ -484,12 +514,7 @@ impl Host for SystemHost {
             };
             return tauri_plugin_opener::open_url(uri, None::<&str>).map_err(|e| format!("Settings did not open: {e}."));
         }
-        let mut args: Vec<String> = if background { vec!["-g".into()] } else { Vec::new() };
-        match target {
-            SettingsTarget::Uri(uri) => args.push(uri.clone()),
-            SettingsTarget::App => args.extend(["-b".to_string(), "com.apple.systempreferences".to_string()]),
-        }
-        let out = run_with_timeout("open", &args, None, OPEN_TIMEOUT)?;
+        let out = run_with_timeout("open", &open_settings_args(target, background), None, OPEN_TIMEOUT)?;
         if out.ok() { Ok(()) } else { Err("System Settings did not open.".into()) }
     }
 
@@ -500,6 +525,36 @@ impl Host for SystemHost {
     fn front_window(&self) -> Option<Rect> {
         super::screen::front_window_frame()
     }
+}
+
+/// What `open` is given on macOS. `-g` comes first when `background` is set
+/// (Ghost mode): it opens without bringing the app forward.
+fn open_args(background: bool) -> Vec<String> {
+    if background { vec!["-g".into()] } else { Vec::new() }
+}
+
+fn open_url_args(url: &str, browser: Option<&str>, background: bool) -> Vec<String> {
+    let mut args = open_args(background);
+    if let Some(b) = browser {
+        args.extend(["-a".to_string(), b.to_string()]);
+    }
+    args.push(url.to_string());
+    args
+}
+
+fn open_app_args(name: &str, background: bool) -> Vec<String> {
+    let mut args = open_args(background);
+    args.extend(["-a".to_string(), name.to_string()]);
+    args
+}
+
+fn open_settings_args(target: &SettingsTarget, background: bool) -> Vec<String> {
+    let mut args = open_args(background);
+    match target {
+        SettingsTarget::Uri(uri) => args.push(uri.clone()),
+        SettingsTarget::App => args.extend(["-b".to_string(), "com.apple.systempreferences".to_string()]),
+    }
+    args
 }
 
 /// Reads a stream to its end, keeping the first `limit` bytes. Reading on
@@ -518,19 +573,19 @@ fn read_capped(mut stream: impl Read, limit: usize) -> Vec<u8> {
 }
 
 /// Runs a program without a shell, collecting at most 64 KB of each output
-/// stream, and kills it when the time is up.
+/// stream, and kills it when the time is up. On Windows it gets no console
+/// window (`flowship_mcp::process`): cmd.exe for `open.app`, or a `shell.run`
+/// program, would otherwise flash one in front of the person's work.
 pub fn run_with_timeout(program: &str, args: &[String], cwd: Option<&Path>, timeout: Duration) -> Result<RunOutput, String> {
-    let mut cmd = Command::new(program);
+    let mut cmd = flowship_mcp::process::command(program);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
     let mut child = cmd.spawn().map_err(|e| format!("{program} could not start: {e}."))?;
     let (tx, rx) = std::sync::mpsc::channel::<(bool, Vec<u8>)>();
-    let readers: Vec<(bool, Option<Box<dyn Read + Send>>)> = vec![
-        (true, child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>)),
-        (false, child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>)),
-    ];
+    let readers: Vec<(bool, Option<Box<dyn Read + Send>>)> =
+        vec![(true, child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>)), (false, child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>))];
     for (is_stdout, stream) in readers {
         let Some(stream) = stream else { continue };
         let tx = tx.clone();
@@ -639,6 +694,54 @@ pub mod tests {
     }
 
     #[test]
+    fn ghost_on_windows_refuses_a_page_or_settings_and_the_mac_opens_in_the_background_as_before() {
+        let page = "In Ghost mode on Windows, Flow cannot open a page without bringing the browser forward. Switch to Watch mode for this step.";
+        let app = "In Ghost mode on Windows, Flow cannot open an app without bringing it forward. Switch to Watch mode for this step.";
+        // The rule: system, mode, kind of open.
+        for kind in [OpenKind::Page, OpenKind::Settings, OpenKind::App] {
+            assert_eq!(ghost_open_refusal(false, true, kind), None, "macOS opens {kind:?} in the background");
+            assert_eq!(ghost_open_refusal(false, false, kind), None);
+            assert_eq!(ghost_open_refusal(true, false, kind), None, "Watch mode on Windows opens {kind:?} as before");
+        }
+        assert_eq!(ghost_open_refusal(true, true, OpenKind::Page).as_deref(), Some(page));
+        assert!(ghost_open_refusal(true, true, OpenKind::Settings).unwrap().contains("cannot open Settings without bringing them forward. Switch to Watch mode"));
+        // Fifth review: `start /MIN` is only a request (a running app comes forward, Store apps ignore it), so an app
+        // is refused too until the owner step "minimized open on a PC" passes.
+        assert_eq!(ghost_open_refusal(true, true, OpenKind::App).as_deref(), Some(app));
+
+        // The tools: Ghost on Windows opens nothing that comes forward, and says the way out.
+        let vars = Vars::new();
+        let windows_ghost = ExecEnv { windows: true, background: true, ..env() };
+        let host = FakeHost::default();
+        for (tool, a) in [
+            ("open.url", args(&[("url", "https://example.com")])),
+            ("browser.open_tab", args(&[("url", "https://example.com"), ("browser", "Microsoft Edge")])),
+            ("handoff.install", args(&[("url", "https://example.com/store"), ("what", "an extension")])),
+        ] {
+            let out = execute(tool, &a, &vars, &host, &windows_ghost);
+            assert!(!out.ok && out.result == page, "{tool}: {out:?}");
+        }
+        let out = execute("open.settings", &args(&[("page", "sound")]), &vars, &host, &windows_ghost);
+        assert!(!out.ok && out.result.contains("Switch to Watch mode"), "{out:?}");
+        let out = execute("open.app", &args(&[("name", "Notepad")]), &vars, &host, &windows_ghost);
+        assert!(!out.ok && out.result == app, "{out:?}");
+        assert!(host.opened().is_empty(), "nothing was opened: {:?}", host.opened());
+
+        // Watch mode on Windows, and Ghost on the Mac, open as before (the Mac with the background flag).
+        let host = FakeHost::default();
+        assert!(execute("open.url", &args(&[("url", "https://example.com")]), &vars, &host, &ExecEnv { windows: true, background: false, ..env() }).ok);
+        assert!(execute("open.url", &args(&[("url", "https://example.com")]), &vars, &host, &ExecEnv { windows: false, background: true, ..env() }).ok);
+        assert!(execute("open.settings", &args(&[("page", "sound")]), &vars, &host, &ExecEnv { windows: false, background: true, ..env() }).ok);
+        assert!(execute("open.app", &args(&[("name", "Notepad")]), &vars, &host, &ExecEnv { windows: true, background: false, ..env() }).ok);
+        assert!(execute("open.app", &args(&[("name", "Notes")]), &vars, &host, &ExecEnv { windows: false, background: true, ..env() }).ok);
+        let opened = host.opened();
+        assert_eq!(opened[0], "https://example.com");
+        assert_eq!(opened[1], "https://example.com [background]");
+        assert!(opened[2].ends_with("[background]"), "{opened:?}");
+        assert_eq!(opened[3..], ["app Notepad", "app Notes [background]"]);
+    }
+
+    #[test]
     fn fills_templates_and_reports_missing_ones() {
         let mut vars = Vars::new();
         vars.insert("default_browser".into(), "Safari".into());
@@ -667,6 +770,48 @@ pub mod tests {
         assert_eq!(settings_target("display", true), SettingsTarget::Uri("ms-settings:display".into()));
         assert_eq!(settings_target("keyboard", true), SettingsTarget::Uri("ms-settings:keyboard".into()));
         assert_eq!(settings_target("something unusual", false), SettingsTarget::App);
+    }
+
+    #[test]
+    fn ghost_run_opens_an_address_an_app_and_settings_without_bringing_them_forward() {
+        // What the system's `open` is really given. In Ghost mode `-g` is the
+        // first argument for an address, an app and a settings page, so
+        // nothing comes forward; in Watch mode it is not there at all.
+        let uri = SettingsTarget::Uri("x-apple.systempreferences:com.apple.preference.security".into());
+        let ghost: [Vec<String>; 5] = [
+            open_url_args("https://example.com/docs", None, true),
+            open_url_args("https://example.com/docs", Some("Safari"), true),
+            open_app_args("Notes", true),
+            open_settings_args(&uri, true),
+            open_settings_args(&SettingsTarget::App, true),
+        ];
+        assert_eq!(ghost[0], ["-g", "https://example.com/docs"]);
+        assert_eq!(ghost[1], ["-g", "-a", "Safari", "https://example.com/docs"]);
+        assert_eq!(ghost[2], ["-g", "-a", "Notes"]);
+        assert_eq!(ghost[3], ["-g", "x-apple.systempreferences:com.apple.preference.security"]);
+        assert_eq!(ghost[4], ["-g", "-b", "com.apple.systempreferences"]);
+        let watch = [open_url_args("https://example.com/docs", Some("Safari"), false), open_app_args("Notes", false), open_settings_args(&uri, false), open_settings_args(&SettingsTarget::App, false)];
+        for args in &watch {
+            assert!(!args.iter().any(|a| a == "-g"), "{args:?}");
+        }
+        // The steps hand the run's mode on: Ghost opens in the background.
+        let host = FakeHost::default();
+        let vars = Vars::new();
+        let ghost_env = ExecEnv { background: true, ..env() };
+        for (tool, pairs) in [
+            ("open.url", vec![("url", "https://example.com/docs")]),
+            ("browser.open_tab", vec![("url", "https://example.com/docs"), ("browser", "Safari")]),
+            ("open.app", vec![("name", "Notes")]),
+            ("open.settings", vec![("page", "wifi")]),
+        ] {
+            assert!(execute(tool, &args(&pairs), &vars, &host, &ghost_env).ok, "{tool}");
+            assert!(execute(tool, &args(&pairs), &vars, &host, &env()).ok, "{tool}");
+        }
+        let opened = host.opened();
+        assert_eq!(opened.len(), 8);
+        for pair in opened.chunks(2) {
+            assert!(pair[0].ends_with(" [background]") && !pair[1].ends_with(" [background]"), "{pair:?}");
+        }
     }
 
     #[test]

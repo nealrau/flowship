@@ -1,0 +1,19 @@
+name: Dependency review
+
+# Fails a pull request that adds a dependency with a known vulnerability.
+# Free for public repositories. Runs on `pull_request`, so a fork gets no secrets.
+on:
+  pull_request:
+    branches: [master, dev]
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high

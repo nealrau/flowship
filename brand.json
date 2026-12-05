@@ -6,7 +6,160 @@
   "tagline": "Talk, it types. Free, local, open source.",
   "fontFamily": "Inkstep",
   "channels": {
-    "stable": { "branch": "master", "manifest": "https://github.com/nealrau/flowship/releases/latest/download/latest.json" },
-    "dev": { "branch": "dev", "manifest": "https://github.com/nealrau/flowship/releases/download/dev-channel/latest.json" }
+    "stable": {
+      "branch": "master",
+      "manifest": "https://github.com/nealrau/flowship/releases/latest/download/latest.json"
+    },
+    "dev": {
+      "branch": "dev",
+      "manifest": "https://github.com/nealrau/flowship/releases/download/dev-channel/latest.json",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY1QTc5RkUzQzc2QzE1N0IKUldSN0ZXekg0NStuWlZPSEdsZEcxMzdLTkdYakg2TFFzbUFNUEk4ZlBtMkM0NlhhV29NZERRUlAK"
+    }
+  },
+  "models": {
+    "sounder": {
+      "name": "Sounder",
+      "runsOn": "Parakeet TDT 0.6B v2",
+      "maker": "NVIDIA",
+      "size": "0.6 billion parameters",
+      "local": "parakeet-tdt-0.6b-v2",
+      "for": "English speech"
+    },
+    "sounderEurope": {
+      "name": "Sounder Europe",
+      "runsOn": "Parakeet TDT 0.6B v3",
+      "maker": "NVIDIA",
+      "size": "0.6 billion parameters",
+      "local": "parakeet-tdt-0.6b-v3",
+      "for": "speech in 25 European languages"
+    },
+    "sounderWorld": {
+      "name": "Sounder World",
+      "runsOn": "Whisper large-v3-turbo",
+      "maker": "OpenAI",
+      "size": "0.8 billion parameters",
+      "local": "whisper-large-v3-turbo",
+      "for": "speech in about 100 languages"
+    },
+    "helm": {
+      "name": "Helm",
+      "runsOn": "Qwen3 4B Instruct",
+      "maker": "Alibaba Cloud",
+      "size": "4 billion parameters",
+      "local": "qwen3-4b-instruct-2507",
+      "for": "the on-device language model, large"
+    },
+    "tiller": {
+      "name": "Tiller",
+      "runsOn": "Qwen3 1.7B",
+      "maker": "Alibaba Cloud",
+      "size": "1.7 billion parameters",
+      "local": "qwen3-1.7b",
+      "for": "the on-device language model, small"
+    },
+    "hailer": {
+      "name": "Hailer",
+      "runsOn": "Phonon 31M voices",
+      "maker": "Gradium",
+      "size": "31 million parameters",
+      "local": "phonon-31m-en",
+      "for": "Flow’s voices"
+    },
+    "flagship": {
+      "name": "Flagship",
+      "id": "flow-flagship",
+      "runsOn": "Claude Sonnet 5.5 or GPT-6.2 Sol",
+      "maker": "Anthropic or OpenAI",
+      "realModels": [
+        {
+          "runsOn": "Claude Sonnet 5.5",
+          "maker": "Anthropic",
+          "upstream": {
+            "anthropic": "claude-sonnet-5-5",
+            "openrouter": "anthropic/claude-sonnet-5.5"
+          }
+        },
+        {
+          "runsOn": "GPT-6.2 Sol",
+          "maker": "OpenAI",
+          "upstream": {
+            "openai": "gpt-6.2-sol"
+          }
+        }
+      ],
+      "for": "Premium, strong"
+    },
+    "clipper": {
+      "name": "Clipper",
+      "id": "flow-clipper",
+      "runsOn": "Claude Haiku 5.5 or GPT-6 Luna",
+      "maker": "Anthropic or OpenAI",
+      "realModels": [
+        {
+          "runsOn": "Claude Haiku 5.5",
+          "maker": "Anthropic",
+          "upstream": {
+            "anthropic": "claude-haiku-5-5",
+            "openrouter": "anthropic/claude-haiku-5.5"
+          }
+        },
+        {
+          "runsOn": "GPT-6 Luna",
+          "maker": "OpenAI",
+          "upstream": {
+            "openai": "gpt-6-luna"
+          }
+        }
+      ],
+      "for": "Premium, fast"
+    },
+    "premiumRoute": {
+      "for": "Every way a Premium request can go, company by company, in order, as the service sends it",
+      "routes": [
+        {
+          "provider": "anthropic",
+          "route": [
+            {
+              "company": "FlowShip",
+              "what": "FlowShip's service"
+            },
+            {
+              "company": "Anthropic",
+              "host": "api.anthropic.com"
+            }
+          ]
+        },
+        {
+          "provider": "openrouter",
+          "route": [
+            {
+              "company": "FlowShip",
+              "what": "FlowShip's service"
+            },
+            {
+              "company": "OpenRouter",
+              "host": "openrouter.ai",
+              "provider": "anthropic"
+            },
+            {
+              "company": "Anthropic"
+            }
+          ]
+        },
+        {
+          "provider": "openai",
+          "route": [
+            {
+              "company": "FlowShip",
+              "what": "FlowShip's service"
+            },
+            {
+              "company": "OpenAI",
+              "host": "api.openai.com"
+            }
+          ]
+        }
+      ]
+    }
   }
 }

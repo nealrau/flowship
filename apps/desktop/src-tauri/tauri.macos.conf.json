@@ -13,17 +13,18 @@
       "hardenedRuntime": true,
       "infoPlist": "Info.plist",
       "dmg": {
+        "background": "dmg/background.tiff",
         "windowSize": {
-          "width": 640,
+          "width": 660,
           "height": 400
         },
         "appPosition": {
           "x": 180,
-          "y": 200
+          "y": 220
         },
         "applicationFolderPosition": {
-          "x": 460,
-          "y": 200
+          "x": 480,
+          "y": 220
         }
       }
     }

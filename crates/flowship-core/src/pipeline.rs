@@ -8,10 +8,7 @@
 use crate::edits::{backtrack, remove_fillers, spoken_commands, spoken_lists};
 use crate::known::{Known, Lexicon, apply_known_people, apply_known_terms, known_in};
 use crate::smart::{AppKind, prompt_mode};
-use crate::text::{
-    DictEntry, Snippet, Tone, apply_context_names, apply_dictionary, apply_snippets, apply_tone,
-    finish_sentences, fit_to_cursor,
-};
+use crate::text::{DictEntry, Snippet, Tone, apply_context_names, apply_dictionary, apply_snippets, apply_tone, finish_sentences, fit_to_cursor};
 use crate::token::{render, tokenize};
 use std::sync::Arc;
 
@@ -42,13 +39,7 @@ pub struct Options {
 
 impl Options {
     pub fn light() -> Self {
-        Options {
-            cleanup: Cleanup::Light,
-            backtrack: true,
-            spoken_formatting: true,
-            smart: true,
-            ..Default::default()
-        }
+        Options { cleanup: Cleanup::Light, backtrack: true, spoken_formatting: true, smart: true, ..Default::default() }
     }
 }
 
@@ -70,10 +61,32 @@ pub struct Output {
     pub text: String,
     /// Human-readable names of the edits applied, shown in history.
     pub edits: Vec<&'static str>,
+    /// The text after each step that changed it, from what was heard to what
+    /// is inserted, so the live transcript shows which step removed or changed
+    /// which words. The first is "heard" (the raw text); the last is `text`.
+    pub stages: Vec<Stage>,
+}
+
+/// The text after one step of the pipeline (`Output::stages`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stage {
+    /// "heard", or the edit's name as in `Output::edits` ("filler words",
+    /// "backtrack" for self-corrections and "scratch that", ...), or "cursor
+    /// fit" for the last fitting of case and spaces to the cursor.
+    pub kind: &'static str,
+    pub text: String,
+}
+
+/// Adds a stage when the text changed since the last one.
+fn mark(stages: &mut Vec<Stage>, kind: &'static str, text: String) {
+    if stages.last().is_none_or(|s| s.text != text) {
+        stages.push(Stage { kind, text });
+    }
 }
 
 pub fn process(raw: &str, opts: &Options, ctx: &Context) -> Output {
     let mut edits: Vec<&'static str> = Vec::new();
+    let mut stages = vec![Stage { kind: "heard", text: raw.trim().to_string() }];
     let mut toks = tokenize(raw.trim());
 
     if opts.cleanup != Cleanup::None {
@@ -82,24 +95,28 @@ pub fn process(raw: &str, opts: &Options, ctx: &Context) -> Output {
             toks = t;
             if c {
                 edits.push("spoken formatting");
+                mark(&mut stages, "spoken formatting", render(&toks));
             }
         }
         let (t, c) = remove_fillers(toks);
         toks = t;
         if c {
             edits.push("filler words");
+            mark(&mut stages, "filler words", render(&toks));
         }
         if opts.backtrack {
             let (t, c) = backtrack(toks);
             toks = t;
             if c {
                 edits.push("backtrack");
+                mark(&mut stages, "backtrack", render(&toks));
             }
         }
         let (t, c) = spoken_lists(toks);
         toks = t;
         if c {
             edits.push("spoken list");
+            mark(&mut stages, "spoken list", render(&toks));
         }
     }
 
@@ -110,23 +127,31 @@ pub fn process(raw: &str, opts: &Options, ctx: &Context) -> Output {
         let (t, c) = apply_known_terms(toks, &ctx.known, lexicon);
         toks = t;
         from_mac |= c;
+        if c {
+            mark(&mut stages, "names from your Mac", render(&toks));
+        }
     }
     let (t, c) = apply_dictionary(toks, &opts.dictionary);
     toks = t;
     if c {
         edits.push("dictionary");
+        mark(&mut stages, "dictionary", render(&toks));
     }
     if opts.smart {
         let (t, c) = apply_context_names(toks, &ctx.names);
         toks = t;
         if c {
             edits.push("names from context");
+            mark(&mut stages, "names from context", render(&toks));
         }
     }
     if !ctx.known.is_empty() {
         let (t, c) = apply_known_people(toks, &ctx.known, lexicon);
         toks = t;
         from_mac |= c;
+        if c {
+            mark(&mut stages, "names from your Mac", render(&toks));
+        }
     }
     if from_mac {
         edits.push("names from your Mac");
@@ -135,8 +160,10 @@ pub fn process(raw: &str, opts: &Options, ctx: &Context) -> Output {
     if opts.cleanup != Cleanup::None {
         let before = render(&toks);
         toks = finish_sentences(toks);
-        if render(&toks) != before {
+        let after = render(&toks);
+        if after != before {
             edits.push("punctuation");
+            mark(&mut stages, "punctuation", after);
         }
     }
 
@@ -145,6 +172,7 @@ pub fn process(raw: &str, opts: &Options, ctx: &Context) -> Output {
     text = t;
     if c {
         edits.push("snippet");
+        mark(&mut stages, "snippet", text.clone());
     }
 
     let kind = if opts.smart { opts.app_kind } else { None };
@@ -156,24 +184,19 @@ pub fn process(raw: &str, opts: &Options, ctx: &Context) -> Output {
                     edits.push("prompt mode");
                 }
                 text = shaped;
+                mark(&mut stages, "prompt mode", text.clone());
             }
             // A dictated shell command should not end with a period.
-            Some(AppKind::Terminal)
-                if !text.contains('\n')
-                    && text.ends_with('.')
-                    && text.matches('.').count() == 1 =>
-            {
+            Some(AppKind::Terminal) if !text.contains('\n') && text.ends_with('.') && text.matches('.').count() == 1 => {
                 text.pop();
                 edits.push("code mode");
+                mark(&mut stages, "code mode", text.clone());
             }
             _ => {}
         }
     }
 
-    let styled_kind = !matches!(
-        kind,
-        Some(AppKind::AiChat | AppKind::Code | AppKind::Terminal)
-    );
+    let styled_kind = !matches!(kind, Some(AppKind::AiChat | AppKind::Code | AppKind::Terminal));
     // Known names in the text keep their capitals through styles and cursor fitting.
     let mut keep_case: Vec<String> = ctx.names.clone();
     if !ctx.known.is_empty() {
@@ -185,14 +208,14 @@ pub fn process(raw: &str, opts: &Options, ctx: &Context) -> Output {
             edits.push("style");
         }
         text = styled;
+        mark(&mut stages, "style", text.clone());
     }
 
     keep_case.extend(opts.dictionary.iter().map(|d| d.term.clone()));
     let fitted = fit_to_cursor(&text, &ctx.before_cursor, &ctx.after_cursor, &keep_case);
-    Output {
-        text: fitted,
-        edits,
-    }
+    // Steps that changed only spaces (tokenizing) fold into the last stage, so it always ends on the text inserted.
+    mark(&mut stages, "cursor fit", fitted.clone());
+    Output { text: fitted, edits, stages }
 }
 
 #[cfg(test)]
@@ -203,21 +226,54 @@ mod tests {
         process(raw, &Options::light(), &Context::default()).text
     }
 
+    fn kinds(out: &Output) -> Vec<&'static str> {
+        out.stages.iter().map(|s| s.kind).collect()
+    }
+
+    #[test]
+    fn transcript_stages_start_with_what_was_heard_and_end_with_what_is_inserted() {
+        for raw in ["um so let's meet at three, actually four", "  hello there  ", "", "scratch that", "send it to Marcus no I mean Priya"] {
+            let out = process(raw, &Options::light(), &Context::default());
+            assert_eq!(out.stages.first().map(|s| (s.kind, s.text.as_str())), Some(("heard", raw.trim())), "{raw:?}");
+            assert_eq!(out.stages.last().map(|s| s.text.as_str()), Some(out.text.as_str()), "{raw:?}");
+            // Every stage changed the text.
+            for pair in out.stages.windows(2) {
+                assert_ne!(pair[0].text, pair[1].text, "{raw:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn transcript_stages_name_the_step_that_removed_the_words() {
+        let out = process("um so let's meet at three, actually four", &Options::light(), &Context::default());
+        let k = kinds(&out);
+        assert_eq!(k.first(), Some(&"heard"));
+        assert!(k.contains(&"filler words"), "{:?}", out.stages);
+        assert!(k.contains(&"backtrack"), "{:?}", out.stages);
+        // The filler goes in the filler stage, the corrected time in the backtrack stage.
+        let fillers = out.stages.iter().find(|s| s.kind == "filler words").map(|s| s.text.to_lowercase()).unwrap_or_default();
+        assert!(!fillers.contains("um "), "{fillers}");
+        assert!(fillers.contains("three"), "{fillers}");
+        let backtracked = out.stages.iter().find(|s| s.kind == "backtrack").map(|s| s.text.to_lowercase()).unwrap_or_default();
+        assert!(!backtracked.contains("three"), "{backtracked}");
+
+        let scratched = process("I will be late. Scratch that. I am on my way.", &Options::light(), &Context::default());
+        assert!(kinds(&scratched).contains(&"backtrack"), "{:?}", scratched.stages);
+        assert!(!scratched.text.to_lowercase().contains("late"), "{}", scratched.text);
+    }
+
+    #[test]
+    fn transcript_stages_are_one_stage_when_nothing_changes() {
+        let opts = Options { cleanup: Cleanup::None, ..Options::default() };
+        let out = process("just these words", &opts, &Context::default());
+        assert_eq!(out.stages, vec![Stage { kind: "heard", text: "just these words".into() }]);
+    }
+
     #[test]
     fn the_brief_examples() {
-        assert_eq!(
-            run("um so let's meet at three, actually four"),
-            "So let's meet at four."
-        );
-        let ctx = Context {
-            names: vec!["Ashlee".into()],
-            ..Default::default()
-        };
-        let out = process(
-            "hey Ashley can you send me the deck",
-            &Options::light(),
-            &ctx,
-        );
+        assert_eq!(run("um so let's meet at three, actually four"), "So let's meet at four.");
+        let ctx = Context { names: vec!["Ashlee".into()], ..Default::default() };
+        let out = process("hey Ashley can you send me the deck", &Options::light(), &ctx);
         assert_eq!(out.text, "Hey Ashlee can you send me the deck.");
         assert!(out.edits.contains(&"names from context"));
     }
@@ -225,16 +281,8 @@ mod tests {
     #[test]
     fn names_from_the_users_mac() {
         use crate::known::{Known, KnownKind, Lexicon};
-        let known = vec![
-            Known::new(KnownKind::Site, "DeltaMath"),
-            Known::new(KnownKind::Person, "Ashlee Smith"),
-            Known::new(KnownKind::App, "Notes"),
-        ];
-        let ctx = Context {
-            known: Arc::new(known),
-            lexicon: Some(Arc::new(Lexicon::from_lines("hey\ncan\nyou\nfinish\nmy\nhomework\nnotes\nin\nput\nit\nthe\ndelta\nmath"))),
-            ..Default::default()
-        };
+        let known = vec![Known::new(KnownKind::Site, "DeltaMath"), Known::new(KnownKind::Person, "Ashlee Smith"), Known::new(KnownKind::App, "Notes")];
+        let ctx = Context { known: Arc::new(known), lexicon: Some(Arc::new(Lexicon::from_lines("hey\ncan\nyou\nfinish\nmy\nhomework\nnotes\nin\nput\nit\nthe\ndelta\nmath"))), ..Default::default() };
         let out = process("hey Ashley can you finish my delta math homework", &Options::light(), &ctx);
         assert_eq!(out.text, "Hey Ashlee can you finish my DeltaMath homework.");
         assert!(out.edits.contains(&"names from your Mac"));
@@ -268,102 +316,52 @@ mod tests {
         assert_eq!(run("YouTube.com"), "YouTube.com");
         assert_eq!(run("go to youtube dot com"), "Go to youtube.com.");
         assert_eq!(run("open docs dot google dot com please"), "Open docs.google.com please.");
-        assert_eq!(run("email me at neal@veramast.com"), "Email me at neal@veramast.com.");
+        assert_eq!(run("email me at ada@example.com"), "Email me at ada@example.com.");
         assert_eq!(run("version 2.5 is out"), "Version 2.5 is out.");
         assert_eq!(run("she wore a polka dot dress"), "She wore a polka dot dress.");
     }
 
     #[test]
     fn questions_lists_and_commands() {
+        assert_eq!(run("can we move the sync to friday"), "Can we move the sync to friday?");
         assert_eq!(
-            run("can we move the sync to friday"),
-            "Can we move the sync to friday?"
-        );
-        assert_eq!(
-            run(
-                "thanks for the notes. three things first the budget second the timeline third the hiring plan"
-            ),
+            run("thanks for the notes. three things first the budget second the timeline third the hiring plan"),
             "Thanks for the notes. Three things:\n1. The budget\n2. The timeline\n3. The hiring plan"
         );
-        assert_eq!(
-            run("dear team comma new paragraph the launch moved"),
-            "Dear team,\n\nThe launch moved."
-        );
+        assert_eq!(run("dear team comma new paragraph the launch moved"), "Dear team,\n\nThe launch moved.");
     }
 
     #[test]
     fn none_level_keeps_words_but_applies_dictionary() {
-        let opts = Options {
-            cleanup: Cleanup::None,
-            dictionary: vec![DictEntry {
-                term: "FlowShip".into(),
-                heard_as: Some("flow ship".into()),
-            }],
-            ..Default::default()
-        };
+        let opts = Options { cleanup: Cleanup::None, dictionary: vec![DictEntry { term: "FlowShip".into(), heard_as: Some("flow ship".into()) }], ..Default::default() };
         let out = process("um flow ship rocks", &opts, &Context::default());
         assert_eq!(out.text, "um FlowShip rocks");
     }
 
     #[test]
     fn style_and_cursor_are_last() {
-        let opts = Options {
-            tone: Some(Tone::Casual),
-            ..Options::light()
-        };
-        let ctx = Context {
-            before_cursor: "lol ok".into(),
-            ..Default::default()
-        };
+        let opts = Options { tone: Some(Tone::Casual), ..Options::light() };
+        let ctx = Context { before_cursor: "lol ok".into(), ..Default::default() };
         let out = process("see you soon", &opts, &ctx);
         assert_eq!(out.text, " see you soon");
     }
 
     #[test]
     fn smart_mode_switches_by_app() {
-        let chat = Options {
-            app_kind: Some(AppKind::AiChat),
-            tone: Some(Tone::VeryCasual),
-            ..Options::light()
-        };
-        let out = process(
-            "um I'm planning a trip to Lisbon in may. can you suggest a three day itinerary. keep it walkable",
-            &chat,
-            &Context::default(),
-        );
-        assert_eq!(
-            out.text,
-            "Suggest a three day itinerary.\n\nContext: I'm planning a trip to Lisbon in may.\n\nRequirements:\n- Keep it walkable"
-        );
+        let chat = Options { app_kind: Some(AppKind::AiChat), tone: Some(Tone::VeryCasual), ..Options::light() };
+        let out = process("um I'm planning a trip to Lisbon in may. can you suggest a three day itinerary. keep it walkable", &chat, &Context::default());
+        assert_eq!(out.text, "Suggest a three day itinerary.\n\nContext: I'm planning a trip to Lisbon in may.\n\nRequirements:\n- Keep it walkable");
         assert!(out.edits.contains(&"prompt mode"));
-        let term = Options {
-            app_kind: Some(AppKind::Terminal),
-            ..Options::light()
-        };
-        assert_eq!(
-            process("git status", &term, &Context::default()).text,
-            "Git status"
-        );
-        let off = Options {
-            smart: false,
-            ..Options::light()
-        };
-        let ctx = Context {
-            names: vec!["Ashlee".into()],
-            ..Default::default()
-        };
+        let term = Options { app_kind: Some(AppKind::Terminal), ..Options::light() };
+        assert_eq!(process("git status", &term, &Context::default()).text, "Git status");
+        let off = Options { smart: false, ..Options::light() };
+        let ctx = Context { names: vec!["Ashlee".into()], ..Default::default() };
         assert_eq!(process("hi Ashley", &off, &ctx).text, "Hi Ashley.");
     }
 
     #[test]
     fn snippets_expand_after_cleanup() {
-        let opts = Options {
-            snippets: vec![Snippet {
-                trigger: "my calendar link".into(),
-                expansion: "https://cal.example.com/me".into(),
-            }],
-            ..Options::light()
-        };
+        let opts = Options { snippets: vec![Snippet { trigger: "my calendar link".into(), expansion: "https://cal.example.com/me".into() }], ..Options::light() };
         let out = process("um here is my calendar link", &opts, &Context::default());
         assert_eq!(out.text, "Here is https://cal.example.com/me");
     }

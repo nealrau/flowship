@@ -1,9 +1,18 @@
 // FlowShip pixel icons: hand-drawn 16 x 16 grids, the React component that
 // renders them, and the brand artwork (app icon, favicon, menu bar icons).
 // See docs/design/icons.md.
-export { PixelIcon, PIXEL_ICON_GRID, pixelIconPaths, snapPixelIconSize, type PixelIconProps } from './PixelIcon';
+export {
+  PixelIcon,
+  PIXEL_ICON_GRID,
+  pixelIconColorPaths,
+  pixelIconPaths,
+  snapPixelIconSize,
+  type PixelIconColorPath,
+  type PixelIconProps,
+} from './PixelIcon';
 export { FLAME_NAME, FireIcon, flameTier, nextFlame, type FireIconProps, type FlameTier } from './FireIcon';
-export { icons, iconNames, type IconName, type PixelGrid } from './icons';
+export { icons, iconNames, iconPalettes, type IconName, type PixelGrid } from './icons';
+export { appIconFor, appIconNames, type AppIconName } from './apps';
 export { gridPath, gridRects, type PixelRect } from './paths';
 export { tray, trayStates, type TrayGrid, type TrayState } from './tray';
 export {

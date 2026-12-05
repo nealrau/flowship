@@ -66,17 +66,8 @@ impl AppKind {
     }
 }
 
-const AI_CHAT_APPS: &[&str] = &[
-    "com.openai.chat",
-    "com.anthropic.claudefordesktop",
-    "ai.perplexity.mac",
-    "com.google.gemini",
-    "com.microsoft.copilot",
-    "chatgpt.exe",
-    "claude.exe",
-    "perplexity.exe",
-    "copilot.exe",
-];
+const AI_CHAT_APPS: &[&str] =
+    &["com.openai.chat", "com.anthropic.claudefordesktop", "ai.perplexity.mac", "com.google.gemini", "com.microsoft.copilot", "chatgpt.exe", "claude.exe", "perplexity.exe", "copilot.exe"];
 const AI_CHAT_HOSTS: &[&str] = &[
     "chatgpt.com",
     "chat.openai.com",
@@ -93,17 +84,7 @@ const AI_CHAT_HOSTS: &[&str] = &[
     "huggingface.co/chat",
     "t3.chat",
 ];
-const AI_CHAT_TITLES: &[&str] = &[
-    "chatgpt",
-    "claude",
-    "gemini",
-    "perplexity",
-    "copilot",
-    "deepseek",
-    "grok",
-    "le chat",
-    "poe",
-];
+const AI_CHAT_TITLES: &[&str] = &["chatgpt", "claude", "gemini", "perplexity", "copilot", "deepseek", "grok", "le chat", "poe"];
 const CODE_APPS: &[&str] = &[
     "com.microsoft.vscode",
     "com.todesktop.230313mzl4w4u92",
@@ -132,31 +113,9 @@ const TERMINAL_APPS: &[&str] = &[
     "cmd.exe",
     "wezterm-gui.exe",
 ];
-const EMAIL_APPS: &[&str] = &[
-    "com.apple.mail",
-    "com.microsoft.outlook",
-    "com.readdle.smartemail-mac",
-    "com.superhuman.electron",
-    "outlook.exe",
-    "olk.exe",
-    "thunderbird.exe",
-];
-const EMAIL_HOSTS: &[&str] = &[
-    "mail.google.com",
-    "outlook.live.com",
-    "outlook.office.com",
-    "mail.proton.me",
-    "app.fastmail.com",
-    "mail.yahoo.com",
-];
-const WORK_CHAT_APPS: &[&str] = &[
-    "com.tinyspeck.slackmacgap",
-    "com.microsoft.teams2",
-    "com.microsoft.teams",
-    "slack.exe",
-    "ms-teams.exe",
-    "teams.exe",
-];
+const EMAIL_APPS: &[&str] = &["com.apple.mail", "com.microsoft.outlook", "com.readdle.smartemail-mac", "com.superhuman.electron", "outlook.exe", "olk.exe", "thunderbird.exe"];
+const EMAIL_HOSTS: &[&str] = &["mail.google.com", "outlook.live.com", "outlook.office.com", "mail.proton.me", "app.fastmail.com", "mail.yahoo.com"];
+const WORK_CHAT_APPS: &[&str] = &["com.tinyspeck.slackmacgap", "com.microsoft.teams2", "com.microsoft.teams", "slack.exe", "ms-teams.exe", "teams.exe"];
 const WORK_CHAT_HOSTS: &[&str] = &["app.slack.com", "teams.microsoft.com", "teams.live.com"];
 const PERSONAL_CHAT_APPS: &[&str] = &[
     "com.apple.mobilesms",
@@ -170,24 +129,8 @@ const PERSONAL_CHAT_APPS: &[&str] = &[
     "telegram.exe",
     "signal.exe",
 ];
-const PERSONAL_CHAT_HOSTS: &[&str] = &[
-    "web.whatsapp.com",
-    "discord.com",
-    "web.telegram.org",
-    "messenger.com",
-    "instagram.com/direct",
-];
-const NOTES_APPS: &[&str] = &[
-    "com.apple.notes",
-    "notion.id",
-    "md.obsidian",
-    "com.microsoft.word",
-    "com.apple.iwork.pages",
-    "notion.exe",
-    "obsidian.exe",
-    "winword.exe",
-    "onenote.exe",
-];
+const PERSONAL_CHAT_HOSTS: &[&str] = &["web.whatsapp.com", "discord.com", "web.telegram.org", "messenger.com", "instagram.com/direct"];
+const NOTES_APPS: &[&str] = &["com.apple.notes", "notion.id", "md.obsidian", "com.microsoft.word", "com.apple.iwork.pages", "notion.exe", "obsidian.exe", "winword.exe", "onenote.exe"];
 const BROWSERS: &[&str] = &[
     "com.apple.safari",
     "com.google.chrome",
@@ -210,9 +153,7 @@ const BROWSERS: &[&str] = &[
 fn host_matches(url: &str, hosts: &[&str]) -> bool {
     let u = url.to_ascii_lowercase();
     let u = u.split("://").nth(1).unwrap_or(&u);
-    hosts
-        .iter()
-        .any(|h| u.starts_with(h) || u.starts_with(&format!("www.{h}")))
+    hosts.iter().any(|h| u.starts_with(h) || u.starts_with(&format!("www.{h}")))
 }
 
 /// Classifies where the text is going. `app_id` is a macOS bundle id or a
@@ -220,13 +161,7 @@ fn host_matches(url: &str, hosts: &[&str]) -> bool {
 /// address when the app is a browser and the address is known.
 pub fn classify(app_id: &str, title: &str, url: Option<&str>) -> AppKind {
     let id = app_id.to_ascii_lowercase();
-    let is = |list: &[&str]| {
-        list.iter().any(|x| {
-            id == *x
-                || (x.ends_with(".exe") && id.ends_with(*x))
-                || (*x == "com.jetbrains" && id.starts_with(x))
-        })
-    };
+    let is = |list: &[&str]| list.iter().any(|x| id == *x || (x.ends_with(".exe") && id.ends_with(*x)) || (*x == "com.jetbrains" && id.starts_with(x)));
     if is(AI_CHAT_APPS) {
         return AppKind::AiChat;
     }
@@ -265,22 +200,10 @@ pub fn classify(app_id: &str, title: &str, url: Option<&str>) -> AppKind {
         }
         // Without a URL, fall back to the tab title the browser puts in the window title.
         let t = title.to_ascii_lowercase();
-        let t = t
-            .trim_end_matches(" - safari")
-            .trim_end_matches(" - google chrome")
-            .trim_end_matches(" - brave")
-            .trim_end_matches(" - microsoft edge")
-            .trim();
+        let t = t.trim_end_matches(" - safari").trim_end_matches(" - google chrome").trim_end_matches(" - brave").trim_end_matches(" - microsoft edge").trim();
         // Chat sites put their name at the end of the tab title ("Trip ideas - Claude", "ChatGPT").
-        let tail = t
-            .rsplit([' ', '|', '-'])
-            .find(|w| !w.is_empty())
-            .unwrap_or("");
-        if t.contains("chatgpt")
-            || AI_CHAT_TITLES
-                .iter()
-                .any(|k| t == *k || (tail == *k && t.len() > k.len()))
-        {
+        let tail = t.rsplit([' ', '|', '-']).find(|w| !w.is_empty()).unwrap_or("");
+        if t.contains("chatgpt") || AI_CHAT_TITLES.iter().any(|k| t == *k || (tail == *k && t.len() > k.len())) {
             return AppKind::AiChat;
         }
         if t.contains("gmail") || t.contains("outlook") {
@@ -326,26 +249,14 @@ pub fn prompt_mode(text: &str) -> String {
     let mut requirements: Vec<String> = t.constraints.clone();
     // Format wishes read better as requirements than as background.
     let mut context_parts: Vec<String> = Vec::new();
-    for s in t
-        .context
-        .split_inclusive(['.', '?', '!'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if FORMAT_HINTS
-            .iter()
-            .any(|h| s.to_ascii_lowercase().contains(h))
-        {
+    for s in t.context.split_inclusive(['.', '?', '!']).map(str::trim).filter(|s| !s.is_empty()) {
+        if FORMAT_HINTS.iter().any(|h| s.to_ascii_lowercase().contains(h)) {
             requirements.push(s.to_string());
         } else {
             context_parts.push(s.to_string());
         }
     }
-    let explicit_done: Vec<&String> = t
-        .done_when
-        .iter()
-        .filter(|d| !d.starts_with("The change works"))
-        .collect();
+    let explicit_done: Vec<&String> = t.done_when.iter().filter(|d| !d.starts_with("The change works")).collect();
     for d in explicit_done {
         requirements.push(d.clone());
     }
@@ -373,55 +284,17 @@ mod tests {
 
     #[test]
     fn classifies_apps_titles_and_urls() {
-        assert_eq!(
-            classify("com.openai.chat", "ChatGPT", None),
-            AppKind::AiChat
-        );
-        assert_eq!(
-            classify(
-                "com.google.Chrome",
-                "New chat",
-                Some("https://claude.ai/new")
-            ),
-            AppKind::AiChat
-        );
-        assert_eq!(
-            classify("com.apple.Safari", "ChatGPT - Safari", None),
-            AppKind::AiChat
-        );
-        assert_eq!(
-            classify(
-                "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-                "Inbox - Gmail",
-                None
-            ),
-            AppKind::Email
-        );
-        assert_eq!(
-            classify("com.tinyspeck.slackmacgap", "Slack", None),
-            AppKind::WorkChat
-        );
-        assert_eq!(
-            classify("com.apple.MobileSMS", "Messages", None),
-            AppKind::PersonalChat
-        );
-        assert_eq!(
-            classify("com.todesktop.230313mzl4w4u92", "client.ts", None),
-            AppKind::Code
-        );
+        assert_eq!(classify("com.openai.chat", "ChatGPT", None), AppKind::AiChat);
+        assert_eq!(classify("com.google.Chrome", "New chat", Some("https://claude.ai/new")), AppKind::AiChat);
+        assert_eq!(classify("com.apple.Safari", "ChatGPT - Safari", None), AppKind::AiChat);
+        assert_eq!(classify("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "Inbox - Gmail", None), AppKind::Email);
+        assert_eq!(classify("com.tinyspeck.slackmacgap", "Slack", None), AppKind::WorkChat);
+        assert_eq!(classify("com.apple.MobileSMS", "Messages", None), AppKind::PersonalChat);
+        assert_eq!(classify("com.todesktop.230313mzl4w4u92", "client.ts", None), AppKind::Code);
         assert_eq!(classify("Code.exe", "main.rs", None), AppKind::Code);
-        assert_eq!(
-            classify("com.apple.Terminal", "zsh", None),
-            AppKind::Terminal
-        );
-        assert_eq!(
-            classify("com.apple.Safari", "Trip ideas - Claude", None),
-            AppKind::AiChat
-        );
-        assert_eq!(
-            classify("com.apple.Safari", "The Claude Shannon biography", None),
-            AppKind::Browser
-        );
+        assert_eq!(classify("com.apple.Terminal", "zsh", None), AppKind::Terminal);
+        assert_eq!(classify("com.apple.Safari", "Trip ideas - Claude", None), AppKind::AiChat);
+        assert_eq!(classify("com.apple.Safari", "The Claude Shannon biography", None), AppKind::Browser);
         assert_eq!(classify("com.example.unknown", "", None), AppKind::Other);
         assert_eq!(AppKind::Email.style_category(), StyleCategory::Email);
         assert_eq!(AppKind::AiChat.mode_label(), Some("prompt"));
@@ -429,16 +302,8 @@ mod tests {
 
     #[test]
     fn prompt_mode_structures_longer_asks() {
-        let out = prompt_mode(
-            "I'm planning a trip to Lisbon in May. Can you suggest a three day itinerary. Keep it walkable. Put it in a table.",
-        );
-        assert_eq!(
-            out,
-            "Suggest a three day itinerary.\n\nContext: I'm planning a trip to Lisbon in May.\n\nRequirements:\n- Keep it walkable\n- Put it in a table"
-        );
-        assert_eq!(
-            prompt_mode("What is the capital of Peru?"),
-            "What is the capital of Peru?"
-        );
+        let out = prompt_mode("I'm planning a trip to Lisbon in May. Can you suggest a three day itinerary. Keep it walkable. Put it in a table.");
+        assert_eq!(out, "Suggest a three day itinerary.\n\nContext: I'm planning a trip to Lisbon in May.\n\nRequirements:\n- Keep it walkable\n- Put it in a table");
+        assert_eq!(prompt_mode("What is the capital of Peru?"), "What is the capital of Peru?");
     }
 }

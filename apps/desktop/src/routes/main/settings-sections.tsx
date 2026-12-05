@@ -16,6 +16,8 @@ import { playSound } from '@ui/sound/sfx';
 import { bridge } from '@/bridge';
 import type { CleanupLevel, ModelInfo, PushKey, Settings, UpdateChannel } from '@/bridge/types';
 import { usePermissions, useUpdates } from '@/lib/use-bridge';
+import { useDevice } from '@/lib/use-device';
+import { localModel } from '@/lib/model-names';
 import { brand, repoUrl } from './brand';
 import { useMain } from './context';
 import { commandModifierCap, deviceWord, languageName, pushKeyCaps, pushKeyWords } from './format';
@@ -24,6 +26,10 @@ import { sectionDomId, type SettingsSection } from './routes';
 import { useAgentRemoteModel } from './agent-remote';
 import { SettingsPage } from './pages';
 import { RunsWhere } from './runs-where';
+import { CHOICE_NAMES } from '../onboarding/device-choice';
+import { TriggerBindings } from './trigger-bindings';
+import { OldKeysLine } from './old-keys';
+import { CHANNELS, RELOAD_LABEL, channelInfo, switchNote, updateLine } from './update-view';
 
 /* ------------------------------------------------------------ shared */
 
@@ -191,6 +197,8 @@ export function KeyboardSection() {
             )
           }
         </SettingRow>
+        <Rule />
+        <TriggerBindings settings={settings} update={updateSettings} talk={talk} windows={windows} />
       </Panel>
     </SettingsSectionFrame>
   );
@@ -296,7 +304,9 @@ export function CleanupSection() {
   const device = deviceWord(system?.platform);
   const { models } = useModelList();
   // Medium uses Flow's own on-device model (D80) once it is downloaded and not turned off.
-  const modelReady = settings?.polishModel !== 'off' && models.some((m) => m.kind === 'language' && m.status === 'ready');
+  // The device setup says which model runs now (a smaller one stands in while the chosen one downloads).
+  const { info: deviceInfo } = useDevice();
+  const modelReady = settings?.polishModel !== 'off' && (deviceInfo ? deviceInfo.running !== null : models.some((m) => m.kind === 'language' && m.status === 'ready'));
   const options: { value: CleanupLevel; label: string; description: ReactNode }[] = [
     { value: 'none', label: 'None', description: 'Exactly what the speech engine heard.' },
     { value: 'light', label: 'Light', description: 'Takes out ums and repeated words, and fixes punctuation and capitals. Instant, and it never changes your wording.' },
@@ -304,8 +314,8 @@ export function CleanupSection() {
       value: 'medium',
       label: 'Medium',
       description: modelReady
-        ? `Also fixes grammar, punctuation and awkward phrasing with Flow's own model on this ${device}. Takes a moment longer.`
-        : `Also fixes grammar, punctuation and awkward phrasing with Flow's own model once it is downloaded (Settings, Polish model). Until then Medium works like Light.`,
+        ? `Also fixes grammar, punctuation and awkward phrasing with the open model that runs on this ${device}. Takes a moment longer.`
+        : `Also fixes grammar, punctuation and awkward phrasing with the open model that runs on this ${device}, once it is downloaded (Settings, Polish model). Until then Medium works like Light.`,
     },
   ];
   const level = settings?.cleanup ?? 'light';
@@ -396,20 +406,45 @@ function useModelList() {
   return { models, refresh };
 }
 
+/** A model's title: our name (brand.json, L42), and under it the open model it runs on, with its size. */
+export function ModelTitle({ model }: { model: Pick<ModelInfo, 'name' | 'runsOn'> }) {
+  return (
+    <>
+      <p className="font-pixel text-px-1 text-ink">{model.name}</p>
+      {model.runsOn && <p className="text-[12px] leading-4 text-ink-muted">{model.runsOn}</p>}
+    </>
+  );
+}
+
+/** The credits line: the open model's own name and licence, with our name beside it. */
+export function creditLine(model: Pick<ModelInfo, 'id' | 'name' | 'license'>): string {
+  const real = localModel(model.id)?.runsOn;
+  return real ? `${real} (${model.name}): ${model.license}.` : `${model.name}: ${model.license}.`;
+}
+
 function sourceText(model: ModelInfo, device: string): string {
   if (model.source === 'built-into-macos') return `Built into ${device === 'PC' ? 'your system' : 'macOS'}, 0 MB to download`;
   return `Download, ${formatBytes(model.sizeBytes)}`;
 }
 
+/**
+ * One model of the list. Its Download runs the setup's pass for this one model (one download engine, one kind of
+ * progress: the row shows the pass's progress for it), and its Cancel stops this model alone, never the rest of a pass.
+ */
 function ModelRow({ model, inUse, onUse, onChange }: { model: ModelInfo; inUse: boolean; onUse?: () => void; onChange: () => void }) {
   const { system } = useMain();
   const device = deviceWord(system?.platform);
   const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
   const run = async (task: () => Promise<void>) => {
     setBusy(true);
+    setProblem(null);
     try {
       await task();
       onChange();
+    } catch (error) {
+      // In words, from the app: another download is running, or this model does not run here.
+      setProblem(error instanceof Error && error.message ? error.message : typeof error === 'string' && error ? error : 'That did not work. Try again.');
     } finally {
       setBusy(false);
     }
@@ -421,7 +456,7 @@ function ModelRow({ model, inUse, onUse, onChange }: { model: ModelInfo; inUse: 
       <div className="py-4">
         <DownloadProgress
           name={model.name}
-          detail={`${model.languages}. ${model.license}.`}
+          detail={`${model.runsOn ? `${model.runsOn} ` : ''}${model.languages}. ${model.license}.`}
           state="downloading"
           received={received}
           total={model.sizeBytes}
@@ -470,7 +505,7 @@ function ModelRow({ model, inUse, onUse, onChange }: { model: ModelInfo; inUse: 
     <div className={cn('flex flex-col gap-2 py-4', best && '-mx-3 border-2 border-moss px-3')}>
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-[14rem] flex-1 flex-col gap-1">
-          <p className="font-pixel text-px-1 text-ink">{model.name}</p>
+          <ModelTitle model={model} />
           {best && (
             <p className="flex items-center gap-2 font-pixel text-px-1 text-moss">
               <PixelIcon name="check" />
@@ -502,7 +537,30 @@ function ModelRow({ model, inUse, onUse, onChange }: { model: ModelInfo; inUse: 
       {model.source === 'download' && model.status === 'ready' && inUse && (
         <p className="text-[13px] leading-5 text-ink-faint">To remove it, switch to another engine first.</p>
       )}
+      {problem && <MarkNote>{problem}</MarkNote>}
     </div>
+  );
+}
+
+/** The live transcript setting (Settings, Speech). The line is the disclosure (L47): the popup is not hidden from screen sharing. */
+export const LIVE_TRANSCRIPT_LABEL = 'Live transcript';
+export const LIVE_TRANSCRIPT_NOTE = 'Shows your words as you speak, and the words FlowShip removes. People can see them if you share your screen.';
+/** When the words appear, by the device profile's names (live words run on the faster ones, L45). */
+export const LIVE_TRANSCRIPT_PACE = `With ${CHOICE_NAMES.quality} or ${CHOICE_NAMES.balanced}, the words appear while you speak. With ${CHOICE_NAMES.battery}, or on a smaller computer, they appear when you stop.`;
+
+/** The switch and its lines, apart from the screen's data so it can be shown on its own. */
+export function LiveTranscriptRow({ on, disabled, onChange }: { on: boolean; disabled?: boolean; onChange: (next: boolean) => void }) {
+  return (
+    <SettingRow
+      label={LIVE_TRANSCRIPT_LABEL}
+      description={
+        <>
+          {LIVE_TRANSCRIPT_NOTE} {LIVE_TRANSCRIPT_PACE}
+        </>
+      }
+    >
+      {(ids) => <RowSwitch ids={ids} checked={on} disabled={disabled} onChange={onChange} />}
+    </SettingRow>
   );
 }
 
@@ -522,7 +580,7 @@ export function SpeechSection() {
           id: `model-${m.id}`,
           kind: 'success',
           title: 'Download finished',
-          message: `${m.name} is ready on this ${deviceWord(system?.platform)}.`,
+          message: `${m.name} is ready on this ${deviceWord(system?.platform)}.${m.runsOn ? ` ${m.runsOn}` : ''}`,
           action: settings?.speechEngine !== m.id ? { label: 'Use it', onAction: () => void updateSettings({ speechEngine: m.id }) } : undefined,
         });
       }
@@ -537,6 +595,13 @@ export function SpeechSection() {
       description={`Your voice turns into text on this ${deviceWord(system?.platform)}, never on a server.`}
       local
     >
+      <Panel tone="quiet" className="px-4 py-1">
+        <LiveTranscriptRow
+          on={settings?.triggers.liveTranscript ?? true}
+          disabled={!settings}
+          onChange={(next) => settings && void updateSettings({ triggers: { ...settings.triggers, liveTranscript: next } })}
+        />
+      </Panel>
       <Panel tone="quiet" className="px-4">
         {speech.length === 0 ? (
           <p className="py-4 text-[13px] leading-5 text-ink-muted">Looking for speech engines</p>
@@ -558,7 +623,8 @@ export function PolishSection() {
   const { models, refresh } = useModelList();
   const language = models.filter((m) => m.kind === 'language');
   const device = deviceWord(system?.platform);
-  const waiting = language.find((m) => m.status !== 'ready');
+  // Every language model that is not the one in use: still to download, or downloaded earlier and removable.
+  const others = language.filter((m) => !(m.status === 'ready' && m.id === settings?.polishModel));
   const options = [
     ...language.map((m) => ({
       value: m.id,
@@ -566,6 +632,7 @@ export function PolishSection() {
       disabled: m.status !== 'ready',
       description: (
         <>
+          {m.runsOn ? `${m.runsOn} ` : ''}
           {sourceText(m, device)}. {m.note ?? ''}
         </>
       ),
@@ -585,9 +652,11 @@ export function PolishSection() {
         value={settings?.polishModel}
         onValueChange={(polishModel) => void updateSettings({ polishModel })}
       />
-      {waiting && (
+      {others.length > 0 && (
         <Panel tone="quiet" className="px-4">
-          <ModelRow model={waiting} inUse={false} onUse={() => void updateSettings({ polishModel: waiting.id })} onChange={refresh} />
+          {others.map((m) => (
+            <ModelRow key={m.id} model={m} inUse={false} onUse={() => void updateSettings({ polishModel: m.id })} onChange={refresh} />
+          ))}
         </Panel>
       )}
     </SettingsSectionFrame>
@@ -742,11 +811,6 @@ export function AppearanceSection() {
 
 /* ------------------------------------------------------------ updates */
 
-const CHANNELS: { value: UpdateChannel; label: string; description: string }[] = [
-  { value: 'stable', label: 'Stable', description: 'Tested releases.' },
-  { value: 'dev', label: 'Dev', description: 'Work in progress. New things first, and sometimes broken things.' },
-];
-
 export function UpdatesSection() {
   const { settings, updateSettings, openUpdate } = useMain();
   const status = useUpdates();
@@ -755,31 +819,28 @@ export function UpdatesSection() {
   const busy = state === 'checking' || state === 'downloading';
   const current = status?.currentVersion ?? '';
 
-  let line: ReactNode = null;
-  if (state === 'checking') line = <p className="text-[14px] leading-6 text-ink-muted">Checking for updates</p>;
-  else if (state === 'downloading') {
-    const pct = Math.round((status?.progress ?? 0) * 100);
-    line = (
+  const line = updateLine(status, asked, brand.name, Date.now());
+  const channel = settings?.updateChannel ?? 'stable';
+  const shown = status?.channel ?? channel;
+  let body: ReactNode;
+  if (line.kind === 'progress') {
+    body = (
       <div className="flex flex-col gap-2">
-        <p className="text-[14px] leading-6 text-ink-muted">
-          Downloading {brand.name} {status?.version}, {pct}%.
-        </p>
-        <ProgressBar value={pct} max={100} valueText={`${pct} percent`} aria-label="Update download" className="max-w-80" />
+        <p className="text-[14px] leading-6 text-ink-muted">{line.text}</p>
+        <ProgressBar value={line.percent} max={100} valueText={`${line.percent} percent`} aria-label="Update download" className="max-w-80" />
       </div>
     );
-  } else if (state === 'ready')
-    line = (
+  } else if (line.kind === 'ready') {
+    body = (
       <div className="flex flex-wrap items-center gap-3">
-        <p className="text-[14px] leading-6 text-ink">
-          {brand.name} {status?.version} is ready.
-        </p>
+        <p className="text-[14px] leading-6 text-ink">{line.text}</p>
         <Button size="sm" variant="primary" icon={<PixelIcon name="refresh" />} onClick={(event) => openUpdate(event.currentTarget)}>
-          Relaunch to update
+          {RELOAD_LABEL}
         </Button>
       </div>
     );
-  else if (state === 'up-to-date' || (asked && state === 'idle')) line = <p className="text-[14px] leading-6 text-ink-muted">You have the newest version.</p>;
-  else if (state === 'error') line = <MarkNote>{status?.message ?? 'The update check did not work. Check your connection and try again.'}</MarkNote>;
+  } else if (line.kind === 'problem') body = <MarkNote>{line.text}</MarkNote>;
+  else body = <p className="text-[14px] leading-6 text-ink-muted">{line.text}</p>;
 
   return (
     <SettingsSectionFrame id="updates" title="Updates">
@@ -787,7 +848,7 @@ export function UpdatesSection() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="font-pixel text-px-1 text-ink">
             {brand.name} {current}
-            <span className="text-ink-muted"> on the {status?.channel === 'dev' ? 'Dev' : 'Stable'} channel</span>
+            <span className="text-ink-muted"> on the {channelInfo(shown).label} channel</span>
           </p>
           <Button
             size="sm"
@@ -801,10 +862,10 @@ export function UpdatesSection() {
             {busy ? 'Checking' : 'Check now'}
           </Button>
         </div>
-        <div aria-live="polite">{line}</div>
+        <div aria-live="polite">{body}</div>
       </Panel>
       <Panel tone="quiet" className="px-4 py-1">
-        <SettingRow label="Check automatically" description="Downloads updates in the background. Nothing changes until you relaunch.">
+        <SettingRow label="Check automatically" description="Looks when FlowShip starts, every few hours, and when the network comes back. Nothing changes until you reload.">
           {(ids) => <RowSwitch ids={ids} checked={settings?.checkForUpdates ?? true} disabled={!settings} onChange={(on) => void updateSettings({ checkForUpdates: on })} />}
         </SettingRow>
       </Panel>
@@ -824,10 +885,14 @@ export function UpdatesSection() {
             onValueChange={(updateChannel) => void updateSettings({ updateChannel })}
           />
         </div>
-        <p id="settings-channel-note" className="text-[13px] leading-5 text-ink-muted">
-          {CHANNELS.find((c) => c.value === (settings?.updateChannel ?? 'stable'))?.description}
-          {(settings?.updateChannel ?? 'stable') === 'dev' ? ' Going back to Stable installs the newest stable build, even when its version is lower.' : ''}
-        </p>
+        <ul id="settings-channel-note" className="flex flex-col gap-1 text-[13px] leading-5 text-ink-muted">
+          {CHANNELS.map((c) => (
+            <li key={c.value} className={c.value === channel ? 'text-ink' : undefined}>
+              <span className="font-pixel text-px-1">{c.label}.</span> {c.what}
+            </li>
+          ))}
+        </ul>
+        {switchNote(current, channel) && <p className="text-[13px] leading-5 text-ink">{switchNote(current, channel)}</p>}
       </Panel>
     </SettingsSectionFrame>
   );
@@ -874,6 +939,7 @@ export function PrivacySection() {
           <span>Everything else stays on this {device}: your voice, what you dictate, your history, your dictionary, and your snippets.</span>
         </p>
       </Panel>
+      <OldKeysLine />
       {!remote && (
         <p className="text-[13px] leading-5 text-ink-muted">
           Agent can use a remote model instead.{' '}
@@ -919,9 +985,7 @@ export function AboutSection() {
           {models.length > 0 && (
             <ul className="flex flex-col gap-0.5 text-[13px] leading-5 text-ink-muted">
               {models.map((m) => (
-                <li key={m.id}>
-                  {m.name}: {m.license}.
-                </li>
+                <li key={m.id}>{creditLine(m)}</li>
               ))}
             </ul>
           )}

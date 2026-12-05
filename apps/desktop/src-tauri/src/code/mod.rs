@@ -8,6 +8,7 @@
 //! | `anthropic` | Anthropic's Messages API (streamed) |
 //! | `openai` | OpenAI-compatible Chat Completions |
 //! | `net` | HTTP, retries, plain error messages |
+//! | `premium` | FlowShip Premium for Flow tasks: pacing waits, plain errors |
 //! | `sse` | the stream reader |
 //! | `events` | the 'code-event' shapes |
 //!
@@ -17,12 +18,18 @@
 
 pub(crate) mod anthropic;
 pub(crate) mod catalog;
-mod events;
-mod net;
+pub(crate) mod declines;
+pub(crate) mod events;
+pub(crate) mod net;
 pub(crate) mod openai;
-mod remote_plan;
+pub(crate) mod picks;
+pub(crate) mod premium;
+pub(crate) mod remote_plan;
+pub(crate) mod rules;
 pub(crate) mod session;
 mod sse;
+pub(crate) mod timing;
+pub(crate) mod tokens;
 pub(crate) mod tools;
 
 use crate::db::{ProviderKeyStatus, new_id};
@@ -91,10 +98,7 @@ impl From<TaskView> for StructuredTask {
 /// The engine's `llm.shapeTask` answer, if it is usable.
 fn read_shaped(v: &Value) -> Option<TaskView> {
     let list = |key: &str| -> Vec<String> {
-        v.get(key)
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect())
-            .unwrap_or_default()
+        v.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default()
     };
     let goal = v.get("goal").and_then(Value::as_str).map(str::trim).filter(|g| !g.is_empty())?.to_string();
     let context = v.get("context").and_then(Value::as_str).unwrap_or("").trim().to_string();
@@ -134,12 +138,20 @@ fn project_root(dir: &str) -> Result<PathBuf, String> {
 }
 
 /// Which service a session uses, and how.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choice {
     pub provider: String,
     pub name: String,
     pub base_url: String,
     pub model: String,
+    /// Reasoning effort for OpenAI-compatible providers, set only where the
+    /// provider's list said the model takes one (`picks::credentials`).
+    pub effort: Option<&'static str>,
+    /// The fast model for quick steps (Agent speed), when Flow chose a pair
+    /// from the provider's list; None runs every step on `model`.
+    pub fast: Option<String>,
+    /// Its reasoning effort, where the list says it takes one.
+    pub fast_effort: Option<&'static str>,
 }
 
 pub(crate) fn provider_name(provider: &str, base_url: &str) -> String {
@@ -156,18 +168,36 @@ pub(crate) fn provider_name(provider: &str, base_url: &str) -> String {
         "huggingface" => "Hugging Face".into(),
         "nvidia" => "NVIDIA".into(),
         "together" => "Together AI".into(),
-        _ => base_url
-            .split("://")
-            .nth(1)
-            .and_then(|rest| rest.split('/').next())
-            .filter(|host| !host.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| "your provider".into()),
+        _ => base_url.split("://").nth(1).and_then(|rest| rest.split('/').next()).filter(|host| !host.is_empty()).map(str::to_string).unwrap_or_else(|| "your provider".into()),
+    }
+}
+
+/// The provider id of FlowShip's Premium service (contracts.md, Account and Premium).
+pub const PREMIUM: &str = "premium";
+
+/// Where keys are kept, as the user knows it (builder-windows, idea 9): the Keychain on macOS; on Windows the
+/// vault's one file, protected for the user's Windows account (W24, `crate::vault`).
+pub const KEY_STORE: &str = if cfg!(target_os = "windows") { "protected key file on this PC" } else { "Keychain" };
+/// This computer, as the user calls it.
+pub const COMPUTER: &str = if cfg!(target_os = "windows") { "PC" } else { "Mac" };
+
+/// What runs Agent and Flow tasks: the key marked "In use" first, and the
+/// Premium service when there is no key (contracts.md). Code mode stays on
+/// the user's own key (`choose`). A Premium choice's model is chosen from the
+/// service's own list when the task starts (`picks::credentials`).
+pub fn choose_for_flow(keys: &[ProviderKeyStatus], premium: Option<&crate::account::PremiumAccess>) -> Result<Choice, String> {
+    match (keys.is_empty(), premium) {
+        (true, Some(p)) => {
+            net::check_base_url(&p.base_url)?;
+            Ok(Choice { provider: PREMIUM.into(), name: format!("{} Premium", crate::brand::app_name()), base_url: p.base_url.clone(), ..Choice::default() })
+        }
+        _ => choose(keys),
     }
 }
 
 /// The key saved or picked most recently ("Use this key"): any provider, so a
-/// free key works as well as a paid one (D95).
+/// free key works as well as a paid one (D95). Flow chose its model when it
+/// was saved (idea 6); a key with none says how to get one.
 pub fn choose(keys: &[ProviderKeyStatus]) -> Result<Choice, String> {
     let key = keys.first().ok_or("Add an API key for a model provider in Code settings first.")?;
     let base_url = key
@@ -178,31 +208,28 @@ pub fn choose(keys: &[ProviderKeyStatus]) -> Result<Choice, String> {
         .ok_or("This key has no service address. Add the key again with its base URL.")?;
     net::check_base_url(&base_url)?;
     let name = provider_name(&key.provider, &base_url);
-    // Only Anthropic's default comes from its own reference. Other providers'
-    // model names change too often to guess, so the user picks one.
+    // Flow chose the model from the provider's list when the key was saved.
+    // Only Anthropic's default comes from its own reference; other names are never guessed.
     let model = match key.model.clone().filter(|m| !m.trim().is_empty()) {
         Some(model) => model,
         None if key.provider == "anthropic" => anthropic::DEFAULT_MODEL.to_string(),
-        None => return Err(format!("Choose a model for {name} in Code, Key and folder.")),
+        None => return Err(format!("{} could not choose a model for {name}: its model list could not be read. Open Code, Key and folder and use Change.", crate::brand::assistant_name())),
     };
-    Ok(Choice { provider: key.provider.clone(), name, base_url, model })
+    Ok(Choice { provider: key.provider.clone(), name, base_url, model, ..Choice::default() })
 }
 
 /// Agent planning with the remote model (Settings, "Use a remote model for
 /// Agent"): the provider of the user's Code key, Anthropic first. `None` when
 /// there is no key; an error when the provider could not plan, so the caller
 /// falls back to the on-device model. Returns the plan JSON and a label for it.
-pub async fn plan_remotely(code: &CodeState, keys: &[ProviderKeyStatus], params: &Value) -> Result<Option<(Value, String)>, String> {
-    if keys.is_empty() {
+pub async fn plan_remotely(app: &AppHandle, keys: &[ProviderKeyStatus], params: &Value) -> Result<Option<(Value, String)>, String> {
+    let premium = crate::account::premium_access(app);
+    if keys.is_empty() && premium.is_none() {
         return Ok(None);
     }
-    let choice = choose(keys)?;
-    let http = code.http.clone()?;
-    let provider = choice.provider.clone();
-    let key = tauri::async_runtime::spawn_blocking(move || crate::keys::load_secret(&provider))
-        .await
-        .map_err(|_| "The keychain did not answer.".to_string())??
-        .ok_or_else(|| format!("The {} key is missing from the Keychain.", choice.name))?;
+    let choice = choose_for_flow(keys, premium.as_ref())?;
+    let http = app.state::<CodeState>().http()?;
+    let (choice, key) = picks::credentials(app, choice).await?;
     log::info!("agent: planning with {} on {} (remote model)", choice.model, choice.name);
     let plan = remote_plan::request(&http, &choice, &key, params).await?;
     Ok(Some((plan, format!("{} on {} (remote)", choice.model, choice.name))))
@@ -242,7 +269,7 @@ pub async fn code_start(app: AppHandle, state: State<'_, AppState>, code: State<
     let key = tauri::async_runtime::spawn_blocking(move || crate::keys::load_secret(&provider))
         .await
         .map_err(|_| "The keychain did not answer.".to_string())??
-        .ok_or_else(|| format!("The {} key is missing from the Keychain. Add it again in Code settings.", choice.name))?;
+        .ok_or_else(|| format!("The {} key is missing from the {KEY_STORE}. Add it again in Code settings.", choice.name))?;
 
     let windows = cfg!(target_os = "windows");
     let project = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into());
@@ -250,7 +277,7 @@ pub async fn code_start(app: AppHandle, state: State<'_, AppState>, code: State<
     let mut conversation: Box<dyn Conversation> = if choice.provider == "anthropic" {
         Box::new(anthropic::AnthropicConversation::new(http, key, &choice.base_url, &choice.model, system, tools::specs(), &prompt))
     } else {
-        Box::new(openai::OpenAiConversation::new(http, key, &choice.base_url, &choice.model, &choice.name, system, &tools::specs(), &prompt))
+        Box::new(openai::OpenAiConversation::new(http, key, &choice.base_url, &choice.model, &choice.name, &choice.provider, system, &tools::specs(), &prompt))
     };
 
     let session_id = new_id();
@@ -263,13 +290,14 @@ pub async fn code_start(app: AppHandle, state: State<'_, AppState>, code: State<
             log::warn!("code: could not send an event to the window: {e}");
         }
     });
-    let session = Session { root, windows, broker, emit, max_tool_calls: session::MAX_TOOL_CALLS, command_timeout: session::COMMAND_TIMEOUT };
+    let session =
+        Session { root, windows, broker, emit, max_tool_calls: session::MAX_TOOL_CALLS, command_timeout: session::COMMAND_TIMEOUT, provider: choice.name.clone(), model: choice.model.clone() };
     log::info!("code: session started with {} ({})", choice.name, choice.model);
     let done_id = session_id.clone();
     tauri::async_runtime::spawn(async move {
         let end = session::run(conversation.as_mut(), &session).await;
         match &end {
-            session::End::Done(usage) => log::info!("code: session done ({} tokens in, {} out)", usage.input_tokens, usage.output_tokens),
+            session::End::Done(usage) => log::info!("code: session done ({} tokens in, {} from the cache, {} out)", usage.input_tokens, usage.cache_read_tokens, usage.output_tokens),
             session::End::Failed(_) => log::info!("code: session ended with an error"),
             session::End::Stopped => log::info!("code: session stopped"),
         }
@@ -280,11 +308,13 @@ pub async fn code_start(app: AppHandle, state: State<'_, AppState>, code: State<
     Ok(json!({ "sessionId": session_id }))
 }
 
-/// The user's answer to one request (one-time; nothing is remembered).
+/// The user's answer to one request. `always`: they chose "Allow all edits
+/// this session" or "Always allow this command", so the window answers later
+/// requests of that kind itself, and the model is told so.
 #[tauri::command(rename_all = "camelCase")]
-pub async fn code_respond(code: State<'_, CodeState>, session_id: String, request_id: String, allow: bool) -> Result<(), String> {
+pub async fn code_respond(code: State<'_, CodeState>, session_id: String, request_id: String, allow: bool, always: Option<bool>) -> Result<(), String> {
     let broker = code.sessions().get(&session_id).cloned().ok_or("That session has ended.")?;
-    broker.respond(&request_id, allow)
+    broker.answer(&request_id, session::Answer { allow, always: allow && always.unwrap_or(false) })
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -326,15 +356,26 @@ mod tests {
         let free = choose(&keys[1..]).unwrap();
         assert_eq!((free.provider.as_str(), free.model.as_str(), free.name.as_str()), ("google", "gemini-2.5-flash", "Google Gemini"));
         // No guessed model names for anyone but Anthropic.
-        assert_eq!(choose(&[key("openai", Some("https://api.openai.com/v1"), None)]).unwrap_err(), "Choose a model for OpenAI in Code, Key and folder.");
-        assert_eq!(choose(&[key("groq", Some("https://api.groq.com/openai/v1"), Some(" "))]).unwrap_err(), "Choose a model for Groq in Code, Key and folder.");
+        assert!(choose(&[key("openai", Some("https://api.openai.com/v1"), None)]).unwrap_err().starts_with("Flow could not choose a model for OpenAI"));
+        assert!(choose(&[key("groq", Some("https://api.groq.com/openai/v1"), Some(" "))]).unwrap_err().contains("Groq: its model list could not be read"));
         let own = choose(&[key("openai", Some("https://api.openai.com/v1"), Some("gpt-6.2-sol"))]).unwrap();
         assert_eq!(own.model, "gpt-6.2-sol");
         let local = choose(&[key("custom", Some("http://localhost:11434/v1"), Some("qwen3-coder"))]).unwrap();
         assert_eq!(local.name, "localhost:11434");
-        assert_eq!(choose(&[key("custom", Some("http://localhost:11434/v1"), None)]).unwrap_err(), "Choose a model for localhost:11434 in Code, Key and folder.");
+        assert!(choose(&[key("custom", Some("http://localhost:11434/v1"), None)]).unwrap_err().contains("localhost:11434"));
         assert!(choose(&[key("custom", Some("http://llm.example.com/v1"), Some("m"))]).unwrap_err().contains("https"));
         assert!(choose(&[]).unwrap_err().contains("Add an API key"));
+    }
+
+    /// The Premium contract: a key the user saved ("In use") first, Premium when there is none.
+    #[test]
+    fn save_key_picks_model_flow_uses_the_key_in_use_then_premium() {
+        let premium = crate::account::PremiumAccess { base_url: "https://cloud.example.com/v1".into(), token: "t".into() };
+        let keys = vec![key("groq", Some("https://api.groq.com/openai/v1"), Some("qwen/qwen3.8-27b"))];
+        assert_eq!(choose_for_flow(&keys, Some(&premium)).unwrap().provider, "groq");
+        let p = choose_for_flow(&[], Some(&premium)).unwrap();
+        assert_eq!((p.provider.as_str(), p.base_url.as_str(), p.model.as_str()), (PREMIUM, "https://cloud.example.com/v1", ""));
+        assert!(choose_for_flow(&[], None).unwrap_err().contains("Add an API key"));
     }
 
     #[test]

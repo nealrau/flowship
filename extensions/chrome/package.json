@@ -1,0 +1,6 @@
+{
+  "name": "flowship-chrome-extension",
+  "private": true,
+  "type": "module",
+  "description": "Tests only. The extension has no build step and no dependencies; the zip is made by scripts/build-extension.mjs."
+}

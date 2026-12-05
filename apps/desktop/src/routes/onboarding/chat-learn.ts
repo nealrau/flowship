@@ -3,7 +3,8 @@
  * turn each answer into settings, dictionary words, and snippets. They are forgiving on purpose:
  * everything they find is shown in the summary, where the user can remove anything wrong.
  */
-import type { AppCategory, HistoryEntry, StyleTone } from '@/bridge/types';
+import type { AppCategory, Bridge, HistoryEntry, Settings, StyleTone } from '@/bridge/types';
+import type { LearnedItem } from '@/bridge/areas/privacy';
 
 const FILLERS = /\b(um+|uh+|er+|erm|hmm+|like|you know|i mean|sort of|kind of)\b/gi;
 /** Only the sounds, so "like" can still mark where a list of terms begins. */
@@ -246,9 +247,107 @@ export function sayList(items: readonly string[]): string {
   return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
 }
 
-/** One thing Flow learned in the conversation, with what it takes to undo it. */
-export type LearnedItem =
-  | { key: string; kind: 'name'; label: string; detail: string; previous: string }
-  | { key: string; kind: 'dictionary'; label: string; detail: string; id: string }
-  | { key: string; kind: 'snippet'; label: string; detail: string; id: string }
-  | { key: string; kind: 'settings'; label: string; detail: string; previous: Record<string, unknown> };
+export type { LearnedItem } from '@/bridge/areas/privacy';
+
+interface Outcome {
+  reaction: string;
+  learned: LearnedItem[];
+}
+
+const key = (kind: string, value: string) => `${kind}:${value.toLowerCase()}`;
+
+/**
+ * The browser preview's interview answers (the app reads them in Rust,
+ * flowship_core::interview): turns one answer into real settings, dictionary
+ * words, or snippets, and Flow's reply.
+ */
+export async function mockAnswer(
+  id: string,
+  answer: string,
+  heard: { raw: string; durationMs: number } | null,
+  settings: Settings | null,
+  updateSettings: (patch: Partial<Settings>) => Promise<void>,
+  bridge: Pick<Bridge, 'dictionary' | 'snippets'>,
+  accountName: string | null,
+): Promise<Outcome> {
+  const skip = { reaction: "No problem, let's keep going.", learned: [] };
+  if (!answer.trim() && id !== 'talk') return skip;
+  switch (id) {
+    case 'name': {
+      const name = firstName(answer, accountName);
+      if (!name) return skip;
+      await updateSettings({ displayName: name });
+      return {
+        reaction: `Nice to meet you, ${name}.`,
+        learned: [{ key: key('name', name), kind: 'name', label: 'Your name', detail: name, previous: settings?.displayName ?? '' }],
+      };
+    }
+    case 'people':
+    case 'words': {
+      const found = id === 'people' ? names(answer).map((term) => ({ term, heardAs: undefined as string | undefined })) : terms(answer);
+      const learned: LearnedItem[] = [];
+      for (const { term, heardAs } of found) {
+        const entry = await bridge.dictionary.upsert(heardAs ? { term, heardAs, source: 'manual' } : { term, source: 'manual' });
+        const detail = heardAs ? `${term} (heard as ${heardAs})` : term;
+        learned.push({ key: key('dictionary', term), kind: 'dictionary', label: id === 'people' ? 'A name' : 'A word', detail, id: entry.id });
+      }
+      const said = found.map((f) => f.term);
+      if (found.length === 0) return { reaction: 'Noted.', learned };
+      return { reaction: id === 'people' ? `Got it. I'll spell ${sayList(said)} just like that.` : `${sayList(said)}. They're in your dictionary now.`, learned };
+    }
+    case 'apps': {
+      const tones = appTones(answer);
+      const styleKeys = Object.keys(tones.styles);
+      if (styleKeys.length === 0 && !tones.aiChat) return { reaction: "I'll match the tone to each app as you go.", learned: [] };
+      const previous: Record<string, unknown> = { styles: settings?.styles };
+      const patch: Partial<Settings> = {};
+      if (settings && styleKeys.length > 0) patch.styles = { ...settings.styles, ...tones.styles };
+      if (tones.aiChat) {
+        previous.smartMode = settings?.smartMode;
+        previous.promptMode = settings?.promptMode;
+        patch.smartMode = true;
+        patch.promptMode = true;
+      }
+      await updateSettings(patch);
+      return { reaction: `Then I'll keep ${sayList(tones.summary)}.`, learned: [{ key: 'settings:apps', kind: 'settings', label: 'Tone by app', detail: tones.summary.join(', '), previous }] };
+    }
+    case 'signoff': {
+      const expansion = answer.trim().replace(/^["']|["']$/g, '');
+      if (!expansion) return skip;
+      const snippet = await bridge.snippets.upsert({ trigger: 'sign off', expansion });
+      return { reaction: `Say "sign off" anytime and I'll write that out.`, learned: [{ key: 'snippet:sign off', kind: 'snippet', label: 'Snippet "sign off"', detail: expansion, id: snippet.id }] };
+    }
+    case 'talk': {
+      if (!heard) return { reaction: "Thanks. Next time, say it out loud and I'll learn your pace.", learned: [] };
+      const traits = speechTraits(heard);
+      // Medium for everyone (D80): Flow's own model fixes grammar and punctuation; the ums only change what Flow says.
+      const ums = traits.fillersPer100 >= 3;
+      const previous: Record<string, unknown> = { cleanup: settings?.cleanup, spokenFormatting: settings?.spokenFormatting };
+      await updateSettings({ cleanup: 'medium', ...(traits.spokenPunctuation ? { spokenFormatting: true } : {}) });
+      const pace = traits.wordsPerMinute > 0 ? `About ${traits.wordsPerMinute} words a minute` : 'Got your pace';
+      return {
+        reaction: `${pace}${ums ? ', with a few ums in there' : ''}. I'll ${ums ? 'tidy those up and fix the punctuation for you' : 'keep your wording and fix the punctuation'}.`,
+        learned: [
+          {
+            key: 'settings:talk',
+            kind: 'settings',
+            label: 'How you talk',
+            detail: `${traits.wordsPerMinute} words a minute, cleanup medium${traits.spokenPunctuation ? ', spoken punctuation on' : ''}`,
+            previous,
+          },
+        ],
+      };
+    }
+    case 'wake': {
+      const yes = /^(yes|y|sure|ok|okay)\b/i.test(answer.trim()) || answer.trim() === 'Yes, listen for it';
+      const word = settings?.wakeWord || 'Hey Flow';
+      const previous = { triggers: { ...(settings?.triggers ?? {}) } };
+      await updateSettings({ triggers: { ...(settings?.triggers as Settings['triggers']), listen: yes } });
+      return yes
+        ? { reaction: `Okay. Say "${word}" and I'm here. Click the microphone in the menu bar to stop me listening.`, learned: [{ key: 'wake:on', kind: 'settings', label: 'Wake word', detail: `Listening for "${word}"`, previous }] }
+        : { reaction: 'Okay, keys only. You can turn the wake word on in Settings.', learned: [{ key: 'wake:off', kind: 'settings', label: 'Wake word', detail: 'Off', previous }] };
+    }
+    default:
+      return skip;
+  }
+}

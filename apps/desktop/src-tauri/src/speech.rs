@@ -57,6 +57,17 @@ pub struct StartOptions {
     pub partials: bool,
     /// Interface sounds are on: wake the engine's sound output with the microphone.
     pub sounds: bool,
+    /// Live words from an open model while recording (L45): None for none.
+    pub live: Option<LiveOptions>,
+}
+
+/// How live passes of an open model run for one recording (`flowship_core::live`).
+#[derive(Clone, Debug)]
+pub struct LiveOptions {
+    /// About how often a pass may run (the device profile's pace).
+    pub every: Duration,
+    /// Set when the focused field became a password field: no pass runs and no live word goes out after it.
+    pub secure: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A running recording.
@@ -157,6 +168,9 @@ pub struct Speech {
     open: open_asr::OpenAsr,
     #[cfg(all(target_os = "windows", feature = "open-asr"))]
     capture: Mutex<Option<(String, win_capture::Capture)>>,
+    /// The live passes of the recording under way, and the flag that stops them.
+    #[cfg_attr(not(feature = "open-asr"), allow(dead_code))]
+    live_stop: Mutex<Option<(String, Arc<std::sync::atomic::AtomicBool>)>>,
     /// Tests only: the Swift engine reads this WAV at 1x speed instead of the microphone.
     #[cfg(test)]
     test_input: Mutex<Option<PathBuf>>,
@@ -182,7 +196,7 @@ pub fn language_code(locale: &str) -> Option<String> {
 /// The message when the dictation language is one the chosen model does not know.
 #[cfg_attr(not(feature = "open-asr"), allow(dead_code))]
 fn language_message(model: &str, language: &str) -> String {
-    let suggested = crate::models::speech_model(settings::speech_engine_for(&[language.to_string()])).map(|m| m.name).unwrap_or("another model");
+    let suggested = crate::models::speech_model(settings::speech_engine_for(&[language.to_string()])).map(|m| m.name()).unwrap_or("another model");
     format!("{model} does not understand the language set in FlowShip settings ({language}). Choose {suggested} there, or set the language to Automatic.")
 }
 
@@ -230,13 +244,9 @@ fn level_range(samples: &[f32]) -> Option<(usize, usize)> {
 
 /// The backend for a speech engine id, given what is on disk and whether its
 /// model failed to load last time.
-fn pick_backend(engine_id: &str, models_dir: &Path, failure: Option<String>) -> Result<Backend, SpeechError> {
+pub(crate) fn pick_backend(engine_id: &str, models_dir: &Path, failure: Option<String>) -> Result<Backend, SpeechError> {
     if engine_id == settings::APPLE_SPEECH {
-        return if cfg!(target_os = "macos") {
-            Ok(Backend::Apple)
-        } else {
-            Err(SpeechError::User("Apple speech is only on macOS. Choose a speech model in FlowShip settings.".into()))
-        };
+        return if cfg!(target_os = "macos") { Ok(Backend::Apple) } else { Err(SpeechError::User("Apple speech is only on macOS. Choose a speech model in FlowShip settings.".into())) };
     }
     let Some(model) = crate::models::speech_model(engine_id) else {
         return Err(SpeechError::User("Choose a speech model in FlowShip settings.".into()));
@@ -245,10 +255,10 @@ fn pick_backend(engine_id: &str, models_dir: &Path, failure: Option<String>) -> 
         return Err(SpeechError::User("This build of FlowShip does not include open speech models.".into()));
     }
     if crate::models::ready_path(models_dir, model.id).is_none() {
-        return Err(SpeechError::ModelMissing { id: model.id, name: model.name });
+        return Err(SpeechError::ModelMissing { id: model.id, name: model.name() });
     }
     if let Some(reason) = failure {
-        return Err(SpeechError::ModelFailed { id: model.id, name: model.name, reason, audio_path: None });
+        return Err(SpeechError::ModelFailed { id: model.id, name: model.name(), reason, audio_path: None });
     }
     Ok(Backend::Open(model.id))
 }
@@ -265,6 +275,7 @@ impl Speech {
             open: open_asr::OpenAsr::default(),
             #[cfg(all(target_os = "windows", feature = "open-asr"))]
             capture: Mutex::new(None),
+            live_stop: Mutex::new(None),
             #[cfg(test)]
             test_input: Mutex::new(None),
         });
@@ -329,7 +340,7 @@ impl Speech {
     /// Loads an open model again after it failed (the bubble's Retry). Waits
     /// for the load and the warm-up.
     pub async fn reload(&self, id: &'static str) -> Result<(), SpeechError> {
-        let name = crate::models::speech_model(id).map(|m| m.name).unwrap_or(id);
+        let name = crate::models::speech_model(id).map(|m| m.name()).unwrap_or(id);
         let Some(path) = crate::models::ready_path(&self.models_dir, id) else {
             return Err(SpeechError::ModelMissing { id, name });
         };
@@ -378,9 +389,9 @@ impl Speech {
         }
     }
 
-    /// Tests only: the next recordings read this WAV instead of the microphone.
+    /// Tests only: the next recordings read this WAV instead of the microphone. Only the macOS tests use it.
     #[cfg(test)]
-    #[cfg_attr(not(feature = "open-asr"), allow(dead_code))]
+    #[cfg_attr(not(all(target_os = "macos", feature = "open-asr")), allow(dead_code))]
     pub fn set_test_input(&self, path: Option<PathBuf>) {
         *lock(&self.test_input) = path;
     }
@@ -404,7 +415,45 @@ impl Speech {
         if early {
             (self.sink)(SpeechEvent::Recording);
         }
+        #[cfg(feature = "open-asr")]
+        if let (Backend::Open(model), Some(live)) = (backend, opts.live.clone()) {
+            self.start_live(&id, model, &opts.locale, live);
+        }
         Ok(Recording { id, backend, locale: opts.locale, contextual_strings: opts.contextual_strings, started: Instant::now() })
+    }
+
+    /// Stops the live passes of `id` at once: none starts after this, and a
+    /// running one stops at its next check (the final pass also asks it to).
+    fn end_live(&self, id: &str) {
+        let mut live = lock(&self.live_stop);
+        if live.as_ref().is_some_and(|(l, _)| l == id)
+            && let Some((_, stop)) = live.take()
+        {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Live words for one open-model recording (L45): the audio so far is
+    /// read as it is recorded (on macOS from the file the engine writes, on
+    /// Windows from the capture in memory; nothing new is stored), and the
+    /// loaded model transcribes the current stretch about every `every`. The
+    /// words go out as the recognizer's live words. Never logged.
+    #[cfg(feature = "open-asr")]
+    fn start_live(&self, id: &str, model: &'static str, locale: &str, live: LiveOptions) {
+        let Some(model_path) = crate::models::ready_path(&self.models_dir, model) else { return };
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *lock(&self.live_stop) = Some((id.to_string(), stop.clone()));
+        #[cfg(not(target_os = "windows"))]
+        let source = live_audio::Source::file(self.audio_dir.join(format!("{id}.wav")));
+        #[cfg(target_os = "windows")]
+        let source = match lock(&self.capture).as_ref() {
+            Some((cid, c)) if cid == id => live_audio::Source::memory(c.samples_handle()),
+            _ => return,
+        };
+        let open = self.open.clone();
+        let sink = self.sink.clone();
+        let language = language_code(locale);
+        tauri::async_runtime::spawn(live_audio::run(live_audio::Run { open, sink, model, model_path, language, source, live, stop }));
     }
 
     async fn start_engine(&self, opts: &StartOptions, engine: &str) -> Result<String, SpeechError> {
@@ -434,11 +483,7 @@ impl Speech {
             attempt = self.engine.request("audio.start", params, START_TIMEOUT).await;
         }
         let result = attempt.map_err(|e| SpeechError::User(user_message(&e)))?;
-        result
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| SpeechError::User("The speech engine gave an unexpected answer.".into()))
+        result.get("sessionId").and_then(Value::as_str).map(str::to_string).ok_or_else(|| SpeechError::User("The speech engine gave an unexpected answer.".into()))
     }
 
     #[cfg(all(target_os = "windows", feature = "open-asr"))]
@@ -467,6 +512,8 @@ impl Speech {
     }
 
     pub async fn stop(&self, rec: &Recording) -> Result<Transcript, SpeechError> {
+        // Live passes stop the moment the key is released; the final pass goes first on the model.
+        self.end_live(&rec.id);
         let out = match rec.backend {
             Backend::Apple => self.stop_apple(rec).await,
             Backend::Open(model) => self.stop_open(rec, model).await,
@@ -538,6 +585,7 @@ impl Speech {
 
     /// Stops and discards a recording. Returns the saved audio, if any, for undo.
     pub async fn cancel(&self, rec: &Recording) -> Option<PathBuf> {
+        self.end_live(&rec.id);
         let out = self.cancel_inner(rec).await;
         self.clear_active(&rec.id);
         out
@@ -569,6 +617,55 @@ impl Speech {
                 log::debug!("cancel failed: {}", e.code());
                 None
             }
+        }
+    }
+
+    /// Where the engine writes recordings: `<audio dir>/<session id>.wav`.
+    pub fn audio_dir(&self) -> &Path {
+        &self.audio_dir
+    }
+
+    /// Starts one piece of the always-on wake word listener (idea 1,
+    /// `crate::listen`): a record-only session that is never this module's
+    /// active recording, so its signals never reach the dictation's sink.
+    /// Unlike `start`, a busy engine is an error here: the listener never
+    /// ends someone else's recording.
+    pub async fn start_piece(&self, locale: &str) -> Result<String, SpeechError> {
+        let params = json!({ "locale": locale, "contextualStrings": [], "partials": false, "sounds": false, "engine": "record-only", "transcriber": "hybrid" });
+        let result = self.engine.request("audio.start", params, START_TIMEOUT).await.map_err(|e| SpeechError::User(user_message(&e)))?;
+        result.get("sessionId").and_then(Value::as_str).map(str::to_string).ok_or_else(|| SpeechError::User("The speech engine gave an unexpected answer.".into()))
+    }
+
+    /// Ends one listener piece. The audio is always at `<audio dir>/<id>.wav`,
+    /// even when the session was already ended by a dictation's start.
+    pub async fn cancel_piece(&self, id: &str) -> PathBuf {
+        if let Err(e) = self.engine.request("audio.cancel", json!({ "sessionId": id }), Duration::from_secs(5)).await {
+            log::debug!("listener piece already ended: {}", e.code());
+        }
+        self.audio_dir.join(format!("{id}.wav"))
+    }
+
+    /// The voice gate's speech ranges in audio held in memory (16 kHz mono),
+    /// for the wake word listener's end of an utterance. None when no gate is loaded.
+    pub async fn voice_segments(&self, samples: Vec<f32>) -> Option<Vec<(usize, usize)>> {
+        #[cfg(feature = "open-asr")]
+        {
+            let open = self.open.clone();
+            tauri::async_runtime::spawn_blocking(move || open.segments(&samples)).await.ok().flatten()
+        }
+        #[cfg(not(feature = "open-asr"))]
+        {
+            let _ = samples;
+            None
+        }
+    }
+
+    /// Runs the voice gate and the open model on audio held in memory, for the
+    /// always-on wake word listener (idea 1, `crate::listen`). Nothing is saved.
+    pub async fn transcribe_samples(&self, backend: Backend, samples: Vec<f32>, locale: &str) -> Result<String, SpeechError> {
+        match backend {
+            Backend::Open(model) => self.run_open_model(model, samples, locale, &[], None).await.map(|t| t.text),
+            Backend::Apple => Err(SpeechError::User("Listening for the wake word needs an open speech model.".into())),
         }
     }
 
@@ -611,7 +708,7 @@ impl Speech {
 
     #[cfg(feature = "open-asr")]
     async fn run_open_model(&self, model: &'static str, samples: Vec<f32>, locale: &str, vocabulary: &[String], audio_path: Option<PathBuf>) -> Result<Transcript, SpeechError> {
-        let name = crate::models::speech_model(model).map(|m| m.name).unwrap_or(model);
+        let name = crate::models::speech_model(model).map(|m| m.name()).unwrap_or(model);
         let Some(model_path) = crate::models::ready_path(&self.models_dir, model) else {
             return Err(SpeechError::ModelMissing { id: model, name });
         };
@@ -742,11 +839,12 @@ fn transcript_from(v: &Value, fallback_locale: &str) -> Transcript {
 
 #[cfg(feature = "open-asr")]
 mod open_asr {
+    use flowship_core::live::{GateGuard, ModelGate};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
     use std::time::Instant;
-    use transcribe_cpp::{Feature, Model, RunOptions, Session, TimestampKind, VadOptions, VadSession};
+    use transcribe_cpp::{CancelToken, Feature, Model, RunOptions, Session, TimestampKind, VadOptions, VadSession};
 
     /// The model in memory: one session kept open for every dictation (a new
     /// one each time would repeat set-up work), and the voice-activity gate.
@@ -763,12 +861,31 @@ mod open_asr {
     /// Loads, keeps, and runs one open model at a time. The slot is held while
     /// a model loads or runs, so a dictation that ends during a load waits for
     /// it; the small locks beside it answer questions without waiting.
-    #[derive(Clone, Default)]
+    #[derive(Clone)]
     pub struct OpenAsr {
-        slot: Arc<Mutex<Option<Loaded>>>,
+        /// The one lock on the model: a final pass (and every load or gate run) goes first, a live pass only takes it free (L45).
+        slot: Arc<ModelGate<Option<Loaded>>>,
+        /// The model's stop flag, installed on its session where the model honours it: a final pass sets it to stop a running live pass between decode steps.
+        cancel: CancelToken,
         loaded: Arc<Mutex<Option<&'static str>>>,
         failed: Arc<Mutex<Option<(&'static str, String)>>>,
         loading: Arc<AtomicBool>,
+    }
+
+    impl Default for OpenAsr {
+        fn default() -> Self {
+            let cancel = CancelToken::new();
+            let flag = cancel.clone();
+            let slot = ModelGate::with_abort(None, move |on| if on { flag.cancel() } else { flag.reset() });
+            OpenAsr { slot: Arc::new(slot), cancel, loaded: Arc::default(), failed: Arc::default(), loading: Arc::default() }
+        }
+    }
+
+    /// What one live pass found: the stretch it closed (with its words) and the open stretch's words.
+    pub struct LivePass {
+        pub plan: flowship_core::live::PassPlan,
+        pub closed_text: Option<String>,
+        pub current_text: String,
     }
 
     pub enum OpenError {
@@ -815,7 +932,7 @@ mod open_asr {
         /// Loads `id` and warms it up unless it is loaded already. Blocking.
         pub fn load(&self, id: &'static str, path: &Path, gate: &Path) -> Result<(), String> {
             self.loading.store(true, Ordering::SeqCst);
-            let mut slot = lock(&self.slot);
+            let mut slot = self.slot.lock();
             let result = self.load_into(&mut slot, id, path, gate);
             self.loading.store(false, Ordering::SeqCst);
             result
@@ -823,7 +940,7 @@ mod open_asr {
 
         /// Lets go of the model in memory (only `id`'s, when one is named).
         pub fn unload(&self, id: Option<&str>) {
-            let mut slot = lock(&self.slot);
+            let mut slot = self.slot.lock();
             if slot.as_ref().is_some_and(|l| id.is_none_or(|id| l.id == id)) {
                 *slot = None;
                 *lock(&self.loaded) = None;
@@ -865,36 +982,77 @@ mod open_asr {
             let loaded_ms = started.elapsed().as_millis();
             let warm = Instant::now();
             warm_up(&mut session);
-            log::info!(
-                "{id} loaded in {loaded_ms} ms and warmed up in {} ms on {}",
-                warm.elapsed().as_millis(),
-                model.backend()
-            );
-            *slot = Some(Loaded {
-                id,
-                path: path.to_path_buf(),
-                vocabulary: model.supports(Feature::Vocabulary),
-                languages: model.capabilities().map(|c| c.languages).unwrap_or_default(),
-                session,
-                gate,
-            });
+            // A live pass can then be stopped between the model's decode steps; without it a live
+            // pass runs to its end, which the audio cap keeps short (flowship_core::live::MAX_PIECE_MS).
+            if model.supports(Feature::Cancellation) {
+                session.set_cancel_token(&self.cancel);
+            }
+            log::info!("{id} loaded in {loaded_ms} ms and warmed up in {} ms on {}", warm.elapsed().as_millis(), model.backend());
+            *slot =
+                Some(Loaded { id, path: path.to_path_buf(), vocabulary: model.supports(Feature::Vocabulary), languages: model.capabilities().map(|c| c.languages).unwrap_or_default(), session, gate });
             *lock(&self.loaded) = Some(id);
             *lock(&self.failed) = None;
             Ok(())
         }
 
+        /// The gate's speech segments in samples, with the model that is loaded.
+        pub fn segments(&self, samples: &[f32]) -> Option<Vec<(usize, usize)>> {
+            let mut slot = self.slot.lock();
+            let gate = slot.as_mut()?.gate.as_mut()?;
+            let options = VadOptions { threshold: 0.5, min_speech_ms: 90, min_silence_ms: 100, speech_pad_ms: 30, ..Default::default() };
+            let r = gate.run(samples, &options).ok()?;
+            Some(r.segments.iter().map(|s| (s.start_sample.max(0) as usize, s.end_sample.max(0) as usize)).filter(|(a, b)| b > a).collect())
+        }
+
+        /// One live pass over the open audio (`samples`, starting at sample
+        /// `base` of the recording). Never waits, never loads: None when the
+        /// model is busy, not this one, asked for by a final pass, or stopped.
+        /// The words are returned, never logged.
+        pub fn live_pass(&self, id: &'static str, path: &Path, samples: &[f32], base: usize, language: Option<String>) -> Option<LivePass> {
+            let mut slot: GateGuard<'_, Option<Loaded>> = self.slot.try_live()?;
+            let loaded = slot.as_mut()?;
+            if loaded.id != id || loaded.path != path {
+                return None;
+            }
+            if let Some(code) = &language
+                && !loaded.languages.is_empty()
+                && !loaded.languages.iter().any(|l| l == code)
+            {
+                return None;
+            }
+            let segments: Vec<(usize, usize)> = match loaded.gate.as_mut() {
+                Some(gate) => {
+                    let options = VadOptions { threshold: 0.5, min_speech_ms: 90, min_silence_ms: 100, speech_pad_ms: 30, ..Default::default() };
+                    gate.run(samples, &options).ok()?.segments.iter().map(|s| (s.start_sample.max(0) as usize, s.end_sample.max(0) as usize)).filter(|(a, b)| b > a).collect()
+                }
+                None => super::level_range(samples).into_iter().collect(),
+            };
+            let plan = flowship_core::live::plan(base, base + samples.len(), &segments);
+            let options = RunOptions { language, timestamps: TimestampKind::None, ..Default::default() };
+            let gate = &self.slot;
+            let mut run = |(a, b): (usize, usize)| -> Option<String> {
+                // A final pass waits: stop here, before the next run.
+                if gate.final_waiting() {
+                    return None;
+                }
+                let piece = samples.get(a.saturating_sub(base)..b.saturating_sub(base))?;
+                loaded.session.run(piece, &options).ok().map(|t| t.text.trim().to_string())
+            };
+            let closed_text = match plan.close {
+                Some(range) => Some(run(range)?),
+                None => None,
+            };
+            let current_text = match plan.current {
+                Some(range) => run(range)?,
+                None => String::new(),
+            };
+            Some(LivePass { plan, closed_text, current_text })
+        }
+
         /// Gates, trims, and transcribes one recording (16 kHz mono). Loads the
         /// model first if it is not loaded.
-        pub fn transcribe(
-            &self,
-            id: &'static str,
-            path: &Path,
-            gate_path: &Path,
-            samples: &[f32],
-            language: Option<String>,
-            vocabulary: &[String],
-        ) -> Result<Output, OpenError> {
-            let mut slot = lock(&self.slot);
+        pub fn transcribe(&self, id: &'static str, path: &Path, gate_path: &Path, samples: &[f32], language: Option<String>, vocabulary: &[String]) -> Result<Output, OpenError> {
+            let mut slot = self.slot.lock();
             self.load_into(&mut slot, id, path, gate_path).map_err(OpenError::Load)?;
             let Some(loaded) = slot.as_mut() else { return Err(OpenError::Load("the model went away".into())) };
             if let Some(code) = &language
@@ -927,20 +1085,10 @@ mod open_asr {
                 // No speech: nothing for the model to hear, so it cannot make words up.
                 return Ok(Output { text: String::new(), gate_ms, model_ms: 0, kept_ms: 0 });
             };
-            let options = RunOptions {
-                language,
-                vocabulary: if loaded.vocabulary { vocabulary.to_vec() } else { Vec::new() },
-                timestamps: TimestampKind::None,
-                ..Default::default()
-            };
+            let options = RunOptions { language, vocabulary: if loaded.vocabulary { vocabulary.to_vec() } else { Vec::new() }, timestamps: TimestampKind::None, ..Default::default() };
             let model_started = Instant::now();
             let out = loaded.session.run(&samples[start..end], &options).map_err(|e| OpenError::Run(e.to_string()))?;
-            Ok(Output {
-                text: out.text.trim().to_string(),
-                gate_ms,
-                model_ms: model_started.elapsed().as_millis() as u64,
-                kept_ms: crate::audio::duration_ms(end - start),
-            })
+            Ok(Output { text: out.text.trim().to_string(), gate_ms, model_ms: model_started.elapsed().as_millis() as u64, kept_ms: crate::audio::duration_ms(end - start) })
         }
     }
 
@@ -959,6 +1107,231 @@ mod open_asr {
                 })
                 .collect();
             let _ = session.run(&clip, &RunOptions { timestamps: TimestampKind::None, ..Default::default() });
+        }
+    }
+}
+
+/* ------------------------------------------------------------ live words */
+
+/// The live words loop of one recording (L45; `flowship_core::live` decides
+/// when and on what). It reads the audio as it is recorded and stops at the
+/// release, at a password field, or when the recording is gone. Never logs a word.
+#[cfg(feature = "open-asr")]
+mod live_audio {
+    use super::{LiveOptions, SpeechEvent, SpeechSink, open_asr::OpenAsr};
+    use flowship_core::live::{Scheduler, live_text};
+    use std::io::{Read, Seek, SeekFrom};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// How often the loop looks at the new audio. Passes run at the profile's pace, not at this one.
+    const TICK: Duration = Duration::from_millis(100);
+    /// The WAV header the engine writes (docs/engine-protocol.md, Audio files).
+    const WAV_HEADER: u64 = 44;
+
+    /// Where the audio so far comes from.
+    pub enum Source {
+        /// macOS: the 16 kHz 16-bit WAV the engine writes, flushed about every 200 ms (`WAVWriter.flushBytes`).
+        #[cfg_attr(target_os = "windows", allow(dead_code))]
+        File { path: PathBuf, offset: u64 },
+        /// Windows: the capture's samples in memory.
+        #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+        Memory { samples: Arc<Mutex<Vec<f32>>>, offset: usize },
+    }
+
+    impl Source {
+        #[cfg_attr(target_os = "windows", allow(dead_code))]
+        pub fn file(path: PathBuf) -> Source {
+            Source::File { path, offset: WAV_HEADER }
+        }
+
+        #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+        pub fn memory(samples: Arc<Mutex<Vec<f32>>>) -> Source {
+            Source::Memory { samples, offset: 0 }
+        }
+
+        /// The samples recorded since the last read (none when the file is not there yet).
+        pub fn read_new(&mut self) -> Vec<f32> {
+            match self {
+                Source::File { path, offset } => {
+                    let Ok(mut file) = std::fs::File::open(path.as_path()) else { return Vec::new() };
+                    if file.seek(SeekFrom::Start(*offset)).is_err() {
+                        return Vec::new();
+                    }
+                    let mut bytes = Vec::new();
+                    if file.read_to_end(&mut bytes).is_err() {
+                        return Vec::new();
+                    }
+                    bytes.truncate(bytes.len() / 2 * 2);
+                    *offset += bytes.len() as u64;
+                    pcm16(&bytes)
+                }
+                Source::Memory { samples, offset } => {
+                    let all = match samples.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    let new = all.get(*offset..).map(<[f32]>::to_vec).unwrap_or_default();
+                    *offset += new.len();
+                    new
+                }
+            }
+        }
+    }
+
+    /// Little-endian 16-bit samples to floats.
+    pub fn pcm16(bytes: &[u8]) -> Vec<f32> {
+        bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b) as f32 / 32_768.0).collect()
+    }
+
+    pub struct Run {
+        pub open: OpenAsr,
+        pub sink: SpeechSink,
+        pub model: &'static str,
+        pub model_path: PathBuf,
+        pub language: Option<String>,
+        pub source: Source,
+        pub live: LiveOptions,
+        pub stop: Arc<AtomicBool>,
+    }
+
+    fn ended(stop: &AtomicBool, live: &LiveOptions) -> bool {
+        stop.load(Ordering::SeqCst) || live.secure.load(Ordering::SeqCst)
+    }
+
+    pub async fn run(mut r: Run) {
+        let mut scheduler = Scheduler::new(Some(r.live.every.as_millis() as u64));
+        let started = Instant::now();
+        let mut open: Vec<f32> = Vec::new();
+        let mut base = 0usize;
+        let mut closed: Vec<String> = Vec::new();
+        let mut sent = String::new();
+        loop {
+            tokio::time::sleep(TICK).await;
+            if ended(&r.stop, &r.live) {
+                break;
+            }
+            let new = r.source.read_new();
+            if super::level_range(&new).is_some() {
+                scheduler.heard_speech();
+            }
+            open.extend(new);
+            let available = base + open.len();
+            let now = started.elapsed().as_millis() as u64;
+            if !scheduler.may_start(now, available) {
+                continue;
+            }
+            scheduler.start(now, available);
+            let (model, asr, path, samples, at, language) = (r.model, r.open.clone(), r.model_path.clone(), open.clone(), base, r.language.clone());
+            let pass = tauri::async_runtime::spawn_blocking(move || asr.live_pass(model, &path, &samples, at, language)).await.ok().flatten();
+            scheduler.finish();
+            if ended(&r.stop, &r.live) {
+                break;
+            }
+            let Some(pass) = pass else { continue };
+            if let Some(words) = pass.closed_text {
+                closed.push(words);
+            }
+            let drop = pass.plan.next_start.saturating_sub(base).min(open.len());
+            open.drain(..drop);
+            base += drop;
+            let text = live_text(&closed, &pass.current_text);
+            // Checked again right before the words go out.
+            if !text.is_empty() && text != sent && !ended(&r.stop, &r.live) {
+                (r.sink)(SpeechEvent::Partial(text.clone()));
+                sent = text;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn live_words_read_the_growing_recording_in_steps() {
+            let dir = std::env::temp_dir().join(format!("flowship-live-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("rec.wav");
+            let mut bytes = vec![0u8; WAV_HEADER as usize];
+            bytes.extend([0x00, 0x40, 0x00, 0xc0, 0x01]);
+            std::fs::write(&path, &bytes).unwrap();
+            let mut source = Source::file(path.clone());
+            // Two whole samples; the odd byte waits for its other half.
+            assert_eq!(source.read_new(), vec![0.5, -0.5]);
+            assert!(source.read_new().is_empty());
+            let mut more = bytes.clone();
+            more.extend([0x00]);
+            std::fs::write(&path, &more).unwrap();
+            assert_eq!(source.read_new().len(), 1);
+            let mut memory = Source::memory(Arc::new(Mutex::new(vec![0.1, 0.2, 0.3])));
+            assert_eq!(memory.read_new(), vec![0.1, 0.2, 0.3]);
+            assert!(memory.read_new().is_empty());
+            let missing = Source::file(dir.join("not-yet.wav")).read_new();
+            assert!(missing.is_empty());
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[test]
+        fn live_words_find_new_audio_within_250_ms() {
+            // A stand-in recording that grows the way the engine writes it now: 200 ms of audio (6,400 bytes) every 200 ms.
+            let dir = std::env::temp_dir().join(format!("flowship-live-grow-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("rec.wav");
+            std::fs::write(&path, vec![0u8; WAV_HEADER as usize]).unwrap();
+            let writer_path = path.clone();
+            let (tx, rx) = std::sync::mpsc::channel::<Instant>();
+            let writer = std::thread::spawn(move || {
+                use std::io::Write;
+                for _ in 0..6 {
+                    std::thread::sleep(Duration::from_millis(200));
+                    let mut f = std::fs::OpenOptions::new().append(true).open(&writer_path).unwrap();
+                    f.write_all(&[0x10u8; 6_400]).unwrap();
+                    tx.send(Instant::now()).unwrap();
+                }
+            });
+            // The loop's own reading, at its own tick.
+            let mut source = Source::file(path);
+            let mut seen = 0usize;
+            let mut delays = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while delays.len() < 6 && Instant::now() < deadline {
+                std::thread::sleep(TICK);
+                let new = source.read_new();
+                if new.is_empty() {
+                    continue;
+                }
+                let found = Instant::now();
+                seen += new.len();
+                // Every step written by now has been found by this read.
+                while let Ok(written) = rx.try_recv() {
+                    delays.push(found.duration_since(written));
+                }
+            }
+            writer.join().unwrap();
+            assert_eq!(seen, 6 * 3_200, "every sample was read once");
+            assert_eq!(delays.len(), 6);
+            for d in &delays {
+                assert!(*d <= Duration::from_millis(250), "new audio found {d:?} after it was written");
+            }
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[test]
+        fn live_words_are_never_logged() {
+            // The loop has no logging at all; a canary proves the capture works.
+            let source = include_str!("speech.rs");
+            let module = source.split("mod live_audio {").nth(1).and_then(|s| s.split("mod tests {").next()).expect("the live words module");
+            assert!(!module.contains("log::") && !module.contains("println!") && !module.contains("eprintln!"), "the live words loop never logs");
+            let _ = crate::code::premium::tests::captured_logs();
+            let words = live_text(&["live-canary-33 my account".to_string()], "number 5521");
+            assert!(words.contains("live-canary-33"));
+            log::info!("live-test-canary-9a4: the live text was made");
+            let logged = crate::code::premium::tests::captured_logs().join("\n");
+            assert!(logged.contains("live-test-canary-9a4"), "the capture did not record a line logged just now");
+            assert!(!logged.contains("live-canary-33") && !logged.contains("5521"), "the words are never logged");
         }
     }
 }
@@ -1010,6 +1383,19 @@ mod win_capture {
         }
     }
 
+    /// Windows privacy settings make a blocked microphone look like a broken
+    /// one; when they are the cause, say where to turn it on instead.
+    fn blocked_or(message: String) -> String {
+        use crate::platform::{PermissionKind, PermissionState, permission_state};
+        match permission_state(PermissionKind::Microphone) {
+            PermissionState::Denied => {
+                "Windows is blocking the microphone for desktop apps. Turn on Microphone access, and Let desktop apps access your microphone, in Settings, Privacy & security, Microphone.".into()
+            }
+            PermissionState::Restricted => "Microphone access is turned off for this PC by an administrator.".into(),
+            _ => message,
+        }
+    }
+
     impl Capture {
         pub fn start(sink: SpeechSink) -> Result<Capture, String> {
             let stop = Arc::new(AtomicBool::new(false));
@@ -1022,17 +1408,18 @@ mod win_capture {
                 .spawn(move || {
                     let host = cpal::default_host();
                     let Some(device) = host.default_input_device() else {
-                        let _ = ready_tx.send(Err("No microphone was found.".into()));
+                        let _ = ready_tx.send(Err(blocked_or("No microphone was found.".into())));
                         return;
                     };
                     let supported = match device.default_input_config() {
                         Ok(c) => c,
                         Err(e) => {
-                            let _ = ready_tx.send(Err(format!("The microphone could not start: {e}")));
+                            let _ = ready_tx.send(Err(blocked_or(format!("The microphone could not start: {e}"))));
                             return;
                         }
                     };
                     let config = supported.config();
+                    let problem_sink = sink.clone();
                     let processor = Arc::new(Mutex::new(Processor {
                         channels: usize::from(config.channels.max(1)),
                         resampler: Resampler::new(config.sample_rate.0),
@@ -1041,7 +1428,15 @@ mod win_capture {
                         samples: thread_samples,
                         sink,
                     }));
-                    let on_error = |e: cpal::StreamError| log::warn!("microphone stream error: {e}");
+                    // A microphone unplugged mid-recording would otherwise record silence
+                    // without a word: tell the user once (idea 9).
+                    let told = Arc::new(AtomicBool::new(false));
+                    let on_error = move |e: cpal::StreamError| {
+                        log::warn!("microphone stream error: {e}");
+                        if matches!(e, cpal::StreamError::DeviceNotAvailable) && !told.swap(true, Ordering::SeqCst) {
+                            problem_sink(SpeechEvent::Problem("The microphone was disconnected. Connect it again, or choose another microphone in Windows sound settings, then try again.".into()));
+                        }
+                    };
                     let p = processor.clone();
                     let stream = match supported.sample_format() {
                         cpal::SampleFormat::F32 => device.build_input_stream(
@@ -1058,6 +1453,17 @@ mod win_capture {
                             &config,
                             move |data: &[i16], _: &cpal::InputCallbackInfo| {
                                 let converted: Vec<f32> = data.iter().map(|s| f32::from(*s) / 32768.0).collect();
+                                if let Ok(mut p) = p.lock() {
+                                    p.feed(&converted);
+                                }
+                            },
+                            on_error,
+                            None,
+                        ),
+                        cpal::SampleFormat::I32 => device.build_input_stream(
+                            &config,
+                            move |data: &[i32], _: &cpal::InputCallbackInfo| {
+                                let converted: Vec<f32> = data.iter().map(|s| *s as f32 / 2_147_483_648.0).collect();
                                 if let Ok(mut p) = p.lock() {
                                     p.feed(&converted);
                                 }
@@ -1084,12 +1490,12 @@ mod win_capture {
                     let stream = match stream {
                         Ok(s) => s,
                         Err(e) => {
-                            let _ = ready_tx.send(Err(format!("The microphone could not start: {e}")));
+                            let _ = ready_tx.send(Err(blocked_or(format!("The microphone could not start: {e}"))));
                             return;
                         }
                     };
                     if let Err(e) = stream.play() {
-                        let _ = ready_tx.send(Err(format!("The microphone could not start: {e}")));
+                        let _ = ready_tx.send(Err(blocked_or(format!("The microphone could not start: {e}"))));
                         return;
                     }
                     let _ = ready_tx.send(Ok(()));
@@ -1113,6 +1519,11 @@ mod win_capture {
         }
 
         /// Stops capture and returns everything recorded.
+        /// The samples recorded so far, shared, for live words (L45). Read only; nothing is copied to disk.
+        pub fn samples_handle(&self) -> Arc<Mutex<Vec<f32>>> {
+            self.samples.clone()
+        }
+
         pub fn finish(mut self) -> Vec<f32> {
             self.stop.store(true, Ordering::SeqCst);
             if let Some(t) = self.thread.take() {
@@ -1125,7 +1536,6 @@ mod win_capture {
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1165,21 +1575,22 @@ mod tests {
         // Not downloaded: a clear error the bubble offers Download for, never another engine.
         match pick_backend(settings::PARAKEET_V2, &dir, None) {
             Err(SpeechError::ModelMissing { id, name }) if cfg!(feature = "open-asr") => {
-                assert_eq!((id, name), (settings::PARAKEET_V2, "Parakeet TDT 0.6B v2"));
+                assert_eq!((id, name), (settings::PARAKEET_V2, "Sounder"), "our name (brand.json)");
             }
             Err(SpeechError::User(m)) if !cfg!(feature = "open-asr") => assert!(m.contains("does not include")),
             other => panic!("{other:?}"),
         }
-        assert_eq!(SpeechError::ModelMissing { id: settings::PARAKEET_V2, name: "Parakeet TDT 0.6B v2" }.to_string(), "Parakeet TDT 0.6B v2 is not downloaded yet.");
-        // Downloaded (both files at full size): the open model.
+        assert_eq!(SpeechError::ModelMissing { id: settings::PARAKEET_V2, name: "Sounder" }.to_string(), "Sounder is not downloaded yet.");
+        // Downloaded (both files at full size, recorded as verified the way the download records a file whose hash matched): the open model.
         for f in crate::models::download_spec(settings::PARAKEET_V2).unwrap().files {
             std::fs::File::create(dir.join(f.path)).unwrap().set_len(f.size_bytes).unwrap();
+            crate::models::record_verified(&dir, f);
         }
         if cfg!(feature = "open-asr") {
             assert_eq!(pick_backend(settings::PARAKEET_V2, &dir, None).unwrap(), Backend::Open(settings::PARAKEET_V2));
             // A model that did not load: Retry, not a switch.
             match pick_backend(settings::PARAKEET_V2, &dir, Some("bad file".into())) {
-                Err(e @ SpeechError::ModelFailed { .. }) => assert!(e.to_string().starts_with("Parakeet TDT 0.6B v2 did not start.")),
+                Err(e @ SpeechError::ModelFailed { .. }) => assert!(e.to_string().starts_with("Sounder did not start.")),
                 other => panic!("{other:?}"),
             }
         }
@@ -1224,9 +1635,9 @@ mod tests {
 
     #[test]
     fn language_mismatch_names_a_model_that_knows_the_language() {
-        let m = language_message("Parakeet TDT 0.6B v2", "de");
-        assert!(m.contains("(de)") && m.contains("Parakeet TDT 0.6B v3"), "{m}");
-        assert!(language_message("Parakeet TDT 0.6B v3", "ja").contains("Whisper large-v3-turbo"));
+        let m = language_message("Sounder", "de");
+        assert!(m.contains("(de)") && m.contains("Choose Sounder Europe there"), "{m}");
+        assert!(language_message("Sounder Europe", "ja").contains("Choose Sounder World there"));
     }
 
     /// Key release to text through FlowShip's real path for an open model: the
@@ -1238,15 +1649,88 @@ mod tests {
     /// model in FlowShip's models folder (or FLOWSHIP_MODELS_DIR);
     /// FLOWSHIP_TEST_MODEL picks the model (Parakeet v2 by default).
     /// `cargo test -p flowship open_model_key_release_to_text -- --ignored --nocapture`
+    /// Check 18.6 (for the lead, with the real model on this Mac; never run in CI): key release to
+    /// text for a 5 s and a 30 s dictation, with live words on and off. Prints the four numbers and
+    /// fails when live words add more than 60 ms.
+    ///   cargo test -p flowship --offline live_words_release_to_text -- --ignored --nocapture
+    #[cfg(all(target_os = "macos", feature = "open-asr"))]
+    #[test]
+    #[ignore]
+    fn live_words_release_to_text() {
+        // SAFETY: set before any thread of this test starts the engine.
+        unsafe { std::env::set_var("FLOWSHIP_ENGINE_TEST_INPUT", "1") };
+        let models_dir =
+            std::env::var_os("FLOWSHIP_MODELS_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join("Library/Application Support/FlowShip/models"));
+        let model = settings::PARAKEET_V2;
+        assert!(crate::models::ready_path(&models_dir, model).is_some(), "download {model} first");
+        let dir = std::env::temp_dir().join(format!("flowship-live-bench-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let say = |name: &str, text: &str| -> (PathBuf, f64) {
+            let aiff = dir.join(format!("{name}.aiff"));
+            let wav = dir.join(format!("{name}.wav"));
+            assert!(std::process::Command::new("say").args(["-v", "Samantha", "-o"]).arg(&aiff).arg(text).status().unwrap().success());
+            assert!(std::process::Command::new("afconvert").args(["--no-filler", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]).arg(&aiff).arg(&wav).status().unwrap().success());
+            let secs = crate::audio::read_wav(&wav).unwrap().len() as f64 / 16_000.0;
+            (wav, secs)
+        };
+        let five = say("five", "Please send the final draft to Marcus before the meeting on Thursday afternoon.");
+        let thirty = say(
+            "thirty",
+            "Hi Priya, thanks for the notes from Tuesday. Could you move the design review to Friday afternoon and send the updated slides to the whole team? \
+             I will book the big room on the third floor for all of us. After that we should go through the budget line by line, because the numbers for the second \
+             quarter changed twice last week and nobody is sure which version finance has. Then let us agree on the launch date, write it down in one place, and tell \
+             the support team so they can prepare the answers for the first questions people will ask.",
+        );
+        let work = dir.clone();
+        tauri::async_runtime::block_on(async move {
+            let dir = work;
+            let engine = Engine::start(dir.clone());
+            let sink: SpeechSink = Arc::new(|_| {});
+            let speech = Speech::new(engine.clone(), models_dir.clone(), dir.clone(), sink);
+            speech.reload(model).await.expect("the model loads");
+            let mut results = Vec::new();
+            for (label, (path, secs)) in [("5 s", &five), ("30 s", &thirty)] {
+                speech.set_test_input(Some(path.clone()));
+                for live in [false, true] {
+                    let mut times = Vec::new();
+                    for _ in 0..4 {
+                        let live_options = live.then(|| LiveOptions { every: Duration::from_millis(flowship_core::live::LIVE_EVERY_MS), secure: Arc::new(std::sync::atomic::AtomicBool::new(false)) });
+                        let options = StartOptions { locale: "auto".into(), contextual_strings: Vec::new(), partials: live, sounds: false, live: live_options };
+                        let rec = speech.start(Backend::Open(model), options).await.expect("recording starts");
+                        tokio::time::sleep(Duration::from_secs_f64(*secs) + Duration::from_millis(120)).await;
+                        let t = Instant::now();
+                        let out = speech.stop(&rec).await.expect("text");
+                        times.push(t.elapsed().as_secs_f64() * 1000.0);
+                        if let Some(p) = out.audio_path {
+                            let _ = std::fs::remove_file(p);
+                        }
+                    }
+                    // The first run warms the path; the mean of the rest.
+                    let warm = &times[1..];
+                    let mean = warm.iter().sum::<f64>() / warm.len() as f64;
+                    println!("{label} ({secs:.1} s of audio), live words {}: release to text {mean:.0} ms (max {:.0} ms)", if live { "on" } else { "off" }, warm.iter().cloned().fold(0.0, f64::max));
+                    results.push((label, live, mean));
+                }
+            }
+            engine.shutdown();
+            speech.shutdown();
+            for label in ["5 s", "30 s"] {
+                let off = results.iter().find(|r| r.0 == label && !r.1).map(|r| r.2).unwrap();
+                let on = results.iter().find(|r| r.0 == label && r.1).map(|r| r.2).unwrap();
+                assert!(on - off <= 60.0, "{label}: live words added {:.0} ms to release-to-text", on - off);
+            }
+        });
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[cfg(all(target_os = "macos", feature = "open-asr"))]
     #[test]
     #[ignore]
     fn open_model_key_release_to_text() {
         // SAFETY: set before any thread of this test starts the engine.
         unsafe { std::env::set_var("FLOWSHIP_ENGINE_TEST_INPUT", "1") };
-        let models_dir = std::env::var_os("FLOWSHIP_MODELS_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join("Library/Application Support/FlowShip/models"));
+        let models_dir =
+            std::env::var_os("FLOWSHIP_MODELS_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join("Library/Application Support/FlowShip/models"));
         let model = match std::env::var("FLOWSHIP_TEST_MODEL").as_deref() {
             Ok("parakeet-tdt-0.6b-v3") => settings::PARAKEET_V3,
             Ok("whisper-large-v3-turbo") => settings::WHISPER_TURBO,
@@ -1259,15 +1743,7 @@ mod tests {
             let aiff = dir.join(format!("{name}.aiff"));
             let wav = dir.join(format!("{name}.wav"));
             assert!(std::process::Command::new("say").args(["-v", "Samantha", "-o"]).arg(&aiff).arg(text).status().unwrap().success());
-            assert!(
-                std::process::Command::new("afconvert")
-                    .args(["--no-filler", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1"])
-                    .arg(&aiff)
-                    .arg(&wav)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            assert!(std::process::Command::new("afconvert").args(["--no-filler", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]).arg(&aiff).arg(&wav).status().unwrap().success());
             let secs = crate::audio::read_wav(&wav).unwrap().len() as f64 / 16_000.0;
             (wav, secs)
         };
@@ -1284,7 +1760,7 @@ mod tests {
             let engine = Engine::start(dir.clone());
             let sink: SpeechSink = Arc::new(|_| {});
             let speech = Speech::new(engine.clone(), models_dir.clone(), dir.clone(), sink);
-            let options = || StartOptions { locale: "auto".into(), contextual_strings: vec!["Priya".into(), "Marcus".into()], partials: false, sounds: false };
+            let options = || StartOptions { locale: "auto".into(), contextual_strings: vec!["Priya".into(), "Marcus".into()], partials: false, sounds: false, live: None };
             // What FlowShip does at start: load and warm up the chosen model.
             let t = Instant::now();
             speech.reload(model).await.expect("the model loads");
@@ -1317,12 +1793,7 @@ mod tests {
                     times.push(ms);
                 }
                 let warm = &times[1..];
-                println!(
-                    "{secs:.1} s clip: first {:.0} ms; warm mean {:.0} ms, max {:.0} ms",
-                    times[0],
-                    warm.iter().sum::<f64>() / warm.len() as f64,
-                    warm.iter().cloned().fold(0.0, f64::max)
-                );
+                println!("{secs:.1} s clip: first {:.0} ms; warm mean {:.0} ms, max {:.0} ms", times[0], warm.iter().sum::<f64>() / warm.len() as f64, warm.iter().cloned().fold(0.0, f64::max));
             }
             // A model that is not loaded when the key goes down (just downloaded, or just chosen): it loads while the person speaks.
             speech.open.unload(None);

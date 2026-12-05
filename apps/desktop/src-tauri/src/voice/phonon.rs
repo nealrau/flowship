@@ -60,6 +60,11 @@ static IDLE: AtomicU64 = AtomicU64::new(IDLE_MS);
 /// reaches that reply and never the one after it.
 static MAKING: AtomicU64 = AtomicU64::new(0);
 
+/// How long the worker stays after the last reply (the device setup sets it, idea 10).
+pub fn set_idle(idle: Duration) {
+    IDLE.store(u64::try_from(idle.as_millis()).unwrap_or(IDLE_MS).max(1_000), Ordering::SeqCst);
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -110,16 +115,17 @@ fn worker_binary() -> Option<&'static Path> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOUND
         .get_or_init(|| {
-            if !cfg!(target_os = "macos") {
-                // Its audio plays through the Swift helper, which is macOS only.
+            if !cfg!(any(target_os = "macos", target_os = "windows")) {
+                // Its audio plays through the Swift helper on macOS and through
+                // `platform::windows::playback` on Windows (idea 9).
                 return None;
             }
             let mut candidates: Vec<PathBuf> = std::env::var_os("FLOWSHIP_VOICE_PATH").map(PathBuf::from).into_iter().collect();
             if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
-                candidates.push(dir.join("flowship-voice"));
+                candidates.push(dir.join(format!("flowship-voice{}", std::env::consts::EXE_SUFFIX)));
             }
             if cfg!(debug_assertions) {
-                candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries").join(concat!("flowship-voice-", env!("FLOWSHIP_TARGET_TRIPLE"))));
+                candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries").join(format!(concat!("flowship-voice-", env!("FLOWSHIP_TARGET_TRIPLE"), "{}"), std::env::consts::EXE_SUFFIX)));
             }
             candidates.into_iter().find(|p| is_worker(p))
         })
@@ -182,7 +188,8 @@ impl Worker {
     async fn start(dir: &Path) -> Result<Arc<Worker>, String> {
         let binary = worker_binary().ok_or("This build of FlowShip has no voice worker.")?;
         let started = Instant::now();
-        let mut child = Command::new(binary)
+        // No console window on Windows (`flowship_mcp::process`): the worker is a console program.
+        let mut child = Command::from(flowship_mcp::process::command(binary))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -448,10 +455,7 @@ pub async fn speak(app: &AppHandle, request: &SpeakRequest) -> Result<(), String
     let dir = model_dir(&state.paths.models()).ok_or("The voices are not downloaded.")?;
     let (speaking_app, range_app) = (app.clone(), app.clone());
     let (speaking_token, range_token) = (request.token.clone(), request.token.clone());
-    let hooks = Hooks {
-        speaking: Arc::new(move || super::is_speaking(&speaking_app, &speaking_token)),
-        range: Arc::new(move |range| super::set_range(&range_app, &range_token, range)),
-    };
+    let hooks = Hooks { speaking: Arc::new(move || super::is_speaking(&speaking_app, &speaking_token)), range: Arc::new(move |range| super::set_range(&range_app, &range_token, range)) };
     stream_reply(&state.engine, dir, request, hooks).await
 }
 

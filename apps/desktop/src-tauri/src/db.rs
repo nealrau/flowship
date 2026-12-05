@@ -268,16 +268,7 @@ pub fn now_iso() -> String {
 
 pub fn iso(t: time::OffsetDateTime) -> String {
     let t = t.to_offset(time::UtcOffset::UTC);
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        t.year(),
-        u8::from(t.month()),
-        t.day(),
-        t.hour(),
-        t.minute(),
-        t.second(),
-        t.millisecond()
-    )
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", t.year(), u8::from(t.month()), t.day(), t.hour(), t.minute(), t.second(), t.millisecond())
 }
 
 pub fn new_id() -> String {
@@ -422,8 +413,7 @@ impl Db {
     /// Removes an entry and returns its saved audio path, if any.
     pub fn history_remove(&self, id: &str) -> DbResult<Option<String>> {
         let conn = self.lock();
-        let audio: Option<String> =
-            conn.query_row("SELECT audio_path FROM history WHERE id = ?1", [id], |r| r.get(0)).optional().map_err(err)?.flatten();
+        let audio: Option<String> = conn.query_row("SELECT audio_path FROM history WHERE id = ?1", [id], |r| r.get(0)).optional().map_err(err)?.flatten();
         conn.execute("DELETE FROM history WHERE id = ?1", [id]).map_err(err)?;
         Ok(audio)
     }
@@ -485,11 +475,7 @@ impl Db {
         let existing: Option<DictionaryEntry> = match input.id.as_deref().filter(|s| !s.is_empty()) {
             Some(id) => conn.query_row("SELECT * FROM dictionary WHERE id = ?1", [id], Db::dictionary_row).optional().map_err(err)?,
             None => conn
-                .query_row(
-                    "SELECT * FROM dictionary WHERE term = ?1 COLLATE NOCASE AND IFNULL(heard_as, '') = IFNULL(?2, '') COLLATE NOCASE",
-                    params![term, heard_as],
-                    Db::dictionary_row,
-                )
+                .query_row("SELECT * FROM dictionary WHERE term = ?1 COLLATE NOCASE AND IFNULL(heard_as, '') = IFNULL(?2, '') COLLATE NOCASE", params![term, heard_as], Db::dictionary_row)
                 .optional()
                 .map_err(err)?,
         };
@@ -511,8 +497,7 @@ impl Db {
     /// Removes an entry. A learned word that is removed is never learned again.
     pub fn dictionary_remove(&self, id: &str) -> DbResult<()> {
         let conn = self.lock();
-        let removed: Option<(String, String)> =
-            conn.query_row("SELECT term, source FROM dictionary WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(err)?;
+        let removed: Option<(String, String)> = conn.query_row("SELECT term, source FROM dictionary WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(err)?;
         conn.execute("DELETE FROM dictionary WHERE id = ?1", [id]).map_err(err)?;
         if let Some((term, source)) = removed
             && source == "learned"
@@ -531,11 +516,8 @@ impl Db {
         }
         {
             let conn = self.lock();
-            let known: bool = conn
-                .query_row("SELECT EXISTS(SELECT 1 FROM dictionary WHERE term = ?1 COLLATE NOCASE)", [term], |r| r.get(0))
-                .map_err(err)?;
-            let tombstoned: bool =
-                conn.query_row("SELECT EXISTS(SELECT 1 FROM learned_tombstones WHERE term = ?1)", [term], |r| r.get(0)).map_err(err)?;
+            let known: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM dictionary WHERE term = ?1 COLLATE NOCASE)", [term], |r| r.get(0)).map_err(err)?;
+            let tombstoned: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM learned_tombstones WHERE term = ?1)", [term], |r| r.get(0)).map_err(err)?;
             if known || tombstoned {
                 return Ok(None);
             }
@@ -581,11 +563,8 @@ impl Db {
             expansion: input.expansion,
             created_at: existing.as_ref().map(|e| e.created_at.clone()).unwrap_or_else(now_iso),
         };
-        conn.execute(
-            "INSERT OR REPLACE INTO snippets (id, trigger, expansion, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![snippet.id, snippet.trigger, snippet.expansion, snippet.created_at],
-        )
-        .map_err(err)?;
+        conn.execute("INSERT OR REPLACE INTO snippets (id, trigger, expansion, created_at) VALUES (?1, ?2, ?3, ?4)", params![snippet.id, snippet.trigger, snippet.expansion, snippet.created_at])
+            .map_err(err)?;
         Ok(snippet)
     }
 
@@ -598,17 +577,7 @@ impl Db {
     pub fn keys_list(&self) -> DbResult<Vec<ProviderKeyStatus>> {
         let conn = self.lock();
         let mut stmt = conn.prepare("SELECT provider, hint, base_url, model, verified FROM provider_keys ORDER BY updated_at DESC").map_err(err)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(ProviderKeyStatus {
-                    provider: r.get(0)?,
-                    hint: r.get(1)?,
-                    base_url: r.get(2)?,
-                    model: r.get(3)?,
-                    verified: r.get::<_, i64>(4)? != 0,
-                })
-            })
-            .map_err(err)?;
+        let rows = stmt.query_map([], |r| Ok(ProviderKeyStatus { provider: r.get(0)?, hint: r.get(1)?, base_url: r.get(2)?, model: r.get(3)?, verified: r.get::<_, i64>(4)? != 0 })).map_err(err)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)
     }
 
@@ -710,11 +679,7 @@ impl Db {
             return Ok(false);
         }
         let conn = self.lock();
-        let removed = conn
-            .query_row("SELECT 1 FROM known_tombstones WHERE kind = ?1 AND name = ?2", params![item.kind, name], |_| Ok(()))
-            .optional()
-            .map_err(err)?
-            .is_some();
+        let removed = conn.query_row("SELECT 1 FROM known_tombstones WHERE kind = ?1 AND name = ?2", params![item.kind, name], |_| Ok(())).optional().map_err(err)?.is_some();
         if removed {
             return Ok(false);
         }
@@ -735,9 +700,7 @@ impl Db {
     /// Everything known, most used first.
     pub fn known_all(&self) -> DbResult<Vec<KnownEntry>> {
         let conn = self.lock();
-        let mut stmt = conn
-            .prepare("SELECT id, kind, name, detail, app, source, uses, first_seen, last_seen FROM known ORDER BY uses DESC, name")
-            .map_err(err)?;
+        let mut stmt = conn.prepare("SELECT id, kind, name, detail, app, source, uses, first_seen, last_seen FROM known ORDER BY uses DESC, name").map_err(err)?;
         let rows = stmt.query_map([], Db::known_row).map_err(err)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(err)
     }
@@ -773,10 +736,7 @@ impl Db {
     pub fn known_remove(&self, id: &str) -> DbResult<Option<KnownEntry>> {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(err)?;
-        let entry = tx
-            .query_row("SELECT id, kind, name, detail, app, source, uses, first_seen, last_seen FROM known WHERE id = ?1", [id], Db::known_row)
-            .optional()
-            .map_err(err)?;
+        let entry = tx.query_row("SELECT id, kind, name, detail, app, source, uses, first_seen, last_seen FROM known WHERE id = ?1", [id], Db::known_row).optional().map_err(err)?;
         if let Some(e) = &entry {
             tx.execute("DELETE FROM known WHERE id = ?1", [id]).map_err(err)?;
             tx.execute("INSERT OR IGNORE INTO known_tombstones (kind, name) VALUES (?1, ?2)", params![e.kind, e.name]).map_err(err)?;

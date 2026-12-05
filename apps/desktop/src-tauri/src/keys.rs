@@ -1,14 +1,12 @@
-//! Code mode API keys. Keys live only in the system keychain (macOS Keychain,
-//! Windows Credential Manager) under the service "FlowShip Code", one entry per
-//! provider. The database keeps a masked hint, the base URL, and the model.
-//! Keys are never logged and never returned to the webview.
+//! Code mode API keys. Keys live only in FlowShip's one vault item
+//! (`crate::vault`, read once per launch): the macOS Keychain, or on Windows
+//! one file protected for the user's Windows account (W24). The database keeps a masked hint, the base URL, and
+//! the model. Keys are never logged and never returned to the webview.
 
 use crate::db::ProviderKeyStatus;
 use crate::state::AppState;
 use flowship_core::providers::{self, Detection, Provider};
 use tauri::State;
-
-pub const SERVICE: &str = "FlowShip Code";
 
 /// Provider ids the UI knows (`ProviderId` in bridge/types.ts). Providers the
 /// core can detect but the UI does not list are stored as "custom" with their
@@ -32,9 +30,7 @@ fn ui_provider(p: Provider) -> (&'static str, Option<&'static str>) {
     }
 }
 
-const KNOWN: &[&str] = &[
-    "anthropic", "openai", "openrouter", "groq", "xai", "google", "mistral", "deepseek", "cerebras", "huggingface", "nvidia", "together", "custom",
-];
+pub(crate) const KNOWN: &[&str] = &["anthropic", "openai", "openrouter", "groq", "xai", "google", "mistral", "deepseek", "cerebras", "huggingface", "nvidia", "together", "custom"];
 
 fn default_base_url(provider_id: &str) -> Option<String> {
     let p = match provider_id {
@@ -55,28 +51,18 @@ fn default_base_url(provider_id: &str) -> Option<String> {
     Some(p.base_url().to_string())
 }
 
-fn entry(provider_id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(SERVICE, provider_id).map_err(|e| format!("The keychain is not available: {e}"))
-}
-
 /// The stored key for a provider, for the Code mode runtime only. Never send it to the UI.
+/// Answered from memory after the first read of a launch (`crate::vault`).
 pub fn load_secret(provider_id: &str) -> Result<Option<String>, String> {
-    match entry(provider_id)?.get_password() {
-        Ok(key) => Ok(Some(key)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(format!("The keychain did not return the key: {e}")),
-    }
+    crate::vault::get(&crate::vault::provider(provider_id))
 }
 
 fn save_secret(provider_id: &str, key: &str) -> Result<(), String> {
-    entry(provider_id)?.set_password(key).map_err(|e| format!("The keychain did not save the key: {e}"))
+    crate::vault::set(&crate::vault::provider(provider_id), key)
 }
 
 fn delete_secret(provider_id: &str) -> Result<(), String> {
-    match entry(provider_id)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(format!("The keychain did not remove the key: {e}")),
-    }
+    crate::vault::remove(&crate::vault::provider(provider_id))
 }
 
 fn clean(s: Option<String>) -> Option<String> {
@@ -117,9 +103,12 @@ pub async fn code_keys(state: State<'_, AppState>) -> Result<Vec<ProviderKeyStat
     state.db.keys_list()
 }
 
+/// Saves a key. With no model named, Flow reads the provider's own list
+/// with this key and chooses the model (idea 6), so the user has no step.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn code_save_key(
     state: State<'_, AppState>,
+    code: State<'_, crate::code::CodeState>,
     key: String,
     base_url: Option<String>,
     model: Option<String>,
@@ -127,12 +116,16 @@ pub async fn code_save_key(
 ) -> Result<ProviderKeyStatus, String> {
     let status = describe(&key, base_url, model, provider)?;
     let provider = status.provider.clone();
+    let secret = key.trim().to_string();
     // Keychain calls can block on a system prompt; keep them off the async workers.
-    tauri::async_runtime::spawn_blocking(move || save_secret(&provider, key.trim()))
-        .await
-        .map_err(|_| "The keychain did not answer.".to_string())??;
-    state.db.keys_upsert(&status)?;
+    tauri::async_runtime::spawn_blocking(move || save_secret(&provider, &secret)).await.map_err(|_| "The keychain did not answer.".to_string())??;
     log::info!("saved a {} key", status.provider);
+    let base = status.base_url.clone().unwrap_or_default();
+    let name = crate::code::provider_name(&status.provider, &base);
+    let http = code.http()?;
+    let id = status.provider.clone();
+    let list = crate::code::picks::read_list(&http, &id, &base, key.trim(), &name);
+    let (status, _) = crate::code::picks::save_with_choice(&state.db, status, list).await?;
     Ok(status)
 }
 
@@ -144,6 +137,7 @@ pub async fn code_remove_key(state: State<'_, AppState>, provider: String) -> Re
     let id = provider.clone();
     tauri::async_runtime::spawn_blocking(move || delete_secret(&id)).await.map_err(|_| "The keychain did not answer.".to_string())??;
     state.db.keys_remove(&provider)?;
+    crate::code::picks::forget(&state.db, &provider)?;
     log::info!("removed the {provider} key");
     Ok(())
 }
@@ -152,22 +146,13 @@ pub async fn code_remove_key(state: State<'_, AppState>, provider: String) -> Re
 /// added, or with the saved key for that provider. The key goes only to that
 /// provider's own address (D95).
 #[tauri::command(rename_all = "camelCase")]
-pub async fn code_models(
-    state: State<'_, AppState>,
-    code: State<'_, crate::code::CodeState>,
-    provider: String,
-    key: Option<String>,
-    base_url: Option<String>,
-) -> Result<Vec<String>, String> {
+pub async fn code_models(state: State<'_, AppState>, code: State<'_, crate::code::CodeState>, provider: String, key: Option<String>, base_url: Option<String>) -> Result<Vec<String>, String> {
     let provider = provider.trim().to_ascii_lowercase();
     if !KNOWN.contains(&provider.as_str()) {
         return Err("Unknown provider.".into());
     }
     let saved = state.db.keys_list()?.into_iter().find(|k| k.provider == provider);
-    let base_url = clean(base_url)
-        .or_else(|| saved.as_ref().and_then(|s| s.base_url.clone()))
-        .or_else(|| default_base_url(&provider))
-        .ok_or("Add the service's base URL first.")?;
+    let base_url = clean(base_url).or_else(|| saved.as_ref().and_then(|s| s.base_url.clone())).or_else(|| default_base_url(&provider)).ok_or("Add the service's base URL first.")?;
     let key = match clean(key) {
         Some(key) => key,
         None => {
@@ -190,14 +175,15 @@ pub async fn code_use_key(state: State<'_, AppState>, provider: String) -> Resul
     state.db.keys_list()
 }
 
-/// Changes the model a saved key uses, without pasting the key again.
+/// Changes the model a saved key uses, without pasting the key again. The
+/// user chose it, so it stays when Flow reads the list again (idea 6).
 #[tauri::command]
 pub async fn code_set_model(state: State<'_, AppState>, provider: String, model: String) -> Result<ProviderKeyStatus, String> {
     let model = model.trim();
     if model.is_empty() {
         return Err("Choose a model first.".into());
     }
-    state.db.keys_set_model(&provider, model)?;
+    crate::code::picks::set_by_user(&state.db, &provider, model)?;
     state.db.keys_list()?.into_iter().find(|k| k.provider == provider).ok_or_else(|| "That key is not saved.".to_string())
 }
 

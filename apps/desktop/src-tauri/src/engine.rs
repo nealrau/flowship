@@ -9,7 +9,8 @@
 //! A supervisor task spawns the engine, restarts it with backoff if it exits,
 //! and fails every pending request when it does. On other systems (and when the
 //! binary is missing) the engine is "unavailable" and every request fails
-//! fast, so callers never need platform checks.
+//! fast, so callers never need platform checks. On Windows the same requests
+//! are answered in process by `platform::windows::engine` (idea 9).
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -108,9 +109,9 @@ impl Engine {
         let binary = resolve_binary();
         let initial = match &binary {
             Some(_) => Status::Starting,
-            None if cfg!(target_os = "macos") => {
-                Status::Unavailable("The FlowShip speech engine is missing from this build. Reinstall FlowShip.".into())
-            }
+            None if cfg!(target_os = "macos") => Status::Unavailable("The FlowShip speech engine is missing from this build. Reinstall FlowShip.".into()),
+            // Windows answers the helper's requests in process (`platform::windows::engine`, idea 9).
+            None if cfg!(target_os = "windows") => Status::Running,
             None => Status::Unavailable("The Apple speech engine is only available on macOS.".into()),
         };
         let (events, _) = broadcast::channel(512);
@@ -141,6 +142,10 @@ impl Engine {
 
     /// Sends a request and waits for its result.
     pub async fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, EngineError> {
+        #[cfg(target_os = "windows")]
+        if self.inner.binary.is_none() {
+            return self.native(method, params, timeout).await;
+        }
         let deadline = Instant::now() + timeout;
         self.wait_running(timeout.min(READY_WAIT)).await?;
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
@@ -161,6 +166,24 @@ impl Engine {
                 log::warn!("engine request {method} timed out after {} ms", timeout.as_millis());
                 Err(EngineError::Timeout)
             }
+        }
+    }
+
+    /// Windows: the request answered in FlowShip's own process, with events on
+    /// the same channel the helper's would use (idea 9).
+    #[cfg(target_os = "windows")]
+    async fn native(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, EngineError> {
+        let events = self.inner.events.clone();
+        let emit: crate::platform::windows::engine::Emit = Arc::new(move |name: &'static str, id: &str| {
+            let _ = events.send(EngineEvent { name: name.to_string(), data: json!({ "id": id }) });
+        });
+        let method = method.to_string();
+        let work = tauri::async_runtime::spawn_blocking(move || crate::platform::windows::engine::request(&method, &params, emit));
+        match tokio::time::timeout(timeout.max(Duration::from_millis(50)), work).await {
+            Ok(Ok(Ok(value))) => Ok(value),
+            Ok(Ok(Err((code, message)))) => Err(EngineError::Remote { code, message, data: None }),
+            Ok(Err(_)) => Err(EngineError::Exited),
+            Err(_) => Err(EngineError::Timeout),
         }
     }
 
@@ -299,12 +322,8 @@ impl Engine {
             return RunOutcome::NotBuilt("The FlowShip speech engine is missing.".into());
         };
         // No arguments: the engine speaks the protocol on stdio (docs/engine-protocol.md).
-        let mut cmd = Command::new(&binary);
-        cmd.env("FLOWSHIP_AUDIO_DIR", &self.inner.audio_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        let mut cmd = Command::from(flowship_mcp::process::command(&binary));
+        cmd.env("FLOWSHIP_AUDIO_DIR", &self.inner.audio_dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => return RunOutcome::SpawnFailed(e.to_string()),

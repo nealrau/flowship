@@ -117,11 +117,7 @@ impl Verdict {
 }
 
 fn arg<'a>(step: &'a ValidStep, key: &str) -> &'a str {
-    step.args
-        .iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.as_str())
-        .unwrap_or("")
+    step.args.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()).unwrap_or("")
 }
 
 /// Tools that can type, script, or run commands. Only these can reach a password
@@ -133,19 +129,11 @@ fn hard_limit(step: &ValidStep) -> Option<String> {
     if !ACTING_TOOLS.contains(&step.tool) {
         return None;
     }
-    let text = step
-        .args
-        .iter()
-        .map(|(_, v)| v.to_lowercase())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let text = step.args.iter().map(|(_, v)| v.to_lowercase()).collect::<Vec<_>>().join(" ");
     if text.contains("password") || text.contains("passcode") || text.contains("keychain") {
         return Some("Flow never types, reads, or changes passwords.".into());
     }
-    if text.contains("administrator privileges")
-        || text.contains("sudo ")
-        || text.starts_with("sudo")
-    {
+    if text.contains("administrator privileges") || text.contains("sudo ") || text.starts_with("sudo") {
         return Some("Flow never asks for administrator rights.".into());
     }
     if step.tool == "shell.run" && !crate::agent::shell_allowed(arg(step, "command")) {
@@ -156,9 +144,7 @@ fn hard_limit(step: &ValidStep) -> Option<String> {
 
 fn host_of(url: &str) -> Option<String> {
     let lower = url.trim().to_lowercase();
-    let rest = lower
-        .strip_prefix("https://")
-        .or_else(|| lower.strip_prefix("http://"))?;
+    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"))?;
     let host = rest.split(['/', '?', '#']).next()?.split(':').next()?;
     Some(host.trim_start_matches("www.").to_string())
 }
@@ -207,56 +193,37 @@ const RISKY_SCRIPT_WORDS: &[(&str, &str)] = &[
 pub fn classify_auto(step: &ValidStep) -> Verdict {
     match step.risk {
         Risk::Read => {
-            if matches!(step.tool, "open.url" | "browser.open_tab")
-                && host_of(arg(step, "url")).is_none()
-            {
-                return Verdict::Pause(
-                    "That address is not a normal web page, so Flow checks with you first.".into(),
-                );
+            if matches!(step.tool, "open.url" | "browser.open_tab") && host_of(arg(step, "url")).is_none() {
+                return Verdict::Pause("That address is not a normal web page, so Flow checks with you first.".into());
             }
             Verdict::Run("Only looks something up or opens something you can close. Nothing on your Mac changes.".into())
         }
         Risk::Change => match step.tool {
-            "files.move" | "files.make_folder" => Verdict::Run(
-                "A small change inside a folder you approved, and Undo can reverse it.".into(),
-            ),
+            "files.move" | "files.make_folder" => Verdict::Run("A small change inside a folder you approved, and Undo can reverse it.".into()),
             "script.applescript" => {
                 let src = arg(step, "source").to_lowercase();
                 if let Some((_, what)) = RISKY_SCRIPT_WORDS.iter().find(|(w, _)| src.contains(w)) {
-                    return Verdict::Pause(format!(
-                        "This script {what}, so Flow checks with you first."
-                    ));
+                    return Verdict::Pause(format!("This script {what}, so Flow checks with you first."));
                 }
-                let only_safe = src
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .all(|l| {
-                        l.starts_with("tell application")
-                            || l.starts_with("end tell")
-                            || l.starts_with("activate")
-                            || l.starts_with("open location")
-                            || l.starts_with("display notification")
-                            || l.starts_with("reopen")
-                    });
+                let only_safe = src.lines().map(str::trim).filter(|l| !l.is_empty()).all(|l| {
+                    l.starts_with("tell application")
+                        || l.starts_with("end tell")
+                        || l.starts_with("activate")
+                        || l.starts_with("open location")
+                        || l.starts_with("display notification")
+                        || l.starts_with("reopen")
+                });
                 if only_safe {
                     Verdict::Run("The script only opens or brings an app forward.".into())
                 } else {
                     Verdict::Pause("Flow cannot tell everything this script does, so it checks with you first.".into())
                 }
             }
-            "shortcuts.run" => Verdict::Pause(
-                "Shortcuts can do anything they are built to do, so Flow checks with you first."
-                    .into(),
-            ),
-            _ => Verdict::Pause(
-                "Flow is not sure this change is safe, so it checks with you first.".into(),
-            ),
+            "shortcuts.run" => Verdict::Pause("Shortcuts can do anything they are built to do, so Flow checks with you first.".into()),
+            _ => Verdict::Pause("Flow is not sure this change is safe, so it checks with you first.".into()),
         },
         Risk::Install => Verdict::Pause("Installing software changes your Mac.".into()),
-        Risk::Delete => {
-            Verdict::Pause("Deleting is hard to take back, even from the Trash.".into())
-        }
+        Risk::Delete => Verdict::Pause("Deleting is hard to take back, even from the Trash.".into()),
         Risk::Send => Verdict::Pause("Sending reaches other people and cannot be unsent.".into()),
         Risk::Spend => Verdict::Pause("Spending money always needs your OK.".into()),
         Risk::Settings => Verdict::Pause("Changing settings changes how your Mac works.".into()),
@@ -286,42 +253,30 @@ pub fn decide(step: &ValidStep, mode: PermissionMode, rules: &CustomRules) -> Ve
         PermissionMode::Auto => classify_auto(step),
         PermissionMode::Custom => {
             if rules.always_ask_tools.iter().any(|t| t == step.tool) {
-                return Verdict::Pause(
-                    "Your custom rules always ask before this kind of step.".into(),
-                );
+                return Verdict::Pause("Your custom rules always ask before this kind of step.".into());
             }
             if step.tool.starts_with("files.") {
-                let paths = [
-                    arg(step, "path"),
-                    arg(step, "from"),
-                    arg(step, "to"),
-                    arg(step, "folder"),
-                ];
+                let paths = [arg(step, "path"), arg(step, "from"), arg(step, "to"), arg(step, "folder")];
                 let used: Vec<&str> = paths.into_iter().filter(|p| !p.is_empty()).collect();
                 if !used.is_empty() && used.iter().all(|p| in_folder(p, &rules.trusted_folders)) {
                     return Verdict::Run("Inside a folder your custom rules trust.".into());
                 }
             }
-            if matches!(
-                step.tool,
-                "open.url" | "browser.open_tab" | "handoff.install"
-            ) && site_trusted(arg(step, "url"), &rules.trusted_sites)
-                && step.risk == Risk::Read
-            {
+            if matches!(step.tool, "open.url" | "browser.open_tab" | "handoff.install") && site_trusted(arg(step, "url"), &rules.trusted_sites) && step.risk == Risk::Read {
                 return Verdict::Run("A site your custom rules trust.".into());
             }
             match rules.rule_for(step.risk) {
-                Rule::Allow => Verdict::Run(format!(
-                    "Your custom rules allow {} steps without asking.",
-                    risk_words(step.risk)
-                )),
-                Rule::Ask => Verdict::Pause(format!(
-                    "Your custom rules ask before {} steps.",
-                    risk_words(step.risk)
-                )),
+                Rule::Allow => Verdict::Run(format!("Your custom rules allow {} steps without asking.", risk_words(step.risk))),
+                Rule::Ask => Verdict::Pause(format!("Your custom rules ask before {} steps.", risk_words(step.risk))),
             }
         }
     }
+}
+
+/// Steps of this kind wait for their own answer in the approval queue: an
+/// "Allow All" for the task never covers them (idea 4).
+pub fn always_waits(risk: Risk) -> bool {
+    matches!(risk, Risk::Install | Risk::Spend)
 }
 
 #[cfg(test)]
@@ -329,87 +284,36 @@ mod tests {
     use super::*;
 
     fn step(tool: &'static str, risk: Risk, args: &[(&str, &str)]) -> ValidStep {
-        ValidStep {
-            title: tool.to_string(),
-            tool,
-            args: args
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
-            risk,
-            needs_approval: risk.needs_approval(),
-        }
+        ValidStep { title: tool.to_string(), tool, args: args.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), risk, needs_approval: risk.needs_approval() }
     }
 
     #[test]
     fn manual_pauses_everything_and_rogue_runs_everything() {
         let read = step("system.default_browser", Risk::Read, &[]);
-        let install = step(
-            "handoff.install",
-            Risk::Install,
-            &[("url", "https://example.com")],
-        );
+        let install = step("handoff.install", Risk::Install, &[("url", "https://example.com")]);
         let r = CustomRules::default();
         assert!(decide(&read, PermissionMode::Manual, &r).pauses());
         assert!(decide(&install, PermissionMode::Manual, &r).pauses());
-        assert!(matches!(
-            decide(&read, PermissionMode::Rogue, &r),
-            Verdict::Run(_)
-        ));
-        assert!(matches!(
-            decide(&install, PermissionMode::Rogue, &r),
-            Verdict::Run(_)
-        ));
+        assert!(matches!(decide(&read, PermissionMode::Rogue, &r), Verdict::Run(_)));
+        assert!(matches!(decide(&install, PermissionMode::Rogue, &r), Verdict::Run(_)));
     }
 
     #[test]
     fn auto_runs_safe_steps_and_pauses_risky_ones() {
         let r = CustomRules::default();
-        let open = step(
-            "open.url",
-            Risk::Read,
-            &[("url", "https://chromewebstore.google.com/detail/x")],
-        );
+        let open = step("open.url", Risk::Read, &[("url", "https://chromewebstore.google.com/detail/x")]);
         let weird = step("open.url", Risk::Read, &[("url", "file:///etc/hosts")]);
-        let mv = step(
-            "files.move",
-            Risk::Change,
-            &[
-                ("from", "/Users/a/Downloads/x.png"),
-                ("to", "/Users/a/Downloads/Shots/x.png"),
-            ],
-        );
-        let trash = step(
-            "files.trash",
-            Risk::Delete,
-            &[("path", "/Users/a/Downloads/x.png")],
-        );
+        let mv = step("files.move", Risk::Change, &[("from", "/Users/a/Downloads/x.png"), ("to", "/Users/a/Downloads/Shots/x.png")]);
+        let trash = step("files.trash", Risk::Delete, &[("path", "/Users/a/Downloads/x.png")]);
         let install = step("handoff.install", Risk::Install, &[]);
-        let script_ok = step(
-            "script.applescript",
-            Risk::Change,
-            &[("source", "tell application \"Safari\"\nactivate\nend tell")],
-        );
-        let script_risky = step(
-            "script.applescript",
-            Risk::Change,
-            &[("source", "tell application \"Finder\" to delete file \"x\"")],
-        );
-        assert!(matches!(
-            decide(&open, PermissionMode::Auto, &r),
-            Verdict::Run(_)
-        ));
+        let script_ok = step("script.applescript", Risk::Change, &[("source", "tell application \"Safari\"\nactivate\nend tell")]);
+        let script_risky = step("script.applescript", Risk::Change, &[("source", "tell application \"Finder\" to delete file \"x\"")]);
+        assert!(matches!(decide(&open, PermissionMode::Auto, &r), Verdict::Run(_)));
         assert!(decide(&weird, PermissionMode::Auto, &r).pauses());
-        assert!(matches!(
-            decide(&mv, PermissionMode::Auto, &r),
-            Verdict::Run(_)
-        ));
+        assert!(matches!(decide(&mv, PermissionMode::Auto, &r), Verdict::Run(_)));
         assert!(decide(&trash, PermissionMode::Auto, &r).pauses());
         assert!(decide(&install, PermissionMode::Auto, &r).pauses());
-        assert!(matches!(
-            decide(&script_ok, PermissionMode::Auto, &r),
-            Verdict::Run(_)
-        ));
+        assert!(matches!(decide(&script_ok, PermissionMode::Auto, &r), Verdict::Run(_)));
         let v = decide(&script_risky, PermissionMode::Auto, &r);
         assert!(v.pauses());
         assert!(v.reason().contains("deletes"));
@@ -417,103 +321,29 @@ mod tests {
 
     #[test]
     fn custom_rules_trust_folders_and_sites() {
-        let rules = CustomRules {
-            trusted_folders: vec!["/Users/a/Downloads".into()],
-            trusted_sites: vec!["github.com".into()],
-            delete: Rule::Allow,
-            ..CustomRules::default()
-        };
-        let mv_in = step(
-            "files.move",
-            Risk::Change,
-            &[
-                ("from", "/Users/a/Downloads/x"),
-                ("to", "/Users/a/Downloads/y"),
-            ],
-        );
-        let mv_out = step(
-            "files.move",
-            Risk::Change,
-            &[
-                ("from", "/Users/a/Downloads/x"),
-                ("to", "/Users/a/Documents/y"),
-            ],
-        );
-        let site = step(
-            "open.url",
-            Risk::Read,
-            &[("url", "https://docs.github.com/en")],
-        );
-        let trash = step(
-            "files.trash",
-            Risk::Delete,
-            &[("path", "/Users/a/Desktop/x")],
-        );
-        assert!(matches!(
-            decide(&mv_in, PermissionMode::Custom, &rules),
-            Verdict::Run(_)
-        ));
+        let rules = CustomRules { trusted_folders: vec!["/Users/a/Downloads".into()], trusted_sites: vec!["github.com".into()], delete: Rule::Allow, ..CustomRules::default() };
+        let mv_in = step("files.move", Risk::Change, &[("from", "/Users/a/Downloads/x"), ("to", "/Users/a/Downloads/y")]);
+        let mv_out = step("files.move", Risk::Change, &[("from", "/Users/a/Downloads/x"), ("to", "/Users/a/Documents/y")]);
+        let site = step("open.url", Risk::Read, &[("url", "https://docs.github.com/en")]);
+        let trash = step("files.trash", Risk::Delete, &[("path", "/Users/a/Desktop/x")]);
+        assert!(matches!(decide(&mv_in, PermissionMode::Custom, &rules), Verdict::Run(_)));
         assert!(decide(&mv_out, PermissionMode::Custom, &rules).pauses());
-        assert!(matches!(
-            decide(&site, PermissionMode::Custom, &rules),
-            Verdict::Run(_)
-        ));
-        assert!(matches!(
-            decide(&trash, PermissionMode::Custom, &rules),
-            Verdict::Run(_)
-        ));
-        let ask_shortcuts = CustomRules {
-            always_ask_tools: vec!["open.url".into()],
-            ..rules
-        };
+        assert!(matches!(decide(&site, PermissionMode::Custom, &rules), Verdict::Run(_)));
+        assert!(matches!(decide(&trash, PermissionMode::Custom, &rules), Verdict::Run(_)));
+        let ask_shortcuts = CustomRules { always_ask_tools: vec!["open.url".into()], ..rules };
         assert!(decide(&site, PermissionMode::Custom, &ask_shortcuts).pauses());
     }
 
     #[test]
     fn hard_limits_hold_in_every_mode() {
-        let pw = step(
-            "script.applescript",
-            Risk::Change,
-            &[(
-                "source",
-                "tell application \"System Events\" to keystroke \"my password\"",
-            )],
-        );
-        let admin = step(
-            "script.applescript",
-            Risk::Change,
-            &[(
-                "source",
-                "do shell script \"rm x\" with administrator privileges",
-            )],
-        );
-        for mode in [
-            PermissionMode::Manual,
-            PermissionMode::Auto,
-            PermissionMode::Rogue,
-            PermissionMode::Custom,
-        ] {
-            assert!(matches!(
-                decide(&pw, mode, &CustomRules::default()),
-                Verdict::Block(_)
-            ));
-            assert!(matches!(
-                decide(&admin, mode, &CustomRules::default()),
-                Verdict::Block(_)
-            ));
+        let pw = step("script.applescript", Risk::Change, &[("source", "tell application \"System Events\" to keystroke \"my password\"")]);
+        let admin = step("script.applescript", Risk::Change, &[("source", "do shell script \"rm x\" with administrator privileges")]);
+        for mode in [PermissionMode::Manual, PermissionMode::Auto, PermissionMode::Rogue, PermissionMode::Custom] {
+            assert!(matches!(decide(&pw, mode, &CustomRules::default()), Verdict::Block(_)));
+            assert!(matches!(decide(&admin, mode, &CustomRules::default()), Verdict::Block(_)));
         }
-        let page = step(
-            "open.url",
-            Risk::Read,
-            &[(
-                "url",
-                "https://support.apple.com/guide/passwords/welcome/mac",
-            )],
-        );
-        assert!(matches!(
-            decide(&page, PermissionMode::Auto, &CustomRules::default()),
-            Verdict::Run(_)
-        ));
+        let page = step("open.url", Risk::Read, &[("url", "https://support.apple.com/guide/passwords/welcome/mac")]);
+        assert!(matches!(decide(&page, PermissionMode::Auto, &CustomRules::default()), Verdict::Run(_)));
         assert_eq!(PermissionMode::parse("rogue"), PermissionMode::Rogue);
         assert_eq!(PermissionMode::parse("anything"), PermissionMode::Auto);
     }

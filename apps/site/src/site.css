@@ -69,6 +69,62 @@
     max-width: 62ch;
   }
 
+  /* The legal pages (/privacy, /terms): one readable column of body copy. */
+  .legal {
+    font-family: var(--font-body);
+    font-size: 17px;
+    line-height: 28px;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .legal > * + * {
+    margin-top: 20px;
+  }
+  .legal .legal-heading {
+    margin-top: 48px;
+    scroll-margin-top: 24px;
+  }
+  .legal ul {
+    display: grid;
+    gap: 12px;
+    padding-left: 24px;
+    list-style: square;
+  }
+  .legal li > p {
+    margin-top: 12px;
+  }
+  .legal code {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 15px;
+    background: var(--paper-sunken);
+    padding: 1px 4px;
+  }
+  .legal-table {
+    overflow-x: auto;
+    border: 1px solid var(--ink);
+  }
+  .legal-table table {
+    width: 100%;
+    min-width: 720px;
+    border-collapse: collapse;
+    font-size: 15px;
+    line-height: 24px;
+  }
+  .legal-table :is(th, td) {
+    padding: 8px 12px;
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid var(--rule, var(--ink-faint));
+    overflow-wrap: normal;
+  }
+  .legal-table th {
+    font-weight: 600;
+    background: var(--paper-sunken);
+  }
+  .legal-table tr:last-child td {
+    border-bottom: 0;
+  }
+
   /* Text links: always underlined so they never rely on color alone. */
   .px-link {
     color: var(--ink);

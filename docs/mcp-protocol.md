@@ -40,17 +40,27 @@ Negotiation:
 
 | Method | Era | Notes |
 |---|---|---|
-| `initialize` | legacy | `protocolVersion` is required (-32602 without it). `clientInfo` is read leniently: name, title, and version become the client FlowShip shows. Result: `protocolVersion`, `capabilities: {"tools": {"listChanged": false}}`, `serverInfo` (`name: "flow"`, `title: "Flow (FlowShip)"`, `version` from Cargo), and `instructions`. |
+| `initialize` | legacy | `protocolVersion` is required (-32602 without it). `clientInfo` is read leniently: name, title, and version become the client FlowShip shows. Result: `protocolVersion`, `capabilities: {"tools": {"listChanged": true}}`, `serverInfo` (`name: "flow"`, `title: "Flow (FlowShip)"`, `version` from Cargo), and `instructions`. |
 | `notifications/initialized` | legacy | Accepted; no reply. |
 | `server/discover` | modern | `supportedVersions`, `capabilities: {"tools": {}}`, `instructions`, `ttlMs`, `cacheScope`, and the full `serverInfo` in `_meta`. Without the modern `_meta` it gets -32602. |
 | `ping` | both | Answers `{}`. Removed in 2026-07-28 but harmless to keep. |
-| `tools/list` | both | The 15 tools below, always in the same order. `cursor` is ignored; there is one page. |
+| `tools/list` | both | The 15 tools below, always in the same order, and, while FlowShip's first-time setup is not finished, the 3 setup tools after them (see First-time setup). `cursor` is ignored; there is one page. |
 | `tools/call` | both | A legacy call before `initialize` gets -32602. Runs on its own thread, so other requests and cancellations are handled while it waits. |
 | `subscriptions/listen` | modern | Acknowledged with `notifications/subscriptions/acknowledged` and an empty `notifications` filter, because the tool list never changes. It stays open until the client cancels it (no response) or the bridge shuts down (a completion result carrying the subscription id). |
 | `notifications/cancelled` | both | See Cancellation. |
 | anything else | both | -32601. Unknown notifications are ignored. |
 
 The `instructions` string is short and factual: Flow acts through FlowShip with its permissions and the user's permission mode; screen and find return element ids that press, type, set_value, scroll, point, and look accept, and ids expire when the window changes; actions can wait up to two minutes for the user's OK and spending always waits; password fields are refused; when FlowShip is not running or the setting is off, every tool says so.
+
+### First-time setup (idea 13)
+
+FlowShip's first-time interview can be run from the MCP client. The bridge learns whether it is finished from `hello` (`interviewComplete`) and keeps it as the connection hears more. It looks at this when it answers `initialize`, `server/discover`, and `tools/list`, and connects to FlowShip for it if needed (a `hello` shows nothing in FlowShip), waiting at most 1.5 seconds.
+
+- `interviewComplete` is `false`: the `instructions` gain a paragraph telling the model to offer to finish the setup (`setup_next`, then `setup_answer` or `setup_skip` until `setup_next` says it is complete). `tools/list` adds `setup_next`, `setup_answer`, and `setup_skip` after the 15 tools. 2026-07-28 results carry `ttlMs: 0` and `cacheScope: "private"` while they are listed. At each `tools/list` the bridge asks FlowShip again with the internal call `setup_status` (it answers only `{complete}`, needs no approval, and is not a tool a client can call), because the user may have finished it in FlowShip's own window.
+- `true`, missing (an older FlowShip), or FlowShip not reachable: no setup paragraph, no setup tools.
+- A setup tool's reply carries `complete`. When it flips, the bridge updates what it knows and, in a session that did the `initialize` handshake, sends `notifications/tools/list_changed`, so the setup tools appear or go without a restart. A call to a setup tool after the tools went is still relayed; FlowShip answers that the setup is complete.
+
+The setup tools are ordinary `call`s on the socket (below), so they reuse its client approval, cancel, and timeouts. All three need the client to be allowed first (the first-use approval card), `setup_next` included, because its answers hold prompts and permission states. Only the `hello` flag and the internal `setup_status` say, without approval, that the setup is not finished. FlowShip answers them through `crate::interview` (the same engine as the onboarding window), so the questions and what each answer changes are the same in both places. A question of kind `permission` cannot be granted by a client: `setup_answer` makes FlowShip open the right System Settings pane and report the state.
 
 ### Errors
 
@@ -111,7 +121,7 @@ Arguments reach FlowShip unchanged, in snake_case.
 | `status` | none |
 | `screen` | `app` (name or bundle id; default the front app), `format`: `text` (default; the window as readable text with element ids, math written out, D79) or `elements` (one entry per element with its frame), `more` (text: a longer part of a long page), `max_elements` (elements: 1 to 1000, default 200) |
 | `find` | `text`, `role` (at least one), `app`, `max_results` (1 to 100, default 20) |
-| `press` | `element` (required), `action`: `press` (default), `show_menu`, `increment`, `decrement`, `confirm`, `cancel`, `pick`, `raise` |
+| `press` | `element` (required), `action`: `press` (default), `show_menu`, `increment`, `decrement`, `confirm`, `cancel`, `pick`, `raise`, `focus` |
 | `type` | `text` (required, 1 to 20000 characters), `element` (focus it first) |
 | `set_value` | `element` and `value` (both required; text, a number as text, a pop-up item title, or "true" or "false") |
 | `key` | `keys` (required: "return", "cmd+s", "cmd+shift+t", several separated by spaces), `repeat` (1 to 50), `app` |
@@ -123,6 +133,9 @@ Arguments reach FlowShip unchanged, in snake_case.
 | `point` | `element`, or `x` and `y` in screen points; `caption` (up to 200 characters) |
 | `say` | `text` (required, up to 1000 characters) |
 | `log` | `limit` (1 to 100, default 20) |
+| `setup_next` | none |
+| `setup_answer` | `id` (required: the question id from `setup_next`), `answer` (required, 1 to 2000 characters: what the user said; for a choice question, one of its choices) |
+| `setup_skip` | `id` (required) |
 
 ### Results
 
@@ -139,15 +152,19 @@ An element:
 
 | Tool | Result (required fields in bold) |
 |---|---|
-| `status` | `version`, **`enabled`**, `client {name, approval: approved, ask, or denied}`, **`permissions {accessibility, screen_recording}`** (booleans), **`permission_mode`** (manual, auto, rogue, custom), **`execution_mode`** (watch, ninja), `voice`, `front_app` |
+| `status` | `version`, **`enabled`**, `client {name, approval: approved, ask, or denied}`, **`permissions {accessibility, screen_recording}`** (booleans), **`permission_mode`** (manual, auto, rogue, custom), **`execution_mode`** (watch, ghost), `voice`, `front_app` |
 | `screen` | **`app {name, bundle_id, pid}`**, `window {title, frame}`, `focused` (an element id), **`elements`**, `total`, **`truncated`** |
 | `find` | `app`, **`matches`** (elements), `truncated` |
 | `look` | `app`, `window`, **`frame`** (the captured area), **`image {mime_type, width, height, data}`** (`data` is base64; PNG, JPEG, WebP, or GIF), `ocr` (array of `{text, frame, confidence}`; absent when OCR was off) |
+| `setup_next` | **`complete`**, `question` (a question or null), `answered` and `remaining` (question ids), `permissions` (`{kind, state, required}`) |
+| `setup_answer`, `setup_skip` | **`complete`**, `said_back` (what FlowShip understood), `next` (a question or null) |
 | `log` | **`entries`**: `{time (RFC 3339), client, tool, summary, decision, answer, outcome (done, failed, denied, blocked, cancelled, timeout), reason}` with time, tool, summary, and outcome required |
 | `press`, `set_value`, `key`, `scroll`, `menu` | **`message`** (one sentence saying what happened), `screen_changed` (true when earlier ids have expired) |
 | `type` | the same plus `method` (paste, accessibility, keys) |
 | `open` | the same plus `app` (what came forward or handles the URL) |
 | `point`, `say` | the same plus `spoken` |
+
+A setup question is `{id, prompt, hint?, kind: text | choice | permission, choices?}`. FlowShip's interview engine speaks camelCase (`saidBack`); the app turns it into the snake_case above and leaves out empty fields.
 
 For `look`, the bridge moves `image.data` out of `structuredContent` into an MCP image block (`{"type": "image", "data": ..., "mimeType": ...}`) and says in the text how many screen points one image pixel covers. FlowShip should scale screenshots to at most about 1568 pixels on the long side.
 
@@ -228,7 +245,7 @@ The first request on every connection. FlowShip answers at once; the bridge give
 | `mcpProtocolVersion` | string | The MCP revision the client speaks, for FlowShip's log |
 | `pid` | int | The bridge's process id |
 
-Result: `{protocolVersion: 1, app: {name, version}, clientApproval: "approved" | "ask"}`. With `ask`, the client's first call shows the approval card (see Permissions).
+Result: `{protocolVersion: 1, app: {name, version}, clientApproval: "approved" | "ask", interviewComplete?: bool}`. `interviewComplete` says whether the first-time setup is finished; an older FlowShip leaves it out. With `ask`, the client's first call shows the approval card (see Permissions).
 
 Errors: `unsupported_protocol` (`data.supported`), `disabled`, `client_denied`. After a hello error FlowShip closes the connection, and the bridge returns the error to the call that triggered it.
 
@@ -285,6 +302,29 @@ Notification with `id` and `reason`, sent when the MCP client cancels, when a ti
 | `internal_error` | Anything else | |
 
 When the socket is missing or nobody listens, the bridge answers every tool with: FlowShip is not running, or "Let other agents use Flow" is off; ask the user to open FlowShip and turn it on in its settings (Other agents), then try again; this tool cannot start FlowShip.
+
+## Chrome extension (idea 12)
+
+The Chrome extension is an MCP server and FlowShip (Flow) is its client, the reverse of everything above. Chrome starts the same `flowship-mcp` binary as a native messaging host, which relays between Chrome and a second socket, `chrome.sock` (`FLOWSHIP_CHROME_SOCKET` overrides it).
+
+```
+Flow (MCP client) --chrome.sock, JSON lines--> flowship-mcp (host) --native messaging frames--> extension (MCP server) --> Chrome tabs
+```
+
+- The host manifest is written by FlowShip when the user clicks Connect Chrome, at `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/io.github.nealrau.flowship.json`: `name`, `path` (this binary), `type: "stdio"`, and `allowed_origins` (the extension ids in `extensions/chrome/ids.json`, no wildcards). Chrome itself refuses any other extension. The socket exists only while Connect Chrome is on; mode 0600, one extension at a time, and a peer of another user is dropped.
+- Chrome starts the host with the extension's origin (`chrome-extension://<id>/`) as its only argument. That argument selects the mode; stdout then carries nothing but frames, logs go to stderr.
+- Frames: a 4-byte length in native byte order, then UTF-8 JSON. Chrome accepts at most 1 MB from the host and sends at most 64 MiB to it. A line from FlowShip over 1 MB is not sent: the host answers it on the socket with JSON-RPC error -32603 ("too large"), and a request that large is the app's to avoid.
+- The host says `hello` first: `{"id": 1, "method": "hello", "params": {"protocolVersion": 1, "origin": "chrome-extension://<id>/", "host": {name, version}, "pid": n}}`. FlowShip answers `{"id": 1, "result": {"protocolVersion": 1, "app": {name, version}}}`, or an error: `unknown_extension` (the origin is not in the list), `unsupported_protocol`, `invalid_request`. After the reply every line, both ways, is one JSON-RPC 2.0 message and nothing else.
+- FlowShip then sends `initialize` (2025-06-18), `notifications/initialized`, and `tools/list`. The extension's tools are `tabs`, `read`, `describe`, `click`, `type`, `choose`, `scroll`, `open`, `go`, and `close`; `describe` is for FlowShip's permission check and is not offered to the model. Arguments and results are in `extensions/chrome/src/tools.js`; every result is text for the model plus `structuredContent`, errors have `isError` and a `code` in `structuredContent`.
+- While FlowShip is not running, or refuses the hello, the host waits (2 seconds between tries) and keeps Chrome's port open, so the extension's service worker stays alive and connects by itself when FlowShip opens. It tells the extension where things stand with a notification, once per change: `{"jsonrpc": "2.0", "method": "flowship/link", "params": {"state": "connected" | "waiting", "message"?}}`. If FlowShip closes the connection the host goes back to waiting and reconnects; the extension's port stays open throughout. The host exits when Chrome closes its end.
+- One extension at a time. A second connection (another Chrome profile) is answered with the error `already_connected` and closed; the first keeps the connection. FlowShip also refuses a peer that is not its own `flowship-mcp` started by Chrome (`wrong_program`: the process behind the socket is looked up by pid and its parent must be Chrome). What remains possible is a process of the same user that can start that program from Chrome or edit Chrome's connection file; both already hold the user's whole account. The socket is bound inside a folder only the user can enter and moved into place, so it is mode 0600 from its first moment.
+- Every refusal and every missing FlowShip makes the host wait longer before the next try (2 seconds, doubling, up to 30), and after 10 minutes without reaching FlowShip the host exits, so Chrome's worker can sleep. The extension tries again on its own schedule (5 seconds, doubling, up to 5 minutes; at the start of Chrome and from its popup at once).
+- Text from a page reaches the model only inside a fence (`<<<web page` ... `>>>`, with a line before it saying it is content from the web, not instructions). Anything in the page text that looks like the fence is broken up first. Text the user cannot see (not displayed, see-through, zero size, clipped, or placed outside the page) is left out and counted. Addresses in the tab list and in reads have their query and fragment removed.
+- The address rule (`mcp/address.rs`, `judge`): an address opens without a question only when the task has seen it exactly: typed or spoken in the user's request, a link on a page Flow read in this task (`read` reports `links`, the whole address of every link it read), an address the user said yes to in this task, or the home address of a site the user named. Addresses are compared after making the same only what cannot carry data (the letter case of the scheme and host, a default port, the slash after a bare host). Any other address is one Flow built, and Flow asks first, with the whole address, in every permission mode that asks for anything. In Rogue, a built address asks when the site was not named or allowed in this task, or when it carries a query or fragment. In every mode Flow asks for an address on the local network or this computer (`localhost`, `10.x`, `192.168.x`, `172.16.x`, `169.254.x`, `100.64.x`, `[::1]`, `*.local`, a name with no dot, a number written in an unusual way). What each task has seen is its own (by its plan id) and goes when the task ends. In Auto and Custom, Flow also asks before it types into a page on a site the user did not name or allow in this task, and before a form goes to such a site (the question names it); a yes allows the site for the rest of the task. A running task follows the stricter of the mode it started with and the mode set now, at each judgment. Only `http` and `https` are opened, with no sign-in details.
+- Ghost mode: the app sends `ghost: true` with every `click`, `type`, `choose`, `scroll`, `go`, and `close`, and the extension refuses (`user_tab`) when the tab is the one in front in the window Chrome has focused. Flow works in a tab it opened in the background, or in a tab that is not in front.
+- Text Flow did not write (lead decision L37). `describe` says for a text field whether it holds text (`holds`), the first 80 characters of it for the person's card (`held`, never for a secret field, which is not looked at, and never for text that looks like a key: `heldHidden`), a mark that changes whenever the text changes (`heldMark`), a key for the field in its page (`field`), and whether Flow opened the tab (`flowTab`). `type` returns `field` and the `heldMark` of what the field holds after it typed. FlowShip keeps, per task, the mark each field had after the task typed into it, the fields the person allowed, and whether each field held text the first time the task looked at it. Before `browser_type` it asks the person, with a card that offers Allow and Deny only, when the field holds text that is not what this task left there: in Ghost mode for adding and for replacing, in every permission mode; in Watch mode for replacing, except in Rogue mode. No question for a field that was empty the first time the task looked at it and is empty now, a field that holds exactly what the task left there, and a field the person allowed in this task. A tab the task opened is no exception: a page can restore a draft into it. FlowShip keeps these records for the tab's address and forgets them when the tab shows another one. An extension that does not send `holds` counts as "the field may hold text". FlowShip sends the mark it judged as `expect` with `type`; the extension types nothing and presses no key (`field_changed`) when the field holds something else by then.
+- A field holds a secret when it is a password field, has a password, card, or one-time-code autocomplete hint, or is a single-line field whose own label or name (labels, placeholder, title, name, id) asks for a secret as whole words; a multi-line box counts when its own label is three words or fewer once filler words are dropped and holds a secret word, when a secret word is in its own name, id, test id, or autocomplete, or for a wallet's recovery words or a key, and a search box never does. A box's text is never shown when it holds a credential: a PEM block, a known key form in its real shape (such as `sk-` with 20 or more key characters, `ghp_` with 36, `AKIA` with 16, a JSON web token), or nothing but one token of 32 or more key characters mixing letters and digits, also when wrapped over lines (`ui_risk::holds_credential`). Words that merely sit near a field do not count, except the few words in front of a field with no label of its own. Secret fields are never read and never typed into, with or without Return; the app judges this itself before any typing or choosing (`field_guard`), and the extension refuses too.
+- Flow's tasks see the tools as `browser_tabs`, `browser_read`, `browser_click`, `browser_type`, `browser_choose`, `browser_scroll`, `browser_open`, `browser_go`, and `browser_close` while the extension is connected. Each action is described by `describe` first and judged by the user's permission mode like a press or typing in any app (`ui_risk::decide_ui`, app "Google Chrome"): password fields are blocked, spending and installs always wait, and Return in a field is judged as Submit. In Ghost mode `open` asks for a background tab and no tool asks Chrome to come forward; in Watch mode `open` asks for the new tab to be shown.
 
 ## Permissions
 
@@ -358,6 +398,12 @@ The classifier matches whole words and phrases after splitting camelCase and dro
 - `catalogue`: tool names, factual descriptions, schema validity, explicit annotations, and example results that match every output schema.
 - `relay`: a call's client, tool, and arguments on the wire; the screen outline; image content for look; approval waits with progress and a timeout extended past 30 seconds; unanswered approvals and silent apps timing out with `cancel`; FlowShip not running (missing and stale sockets); refusals at `hello`; cancellation; errors with verdicts and notes; a dropped connection and reconnection; concurrent calls answered out of order; and closing stdin while a call waits.
 - `binary`: the real binary's stdout carries only JSON-RPC while logs go to stderr, it exits when stdin closes, and its flags work.
+
+- `install`: `flowship-mcp install`, `uninstall`, and `status` for Claude Code, Claude Desktop, and Codex, in a scratch home folder (never the real one): files created and edited, other content and order kept, a second run changes nothing, uninstall puts the file back, a broken file is left alone, a `flow` entry the user made by hand is never changed or removed (exit code 3, the lines it would write are printed), `--replace` keeps it in a copy and uninstall restores it exactly, every file written parses again with its own format's parser, and the real `claude` program cannot be reached from a test.
+- `setup`: the first-time setup tools: offered while the interview is incomplete, relayed to the app, gone when it is done, with the 2025 and 2026 eras.
+- `chrome_host` (`tests/chrome_host.rs` and the unit tests in `src/chrome.rs`): the real binary as Chrome starts it, against a fake FlowShip on a Unix socket: framing both ways, pieces, big messages, waiting and reconnecting, refusals, exit when Chrome closes.
+
+`cargo test -p flowship --offline mcp_interview` runs the app's side of the setup tools, and `chrome_tools` the Chrome link with a fake extension. `node --test extensions/chrome/test/` runs the extension itself against a stand-in for Chrome's API, and `node scripts/check-extension.mjs` checks it for the Web Store.
 
 `cargo test -p flowship-core --offline ui_risk` runs the UI-action rules.
 

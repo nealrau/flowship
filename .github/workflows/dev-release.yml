@@ -1,8 +1,27 @@
 name: Release (dev channel)
 
-# Every push to dev ships an unstable build to people who chose the Dev channel
-# in Settings. Each build is a prerelease (vX.Y.Z-dev.N). A rolling release
-# tagged dev-channel always holds the newest latest.json for the updater.
+# Every push to dev builds an unstable release for people who chose the Dev channel
+# in Settings. Each build is a prerelease (vX.Y.Z-dev.N), which `releases/latest`
+# never returns, so Stable users never see it. A rolling release tagged dev-channel
+# holds the newest latest.json; it moves to a new build only after that build's update
+# files have been checked, so the Dev channel never points at half a build.
+#
+# A build is created as a DRAFT, which nobody can download. When the repository variable DEV_CHANNEL_PUBLISH is
+# "true" (off by default: nothing is published without the owner), it is made public as a prerelease after the update
+# files, the app's signature and the attestation have all been checked, and the dev channel is moved to it. With the
+# variable unset it stays a draft. A build that fails any check is deleted (the "discard" job), so a build that did not
+# pass is never downloadable.
+#
+# Security rules for this file (scripts/check-release-workflows.mjs proves them):
+# - It runs on a push to dev and a manual dispatch only, and every job checks the ref is refs/heads/dev.
+#   There is no pull_request trigger, so a pull request from a fork never reaches a secret.
+# - Dev builds are signed with the DEV update key, which is a different key from the Stable one. The apps
+#   trust the Dev key only for prerelease versions, so nothing built here can pass as a stable release, and
+#   the Stable key is never available to this workflow. The Dev key is a secret of the Environment
+#   "dev-release", which only the dev branch can use.
+# - Every job starts with the least permissions it needs, and a secret is given to the one step that uses it.
+# - Standard GitHub-hosted runners only (ubuntu-latest, macos-latest, windows-latest).
+# - Each build gets an artifact attestation: `gh attestation verify <file> --repo <owner>/<repo>`.
 
 on:
   push:
@@ -14,42 +33,97 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   plan:
+    if: github.repository == 'nealrau/flowship' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.v.outputs.version }}
+      matrix: ${{ steps.v.outputs.matrix }}
+      platforms: ${{ steps.v.outputs.platforms }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - id: v
         run: |
-          base=$(node -p "require('./apps/desktop/package.json').version")
+          # A dev build is a prerelease of the version it leads up to. If the number in package.json is
+          # already released, move to the next patch, so dev builds are never older than the newest stable one.
+          base=$(node -e '
+            const { execFileSync } = require("node:child_process");
+            let [a, b, c] = require("./apps/desktop/package.json").version.split("-")[0].split(".").map(Number);
+            const tags = new Set(execFileSync("git", ["tag", "--list", "v*"], { encoding: "utf8" }).split("\n"));
+            while (tags.has(`v${a}.${b}.${c}`)) c += 1;
+            process.stdout.write(`${a}.${b}.${c}`);
+          ')
           echo "version=${base}-dev.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          # The Windows build joins as soon as its config exists (builder-windows writes it).
+          mac='{"os":"macos-latest","args":"--target aarch64-apple-darwin","target":"aarch64-apple-darwin"}'
+          win='{"os":"windows-latest","args":"","target":"x86_64-pc-windows-msvc"}'
+          if [ -f apps/desktop/src-tauri/tauri.windows.conf.json ]; then
+            echo "matrix={\"include\":[$mac,$win]}" >> "$GITHUB_OUTPUT"
+            echo "platforms=darwin-aarch64 darwin-aarch64-app windows-x86_64 windows-x86_64-nsis" >> "$GITHUB_OUTPUT"
+          else
+            echo "matrix={\"include\":[$mac]}" >> "$GITHUB_OUTPUT"
+            echo "platforms=darwin-aarch64 darwin-aarch64-app" >> "$GITHUB_OUTPUT"
+          fi
 
   build:
     needs: plan
+    if: github.ref == 'refs/heads/dev'
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            args: --target aarch64-apple-darwin
-            target: aarch64-apple-darwin
-          - os: windows-latest
-            args: ""
-            target: x86_64-pc-windows-msvc
+      # One build at a time: both write into the same latest.json, and two writing at once can drop an entry.
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
-    env:
-      APPLE_SIGNING_IDENTITY: "-"
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 90
+    # The Dev update key is a secret of this Environment. Only the dev branch may use it.
+    environment: dev-release
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - name: Stop if this version already has a published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEV_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          state=$(gh release view "v$DEV_VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          if [ "$state" = "false" ]; then
+            echo "::error::v$DEV_VERSION is already published. A dev release is never changed after it is made."
+            exit 1
+          fi
+      - name: Stop early without the Dev update key or the dev signing identity
+        shell: bash
+        env:
+          HAS_UPDATE_KEY: ${{ secrets.TAURI_DEV_SIGNING_PRIVATE_KEY != '' }}
+          HAS_CERTIFICATE: ${{ secrets.DEVCHANNEL_CERTIFICATE != '' }}
+          HAS_CERTIFICATE_PASSWORD: ${{ secrets.DEVCHANNEL_CERTIFICATE_PASSWORD != '' }}
+          HAS_IDENTITY: ${{ secrets.DEVCHANNEL_IDENTITY != '' }}
+        run: |
+          if [ "$HAS_UPDATE_KEY" != "true" ]; then
+            echo "::error::The Dev update key is missing from the dev-release Environment (TAURI_DEV_SIGNING_PRIVATE_KEY). See docs/updates.md."
+            exit 1
+          fi
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            missing=""
+            [ "$HAS_CERTIFICATE" = "true" ] || missing="$missing DEVCHANNEL_CERTIFICATE"
+            [ "$HAS_CERTIFICATE_PASSWORD" = "true" ] || missing="$missing DEVCHANNEL_CERTIFICATE_PASSWORD"
+            [ "$HAS_IDENTITY" = "true" ] || missing="$missing DEVCHANNEL_IDENTITY"
+            if [ -n "$missing" ]; then
+              echo "::error::No signing identity for the dev Mac build, and an ad hoc build would make macOS forget permissions and the Keychain ask again after every dev update, so none is made. The dev signing set is missing:${missing}. It is a separate certificate from the release one on purpose; see docs/updates.md."
+              exit 1
+            fi
+          fi
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           cache: pnpm
@@ -64,28 +138,157 @@ jobs:
           DEV_VERSION: ${{ needs.plan.outputs.version }}
         run: printf '{"version":"%s"}' "$DEV_VERSION" > apps/desktop/src-tauri/tauri.dev-channel.conf.json
       - uses: tauri-apps/tauri-action@v1
+        env:
+          # The only step that sees the signing secrets.
+          # Updater signatures (minisign), made with the DEV key (a secret named differently from the Stable one).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_DEV_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_DEV_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # A stable identity, never ad hoc, and not the release one: dev builds are signed with their own certificate,
+          # so code pushed to dev can never sign an app that macOS treats as the released FlowShip (its permissions
+          # and its Keychain item). To macOS a dev build is a different app from a release.
+          APPLE_CERTIFICATE: ${{ secrets.DEVCHANNEL_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.DEVCHANNEL_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.DEVCHANNEL_IDENTITY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          # The disk image's Finder styling (the install window's background, size and icon places) is skipped by the
+          # Tauri CLI when CI=true, which GitHub always sets, unless this is "true". Not a secret.
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
+          # The cloud service's address is built into the app (accounts and Premium). Not a secret.
+          # A repository variable of the same name replaces it without a commit.
+          FLOWSHIP_CLOUD_URL: ${{ vars.FLOWSHIP_CLOUD_URL || 'https://api.flowship.figmentimaginative.com' }}
         with:
           projectPath: apps/desktop
           tagName: v${{ needs.plan.outputs.version }}
           releaseName: FlowShip v${{ needs.plan.outputs.version }} (dev)
           releaseBody: Unstable build from the dev branch. Expect rough edges.
-          releaseDraft: false
+          # A draft until every check has passed (the channel job publishes it); a prerelease is never "latest",
+          # so Stable users do not see it even then.
+          releaseDraft: true
           prerelease: true
           includeUpdaterJson: true
           args: ${{ matrix.args }} --config src-tauri/tauri.dev-channel.conf.json
+      - name: Check the built app is signed with a stable identity
+        if: runner.os == 'macOS'
+        run: sh scripts/check-signing.sh --app target/aarch64-apple-darwin/release/bundle/macos/FlowShip.app --channel dev
 
   channel:
     needs: [plan, build]
+    if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      DEV_VERSION: ${{ needs.plan.outputs.version }}
+      PLATFORMS: ${{ needs.plan.outputs.platforms }}
     steps:
-      - name: Point the dev channel at this build
+      - uses: actions/checkout@v7
+      - name: Gather this build's files
         env:
-          DEV_VERSION: ${{ needs.plan.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          tag="v$DEV_VERSION"
-          gh release download "$tag" --pattern latest.json --repo "$GITHUB_REPOSITORY"
+          mkdir -p assets
+          gh release download "v$DEV_VERSION" --dir assets --repo "$GITHUB_REPOSITORY"
+      - name: Check the update files
+        run: |
+          # A dev build is signed with the Dev key, names its exact version in the signature, and the Mac archive holds that version.
+          archive=$(ls assets/*.app.tar.gz | head -1)
+          # The Windows job must have produced the NSIS installer and its .sig, and the manifest must name them: the
+          # platforms are darwin-aarch64, windows-x86_64 and windows-x86_64-nsis, and --windows checks the files.
+          windows=""
+          case " $PLATFORMS " in *" windows-x86_64-nsis "*) windows="--windows assets" ;; esac
+          # shellcheck disable=SC2086
+          node scripts/verify-update-manifest.mjs assets/latest.json "$DEV_VERSION" --key dev --bundle "$archive" $windows $PLATFORMS
+          ls assets/*.sig >/dev/null
+      - name: Attest every file (build provenance)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: assets/*
+      - name: Say what happens to this build (publishing is off)
+        if: vars.DEV_CHANNEL_PUBLISH != 'true'
+        run: |
+          {
+            echo "### Dev build v$DEV_VERSION is a draft"
+            echo
+            echo "It passed every check, and it stays a draft that nobody can download. Dev builds are published by themselves only after the repository variable DEV_CHANNEL_PUBLISH is set to true. Until then they are drafts."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Stop unless this build is still a draft
+        if: vars.DEV_CHANNEL_PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(gh release view "v$DEV_VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+          if [ "$state" != "true" ]; then echo "::error::v$DEV_VERSION is not a draft; nothing is published over it."; exit 1; fi
+      - name: Stop if the dev-channel release is a normal published release
+        if: vars.DEV_CHANNEL_PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # releases/latest must never be this pointer: Stable users would read the dev manifest.
+          if state=$(gh release view dev-channel --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '[.isDraft, .isPrerelease] | @tsv' 2>/dev/null); then
+            case "$state" in
+              *true) ;;
+              *) echo "::error::The dev-channel release is not marked as a prerelease. Mark it as one (or delete it) before dev builds can use it."; exit 1 ;;
+            esac
+          fi
+      - name: Make this build public as a prerelease (it passed every check)
+        if: vars.DEV_CHANNEL_PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "v$DEV_VERSION" --draft=false --prerelease --latest=false --repo "$GITHUB_REPOSITORY"
+      - name: Point the dev channel at this build (only now that it is checked)
+        if: vars.DEV_CHANNEL_PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           gh release view dev-channel --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create dev-channel --prerelease --title "Dev channel" --notes "Rolling pointer for the dev update channel. Do not download from here; see the newest vX.Y.Z-dev.N prerelease." --repo "$GITHUB_REPOSITORY"
-          gh release upload dev-channel latest.json --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload dev-channel assets/latest.json --clobber --repo "$GITHUB_REPOSITORY"
+      - name: Keep the newest dev draft only (publishing is off)
+        if: vars.DEV_CHANNEL_PUBLISH != 'true'
+        # Tidying only: if it fails, this build, which passed every check, must not be discarded for it.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Older dev drafts are only clutter while nothing publishes them: each holds full installers. Only drafts whose
+          # names are dev versions (vX.Y.Z-dev.N) and are not this build are deleted; a published release, a stable
+          # draft and this build are never touched, and each draft is looked at again just before it is deleted.
+          cur="v$DEV_VERSION"
+          gh release list --limit 200 --repo "$GITHUB_REPOSITORY" --json tagName,isDraft \
+            | jq -r --arg cur "$cur" '.[] | select(.isDraft == true and (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-dev\\.[0-9]+$")) and .tagName != $cur) | .tagName' \
+            | while read -r tag; do
+                state=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+                if [ "$state" = "true" ]; then
+                  gh release delete "$tag" --yes --repo "$GITHUB_REPOSITORY"
+                  echo "Deleted the older dev draft $tag." | tee -a "$GITHUB_STEP_SUMMARY"
+                fi
+              done
+
+  # A build that did not pass (the build, the app's signature, or any later check) is removed, so it is never downloadable.
+  discard:
+    needs: [plan, build, channel]
+    if: always() && github.ref == 'refs/heads/dev' && needs.plan.result == 'success' && needs.channel.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Delete the draft of a build that did not pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEV_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          state=$(gh release view "v$DEV_VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          if [ "$state" = "true" ]; then
+            gh release delete "v$DEV_VERSION" --yes --repo "$GITHUB_REPOSITORY"
+            {
+              echo "### Deleted the failed dev draft v$DEV_VERSION"
+              echo
+              echo "A check of this dev build did not pass (the log of the failed job says which), so its draft was deleted: it was never downloadable and is gone for good."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "v$DEV_VERSION is not a draft ($state); left alone." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi

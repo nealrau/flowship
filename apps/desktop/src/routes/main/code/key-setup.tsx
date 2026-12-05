@@ -4,21 +4,25 @@
  * or a guess, and lets the user pick when the key's shape fits several
  * providers; an unknown key is saved for an OpenAI-compatible service at the
  * address the user gives. Claude subscription tokens are refused with a
- * reason. The model is picked from the provider's own list (Show models),
- * never guessed. Saving hands the key to the Keychain (bridge.code.saveKey);
- * from then on only the masked hint is shown, with Use this key, Change
- * model, and Remove. The newest key is the one in use.
+ * reason. The form asks for the key only: when it is saved, Flow reads the
+ * provider's own model list and chooses the model (idea 6), and the saved
+ * key shows what Flow chose and why, with Change to pick another or let Flow
+ * choose again. Saving hands the key to the Keychain (bridge.code.saveKey);
+ * from then on only the masked hint is shown, with Use this key, Change, and
+ * Remove. The newest key is the one in use.
  */
 import { useEffect, useId, useRef, useState } from 'react';
 import { bridge } from '@/bridge';
+import type { ModelChoice } from '@/bridge/areas/providers';
 import type { ProviderId, ProviderKeyStatus } from '@/bridge/types';
-import { CLOUDFLARE, GITHUB_TOKEN, KEY_PREFIX, PROVIDERS, detectProvider, preferredModel, type Detection } from '@/lib/providers';
+import { CLOUDFLARE, GITHUB_TOKEN, KEY_PREFIX, PROVIDERS, detectProvider, type Detection } from '@/lib/providers';
 import { Button } from '@ui/components/button';
 import { Dialog } from '@ui/components/dialog';
 import { Field, Input, Select, type SelectOption } from '@ui/components/input';
 import { SegmentedControl } from '@ui/components/segmented-control';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { APP, FLOW } from '../agent/flow';
+import { WORDS } from '@/lib/system-words';
 import { Panel, Tag, errorText } from '../agent/panel';
 
 /** Claude.ai and Claude Code subscription tokens: not API keys, and not for other apps. */
@@ -92,7 +96,7 @@ function DetectionLine({ detection, prefix }: { detection: Detection; prefix: st
       <PixelIcon name="help" className="mt-[2px] shrink-0" />
       <span>
         {APP} does not recognize this key&apos;s shape. That is fine: pick the provider it came from, or Other and its address. Any
-        OpenAI-compatible service works, including Ollama or LM Studio on this Mac (type any word as the key).
+        OpenAI-compatible service works, including Ollama or LM Studio on this {WORDS.computer} (type any word as the key).
       </span>
     </p>
   );
@@ -102,7 +106,7 @@ function DetectionLine({ detection, prefix }: { detection: Detection; prefix: st
 function FreeKeys() {
   return (
     <p className="text-[13px] leading-5 text-ink-muted">
-      No key yet? Google Gemini, Groq, OpenRouter, and Cloudflare have free tiers, and Ollama runs models on your Mac for free.{' '}
+      No key yet? Google Gemini, Groq, OpenRouter, and Cloudflare have free tiers, and Ollama runs models on your {WORDS.computer} for free.{' '}
       <a href={FREE_KEYS_GUIDE} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-ink underline underline-offset-2">
         How to get a free key
         <PixelIcon name="external" />
@@ -112,9 +116,9 @@ function FreeKeys() {
 }
 
 /**
- * The model, picked from the provider's own list (fetched with the key being
- * added, or the saved key) or typed. A preferred model the provider lists is
- * picked for an empty field: one that sees pictures and uses tools.
+ * Change: the model, picked from the provider's own list (fetched with the
+ * saved key) or typed. Flow chooses one by itself when the key is saved, so
+ * this is only for a user who wants another.
  */
 function ModelPicker({
   provider,
@@ -133,7 +137,7 @@ function ModelPicker({
   onChange: (model: string) => void;
   required: boolean;
   /** Offered while the provider's own list is not loaded, for a service that has none. */
-  suggestions?: string[];
+  suggestions?: string[] | undefined;
 }) {
   const listId = useId();
   const [models, setModels] = useState<string[] | null>(null);
@@ -155,13 +159,7 @@ function ModelPicker({
       if (baseUrl) options.baseUrl = baseUrl;
       const list = await bridge.code.models(provider, options);
       setModels(list);
-      const picked = value.trim() ? undefined : preferredModel(provider, list);
-      if (picked) onChange(picked);
-      setNote(
-        picked
-          ? `${list.length} models from ${name}. Picked ${picked}: it sees the screen and uses tools.`
-          : `${list.length} models from ${name}. Pick one, or type its name.`,
-      );
+      setNote(`${list.length} models from ${name}. Pick one, or type its name.`);
     } catch (e) {
       setNote(errorText(e));
     } finally {
@@ -169,12 +167,8 @@ function ModelPicker({
     }
   };
 
-  const example = MODEL_EXAMPLE[provider] ?? PROVIDERS[provider]?.preferredModels?.[0];
-  const hint =
-    note ??
-    (provider === 'anthropic'
-      ? `Optional. Leave it empty for Anthropic's default, or show the models to pick a cheaper one.`
-      : `The model id exactly as ${name} lists it. Show the models to pick one.`);
+  const example = MODEL_EXAMPLE[provider];
+  const hint = note ?? `The model id exactly as ${name} lists it. Show the models to pick one.`;
   return (
     <Field label="Model" hint={hint} required={required}>
       <div className="flex items-center gap-2">
@@ -204,12 +198,35 @@ function ModelPicker({
   );
 }
 
-export function KeyForm({ onSaved, onCancel, autoFocus = false }: { onSaved: (status: ProviderKeyStatus) => void; onCancel?: () => void; autoFocus?: boolean }) {
-  const [key, setKey] = useState('');
+/** The fields the key form shows for a pasted key: never a model, since Flow chooses it (idea 6). */
+export function keyFormFields(keyText: string, picked: ProviderId | null = null): ('key' | 'provider' | 'baseUrl')[] {
+  const trimmed = keyText.trim();
+  const detection = trimmed && !SUBSCRIPTION.test(trimmed) && !GITHUB_TOKEN.test(trimmed) ? detectProvider(trimmed) : null;
+  if (!detection) return ['key'];
+  const candidates = detection.confidence === 'unknown' ? ALL_PROVIDERS.map((o) => o.value) : detection.candidates;
+  const provider = picked && candidates.includes(picked) ? picked : detection.provider;
+  const fields: ('key' | 'provider' | 'baseUrl')[] = ['key'];
+  if (detection.confidence !== 'certain') fields.push('provider');
+  if (provider === 'custom') fields.push('baseUrl');
+  return fields;
+}
+
+export function KeyForm({
+  onSaved,
+  onCancel,
+  autoFocus = false,
+  initialKey = '',
+}: {
+  onSaved: (status: ProviderKeyStatus) => void;
+  onCancel?: (() => void) | undefined;
+  autoFocus?: boolean;
+  /** A key already pasted (tests and previews). */
+  initialKey?: string;
+}) {
+  const [key, setKey] = useState(initialKey);
   const [show, setShow] = useState(false);
   const [picked, setPicked] = useState<ProviderId | null>(null);
   const [baseUrl, setBaseUrl] = useState('');
-  const [model, setModel] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pickId = useId();
@@ -230,8 +247,6 @@ export function KeyForm({ onSaved, onCancel, autoFocus = false }: { onSaved: (st
   const candidates: ProviderId[] = detection ? (detection.confidence === 'unknown' ? ALL_PROVIDERS.map((o) => o.value) : detection.candidates) : [];
   const provider: ProviderId | null = detection ? (picked && candidates.includes(picked) ? picked : detection.provider) : null;
   const custom = provider === 'custom';
-  // The native side never guesses a model, so every provider but Anthropic needs one named.
-  const needsModel = Boolean(provider) && provider !== 'anthropic';
   const baseUrlProblem =
     custom && baseUrl.trim()
       ? !/^https?:\/\/\S+$/.test(baseUrl.trim())
@@ -240,7 +255,7 @@ export function KeyForm({ onSaved, onCancel, autoFocus = false }: { onSaved: (st
           ? 'Put your Cloudflare account ID in place of ACCOUNT_ID.'
           : null
       : null;
-  const ready = Boolean(provider) && !subscription && (!needsModel || model.trim()) && (!custom || (baseUrl.trim() && !baseUrlProblem));
+  const ready = Boolean(provider) && !subscription && (!custom || (baseUrl.trim() && !baseUrlProblem));
   const note = provider ? PROVIDERS[provider]?.keyNote : undefined;
 
   const save = async () => {
@@ -248,10 +263,10 @@ export function KeyForm({ onSaved, onCancel, autoFocus = false }: { onSaved: (st
     setSaving(true);
     setError(null);
     try {
-      const options: { baseUrl?: string; model?: string; provider?: ProviderId } = {};
+      // No model: Flow reads the provider's list and chooses one as the key is saved.
+      const options: { baseUrl?: string; provider?: ProviderId } = {};
       if (custom) options.baseUrl = baseUrl.trim();
       if (detection.confidence !== 'certain') options.provider = provider;
-      if (model.trim()) options.model = model.trim();
       const status = await bridge.code.saveKey(trimmed, options);
       // The key leaves this screen's memory as soon as the Keychain has it.
       setKey('');
@@ -338,44 +353,35 @@ export function KeyForm({ onSaved, onCancel, autoFocus = false }: { onSaved: (st
         </Field>
       )}
 
+      {provider && custom && (
+        <Field
+          label="Base URL"
+          hint={cloudflare ? 'Your Cloudflare address, with your account ID in place of ACCOUNT_ID.' : 'The OpenAI-compatible endpoint, ending in /v1 for most services. Ollama: http://localhost:11434/v1'}
+          error={baseUrlProblem ?? undefined}
+          required
+        >
+          <Input
+            value={baseUrl}
+            onChange={(event) => setBaseUrl(event.target.value)}
+            placeholder={cloudflare ? CLOUDFLARE.baseUrl : 'https://example.com/v1'}
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+          />
+        </Field>
+      )}
       {provider && (
-        <div className="grid gap-4 @xl:grid-cols-2">
-          {custom && (
-            <Field
-              label="Base URL"
-              hint={cloudflare ? 'Your Cloudflare address, with your account ID in place of ACCOUNT_ID.' : 'The OpenAI-compatible endpoint, ending in /v1 for most services. Ollama: http://localhost:11434/v1'}
-              error={baseUrlProblem ?? undefined}
-              required
-            >
-              <Input
-                value={baseUrl}
-                onChange={(event) => setBaseUrl(event.target.value)}
-                placeholder={cloudflare ? CLOUDFLARE.baseUrl : 'https://example.com/v1'}
-                spellCheck={false}
-                autoCapitalize="off"
-                autoCorrect="off"
-              />
-            </Field>
-          )}
-          {(!custom || (baseUrl.trim() && !baseUrlProblem)) && (
-            <div className={custom ? 'min-w-0' : 'min-w-0 @xl:col-span-2'}>
-              <ModelPicker
-                provider={provider}
-                keyText={trimmed}
-                baseUrl={custom ? baseUrl.trim() : undefined}
-                value={model}
-                onChange={setModel}
-                required={needsModel}
-                suggestions={cloudflare ? CLOUDFLARE.models : undefined}
-              />
-            </div>
-          )}
-        </div>
+        <p className="flex items-start gap-2 text-[13px] leading-5 text-ink-muted">
+          <PixelIcon name="info" className="mt-[2px] shrink-0" />
+          <span>
+            {FLOW} chooses the model from {providerName(provider)}&apos;s own list when you save: one that uses tools and sees pictures. You can change it after.
+          </span>
+        </p>
       )}
 
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" variant="primary" icon={<PixelIcon name="lock" />} disabled={!ready} loading={saving}>
-          Save to Keychain
+          {WORDS.saveKey}
         </Button>
         {onCancel && (
           <Button variant="ghost" onClick={onCancel}>
@@ -388,8 +394,46 @@ export function KeyForm({ onSaved, onCancel, autoFocus = false }: { onSaved: (st
   );
 }
 
+/**
+ * What a free tier may do with what Flow sends, for every free tier FlowShip
+ * can recognize from the key: OpenRouter's free models, Google AI Studio keys
+ * (free unless billing is on, which FlowShip cannot see), and NVIDIA's trial
+ * keys. Null for the rest. The guide it links says more (docs/free-keys.md).
+ */
+export function trainingNote(provider: ProviderId, model: string | undefined, choice?: ModelChoice): string | null {
+  if (provider === 'openrouter' && (model?.endsWith(':free') || (choice?.free && choice.model === model)))
+    return `This is a free model. A free tier may use what you send, including what ${FLOW} reads on your screen, to train models.`;
+  if (provider === 'google')
+    return `On Google's free tier, Google may use what you send, including what ${FLOW} reads on your screen, to improve its products. Google says it does not do this for a key with billing turned on.`;
+  if (provider === 'nvidia') return `NVIDIA's trial terms let NVIDIA use what you send, including what ${FLOW} reads on your screen.`;
+  return null;
+}
+
+/** The training note for a saved key, with a link the user can open. */
+function TrainingLine({ note }: { note: string }) {
+  return (
+    <p className="text-[13px] leading-5 text-ink-muted">
+      {note}{' '}
+      <a href={FREE_KEYS_GUIDE} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-ink underline underline-offset-2">
+        What free tiers do with your data
+        <PixelIcon name="external" />
+      </a>
+    </p>
+  );
+}
+
+/** Who chose the model, in a word, and the line under it. */
+export function choiceWords(status: ProviderKeyStatus, choice: ModelChoice | undefined): { tag: string | null; line: string | null } {
+  const model = status.model ?? choice?.model;
+  if (!model) return { tag: null, line: choice?.reason ?? `${FLOW} has not chosen a model yet. Use Change to let it choose, or pick one.` };
+  if (choice?.by === 'user') return { tag: 'Chosen by you', line: null };
+  if (choice?.by === 'flow') return { tag: `Chosen by ${FLOW}`, line: choice.reason };
+  return { tag: null, line: null };
+}
+
 export function SavedKey({
   status,
+  choice,
   inUse,
   showUse,
   onRemoved,
@@ -397,24 +441,45 @@ export function SavedKey({
   onModelChanged,
 }: {
   status: ProviderKeyStatus;
+  /** Who chose the model and why, when known. */
+  choice?: ModelChoice | undefined;
   /** Flow and Code use this key (the newest one). */
   inUse: boolean;
   /** More than one key is saved, so which one is in use matters. */
   showUse: boolean;
   onRemoved: (provider: ProviderId) => void;
   onUse: (keys: ProviderKeyStatus[]) => void;
-  onModelChanged: (status: ProviderKeyStatus) => void;
+  onModelChanged: (status: ProviderKeyStatus, choice?: ModelChoice) => void;
 }) {
   const [confirm, setConfirm] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [using, setUsing] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(!status.model && !choice?.model && Boolean(choice));
   const [model, setModel] = useState(status.model ?? '');
   const [savingModel, setSavingModel] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const titleId = useId();
   const provider = providerOf(status);
   const name = providerName(provider);
+  const shownModel = status.model ?? choice?.model;
+  const words = choiceWords(status, choice);
+  const training = trainingNote(provider, shownModel, choice);
+
+  const letFlowChoose = async () => {
+    setChoosing(true);
+    setError(null);
+    try {
+      const next = await bridge.providers.letFlowChoose(status.provider);
+      setModel(next.status.model ?? '');
+      setEditing(false);
+      onModelChanged(next.status, next.choice);
+    } catch (e) {
+      setError(`${FLOW} could not choose a model. ${errorText(e)}`);
+    } finally {
+      setChoosing(false);
+    }
+  };
 
   const remove = async () => {
     setRemoving(true);
@@ -448,7 +513,7 @@ export function SavedKey({
     try {
       const next = await bridge.code.setModel(status.provider, model.trim());
       setEditing(false);
-      onModelChanged(next);
+      onModelChanged(next, { model: model.trim(), by: 'user', reason: '' });
     } catch (e) {
       setError(`The model did not change. ${errorText(e)}`);
     } finally {
@@ -465,7 +530,8 @@ export function SavedKey({
           <span className="sr-only">Masked key: </span>
           {status.hint}
         </Tag>
-        {status.model && <span className="font-pixel text-px-1 text-ink-muted">{status.model}</span>}
+        {shownModel && <span className="font-pixel text-px-1 text-ink-muted">{shownModel}</span>}
+        {words.tag && <Tag>{words.tag}</Tag>}
         {showUse && inUse && <Tag>In use</Tag>}
         <span className="flex-1" />
         {showUse && !inUse && (
@@ -473,13 +539,15 @@ export function SavedKey({
             Use this key
           </Button>
         )}
-        <Button size="sm" variant="ghost" icon={<PixelIcon name="edit" />} aria-expanded={editing} onClick={() => setEditing((e) => !e)}>
-          Change model
+        <Button size="sm" variant="ghost" icon={<PixelIcon name="edit" />} aria-expanded={editing} aria-label={`Change the ${name} model`} onClick={() => setEditing((e) => !e)}>
+          Change
         </Button>
         <Button size="sm" variant="danger" icon={<PixelIcon name="trash" />} onClick={() => setConfirm(true)} aria-label={`Remove the ${name} key`}>
           Remove
         </Button>
       </div>
+      {words.line && <p className="text-[13px] leading-5 text-ink-muted">{words.line}</p>}
+      {training && <TrainingLine note={training} />}
       {editing && (
         <form
           className="flex flex-col gap-3"
@@ -488,11 +556,23 @@ export function SavedKey({
             if (model.trim()) void saveModel();
           }}
         >
-          <ModelPicker provider={status.provider} baseUrl={status.provider === 'custom' ? status.baseUrl : undefined} value={model} onChange={setModel} required />
-          <span className="flex gap-2">
+          <ModelPicker
+            provider={status.provider}
+            baseUrl={status.provider === 'custom' ? status.baseUrl : undefined}
+            value={model}
+            onChange={setModel}
+            required
+            suggestions={status.baseUrl?.includes('api.cloudflare.com') ? CLOUDFLARE.models : undefined}
+          />
+          <span className="flex flex-wrap gap-2">
             <Button type="submit" size="sm" variant="primary" disabled={!model.trim() || model.trim() === status.model} loading={savingModel}>
-              Save model
+              Use this model
             </Button>
+            {choice?.by !== 'flow' && (
+              <Button size="sm" variant="secondary" loading={choosing} onClick={() => void letFlowChoose()}>
+                Let {FLOW} choose
+              </Button>
+            )}
             <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
               Cancel
             </Button>
@@ -500,7 +580,7 @@ export function SavedKey({
         </form>
       )}
       <p className="text-[13px] leading-5 text-ink-muted">
-        Stored in your Keychain; {APP} never shows it again.
+        Stored in {WORDS.keyStore === 'Keychain' ? 'your Keychain' : WORDS.keyStore}; {APP} never shows it again.
         {status.verified ? ` ${name} accepted it.` : ` ${APP} has not checked it with ${name} yet.`}
       </p>
       {error && (
@@ -515,7 +595,7 @@ export function SavedKey({
             Remove the {name} key?
           </h3>
           <p className="text-[14px] leading-5 text-ink-muted">
-            {APP} deletes it from your Keychain. Code mode stops working until you paste a key again.
+            {APP} deletes it from {WORDS.keyStore === 'Keychain' ? 'your Keychain' : WORDS.keyStore}. Code mode stops working until you paste a key again.
           </p>
           <span className="flex justify-end gap-2 pt-1">
             <Button variant="ghost" onClick={() => setConfirm(false)}>
@@ -530,6 +610,9 @@ export function SavedKey({
     </div>
   );
 }
+
+/** The model lists are read again once per app session, when the key panel first shows. */
+let refreshed = false;
 
 export interface KeysChange {
   saved?: ProviderKeyStatus;
@@ -551,6 +634,18 @@ export function KeyPanel({
   focusToken?: number;
 }) {
   const [adding, setAdding] = useState(false);
+  const [choices, setChoices] = useState<Partial<Record<ProviderId, ModelChoice>>>({});
+  // Who chose each model; once a session, Flow reads the lists again so its choices follow them.
+  const keyList = keys.map((k) => `${k.provider}:${k.model ?? ''}`).join(',');
+  useEffect(() => {
+    let live = true;
+    const read = refreshed ? bridge.providers.choices() : bridge.providers.refresh();
+    refreshed = true;
+    read.then((next) => live && setChoices(next)).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [keyList]);
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const addRef = useRef<HTMLButtonElement | null>(null);
@@ -576,11 +671,15 @@ export function KeyPanel({
         <SavedKey
           key={status.provider}
           status={status}
+          choice={choices[status.provider]}
           inUse={index === 0}
           showUse={keys.length > 1}
           onRemoved={(removed) => onChange({ removed })}
           onUse={(reordered) => onChange({ reordered })}
-          onModelChanged={(changed) => onChange({ changed })}
+          onModelChanged={(changed, choice) => {
+            if (choice) setChoices((c) => ({ ...c, [changed.provider]: choice }));
+            onChange({ changed });
+          }}
         />
       ))}
       {showForm ? (

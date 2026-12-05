@@ -22,6 +22,14 @@
 //! first by `replace_selection`, and by `insert_text` when a paste cannot be
 //! done). When the context says nothing editable is focused, the text is
 //! copied normally (not transient) and `InsertMethod::Clipboard` is returned.
+//!
+//! Flow's own typing (`insert_text_only`, for the see-and-act layer) takes
+//! the same paste path with one promise more: the user's clipboard always
+//! comes back. It does not paste at all when the pasteboard cannot be saved
+//! whole first (reads denied, or more than the snapshot holds), and it never
+//! leaves the text on the pasteboard when the paste cannot be done. The
+//! steps that touch the pasteboard go through [`Board`], so tests run them
+//! on a board in memory and never on the real clipboard.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -34,10 +42,7 @@ use core_foundation::data::{CFDataGetBytePtr, CFDataRef};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2::{msg_send, sel};
-use objc2_app_kit::{
-    NSPasteboard, NSPasteboardAccessBehavior, NSPasteboardItem, NSPasteboardTypeString,
-    NSPasteboardWriting,
-};
+use objc2_app_kit::{NSPasteboard, NSPasteboardAccessBehavior, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSBundle, NSData, NSString};
 
 use super::super::{FieldContext, InsertMethod, PlatformError};
@@ -60,10 +65,7 @@ const LAYOUT_LOOKUP_TIMEOUT: Duration = Duration::from_millis(150);
 const ANSI_V: u16 = 9;
 
 static LAST_V_KEYCODE: AtomicU16 = AtomicU16::new(ANSI_V);
-static PASTE: Mutex<PasteState> = Mutex::new(PasteState {
-    generation: 0,
-    pending: None,
-});
+static PASTE: Mutex<PasteState> = Mutex::new(PasteState { generation: 0, pending: None });
 
 /// Each saved item is a list of (type identifier, data).
 type Snapshot = Vec<Vec<(String, Vec<u8>)>>;
@@ -76,14 +78,50 @@ struct PasteState {
 
 struct PendingRestore {
     /// `None` when the pasteboard could not be read (access denied).
-    saved: Option<Snapshot>,
+    saved: Option<Saved>,
     our_change_count: isize,
 }
 
+/// What was on the pasteboard before a paste.
+struct Saved {
+    items: Snapshot,
+    /// Every type of every item fit (`SNAPSHOT_CAP_BYTES`): putting `items`
+    /// back gives the user exactly what they had.
+    whole: bool,
+}
+
+/// The pasteboard as a paste uses it. The real one is [`General`]; tests use
+/// one in memory, so no test touches the user's clipboard.
+trait Board {
+    fn change_count(&self) -> isize;
+    /// Every item with all its types; None when the pasteboard cannot be read.
+    fn snapshot(&self) -> Option<Saved>;
+    /// Replaces the contents with `text`, marked for clipboard managers to skip.
+    fn write_transient(&self, text: &str) -> bool;
+    /// Replaces the contents with what was saved.
+    fn restore(&self, saved: &Snapshot);
+}
+
+/// `NSPasteboard.general`.
+struct General;
+
+impl Board for General {
+    fn change_count(&self) -> isize {
+        autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount())
+    }
+    fn snapshot(&self) -> Option<Saved> {
+        autoreleasepool(|_| snapshot(&NSPasteboard::generalPasteboard()))
+    }
+    fn write_transient(&self, text: &str) -> bool {
+        autoreleasepool(|_| write_transient(&NSPasteboard::generalPasteboard(), text))
+    }
+    fn restore(&self, saved: &Snapshot) {
+        autoreleasepool(|_| restore(&NSPasteboard::generalPasteboard(), saved));
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /* ------------------------------------------------------------- public API */
@@ -102,10 +140,32 @@ pub(crate) fn insert_text(text: &str, ctx: &FieldContext) -> Result<InsertMethod
     paste_with_fallbacks(text)
 }
 
-pub(crate) fn replace_selection(
-    text: &str,
-    ctx: &FieldContext,
-) -> Result<InsertMethod, PlatformError> {
+/// Flow's own typing (`crate::uia`): paste, else Accessibility, else fail.
+/// The user's clipboard always comes back, and the text is never left on it.
+pub(crate) fn insert_text_only(text: &str, ctx: &FieldContext) -> Result<InsertMethod, PlatformError> {
+    if !ctx.editable {
+        return Err(PlatformError::Other("nothing there takes text".into()));
+    }
+    if ax::secure_input_enabled() {
+        return Err(PlatformError::SecureField);
+    }
+    if text.is_empty() {
+        return Ok(InsertMethod::Paste);
+    }
+    only(paste(text, true), || context::ax_replace_selection(text))
+}
+
+/// What `insert_text_only` makes of a paste: when it could not be done, the
+/// Accessibility path, else the paste's own error. Never the clipboard.
+fn only(pasted: Result<(), PlatformError>, by_accessibility: impl FnOnce() -> bool) -> Result<InsertMethod, PlatformError> {
+    match pasted {
+        Ok(()) => Ok(InsertMethod::Paste),
+        Err(_) if by_accessibility() => Ok(InsertMethod::Accessibility),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn replace_selection(text: &str, ctx: &FieldContext) -> Result<InsertMethod, PlatformError> {
     if !ctx.editable {
         copy_to_clipboard(text)?;
         return Ok(InsertMethod::Clipboard);
@@ -131,20 +191,14 @@ pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), PlatformError> {
         let string_type = unsafe { NSPasteboardTypeString };
         pasteboard.setString_forType(&NSString::from_str(text), string_type)
     });
-    if written {
-        Ok(())
-    } else {
-        Err(PlatformError::Other(
-            "could not write to the clipboard".into(),
-        ))
-    }
+    if written { Ok(()) } else { Err(PlatformError::Other("could not write to the clipboard".into())) }
 }
 
 /* -------------------------------------------------------------- the paste */
 
 /// Paste, else Accessibility, else leave the text on the clipboard.
 fn paste_with_fallbacks(text: &str) -> Result<InsertMethod, PlatformError> {
-    match paste(text) {
+    match paste(text, false) {
         Ok(()) => Ok(InsertMethod::Paste),
         Err(paste_error) => {
             if context::ax_replace_selection(text) {
@@ -157,50 +211,21 @@ fn paste_with_fallbacks(text: &str) -> Result<InsertMethod, PlatformError> {
     }
 }
 
-fn paste(text: &str) -> Result<(), PlatformError> {
+/// `keep`: Flow's own typing. The paste is done only when the user's
+/// clipboard was saved whole, so that it always comes back.
+fn paste(text: &str, keep: bool) -> Result<(), PlatformError> {
     // SAFETY: plain query without arguments.
     if !unsafe { ffi::CGPreflightPostEventAccess() } {
         return Err(PlatformError::MissingPermission("Accessibility"));
     }
     let keycode = v_keycode();
     let mut state = lock(&PASTE);
-
-    let previous = state.pending.take();
-    let generation = state.generation.wrapping_add(1);
-    state.generation = generation;
-
-    let written = autoreleasepool(|_| {
-        let pasteboard = NSPasteboard::generalPasteboard();
-        let saved = match previous {
-            // Our last transcript is still there: keep the snapshot from before it.
-            Some(previous) if previous.our_change_count == pasteboard.changeCount() => {
-                previous.saved
-            }
-            _ => snapshot(&pasteboard),
-        };
-        if write_transient(&pasteboard, text) {
-            Ok(PendingRestore {
-                saved,
-                our_change_count: pasteboard.changeCount(),
-            })
-        } else {
-            if let Some(saved) = &saved {
-                restore(&pasteboard, saved);
-            }
-            Err(PlatformError::Other(
-                "could not write to the clipboard".into(),
-            ))
-        }
-    })?;
-    let our_change_count = written.our_change_count;
-    state.pending = Some(written);
+    let generation = load(&General, &mut state, text, keep)?;
 
     thread::sleep(PRE_PASTE_DELAY);
     if let Err(error) = post_command_v(keycode) {
         // Put the user's clipboard back now instead of in a second.
-        if let Some(pending) = state.pending.take() {
-            restore_if_unchanged(&pending, our_change_count);
-        }
+        unload(&General, &mut state);
         return Err(error);
     }
     drop(state);
@@ -208,61 +233,99 @@ fn paste(text: &str) -> Result<(), PlatformError> {
     Ok(())
 }
 
+/// Steps 1 and 2 of a paste: saves what is on the board (or keeps the copy
+/// saved before FlowShip's last text, when that is still there), writes
+/// `text`, and remembers what to put back. Returns this paste's generation.
+/// On an error the board holds what it held before.
+fn load(board: &impl Board, state: &mut PasteState, text: &str, keep: bool) -> Result<u64, PlatformError> {
+    let before = board.change_count();
+    let (saved, ours) = match state.pending.take() {
+        // Our last text is still there: keep the snapshot from before it.
+        Some(previous) if previous.our_change_count == before => (previous.saved, true),
+        _ => (board.snapshot(), false),
+    };
+    if keep && !saved.as_ref().is_some_and(|s| s.whole) {
+        // Nothing was written. An earlier paste's restore stays as it was.
+        if ours {
+            state.pending = Some(PendingRestore { saved, our_change_count: before });
+        }
+        return Err(PlatformError::Other("the clipboard could not be saved first, so nothing was pasted".into()));
+    }
+    let generation = state.generation.wrapping_add(1);
+    state.generation = generation;
+    if !board.write_transient(text) {
+        if let Some(saved) = &saved {
+            board.restore(&saved.items);
+        }
+        return Err(PlatformError::Other("could not write to the clipboard".into()));
+    }
+    state.pending = Some(PendingRestore { saved, our_change_count: board.change_count() });
+    Ok(generation)
+}
+
+/// The keystroke could not be sent: puts back what was on the board, now.
+fn unload(board: &impl Board, state: &mut PasteState) {
+    if let Some(pending) = state.pending.take() {
+        restore_if_unchanged(board, &pending);
+    }
+}
+
+/// A moment after the paste: puts back what was on the board, unless a newer
+/// paste took over.
+fn settle(board: &impl Board, state: &mut PasteState, generation: u64) {
+    if state.generation != generation {
+        return;
+    }
+    if let Some(pending) = state.pending.take() {
+        restore_if_unchanged(board, &pending);
+    }
+}
+
 fn schedule_restore(generation: u64) {
-    let spawned = thread::Builder::new()
-        .name("flowship-clipboard-restore".into())
-        .spawn(move || {
-            thread::sleep(RESTORE_DELAY);
-            let mut state = lock(&PASTE);
-            if state.generation != generation {
-                return;
-            }
-            if let Some(pending) = state.pending.take() {
-                let ours = pending.our_change_count;
-                restore_if_unchanged(&pending, ours);
-            }
-        });
+    let spawned = thread::Builder::new().name("flowship-clipboard-restore".into()).spawn(move || {
+        thread::sleep(RESTORE_DELAY);
+        settle(&General, &mut lock(&PASTE), generation);
+    });
     if let Err(error) = spawned {
         log::warn!("could not schedule the clipboard restore: {error}");
     }
 }
 
-fn restore_if_unchanged(pending: &PendingRestore, our_change_count: isize) {
-    autoreleasepool(|_| {
-        let pasteboard = NSPasteboard::generalPasteboard();
-        // Someone copied something after us: never clobber it.
-        if pasteboard.changeCount() != our_change_count {
-            return;
-        }
-        if let Some(saved) = &pending.saved {
-            restore(&pasteboard, saved);
-        }
-    });
+fn restore_if_unchanged(board: &impl Board, pending: &PendingRestore) {
+    // Someone copied something after us: never clobber it.
+    if board.change_count() != pending.our_change_count {
+        return;
+    }
+    if let Some(saved) = &pending.saved {
+        board.restore(&saved.items);
+    }
 }
 
 /// False when the pasteboard privacy setting (macOS 15.4+) denies reads.
 fn can_read(pasteboard: &NSPasteboard) -> bool {
     // SAFETY: `respondsToSelector:` is safe on any NSObject.
-    let has_access_behavior: bool =
-        unsafe { msg_send![pasteboard, respondsToSelector: sel!(accessBehavior)] };
+    let has_access_behavior: bool = unsafe { msg_send![pasteboard, respondsToSelector: sel!(accessBehavior)] };
     !has_access_behavior || pasteboard.accessBehavior() != NSPasteboardAccessBehavior::AlwaysDeny
 }
 
-fn snapshot(pasteboard: &NSPasteboard) -> Option<Snapshot> {
+fn snapshot(pasteboard: &NSPasteboard) -> Option<Saved> {
     if !can_read(pasteboard) {
         return None;
     }
     let mut total = 0usize;
+    let mut whole = true;
     let mut saved = Vec::new();
     if let Some(items) = pasteboard.pasteboardItems() {
         for item in items.iter() {
             let mut types = Vec::new();
             for kind in item.types().iter() {
                 let Some(data) = item.dataForType(&kind) else {
+                    whole = false;
                     continue;
                 };
                 let length = data.len();
                 if total.saturating_add(length) > SNAPSHOT_CAP_BYTES {
+                    whole = false;
                     continue;
                 }
                 total += length;
@@ -271,7 +334,7 @@ fn snapshot(pasteboard: &NSPasteboard) -> Option<Snapshot> {
             saved.push(types);
         }
     }
-    Some(saved)
+    Some(Saved { items: saved, whole })
 }
 
 fn restore(pasteboard: &NSPasteboard, saved: &Snapshot) {
@@ -308,8 +371,7 @@ fn write_transient(pasteboard: &NSPasteboard, text: &str) -> bool {
         item.setData_forType(&source, &NSString::from_str(MARKER_SOURCE));
     }
     pasteboard.clearContents();
-    let item: Retained<ProtocolObject<dyn NSPasteboardWriting>> =
-        ProtocolObject::from_retained(item);
+    let item: Retained<ProtocolObject<dyn NSPasteboardWriting>> = ProtocolObject::from_retained(item);
     pasteboard.writeObjects(&NSArray::from_retained_slice(&[item]))
 }
 
@@ -325,34 +387,22 @@ fn post_command_v(keycode: u16) -> Result<(), PlatformError> {
             // Keep the user's own keystrokes from interleaving with the paste.
             ffi::CGEventSourceSetLocalEventsFilterDuringSuppressionState(
                 source,
-                ffi::kCGEventFilterMaskPermitLocalMouseEvents
-                    | ffi::kCGEventFilterMaskPermitSystemDefinedEvents,
+                ffi::kCGEventFilterMaskPermitLocalMouseEvents | ffi::kCGEventFilterMaskPermitSystemDefinedEvents,
                 ffi::kCGEventSuppressionStateSuppressionInterval,
             );
         }
     }
     // SAFETY: `source` is live or NULL, both accepted.
-    let (down, up) = unsafe {
-        (
-            ffi::CGEventCreateKeyboardEvent(source, keycode, true),
-            ffi::CGEventCreateKeyboardEvent(source, keycode, false),
-        )
-    };
+    let (down, up) = unsafe { (ffi::CGEventCreateKeyboardEvent(source, keycode, true), ffi::CGEventCreateKeyboardEvent(source, keycode, false)) };
     let result = if down.is_null() || up.is_null() {
-        Err(PlatformError::Other(
-            "could not create the paste keystroke".into(),
-        ))
+        Err(PlatformError::Other("could not create the paste keystroke".into()))
     } else {
         for event in [down, up] {
             // SAFETY: `event` is a live CGEvent we own. Explicit flags keep a
             // still-held fn or Option from turning this into another shortcut.
             unsafe {
                 ffi::CGEventSetFlags(event, ffi::kCGEventFlagMaskCommand);
-                ffi::CGEventSetIntegerValueField(
-                    event,
-                    ffi::kCGEventSourceUserData,
-                    keys::SYNTHETIC_EVENT_TAG,
-                );
+                ffi::CGEventSetIntegerValueField(event, ffi::kCGEventSourceUserData, keys::SYNTHETIC_EVENT_TAG);
             }
         }
         // SAFETY: posting live events we own.
@@ -391,9 +441,7 @@ fn layout_keycode_for_v() -> Option<u16> {
         return None;
     }
     // SAFETY: get rule: the CFData is owned by `source`, which outlives its use below.
-    let data =
-        unsafe { ffi::TISGetInputSourceProperty(source, ffi::kTISPropertyUnicodeKeyLayoutData) }
-            as CFDataRef;
+    let data = unsafe { ffi::TISGetInputSourceProperty(source, ffi::kTISPropertyUnicodeKeyLayoutData) } as CFDataRef;
     let found = if data.is_null() {
         None
     } else {
@@ -401,22 +449,15 @@ fn layout_keycode_for_v() -> Option<u16> {
         let layout = unsafe { CFDataGetBytePtr(data) }.cast::<c_void>();
         // SAFETY: plain query (main thread).
         let keyboard_type = u32::from(unsafe { ffi::LMGetKbdType() });
-        let translate =
-            |code: u16, modifiers: u32| translate_key(layout, keyboard_type, code, modifiers);
-        find_keycode_for_char('v', |code| translate(code, ffi::UC_COMMAND_MODIFIER))
-            .or_else(|| find_keycode_for_char('v', |code| translate(code, 0)))
+        let translate = |code: u16, modifiers: u32| translate_key(layout, keyboard_type, code, modifiers);
+        find_keycode_for_char('v', |code| translate(code, ffi::UC_COMMAND_MODIFIER)).or_else(|| find_keycode_for_char('v', |code| translate(code, 0)))
     };
     // SAFETY: releases the +1 input source copied above.
     unsafe { CFRelease(source as CFTypeRef) };
     found
 }
 
-fn translate_key(
-    layout: *const c_void,
-    keyboard_type: u32,
-    code: u16,
-    modifiers: u32,
-) -> Option<char> {
+fn translate_key(layout: *const c_void, keyboard_type: u32, code: u16, modifiers: u32) -> Option<char> {
     if layout.is_null() {
         return None;
     }
@@ -426,18 +467,7 @@ fn translate_key(
     // SAFETY: `layout` points at the live UCKeyboardLayout; all out pointers
     // are valid and `chars.len()` bounds the write.
     let status = unsafe {
-        ffi::UCKeyTranslate(
-            layout,
-            code,
-            ffi::kUCKeyActionDown,
-            modifiers,
-            keyboard_type,
-            ffi::kUCKeyTranslateNoDeadKeysMask,
-            &mut dead_key_state,
-            chars.len(),
-            &mut length,
-            chars.as_mut_ptr(),
-        )
+        ffi::UCKeyTranslate(layout, code, ffi::kUCKeyActionDown, modifiers, keyboard_type, ffi::kUCKeyTranslateNoDeadKeysMask, &mut dead_key_state, chars.len(), &mut length, chars.as_mut_ptr())
     };
     if status != 0 || length != 1 {
         return None;
@@ -446,10 +476,7 @@ fn translate_key(
 }
 
 /// The first virtual keycode (0..127) whose character is `target`, ignoring case.
-pub(crate) fn find_keycode_for_char(
-    target: char,
-    translate: impl Fn(u16) -> Option<char>,
-) -> Option<u16> {
+pub(crate) fn find_keycode_for_char(target: char, translate: impl Fn(u16) -> Option<char>) -> Option<u16> {
     (0u16..128).find(|&code| translate(code).is_some_and(|c| c.eq_ignore_ascii_case(&target)))
 }
 
@@ -491,14 +518,177 @@ mod tests {
 
     #[test]
     fn uppercase_output_still_matches() {
-        assert_eq!(
-            find_keycode_for_char('v', |code| (code == 30).then_some('V')),
-            Some(30)
-        );
+        assert_eq!(find_keycode_for_char('v', |code| (code == 30).then_some('V')), Some(30));
     }
 
     #[test]
     fn no_match_means_none() {
         assert_eq!(find_keycode_for_char('v', |_| Some('\u{0436}')), None);
+    }
+    /* ---- the pasteboard steps, on a board in memory (never the real clipboard) */
+
+    use std::cell::{Cell, RefCell};
+
+    /// A pasteboard in memory: its items, its change count, and what can go wrong.
+    struct Fake {
+        items: RefCell<Snapshot>,
+        changes: Cell<isize>,
+        /// Reads are denied (the macOS pasteboard privacy setting).
+        unreadable: bool,
+        /// More is on the board than a snapshot holds.
+        too_big: bool,
+        /// Writing fails (after the board was cleared, as on the real one).
+        write_fails: Cell<bool>,
+    }
+
+    fn text_item(text: &str) -> Vec<(String, Vec<u8>)> {
+        vec![("public.utf8-plain-text".to_string(), text.as_bytes().to_vec())]
+    }
+
+    /// The user copied a sentence and a picture.
+    fn users_clipboard() -> Snapshot {
+        vec![text_item("the user's own copied text"), vec![("public.png".to_string(), vec![1, 2, 3])]]
+    }
+
+    fn board() -> Fake {
+        Fake { items: RefCell::new(users_clipboard()), changes: Cell::new(7), unreadable: false, too_big: false, write_fails: Cell::new(false) }
+    }
+
+    impl Fake {
+        fn set(&self, items: Snapshot) {
+            *self.items.borrow_mut() = items;
+            self.changes.set(self.changes.get() + 1);
+        }
+        fn holds(&self) -> Snapshot {
+            self.items.borrow().clone()
+        }
+    }
+
+    impl Board for Fake {
+        fn change_count(&self) -> isize {
+            self.changes.get()
+        }
+        fn snapshot(&self) -> Option<Saved> {
+            (!self.unreadable).then(|| Saved { items: self.holds(), whole: !self.too_big })
+        }
+        fn write_transient(&self, text: &str) -> bool {
+            if self.write_fails.get() {
+                self.set(Vec::new());
+                return false;
+            }
+            self.set(vec![text_item(text)]);
+            true
+        }
+        fn restore(&self, saved: &Snapshot) {
+            self.set(saved.clone());
+        }
+    }
+
+    fn fresh() -> PasteState {
+        PasteState { generation: 0, pending: None }
+    }
+
+    #[test]
+    fn ghost_run_flows_paste_puts_the_users_clipboard_back_on_every_path() {
+        // The paste went out: a moment later the user's clipboard is back, item for item.
+        let (b, mut state) = (board(), fresh());
+        let generation = load(&b, &mut state, "Flow's text", true).unwrap();
+        assert_eq!(b.holds(), vec![text_item("Flow's text")], "the app reads Flow's text for the paste");
+        settle(&b, &mut state, generation);
+        assert_eq!(b.holds(), users_clipboard());
+        assert!(state.pending.is_none());
+
+        // The keystroke could not be sent: back at once.
+        let (b, mut state) = (board(), fresh());
+        load(&b, &mut state, "Flow's text", true).unwrap();
+        unload(&b, &mut state);
+        assert_eq!(b.holds(), users_clipboard());
+
+        // The text could not be written (the board was cleared on the way): back at once.
+        let (b, mut state) = (board(), fresh());
+        b.write_fails.set(true);
+        assert!(load(&b, &mut state, "Flow's text", true).is_err());
+        assert_eq!(b.holds(), users_clipboard());
+        assert!(state.pending.is_none());
+
+        // The clipboard cannot be saved first (reads denied, or too much on
+        // it): Flow's own typing does not paste at all, and touches nothing.
+        for (unreadable, too_big) in [(true, false), (false, true)] {
+            let (mut b, mut state) = (board(), fresh());
+            (b.unreadable, b.too_big) = (unreadable, too_big);
+            assert!(load(&b, &mut state, "Flow's text", true).is_err());
+            assert_eq!((b.holds(), b.change_count()), (users_clipboard(), 7), "nothing was written");
+            assert_eq!(state.generation, 0);
+        }
+
+        // Two pastes in a row, the second before the first was put back: what
+        // comes back is the user's clipboard, not Flow's first text.
+        let (b, mut state) = (board(), fresh());
+        let first = load(&b, &mut state, "one", true).unwrap();
+        let second = load(&b, &mut state, "two", true).unwrap();
+        settle(&b, &mut state, first);
+        assert_eq!(b.holds(), vec![text_item("two")], "the first paste's timer does nothing: the second paste is still being read");
+        settle(&b, &mut state, second);
+        assert_eq!(b.holds(), users_clipboard());
+
+        // Flow's paste is refused while dictated text waits to be put back
+        // (the copy saved before it is not whole): Flow writes nothing, and
+        // dictation's own restore still happens.
+        let (mut b, mut state) = (board(), fresh());
+        b.too_big = true;
+        let dictated = load(&b, &mut state, "dictated", false).unwrap();
+        assert!(load(&b, &mut state, "Flow's text", true).is_err());
+        assert_eq!(b.holds(), vec![text_item("dictated")], "Flow wrote nothing");
+        settle(&b, &mut state, dictated);
+        assert_eq!(b.holds(), users_clipboard());
+
+        // The user copies something after Flow's paste: theirs stays, never overwritten.
+        let (b, mut state) = (board(), fresh());
+        let generation = load(&b, &mut state, "Flow's text", true).unwrap();
+        b.set(vec![text_item("copied by the user meanwhile")]);
+        settle(&b, &mut state, generation);
+        assert_eq!(b.holds(), vec![text_item("copied by the user meanwhile")]);
+        // And a paste right after that saves the new one.
+        let generation = load(&b, &mut state, "Flow's text", true).unwrap();
+        settle(&b, &mut state, generation);
+        assert_eq!(b.holds(), vec![text_item("copied by the user meanwhile")]);
+    }
+
+    #[test]
+    fn ghost_run_flows_typing_never_leaves_its_text_on_the_clipboard() {
+        // When the paste cannot be done, Flow's own typing takes the
+        // Accessibility path or fails. It has no third way.
+        let failed = || Err(PlatformError::Other("could not write to the clipboard".into()));
+        assert_eq!(only(Ok(()), || panic!("not asked")).ok(), Some(InsertMethod::Paste));
+        assert_eq!(only(failed(), || true).ok(), Some(InsertMethod::Accessibility));
+        assert!(only(failed(), || false).is_err());
+        // In the source: `insert_text_only` never copies to the clipboard, and
+        // dictation's `insert_text` still does (the user is told there).
+        let source = include_str!("insert.rs");
+        let body = |name: &str| {
+            let start = source.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("no {name}"));
+            let end = source[start..].find("\n}\n").map(|e| start + e).unwrap();
+            &source[start..end]
+        };
+        assert!(!body("insert_text_only").contains("copy_to_clipboard") && !body("insert_text_only").contains("paste_with_fallbacks"));
+        assert!(!body("only").contains("copy_to_clipboard"));
+        assert!(body("paste_with_fallbacks").contains("copy_to_clipboard"));
+    }
+
+    #[test]
+    fn dictation_still_pastes_when_the_clipboard_cannot_be_saved() {
+        // Dictation (`keep` off) is as it was: it pastes even when the
+        // pasteboard cannot be read, and puts back what it could save.
+        let (mut b, mut state) = (board(), fresh());
+        b.unreadable = true;
+        let generation = load(&b, &mut state, "dictated", false).unwrap();
+        assert_eq!(b.holds(), vec![text_item("dictated")]);
+        settle(&b, &mut state, generation);
+        assert_eq!(b.holds(), vec![text_item("dictated")], "nothing was saved, so nothing is put back");
+        let (mut b, mut state) = (board(), fresh());
+        b.too_big = true;
+        let generation = load(&b, &mut state, "dictated", false).unwrap();
+        settle(&b, &mut state, generation);
+        assert_eq!(b.holds(), users_clipboard(), "what fit is put back");
     }
 }

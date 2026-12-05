@@ -1,10 +1,10 @@
 /*
- * UpdateButton: a small "Update FlowShip" control for the title bar, like
+ * UpdateButton: a small "Reload to update" control for the title bar, like
  * Claude Desktop's relaunch-to-update button.
  *
  * New for FlowShip (no 21st.dev source). It stays out of the way until an
  * update is ready: then it shows the arrow-into-tray icon and a square
- * ready dot, and pressing it relaunches into the new version. Other states:
+ * ready dot, and pressing it reloads into the new version. Other states:
  * checking and downloading (quiet, with a stepped progress line), relaunching
  * (busy), and failed (a mark highlight; pressing retries). The dot is ink,
  * not red, because red only ever means the microphone is live.
@@ -23,12 +23,12 @@ export interface UpdateButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonE
   version?: string;
   /** Download progress, 0 to 1, while downloading. */
   progress?: number;
-  /** Label override. Default "Update FlowShip". */
+  /** Label override. Default "Reload to update". */
   label?: string;
 }
 
 export const UpdateButton = forwardRef<HTMLButtonElement, UpdateButtonProps>(function UpdateButton(
-  { state, version, progress = 0, label = 'Update FlowShip', className, ...props },
+  { state, version, progress = 0, label = 'Reload to update', className, ...props },
   ref,
 ) {
   if (state === 'idle') return null;
@@ -57,11 +57,11 @@ export const UpdateButton = forwardRef<HTMLButtonElement, UpdateButtonProps>(fun
         variant={failed ? 'danger' : 'secondary'}
         loading={state === 'installing'}
         icon={failed ? <PixelIcon name="warning" /> : <PixelIcon name="download" />}
-        title={ready ? `${version ? `FlowShip ${version}` : 'An update'} is ready. Relaunch to update.` : failed ? 'The update could not be installed. Try again.' : undefined}
+        title={ready ? `${version ? `FlowShip ${version}` : 'An update'} is ready. Reload to update.` : failed ? 'The update could not be installed. Try again.' : undefined}
         aria-label={ready ? `${label}, version ${version ?? 'new'} is ready, relaunches FlowShip` : undefined}
         {...props}
       >
-        {state === 'installing' ? 'Relaunching' : failed ? 'Update failed, retry' : label}
+        {state === 'installing' ? 'Reloading' : failed ? 'Update failed, retry' : label}
       </Button>
       {ready && (
         <span aria-hidden className="pointer-events-none absolute -top-[3px] -right-[3px] block bg-paper p-px">

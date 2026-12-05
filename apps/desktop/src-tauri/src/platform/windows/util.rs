@@ -22,34 +22,14 @@ pub(crate) fn reg_string(root: HKEY, subkey: &str, value: &str) -> Option<String
     let value = wide(value);
     let mut size = 0u32;
     // SAFETY: NUL-terminated strings that outlive the call; size query only.
-    let status = unsafe {
-        RegGetValueW(
-            root,
-            PCWSTR(subkey.as_ptr()),
-            PCWSTR(value.as_ptr()),
-            RRF_RT_REG_SZ,
-            None,
-            None,
-            Some(&mut size),
-        )
-    };
+    let status = unsafe { RegGetValueW(root, PCWSTR(subkey.as_ptr()), PCWSTR(value.as_ptr()), RRF_RT_REG_SZ, None, None, Some(&mut size)) };
     if status != ERROR_SUCCESS || size == 0 || size > 64 * 1024 {
         return None;
     }
     let mut buffer = vec![0u16; (size as usize).div_ceil(2) + 1];
     let mut size = u32::try_from(buffer.len() * 2).ok()?;
     // SAFETY: `buffer` holds `size` bytes; strings outlive the call.
-    let status = unsafe {
-        RegGetValueW(
-            root,
-            PCWSTR(subkey.as_ptr()),
-            PCWSTR(value.as_ptr()),
-            RRF_RT_REG_SZ,
-            None,
-            Some(buffer.as_mut_ptr().cast()),
-            Some(&mut size),
-        )
-    };
+    let status = unsafe { RegGetValueW(root, PCWSTR(subkey.as_ptr()), PCWSTR(value.as_ptr()), RRF_RT_REG_SZ, None, Some(buffer.as_mut_ptr().cast()), Some(&mut size)) };
     (status == ERROR_SUCCESS).then(|| from_wide(&buffer))
 }
 
@@ -76,10 +56,7 @@ mod tests {
 
     #[test]
     fn stems() {
-        assert_eq!(
-            file_stem(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-            "chrome"
-        );
+        assert_eq!(file_stem(r"C:\Program Files\Google\Chrome\Application\chrome.exe"), "chrome");
         assert_eq!(file_stem("C:/x/My.App.exe"), "My.App");
         assert_eq!(file_stem("notepad"), "notepad");
         assert_eq!(file_stem(""), "");

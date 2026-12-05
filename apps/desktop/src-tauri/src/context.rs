@@ -8,13 +8,125 @@ use flowship_core::DictEntry;
 /// only matters if a dictated word sounds like it, and `apply_context_names`
 /// already requires a close phonetic match.
 const NOT_NAMES: &[&str] = &[
-    "The", "This", "That", "These", "Those", "There", "Then", "Than", "They", "Them", "Their", "What", "When", "Where", "Which", "Who", "Why", "How",
-    "And", "But", "For", "Not", "You", "Your", "Yours", "Our", "Ours", "His", "Her", "Hers", "Its", "Was", "Were", "Are", "Has", "Have", "Had", "Will",
-    "Would", "Could", "Should", "Can", "May", "Might", "Must", "Shall", "Did", "Does", "Done", "Yes", "Yeah", "Okay", "Hey", "Hello", "Hi", "Dear",
-    "Thanks", "Thank", "Please", "Sorry", "Best", "Regards", "Cheers", "Sent", "From", "Subject", "Reply", "Forward", "Inbox", "Draft", "Drafts",
-    "Today", "Tomorrow", "Yesterday", "Just", "Now", "New", "Also", "Some", "All", "Any", "One", "Two", "Three", "With", "Without", "About", "After",
-    "Before", "Into", "Over", "Under", "Here", "Well", "Good", "Great", "Sure", "Let", "Lets", "Let's", "Maybe", "Message", "Messages", "Chat",
-    "Search", "Settings", "File", "Edit", "View", "Window", "Help", "Home", "Untitled", "Close", "Open", "Save", "Cancel", "Send", "Share",
+    "The",
+    "This",
+    "That",
+    "These",
+    "Those",
+    "There",
+    "Then",
+    "Than",
+    "They",
+    "Them",
+    "Their",
+    "What",
+    "When",
+    "Where",
+    "Which",
+    "Who",
+    "Why",
+    "How",
+    "And",
+    "But",
+    "For",
+    "Not",
+    "You",
+    "Your",
+    "Yours",
+    "Our",
+    "Ours",
+    "His",
+    "Her",
+    "Hers",
+    "Its",
+    "Was",
+    "Were",
+    "Are",
+    "Has",
+    "Have",
+    "Had",
+    "Will",
+    "Would",
+    "Could",
+    "Should",
+    "Can",
+    "May",
+    "Might",
+    "Must",
+    "Shall",
+    "Did",
+    "Does",
+    "Done",
+    "Yes",
+    "Yeah",
+    "Okay",
+    "Hey",
+    "Hello",
+    "Hi",
+    "Dear",
+    "Thanks",
+    "Thank",
+    "Please",
+    "Sorry",
+    "Best",
+    "Regards",
+    "Cheers",
+    "Sent",
+    "From",
+    "Subject",
+    "Reply",
+    "Forward",
+    "Inbox",
+    "Draft",
+    "Drafts",
+    "Today",
+    "Tomorrow",
+    "Yesterday",
+    "Just",
+    "Now",
+    "New",
+    "Also",
+    "Some",
+    "All",
+    "Any",
+    "One",
+    "Two",
+    "Three",
+    "With",
+    "Without",
+    "About",
+    "After",
+    "Before",
+    "Into",
+    "Over",
+    "Under",
+    "Here",
+    "Well",
+    "Good",
+    "Great",
+    "Sure",
+    "Let",
+    "Lets",
+    "Let's",
+    "Maybe",
+    "Message",
+    "Messages",
+    "Chat",
+    "Search",
+    "Settings",
+    "File",
+    "Edit",
+    "View",
+    "Window",
+    "Help",
+    "Home",
+    "Untitled",
+    "Close",
+    "Open",
+    "Save",
+    "Cancel",
+    "Send",
+    "Share",
 ];
 
 /// Most names Smart mode will use from one context.
@@ -144,10 +256,7 @@ mod tests {
 
     #[test]
     fn contextual_strings_put_dictionary_first_and_dedupe() {
-        let dict = vec![
-            DictEntry { term: "FlowShip".into(), heard_as: None },
-            DictEntry { term: "kubectl".into(), heard_as: Some("cube cuddle".into()) },
-        ];
+        let dict = vec![DictEntry { term: "FlowShip".into(), heard_as: None }, DictEntry { term: "kubectl".into(), heard_as: Some("cube cuddle".into()) }];
         let names = vec!["Ashlee".to_string(), "flowship".to_string()];
         assert_eq!(contextual_strings(&dict, &names, 100), vec!["FlowShip", "kubectl", "Ashlee"]);
         assert_eq!(contextual_strings(&dict, &names, 1), vec!["FlowShip"]);
@@ -178,7 +287,13 @@ fn read_own_name() -> Option<String> {
     }
 }
 
-#[cfg(not(unix))]
+/// Windows: the account's display name (idea 9, `platform::windows`).
+#[cfg(windows)]
+fn read_own_name() -> Option<String> {
+    crate::platform::windows::own_full_name()
+}
+
+#[cfg(not(any(unix, windows)))]
 fn read_own_name() -> Option<String> {
     None
 }

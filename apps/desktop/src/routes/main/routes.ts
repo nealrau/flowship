@@ -94,12 +94,14 @@ export type SettingsSection =
   | 'language'
   | 'speech'
   | 'polish'
+  | 'performance'
   | 'history'
   | 'appearance'
   | 'updates'
   | 'privacy'
   | 'agent'
   | 'other-agents'
+  | 'account'
   | 'about';
 
 export interface SectionInfo {
@@ -116,14 +118,18 @@ export const SETTINGS_SECTIONS: readonly SectionInfo[] = [
   { id: 'bubble', label: 'Speech bubble', icon: 'bubble', keywords: 'overlay pill indicator' },
   { id: 'cleanup', label: 'Cleanup', icon: 'polish', keywords: 'filler words backtrack spoken formatting learn corrections' },
   { id: 'language', label: 'Language', icon: 'language', keywords: 'english spanish locale' },
-  { id: 'speech', label: 'Speech engine and models', icon: 'waveform', keywords: 'parakeet apple speech download model engine' },
-  { id: 'polish', label: 'Polish model', icon: 'chip', keywords: 'language model apple intelligence foundation' },
+  { id: 'speech', label: 'Speech engine and models', icon: 'waveform', keywords: 'sounder parakeet whisper apple speech download model engine' },
+  { id: 'polish', label: 'Polish model', icon: 'chip', keywords: 'helm tiller language model apple intelligence foundation' },
+  { id: 'performance', label: 'Performance', icon: 'power', keywords: 'battery quality balanced speed memory laptop older low power device model size download' },
   { id: 'history', label: 'History', icon: 'history', keywords: 'retention keep delete days' },
   { id: 'appearance', label: 'Appearance and startup', icon: 'sun', keywords: 'theme dark light launch at login' },
   { id: 'updates', label: 'Updates', icon: 'download', keywords: 'version channel stable dev check' },
   { id: 'privacy', label: 'Privacy', icon: 'shield', keywords: 'network telemetry offline data' },
-  { id: 'agent', label: 'Agent', icon: 'agent', keywords: 'watch ninja background cursor remote model execution' },
+  // "ninja" stays a hidden keyword here and in the Agent pages (alias): Ghost
+  // mode was called Ninja before, and a search for the old name still finds it.
+  { id: 'agent', label: 'Agent', icon: 'agent', keywords: 'watch ghost ninja background cursor remote model execution' },
   { id: 'other-agents', label: 'Other agents', icon: 'link', keywords: 'mcp claude code codex claude desktop plugin computer use clients connect' },
+  { id: 'account', label: 'Account and plan', icon: 'user', keywords: 'premium free plan subscription sign in google billing pay' },
   { id: 'about', label: 'About', icon: 'info', keywords: 'version license github source' },
 ];
 
@@ -132,10 +138,10 @@ const SECTION_IDS = new Set<string>(SETTINGS_SECTIONS.map((s) => s.id));
 /** Settings sections too big for one page, split into pages with tabs at the top. */
 export const SECTION_PAGES: Partial<Record<SettingsSection, readonly PageInfo[]>> = {
   agent: [
-    { id: 'permissions', label: 'Permissions', icon: 'shield', keywords: 'watch ninja manual auto rogue custom' },
+    { id: 'permissions', label: 'Permissions', icon: 'shield', keywords: 'watch ghost ninja manual auto rogue custom' },
     { id: 'rules', label: 'Custom rules', icon: 'mode-custom', keywords: 'ask allow trusted folders sites tools' },
     { id: 'voice', label: 'Voice', icon: 'sound-on', keywords: 'spoken replies voices pace download' },
-    { id: 'wake', label: 'Wake word', icon: 'mic', keywords: 'hey flow trigger dictate call agent code ninja' },
+    { id: 'wake', label: 'Wake word', icon: 'mic', keywords: 'hey flow trigger dictate call agent code ghost ninja' },
     { id: 'folders', label: 'Folders', icon: 'folder', keywords: 'approved folders files' },
     { id: 'remote', label: 'Remote model', icon: 'runs-cloud', keywords: 'leaves your mac provider key cloud' },
   ],

@@ -3,6 +3,7 @@
  * visited step is finished or still needs attention. Pure functions only, so
  * the rail, the steps, and the summary on the last step agree.
  */
+import type { InstallPlan } from '@/bridge/areas/device';
 import type { AgentPlan, ModelInfo, PermissionStatus, PushKey, Settings } from '@/bridge/types';
 import brand from '../../../../../brand.json';
 
@@ -10,7 +11,13 @@ import brand from '../../../../../brand.json';
 export const APP = brand.name;
 export const FLOW = brand.assistantName;
 
-export const STEPS = ['hello', 'permissions', 'key', 'models', 'chat', 'modes', 'ready'] as const;
+/**
+ * The setup downloads in one place: the pass in the This Mac (This PC) step, right after the choice it downloads for
+ * (builder-device). There is no separate step for the speech model and the voices: they are lines of that pass.
+ * The account step (sign in with Google, or continue free) comes right after hello. Step names are lower case letters
+ * only: the setup remembers its step by name across restarts (system_onboarding_remember checks that).
+ */
+export const STEPS = ['hello', 'account', 'permissions', 'key', 'device', 'chat', 'modes', 'ready'] as const;
 export type StepId = (typeof STEPS)[number];
 export type Platform = 'macos' | 'windows';
 
@@ -18,12 +25,14 @@ export function stepTitle(step: StepId, platform: Platform): string {
   switch (step) {
     case 'hello':
       return 'Hello';
+    case 'account':
+      return 'Account';
     case 'permissions':
       return 'Permissions';
     case 'key':
       return platform === 'windows' ? 'Talk key' : 'fn key';
-    case 'models':
-      return 'Speech and voice';
+    case 'device':
+      return platform === 'windows' ? 'This PC' : 'This Mac';
     case 'chat':
       return 'Getting to know you';
     case 'modes':
@@ -66,7 +75,7 @@ export function deviceWord(platform: Platform): string {
   return platform === 'windows' ? 'this PC' : 'this Mac';
 }
 
-/** Microphone and Accessibility on macOS; only the microphone on Windows. */
+/** The permissions the setup cannot go on without: Microphone and Accessibility on macOS; only the microphone on Windows. Screen Recording is asked in the same pass but never blocks the setup (macOS often applies it only after a restart). */
 export function permissionsOk(p: PermissionStatus | null, platform: Platform): boolean | null {
   if (!p) return null;
   return p.microphone === 'granted' && (platform === 'windows' || p.accessibility === 'granted');
@@ -90,12 +99,30 @@ export function speechOk(models: readonly ModelInfo[], settings: Settings | null
   return chosenSpeechModel(models, settings)?.status === 'ready';
 }
 
-/** The models step is done: the speech model and Flow's voice are both here (the voice is required). */
-export function modelsOk(models: readonly ModelInfo[], settings: Settings | null): boolean | null {
-  const speech = speechOk(models, settings);
-  if (speech === null) return null;
-  const voiceReady = models.filter((m) => m.kind === 'voice').every((m) => m.status === 'ready' || m.status === 'unsupported');
-  return speech && voiceReady;
+/**
+ * The This Mac step is done when the pass's plan (device_install_plan) has nothing left to fetch: what the person's
+ * choice needs is on the disk. Only the plan decides, so a model the choice does not use (the Phonon voices on Longest
+ * battery, which speaks with the Mac voice) never marks the setup. Null while the plan is read.
+ */
+export function installOk(plan: InstallPlan | null): boolean | null {
+  if (!plan) return null;
+  return plan.items.every((i) => i.status === 'installed');
+}
+
+/** Which visited steps are done (true), still need the person (false: "needs attention"), or are not known yet (null). The downloads count through the pass's plan only. */
+export function stepAttention(input: { permissions: PermissionStatus | null; settings: Settings | null; models?: readonly ModelInfo[]; plan: InstallPlan | null; platform: Platform }): Record<StepId, boolean | null> {
+  const { permissions, settings, plan, platform } = input;
+  return {
+    hello: true,
+    // Never needs attention: continuing free is a finished choice.
+    account: true,
+    permissions: permissionsOk(permissions, platform),
+    key: keyOk(permissions, settings, platform),
+    device: installOk(plan),
+    chat: true,
+    modes: true,
+    ready: true,
+  };
 }
 
 /** The mock (and any bridge) may mutate plan objects it already sent, so keep our own copy. */

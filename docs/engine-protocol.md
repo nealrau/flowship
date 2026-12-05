@@ -1,6 +1,6 @@
 # flowship-engine protocol
 
-`flowship-engine` is FlowShip's Swift helper process. It owns everything that needs Apple's Swift-only frameworks: microphone capture (AVAudioEngine), on-device speech recognition (Speech, SpeechAnalyzer), the interface sounds, Flow's spoken replies (AVSpeechSynthesizer, and playback of audio made by the Phonon voices in Rust), and the on-device language model (FoundationModels). The Rust core starts it as a Tauri sidecar and talks to it over stdio, one JSON object per line.
+`flowship-engine` is FlowShip's Swift helper process. It owns everything that needs Apple's Swift-only frameworks: microphone capture (AVAudioEngine), on-device speech recognition (Speech, SpeechAnalyzer), the interface sounds, Flow's spoken replies (AVSpeechSynthesizer, and playback of audio made by Hailer (the Phonon voices) in Rust), and the on-device language model (FoundationModels). The Rust core starts it as a Tauri sidecar and talks to it over stdio, one JSON object per line.
 
 Source: `apps/desktop/engine`. Measured results: `apps/desktop/engine/BENCHMARK.md`. Protocol version: 1 (reported by `hello`).
 
@@ -189,7 +189,7 @@ Result: `{ voice }`, the identifier that will speak, as soon as speaking is sche
 
 ### voice.begin
 
-Starts a reply whose audio comes from the caller (the Phonon voices, made by the `flowship-voice` worker and forwarded by the app). Cuts off whatever is playing.
+Starts a reply whose audio comes from the caller (Hailer's voices, made by the `flowship-voice` worker and forwarded by the app). Cuts off whatever is playing.
 
 | Param | Type | Default |
 |---|---|---|
@@ -265,7 +265,7 @@ Applies a spoken instruction to selected text ("make this more formal", "transla
 | `appName` | string | none |
 | `timeoutMs` | int | `8000` |
 
-Result: `{ text, latencyMs }` where `text` is only the replacement. Errors as for `llm.polish` (without the input-overlap check).
+Result: `{ text, latencyMs }` where `text` is only the replacement. Errors as for `llm.polish` (without the input-overlap check). The model worker adds `cut_off`: the answer ran out of room before it was finished. Nothing is returned, and the app leaves the selection as it was and says why. For `llm.polish` the same case is `too_long`, and the app types the Light cleanup with a note.
 
 ### llm.plan
 
@@ -389,7 +389,7 @@ No params. Replies `{}`, then stops any recording and exits with status 0.
 ### Audio files
 
 - Written to `~/Library/Caches/FlowShip/audio/<sessionId>.wav` (override the folder with `FLOWSHIP_AUDIO_DIR`). The folder is created with mode 0700, files with mode 0600.
-- 16 kHz, mono, 16-bit PCM WAV with a standard 44-byte header. The header sizes are written when the session stops, is cancelled, or the engine shuts down; a crash leaves a file readable up to the last flush (about once per second).
+- 16 kHz, mono, 16-bit PCM WAV with a standard 44-byte header. The header sizes are written when the session stops, is cancelled, or the engine shuts down; a crash leaves a file readable up to the last flush. The data is flushed about every 200 ms (6,400 bytes), so FlowShip can read the recording as it grows for live words (L45); the bytes of the file do not depend on the flush size.
 - The file holds the audio after automatic gain (what the recognizer heard) and starts at the first real sample.
 - The engine never deletes these files. The app owns cleanup (after undo windows and retries are over).
 

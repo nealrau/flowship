@@ -107,11 +107,20 @@ export function assistantLine(text: string): string {
   return `${text.replace(/\n+$/, '')}\n`;
 }
 
-export function usageText(usage: { inputTokens: number; outputTokens: number }): string {
-  return `${usage.inputTokens.toLocaleString()} tokens in, ${usage.outputTokens.toLocaleString()} tokens out`;
+/** Token counts; the cache fields come only when the provider read or wrote its prompt cache. */
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
 }
 
-export function doneLine(usage?: { inputTokens: number; outputTokens: number }): string {
+export function usageText(usage: TokenUsage): string {
+  const cached = usage.cacheReadTokens ? ` (${usage.cacheReadTokens.toLocaleString()} read from the cache, which costs much less)` : '';
+  return `${usage.inputTokens.toLocaleString()} tokens in${cached}, ${usage.outputTokens.toLocaleString()} tokens out`;
+}
+
+export function doneLine(usage?: TokenUsage): string {
   return `\n${ansi.slate('#')} ${ansi.slate(usage ? `Done. ${usageText(usage)}.` : 'Done.')}\n`;
 }
 

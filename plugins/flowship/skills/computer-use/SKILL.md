@@ -10,7 +10,8 @@ Flow is the assistant inside FlowShip, a local app for macOS. Its MCP server (`f
 ## Before you start
 
 1. Call `status`. If FlowShip is not running, or "Let other agents use Flow" is off, or this app has not been allowed yet, tell the user exactly what to do: open FlowShip, go to Settings, Other agents, turn the switch on, and allow this app when FlowShip asks.
-2. If `status` shows Accessibility is missing, ask the user to grant it to FlowShip in System Settings, Privacy and Security, Accessibility.
+2. If the server's instructions say FlowShip's first-time setup is not finished, and `setup_next`, `setup_answer`, and `setup_skip` are in your tool list, offer to finish it now. Call `setup_next`, ask the user its question in plain words, and pass what they say to `setup_answer` (or call `setup_skip` if they would rather skip it). Repeat until setup is complete; the setup tools then disappear. A permission question opens a System Settings pane for the user to grant themselves; do not try to grant it for them.
+3. If `status` shows Accessibility is missing, ask the user to grant it to FlowShip in System Settings, Privacy and Security, Accessibility.
 
 ## Read, then act by element
 
