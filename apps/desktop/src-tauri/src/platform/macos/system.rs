@@ -379,12 +379,34 @@ mod tests {
         }
     }
 
+    /// Whether this user has a stored Globe key setting at all.
+    fn globe_setting_is_stored() -> bool {
+        let key = CFString::new(GLOBE_KEY);
+        let domain = CFString::new(GLOBE_DOMAIN);
+        // SAFETY: live CFStrings; the +1 value, if any, is released by the wrapper.
+        let raw = unsafe {
+            ffi::CFPreferencesAppSynchronize(domain.as_concrete_TypeRef());
+            ffi::CFPreferencesCopyAppValue(key.as_concrete_TypeRef(), domain.as_concrete_TypeRef())
+        };
+        if raw.is_null() {
+            return false;
+        }
+        // SAFETY: non-null +1 reference that we now own.
+        drop(unsafe { CFType::wrap_under_create_rule(raw) });
+        true
+    }
+
     /// Reads only: the reader agrees with HIToolbox about this Mac's setting.
     #[test]
     fn the_globe_reader_agrees_with_hitoolbox() {
         let ours = globe_key_action();
         assert_ne!(ours, GlobeKeyAction::Unknown);
-        if let Some(theirs) = hitoolbox_value() {
+        // Compared when a setting is stored. With none stored, what the system falls back to depends on the
+        // machine: a Mac with a Globe key opens the emoji picker, and a virtual machine without that key (a
+        // CI runner) reports "do nothing". The stored values are what FlowShip reads and writes.
+        if let Some(theirs) = hitoolbox_value()
+            && globe_setting_is_stored()
+        {
             assert_eq!(globe_action_from_pref(Some(i64::from(theirs))), ours, "HIToolbox says {theirs}");
         }
         assert!(hitoolbox_setter().is_some(), "the setter Keyboard settings uses is there on this macOS");

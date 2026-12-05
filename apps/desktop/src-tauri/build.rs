@@ -56,7 +56,21 @@ fn main() {
         sidecar(&manifest_dir, &target, &LLM_WINDOWS);
     }
 
-    tauri_build::build();
+    // Windows (MSVC): the application manifest asks for version 6 of the common controls, which the dialogs
+    // need. tauri-build puts it only into the app's own executable, so the test executables started without
+    // it and stopped before the first test (STATUS_ENTRYPOINT_NOT_FOUND on the first CI run on Windows). The
+    // same manifest (windows-app-manifest.xml, tauri-build's own file) is now given to the linker for every
+    // executable of this package, and tauri-build is told not to add its copy, since two would not link.
+    if target_os_is_windows && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        let manifest = manifest_dir.join("windows-app-manifest.xml");
+        println!("cargo::rerun-if-changed={}", manifest.display());
+        println!("cargo::rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo::rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+        let attributes = tauri_build::Attributes::new().windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest());
+        tauri_build::try_build(attributes).expect("the tauri build script failed");
+    } else {
+        tauri_build::build();
+    }
 }
 
 fn tray_icons(manifest_dir: &Path) {
