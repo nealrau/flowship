@@ -629,10 +629,10 @@ mod tests {
         assert_eq!(map.iter().find(|s| s.id == "history").unwrap().leaves, Leaves::Never);
         let json = serde_json::to_value(&map[0]).unwrap();
         assert_eq!(json["leaves"], "asks-first");
-        // L51: what a task sends on Premium names every company on the route (brand.json).
+        // L51: what a task sends on Premium names every company on every route (brand.json).
         for id in ["screen", "front"] {
             let note = &map.iter().find(|s| s.id == id).unwrap().note;
-            assert!(note.contains("on Premium through FlowShip's service and OpenRouter to Anthropic"), "{id}: {note}");
+            assert!(note.contains("on Premium through FlowShip's service to Anthropic (directly or through OpenRouter) or to OpenAI"), "{id}: {note}");
         }
     }
 

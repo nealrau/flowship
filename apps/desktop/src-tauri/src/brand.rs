@@ -41,7 +41,14 @@ pub struct ModelName {
     /// The id the Premium service lists.
     #[serde(default)]
     pub id: Option<String>,
-    /// For the "premiumRoute" entry: every company a Premium request passes through, in order (L51).
+    /// For the "premiumRoute" entry: every way a Premium request can go, company by company (L51).
+    #[serde(default)]
+    pub routes: Vec<RoutePath>,
+}
+
+/// One way a Premium request can go: from FlowShip's service to the models' maker.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct RoutePath {
     #[serde(default)]
     pub route: Vec<RouteStop>,
 }
@@ -151,18 +158,48 @@ pub fn premium_ids() -> (&'static str, &'static str) {
     (id("flagship", "flow-flagship"), id("clipper", "flow-clipper"))
 }
 
-/// Where a Premium request goes, from brand.json's route (L51): "through FlowShip's service and
-/// OpenRouter to Anthropic". Every company on the route, in order.
+/// Where a Premium request goes, from brand.json's routes (L51), in the words of
+/// packages/ui/src/lib/premium-route.ts (premiumRouteWords): "through FlowShip's service to Anthropic
+/// (directly or through OpenRouter) or to OpenAI". Every company on every route.
 pub fn premium_route_words() -> String {
-    let route = model("premiumRoute").map(|m| m.route.as_slice()).unwrap_or_default();
-    let Some((last, before)) = route.split_last() else { return "through FlowShip's service".to_string() };
-    let names: Vec<&str> = before.iter().map(|s| s.what.as_deref().unwrap_or(&s.company)).collect();
-    let through = match names.as_slice() {
+    let routes = model("premiumRoute").map(|m| m.routes.as_slice()).unwrap_or_default();
+    let name = |s: &RouteStop| s.what.clone().unwrap_or_else(|| s.company.clone());
+    let start = routes.first().and_then(|r| r.route.first()).map(name).unwrap_or_else(|| "FlowShip's service".to_string());
+    let or = |items: &[String]| match items {
         [] => String::new(),
-        [one] => (*one).to_string(),
-        [rest @ .., end] => format!("{} and {end}", rest.join(", ")),
+        [one] => one.clone(),
+        [a, b] => format!("{a} or {b}"),
+        [rest @ .., end] => format!("{} or {end}", rest.join(", ")),
     };
-    format!("through {through} to {}", last.company)
+    // Each maker once, with the companies in between on each route to it ("" when direct).
+    let mut makers: Vec<(String, Vec<String>)> = Vec::new();
+    for r in routes {
+        let Some((last, rest)) = r.route.split_last() else { continue };
+        let between = rest.iter().skip(1).map(name).collect::<Vec<_>>().join(" and ");
+        match makers.iter_mut().find(|(m, _)| *m == last.company) {
+            Some((_, list)) => list.push(between),
+            None => makers.push((last.company.clone(), vec![between])),
+        }
+    }
+    if let [(maker, between)] = makers.as_slice()
+        && between.iter().all(|b| !b.is_empty())
+    {
+        return format!("through {start} and {} to {maker}", or(between));
+    }
+    let ways: Vec<String> = makers
+        .iter()
+        .map(|(maker, between)| {
+            let through: Vec<String> = between.iter().filter(|b| !b.is_empty()).cloned().collect();
+            if through.is_empty() {
+                format!("to {maker}")
+            } else if through.len() == between.len() {
+                format!("through {} to {maker}", or(&through))
+            } else {
+                format!("to {maker} (directly or through {})", or(&through))
+            }
+        })
+        .collect();
+    format!("through {start} {}", ways.join(" or "))
 }
 
 /// Our name for a Premium model id ("Flagship" for "flow-flagship"), or the id itself for any other model.
@@ -201,10 +238,10 @@ mod tests {
             assert_eq!(with_real(local, "x"), format!("{name} ({real})"));
         }
         assert_eq!(premium_ids(), ("flow-flagship", "flow-clipper"));
-        assert_eq!(premium_route_words(), "through FlowShip's service and OpenRouter to Anthropic");
+        assert_eq!(premium_route_words(), "through FlowShip's service to Anthropic (directly or through OpenRouter) or to OpenAI");
         for key in ["flagship", "clipper"] {
             let m = model(key).unwrap();
-            assert_eq!((m.runs_on.is_some(), m.maker.as_deref()), (true, Some("Anthropic")), "{key} names its real model and maker");
+            assert_eq!((m.runs_on.is_some(), m.maker.as_deref()), (true, Some("Anthropic or OpenAI")), "{key} names its real models and makers");
         }
         assert_eq!((premium_name("flow-flagship"), premium_name("flow-clipper"), premium_name("claude-opus-5-5")), ("Flagship", "Clipper", "claude-opus-5-5"));
         assert_eq!((model("flagship").unwrap().name.as_str(), model("clipper").unwrap().name.as_str()), ("Flagship", "Clipper"));

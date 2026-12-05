@@ -45,7 +45,7 @@ const models = brand.models ?? {};
 const named = Object.fromEntries(Object.entries(models).filter(([key]) => key !== 'premiumRoute'));
 const open = Object.values(named).filter((m) => m.local);
 const premium = Object.values(named).filter((m) => m.id);
-const route = models.premiumRoute?.route ?? [];
+const routes = models.premiumRoute?.routes ?? [];
 /** True only if brand.json says FlowShip made one of the models (none today). */
 const MADE_BY_FLOWSHIP = Object.values(named).some((m) => m.maker === brand.name);
 {
@@ -54,14 +54,27 @@ const MADE_BY_FLOWSHIP = Object.values(named).some((m) => m.maker === brand.name
   for (const [key, m] of Object.entries(named)) {
     if (!m.name || !m.for || !m.maker || !m.runsOn) errors.push(`brand.json: the model "${key}" needs a name, what it is for, the real model it runs on and its maker.`);
     if (m.local && !m.size) errors.push(`brand.json: the open model "${key}" needs its size.`);
-    if (m.id && !m.upstream) errors.push(`brand.json: the Premium model "${key}" needs the upstream id the service asks for.`);
+    // A Premium model names every real model it can run on, its maker, and the id each provider is asked for.
+    if (m.id && !(Array.isArray(m.realModels) && m.realModels.length && m.realModels.every((r) => r.runsOn && r.maker && r.upstream && Object.keys(r.upstream).length))) {
+      errors.push(`brand.json: the Premium model "${key}" needs realModels: each real model it can run on, its maker, and the id each provider is asked for.`);
+    }
+    if (m.id && Array.isArray(m.realModels) && m.realModels.some((r) => !m.runsOn.includes(r.runsOn))) errors.push(`brand.json: "${key}" must name every real model it runs on in runsOn.`);
     if (!m.local && !m.id) errors.push(`brand.json: the model "${key}" is neither an open model (local) nor a Premium one (id).`);
   }
   for (const key of ['flagship', 'clipper']) if (!models[key]?.id) errors.push(`brand.json: Premium needs "${key}" with its id.`);
-  // The route: from FlowShip's service, through each company in between, to the models' maker.
-  if (route.length < 2 || route[0]?.company !== brand.name) errors.push(`brand.json: premiumRoute must start at ${brand.name}'s service.`);
-  const makers = new Set(premium.map((m) => m.maker));
-  if (makers.size !== 1 || route.at(-1)?.company !== [...makers][0]) errors.push("brand.json: premiumRoute must end at the Premium models' maker.");
+  // Every route: from FlowShip's service, through each company in between, to the maker of the models it serves.
+  // Each provider a real model names has a route, and each route serves both tiers.
+  if (!routes.length) errors.push('brand.json: premiumRoute must list every route a Premium request can take.');
+  for (const r of routes) {
+    const route = r.route ?? [];
+    if (route.length < 2 || route[0]?.company !== brand.name) errors.push(`brand.json: premiumRoute's ${r.provider} route must start at ${brand.name}'s service.`);
+    for (const m of premium) {
+      const served = (m.realModels ?? []).filter((x) => x.upstream?.[r.provider]);
+      if (served.length !== 1) errors.push(`brand.json: "${m.name}" needs exactly one real model for the ${r.provider} route.`);
+      else if (route.at(-1)?.company !== served[0].maker) errors.push(`brand.json: premiumRoute's ${r.provider} route must end at the maker of the models it serves (${served[0].maker}).`);
+    }
+  }
+  for (const m of premium) for (const x of m.realModels ?? []) for (const p of Object.keys(x.upstream ?? {})) if (!routes.some((r) => r.provider === p)) errors.push(`brand.json: "${m.name}" runs on ${x.runsOn} through ${p}, which premiumRoute does not list.`);
 }
 
 /** Our names, as words ("Sounder" covers "Sounder Europe"). */

@@ -6,17 +6,17 @@
  * own names (they are other companies' names).
  */
 import brandJson from '../../../../brand.json';
-import { premiumRouteSentence, premiumThrough, type PremiumNames } from '@ui/lib/premium-route';
+import { premiumRouteSentence, premiumRouteWords, premiumRunsOnLine, type PremiumNames, type RealModel } from '@ui/lib/premium-route';
 
 export interface ModelName {
   /** Our name, such as "Sounder". */
   name: string;
-  /** The real model it runs on, such as "Parakeet TDT 0.6B v2", or for Premium "Claude Sonnet 5.5". */
+  /** The real model it runs on, such as "Parakeet TDT 0.6B v2", or for Premium every one ("Claude Sonnet 5.5 or GPT-6.2 Sol"). */
   runsOn?: string;
   /** Who made the real model ("NVIDIA", "Anthropic"). None of them is FlowShip. */
   maker?: string;
-  /** For Premium: the model id the service asks its upstream for. */
-  upstream?: string;
+  /** For Premium: each real model it can run on, its maker, and the id each provider is asked for. */
+  realModels?: (RealModel & { upstream: Record<string, string> })[];
   /** Its size in words, such as "0.6 billion parameters". */
   size?: string;
   /** The model's id on this device. */
@@ -70,14 +70,15 @@ export const PREMIUM_NAMES: PremiumNames = { flagship: named.flagship, clipper: 
 
 /**
  * Said wherever Premium is offered or shown as active (L51): "Premium runs on Claude Sonnet 5.5 and Claude Haiku 5.5
- * from Anthropic. What a task sends goes through FlowShip's service and OpenRouter to them."
+ * from Anthropic, or GPT-6.2 Sol and GPT-6 Luna from OpenAI. What a task sends goes through FlowShip's service to
+ * Anthropic (directly or through OpenRouter) or to OpenAI."
  */
 export const PREMIUM_ROUTE = premiumRouteSentence(PREMIUM_NAMES);
 
-/** Where a Premium request goes: "through FlowShip's service and OpenRouter to Anthropic" (every company on the route). */
-export const PREMIUM_ROUTE_WORDS = `through ${premiumThrough(PREMIUM_NAMES)} to ${premiumRoute.route.at(-1)!.company}`;
+/** Where a Premium request goes: "through FlowShip's service to Anthropic (directly or through OpenRouter) or to OpenAI" (every company on every route). */
+export const PREMIUM_ROUTE_WORDS = premiumRouteWords(PREMIUM_NAMES);
 
-/** "Clipper runs on Claude Haiku 5.5 from Anthropic." */
+/** "Clipper runs on Claude Haiku 5.5 from Anthropic or GPT-6 Luna from OpenAI." */
 export function premiumRunsOn(m: ModelName): string {
-  return `${m.name} runs on ${m.runsOn} from ${m.maker}.`;
+  return premiumRunsOnLine({ name: m.name, runsOn: m.runsOn ?? '', maker: m.maker ?? '', realModels: m.realModels ?? [] });
 }

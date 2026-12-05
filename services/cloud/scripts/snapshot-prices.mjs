@@ -8,7 +8,7 @@
 // The Stripe fees below were read from https://stripe.com/pricing on the same
 // day; they have no API, so update them by hand when Stripe changes them.
 
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -22,6 +22,10 @@ const MODELS = [
   'openai/gpt-6-luna',
   'google/gemini-4-hydrogen',
 ];
+
+// The direct providers' ids for the same models (brand.json, realModels). Anthropic and OpenAI publish no
+// price list to fetch: OpenRouter's prices equal theirs, and docs/pricing.md names the pages to compare by hand.
+const DIRECT = { 'claude-sonnet-5-5': 'anthropic/claude-sonnet-5.5', 'claude-haiku-5-5': 'anthropic/claude-haiku-5.5', 'gpt-6.2-sol': 'openai/gpt-6.2-sol', 'gpt-6-luna': 'openai/gpt-6-luna' };
 
 const per = (v) => (v === undefined || v === null ? null : Number((Number(v) * 1e6).toPrecision(6)));
 
@@ -61,6 +65,8 @@ for (const id of MODELS) {
   };
 }
 
+for (const [id, from] of Object.entries(DIRECT)) models[id] = { ...models[from], name: `${models[from].name} (direct)` };
+
 const snapshot = {
   fetchedAt: day,
   sources: {
@@ -68,6 +74,8 @@ const snapshot = {
     anthropic: 'https://platform.claude.com/docs/en/about-claude/pricing (Sonnet 5.5 and Haiku 5.5 rows match)',
     stripe: 'https://stripe.com/pricing',
     openrouterFee: 'https://openrouter.ai/docs/faq',
+    anthropicDirect: 'https://platform.claude.com/docs/en/about-claude/pricing (compare by hand)',
+    openaiDirect: 'https://developers.openai.com/api/docs/pricing (compare by hand)',
   },
   unit: 'USD per million tokens',
   models,
@@ -80,8 +88,19 @@ const snapshot = {
     billingPercent: 0.007,
   },
   upstream: { name: 'OpenRouter', creditFeePercent: 0.055 },
+  // The fee each provider adds on top of the model prices.
+  providers: {
+    anthropic: { name: 'Anthropic', feePercent: 0 },
+    openai: { name: 'OpenAI', feePercent: 0 },
+    openrouter: { name: 'OpenRouter', feePercent: 0.055 },
+  },
 };
 
-const file = join(here, '..', 'pricing', `snapshot-${day}.json`);
+// A later snapshot of the same day gets a letter after the date (snapshot-2026-12-04b.json).
+let file = join(here, '..', 'pricing', `snapshot-${day}.json`);
+for (const letter of 'bcdefghijklmnopqrstuvwxyz') {
+  if (!existsSync(file)) break;
+  file = join(here, '..', 'pricing', `snapshot-${day}${letter}.json`);
+}
 writeFileSync(file, `${JSON.stringify(snapshot, null, 2)}\n`);
 console.log(`Saved ${file}`);

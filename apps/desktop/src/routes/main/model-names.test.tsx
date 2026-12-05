@@ -28,7 +28,11 @@ describe('17.1: brand.json holds every model name once', () => {
   it('the names, the real models and the Premium ids are the ones L42 chose', () => {
     const { premiumRoute, ...named } = brandJson.models;
     expect(MODELS).toEqual(named);
-    expect(premiumRoute.route.map((s) => s.company)).toEqual(['FlowShip', 'OpenRouter', 'Anthropic']);
+    expect(premiumRoute.routes.map((r) => r.route.map((s) => s.company))).toEqual([
+      ['FlowShip', 'Anthropic'],
+      ['FlowShip', 'OpenRouter', 'Anthropic'],
+      ['FlowShip', 'OpenAI'],
+    ]);
     expect(Object.fromEntries(OPEN.map((m) => [m.name, m.runsOn]))).toEqual({
       Sounder: 'Parakeet TDT 0.6B v2',
       'Sounder Europe': 'Parakeet TDT 0.6B v3',
@@ -115,22 +119,33 @@ describe('17.4: the credits still name every open model and its licence', () => 
 
 describe('L51: wherever Premium is offered or shown, it says whose models it runs and every company on the way', () => {
   it('one sentence from brand.json, the same in the app and on the site', () => {
-    expect(PREMIUM_ROUTE).toBe("Premium runs on Claude Sonnet 5.5 and Claude Haiku 5.5 from Anthropic. What a task sends goes through FlowShip's service and OpenRouter to them.");
+    expect(PREMIUM_ROUTE).toBe(
+      "Premium runs on Claude Sonnet 5.5 and Claude Haiku 5.5 from Anthropic, or GPT-6.2 Sol and GPT-6 Luna from OpenAI. What a task sends goes through FlowShip's service to Anthropic (directly or through OpenRouter) or to OpenAI.",
+    );
     expect(sitePremiumRoute).toBe(PREMIUM_ROUTE);
-    expect(PREMIUM_ROUTE_WORDS).toBe("through FlowShip's service and OpenRouter to Anthropic");
-    for (const stop of brandJson.models.premiumRoute.route) expect(PREMIUM_ROUTE_WORDS).toContain(stop.company);
-    expect([PREMIUM.strong.maker, PREMIUM.fast.maker]).toEqual(['Anthropic', 'Anthropic']);
+    expect(PREMIUM_ROUTE_WORDS).toBe("through FlowShip's service to Anthropic (directly or through OpenRouter) or to OpenAI");
+    // Every company on every route is named, and every real model with its maker.
+    for (const { route } of brandJson.models.premiumRoute.routes) for (const stop of route) expect(PREMIUM_ROUTE_WORDS).toContain(stop.company);
+    for (const m of [...PREMIUM.strong.realModels!, ...PREMIUM.fast.realModels!]) expect(PREMIUM_ROUTE).toContain(m.runsOn);
+    expect([PREMIUM.strong.realModels!.map((m) => m.maker), PREMIUM.fast.realModels!.map((m) => m.maker)]).toEqual([
+      ['Anthropic', 'OpenAI'],
+      ['Anthropic', 'OpenAI'],
+    ]);
   });
 
   it('the wording follows the route: other makers, and a route with no company in between', () => {
-    const other = { ...PREMIUM_NAMES, clipper: { ...PREMIUM_NAMES.clipper, runsOn: 'Gemini 3.8 Flash', maker: 'Google' } };
-    expect(premiumRouteSentence(other)).toContain('Claude Sonnet 5.5 from Anthropic and Gemini 3.8 Flash from Google');
-    const direct = { ...PREMIUM_NAMES, premiumRoute: { route: [PREMIUM_NAMES.premiumRoute.route[0]!, { company: 'Anthropic' }] } };
-    expect(premiumRouteSentence(direct)).toContain("goes through FlowShip's service to them.");
+    const start = PREMIUM_NAMES.premiumRoute.routes[0]!.route[0]!;
+    const other = { ...PREMIUM_NAMES, clipper: { ...PREMIUM_NAMES.clipper, realModels: [{ runsOn: 'Gemini 3.8 Flash', maker: 'Google' }] } };
+    expect(premiumRouteSentence(other)).toContain('Claude Sonnet 5.5 from Anthropic, or GPT-6.2 Sol from OpenAI, or Gemini 3.8 Flash from Google');
+    const direct = { ...PREMIUM_NAMES, premiumRoute: { routes: [{ provider: 'anthropic', route: [start, { company: 'Anthropic' }] }] } };
+    expect(premiumRouteSentence(direct)).toContain("goes through FlowShip's service to Anthropic.");
+    const through = { ...PREMIUM_NAMES, premiumRoute: { routes: [{ provider: 'openrouter', route: [start, { company: 'OpenRouter' }, { company: 'Anthropic' }] }] } };
+    expect(premiumRouteSentence(through)).toContain("goes through FlowShip's service and OpenRouter to Anthropic.");
   });
 
   it('the pace line keeps its words; the detail adds the real model', () => {
-    expect(premiumRunsOn(PREMIUM.fast)).toBe('Clipper runs on Claude Haiku 5.5 from Anthropic.');
+    expect(premiumRunsOn(PREMIUM.fast)).toBe('Clipper runs on Claude Haiku 5.5 from Anthropic or GPT-6 Luna from OpenAI.');
+    expect(premiumRunsOn(PREMIUM.strong)).toBe('Flagship runs on Claude Sonnet 5.5 from Anthropic or GPT-6.2 Sol from OpenAI.');
   });
 
   it('the Premium card keeps its three short lines: the sentence is not one of them', () => {

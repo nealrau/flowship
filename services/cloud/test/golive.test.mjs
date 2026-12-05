@@ -29,6 +29,16 @@ const cloud = join(repo, 'services', 'cloud');
 const KEY = 'rk_' + 'live_standinRESTRICTED0123456789abcdef';
 const SECRET = 'whsec_' + 'standinSIGNING0123456789abcdef';
 const PROVIDER = 'sk-or-' + 'v1-standinPROVIDER0123456789abcdef0123456789';
+const ANTHROPIC = 'sk-' + 'ant-api03-standinANTHROPIC0123456789abcdef0123';
+const OPENAI = 'sk-' + 'proj-standinOPENAI0123456789abcdef0123456789';
+/** The three model providers' keys, in the order go-live asks for them. */
+const PROVIDERS = [PROVIDER, ANTHROPIC, OPENAI];
+/** The three keys as go-live sends them: sensitive, under the owner's names. */
+const SENT_PROVIDERS = [
+  ['OPENROUTER_KEY', 'sensitive', PROVIDER],
+  ['ANTHROPIC_KEY', 'sensitive', ANTHROPIC],
+  ['OPENAI_KEY', 'sensitive', OPENAI],
+];
 
 const STANDINS = {
   // The clipboard: what pbcopy last wrote. The owner copies the next value in queue (one per line) at
@@ -155,8 +165,8 @@ const sent = (s) =>
     .filter(Boolean)
     .map((l) => l.split('|'));
 
-test('the whole way: the restricted key, the setup, the settings to Vercel, the provider key, deploy, and Premium open', async () => {
-  const s = standins({ queue: [KEY, PROVIDER], have: ['SESSION_SECRET', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'PUBLIC_URL', 'SITE_URL', 'ALLOWED_ORIGINS', 'SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'FLOWSHIP_DB_TOKEN'] });
+test('the whole way: the restricted key, the setup, the settings to Vercel, the three provider keys, deploy, and Premium open', async () => {
+  const s = standins({ queue: [KEY, ...PROVIDERS], have: ['SESSION_SECRET', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'PUBLIC_URL', 'SITE_URL', 'ALLOWED_ORIGINS', 'SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'FLOWSHIP_DB_TOKEN'] });
   try {
     const { code, out } = await run(s);
     assert.equal(code, 0, out);
@@ -166,12 +176,13 @@ test('the whole way: the restricted key, the setup, the settings to Vercel, the 
       ['STRIPE_PRICE_ID', 'plain', 'price_live_standin1'],
       ['STRIPE_PORTAL_CONFIGURATION', 'plain', 'bpc_live_standin1'],
       ['STRIPE_WEBHOOK_SECRET', 'sensitive', SECRET],
-      ['UPSTREAM_API_KEY', 'sensitive', PROVIDER],
+      ...SENT_PROVIDERS,
       ['STRIPE_SECRET_KEY', 'sensitive', KEY],
       ['STRIPE_LIVE', 'plain', 'yes'],
     ]);
-    // Nothing was sent before everything was gathered: the provider key was asked for before the first send.
-    assert.ok(out.indexOf("Step 3: the model provider's key.") < out.indexOf('Step 4: the settings for Vercel'));
+    // Nothing was sent before everything was gathered: the provider keys were asked for, one after another, before the first send.
+    const asked = ['Step 3: the OpenRouter key.', 'Step 3: the Anthropic key.', 'Step 3: the OpenAI key.', 'Step 4: the settings for Vercel'].map((l) => out.indexOf(l));
+    assert.ok(asked.every((at, i) => at >= 0 && (i === 0 || at > asked[i - 1])), out);
     // The key reached the setup command only through its environment, with live mode and the two addresses.
     assert.equal(s.read('setup.key'), KEY);
     assert.equal(s.read('setup.env').trim(), 'STRIPE_LIVE=yes PUBLIC_URL=https://api.flowship.figmentimaginative.com SITE_URL=https://flowship.figmentimaginative.com');
@@ -181,7 +192,7 @@ test('the whole way: the restricted key, the setup, the settings to Vercel, the 
     assert.ok(!existsSync(secretFile), 'the secret file is deleted');
     // Never a value on a command line or in the output.
     const argv = s.read('vercel.argv') + s.read('setup.argv') + s.read('curl.argv');
-    for (const value of [KEY, SECRET, PROVIDER]) {
+    for (const value of [KEY, SECRET, ...PROVIDERS]) {
       assert.ok(!out.includes(value), 'not in the output');
       assert.ok(!argv.includes(value), 'not on a command line');
     }
@@ -248,13 +259,14 @@ test('when the setup command does not finish (no "yes"), nothing is sent to Verc
 });
 
 test('run again when everything is set: the done steps say so, it deploys, and it names what Vercel lacks when Premium is not open', async () => {
-  const all = ['SESSION_SECRET', 'GOOGLE_CLIENT_ID', 'PUBLIC_URL', 'SITE_URL', 'ALLOWED_ORIGINS', 'SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'FLOWSHIP_DB_TOKEN', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE_ID', 'STRIPE_PORTAL_CONFIGURATION', 'STRIPE_LIVE', 'UPSTREAM_API_KEY', 'NODEJS_HELPERS'];
+  const all = ['SESSION_SECRET', 'GOOGLE_CLIENT_ID', 'PUBLIC_URL', 'SITE_URL', 'ALLOWED_ORIGINS', 'SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'FLOWSHIP_DB_TOKEN', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE_ID', 'STRIPE_PORTAL_CONFIGURATION', 'STRIPE_LIVE', 'UPSTREAM_API_KEY', 'ANTHROPIC_KEY', 'OPENAI_KEY', 'NODEJS_HELPERS'];
   const s = standins({ have: all, health: '{"ok":true,"premium":false}' });
   try {
     const { code, out } = await run(s);
     assert.equal(code, 0, out);
     assert.match(out, /Steps 1 and 2: Stripe is set up in Vercel already/);
-    assert.match(out, /Step 3: Vercel has the model provider's key already\./);
+    // OpenRouter's key under its older name (UPSTREAM_API_KEY) counts as there.
+    for (const who of ['OpenRouter', 'Anthropic', 'OpenAI']) assert.match(out, new RegExp(`Step 3: Vercel has the ${who} key already\\.`));
     assert.equal(s.read('env.got'), '', 'nothing sent twice');
     assert.equal(s.read('setup.key'), '', 'no key was asked for');
     assert.match(s.read('vercel.argv'), /^deploy --prod --yes --scope veramast$/m);
@@ -267,7 +279,7 @@ test('run again when everything is set: the done steps say so, it deploys, and i
 test('the endpoint existed already and Vercel lacks its signing secret: it waits for the secret on the clipboard, sends it, never shows it', async () => {
   // Stripe returns an endpoint's signing secret only when the endpoint is made, so the setup command
   // cannot write it for an endpoint that exists; the owner copies it from the endpoint's page instead.
-  const s = standins({ queue: [KEY, '', 'whsec_' + 'local_standin0123456789abcdef', SECRET, PROVIDER] });
+  const s = standins({ queue: [KEY, '', 'whsec_' + 'local_standin0123456789abcdef', SECRET, ...PROVIDERS] });
   try {
     const { code, out } = await run(s, { env: { STANDIN_ENDPOINT_EXISTS: '1', FLOWSHIP_KEY_WAIT: '10' } });
     assert.equal(code, 0, out);
@@ -279,11 +291,11 @@ test('the endpoint existed already and Vercel lacks its signing secret: it waits
       ['STRIPE_PRICE_ID', 'plain', 'price_live_standin1'],
       ['STRIPE_PORTAL_CONFIGURATION', 'plain', 'bpc_live_standin1'],
       ['STRIPE_WEBHOOK_SECRET', 'sensitive', SECRET],
-      ['UPSTREAM_API_KEY', 'sensitive', PROVIDER],
+      ...SENT_PROVIDERS,
       ['STRIPE_SECRET_KEY', 'sensitive', KEY],
       ['STRIPE_LIVE', 'plain', 'yes'],
     ]);
-    for (const value of [KEY, SECRET, PROVIDER]) assert.ok(!out.includes(value), 'not in the output');
+    for (const value of [KEY, SECRET, ...PROVIDERS]) assert.ok(!out.includes(value), 'not in the output');
     assert.equal(s.read('clip'), '', 'the clipboard is cleared');
   } finally {
     s.close();
@@ -399,12 +411,12 @@ test('Ctrl+C while the Stripe test key script waits stops it at once, and nothin
 
 test('a Vercel CLI that fails and echoes its input: go-live shows only its own sentence and the exit code, never a value', async () => {
   for (const keep of [false, true]) {
-    const s = standins({ queue: [KEY, PROVIDER] });
+    const s = standins({ queue: [KEY, ...PROVIDERS] });
     try {
       const { code, out } = await run(s, { env: { STANDIN_ENV_ADD_FAIL: '1', FLOWSHIP_KEY_WAIT: '10' }, args: keep ? ['--keep-log'] : [] });
       assert.equal(code, 1, out);
       assert.match(out, /The Vercel CLI did not do it \(vercel env add, exit 1\)\. Its output is not shown/);
-      for (const value of [KEY, SECRET, PROVIDER]) assert.ok(!out.includes(value), 'no value in the output');
+      for (const value of [KEY, SECRET, ...PROVIDERS]) assert.ok(!out.includes(value), 'no value in the output');
       if (keep) {
         // Kept on request: a file only the owner can read, with the raw output in it.
         const kept = /kept in (\S+go-live\.log)/.exec(out)?.[1];
@@ -426,7 +438,7 @@ test('a Git repository connected to the Vercel project stops go-live before anyt
     [{ STANDIN_GIT_REPO: '1' }, /Stopped: the Vercel project flowship-cloud has a Git repository connected, so a push would deploy it/],
     [{ STANDIN_INSPECT_CODE: '1' }, /Stopped: the project could not be read, so it is not known whether a Git repository is connected\./],
   ]) {
-    const s = standins({ queue: [KEY, PROVIDER] });
+    const s = standins({ queue: [KEY, ...PROVIDERS] });
     try {
       const { code, out } = await run(s, { env });
       assert.equal(code, 1, out);
@@ -442,16 +454,50 @@ test('a Git repository connected to the Vercel project stops go-live before anyt
 });
 
 test('a send that fails stops go-live: it names what is in place, live mode is not sent, and nothing is deployed', async () => {
-  const s = standins({ queue: [KEY, PROVIDER] });
+  const s = standins({ queue: [KEY, ...PROVIDERS] });
   try {
     const { code, out } = await run(s, { env: { STANDIN_ENV_ADD_FAIL_NAME: 'STRIPE_SECRET_KEY' } });
     assert.equal(code, 1, out);
-    assert.match(out, /Stopped: Vercel did not take STRIPE_SECRET_KEY\. In place now from this run: NODEJS_HELPERS, STRIPE_PRICE_ID, STRIPE_PORTAL_CONFIGURATION, STRIPE_WEBHOOK_SECRET, UPSTREAM_API_KEY\. Nothing is live: no deployment was made/);
-    assert.deepEqual(sent(s).map(([name]) => name), ['NODEJS_HELPERS', 'STRIPE_PRICE_ID', 'STRIPE_PORTAL_CONFIGURATION', 'STRIPE_WEBHOOK_SECRET', 'UPSTREAM_API_KEY']);
+    assert.match(out, /Stopped: Vercel did not take STRIPE_SECRET_KEY\. In place now from this run: NODEJS_HELPERS, STRIPE_PRICE_ID, STRIPE_PORTAL_CONFIGURATION, STRIPE_WEBHOOK_SECRET, OPENROUTER_KEY, ANTHROPIC_KEY, OPENAI_KEY\. Nothing is live: no deployment was made/);
+    assert.deepEqual(sent(s).map(([name]) => name), ['NODEJS_HELPERS', 'STRIPE_PRICE_ID', 'STRIPE_PORTAL_CONFIGURATION', 'STRIPE_WEBHOOK_SECRET', 'OPENROUTER_KEY', 'ANTHROPIC_KEY', 'OPENAI_KEY']);
     assert.doesNotMatch(s.read('vercel.argv'), /^deploy/m, 'not deployed');
-    for (const value of [KEY, SECRET, PROVIDER]) assert.ok(!out.includes(value));
+    for (const value of [KEY, SECRET, ...PROVIDERS]) assert.ok(!out.includes(value));
   } finally {
     s.close();
   }
 });
 
+
+test('each provider key is taken only as its own kind: another provider\u2019s key or a Stripe key is not taken; a key Vercel has is skipped', async () => {
+  // Vercel has Stripe and the OpenRouter key; the owner first copies the OpenAI key while the Anthropic key is asked for.
+  const stripe = ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE_ID', 'STRIPE_PORTAL_CONFIGURATION', 'STRIPE_LIVE', 'OPENROUTER_KEY'];
+  const s = standins({ queue: [OPENAI, ANTHROPIC, PROVIDER, 'sk-' + 'ant-cut', OPENAI], have: stripe });
+  try {
+    const { code, out } = await run(s, { env: { FLOWSHIP_KEY_WAIT: '15' } });
+    assert.equal(code, 0, out);
+    assert.match(out, /Step 3: Vercel has the OpenRouter key already\./);
+    assert.match(out, /That is not an Anthropic key\. Copy the Anthropic key \(sk-ant-\.\.\.\)\./);
+    assert.match(out, /That is not an OpenAI key\. Copy the OpenAI key \(sk-\.\.\., not sk-or- or sk-ant-\)\./);
+    assert.deepEqual(sent(s), [
+      ['NODEJS_HELPERS', 'plain', '0'],
+      ['ANTHROPIC_KEY', 'sensitive', ANTHROPIC],
+      ['OPENAI_KEY', 'sensitive', OPENAI],
+    ]);
+    for (const value of PROVIDERS) assert.ok(!out.includes(value), 'not in the output');
+    assert.equal(s.read('clip'), '', 'the clipboard is cleared');
+  } finally {
+    s.close();
+  }
+});
+
+test('Premium open without a provider key: it names the missing key, never a value', async () => {
+  const all = ['SESSION_SECRET', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'PUBLIC_URL', 'SITE_URL', 'ALLOWED_ORIGINS', 'SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'FLOWSHIP_DB_TOKEN', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_PRICE_ID', 'STRIPE_PORTAL_CONFIGURATION', 'STRIPE_LIVE', 'OPENROUTER_KEY', 'ANTHROPIC_KEY', 'OPENAI_KEY', 'NODEJS_HELPERS'];
+  const s = standins({ have: all, health: '{"ok":true,"premium":true,"providersMissing":["OPENAI_KEY"]}' });
+  try {
+    const { code, out } = await run(s);
+    assert.equal(code, 0, out);
+    assert.match(out, /Step 6: Premium is open .*\nThe service runs without these provider keys: OPENAI_KEY\. Premium uses the others\.\n$/);
+  } finally {
+    s.close();
+  }
+});

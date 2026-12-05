@@ -62,7 +62,7 @@ A coding terminal that turns what you say into clear tasks, with your own key.
 
 Free is not limited by FlowShip: everything is in it, with your own key. Premium is $12 a month, with a Google account, and adds the models, so you need no key for Agent and Flow. Heavy use is paced, never cut off. Code stays on your own key. [Prices and how pacing works](docs/pricing.md).
 
-Premium's models are Flagship and Clipper. Premium runs on Claude Sonnet 5.5 and Claude Haiku 5.5 from Anthropic. What a task sends goes through FlowShip's service and OpenRouter to them. Premium is not on sale yet. Until its service is switched on, the app says Premium opens soon.
+Premium's models are Flagship and Clipper. Premium runs on Claude Sonnet 5.5 and Claude Haiku 5.5 from Anthropic, or GPT-6.2 Sol and GPT-6 Luna from OpenAI. What a task sends goes through FlowShip's service to Anthropic (directly or through OpenRouter) or to OpenAI. Premium is not on sale yet. Until its service is switched on, the app says Premium opens soon.
 
 ## Set up for your Mac.
 

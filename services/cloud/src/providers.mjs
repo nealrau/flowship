@@ -9,7 +9,7 @@
 //               platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk).
 //   OpenAI      the Responses API (/responses): GPT-6.2 models call tools only
 //               there (developers.openai.com/api/docs/guides/latest-model.md,
-//               read 2026-12-04). Nothing is stored at OpenAI (store: false).
+//               read 2026-12-04). It is asked to store nothing (store: false).
 //
 // The service adds no prompt text. It never keeps or logs what is sent or
 // answered: only the counts in the usage.
