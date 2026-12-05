@@ -51,6 +51,7 @@ const NOT_DOWNLOADS: &[(&str, &str)] = &[
     ("services/cloud/test/live.test.mjs", "Cloud service test: its own health and pages."),
     ("services/cloud/test/names.test.mjs", "Cloud service test: the Premium names and route, and running without brand.json."),
     ("services/cloud/test/pace.test.mjs", "Cloud service test: request pacing."),
+    ("services/cloud/test/providers.test.mjs", "Cloud service test: the three model providers, through local stand-ins."),
     ("services/cloud/test/store.test.mjs", "Cloud service test: the remote store through a local stand-in of the database's door."),
     ("services/cloud/test/tax.test.mjs", "Cloud service test: checkout and tax against the Stripe stand-in."),
     ("services/cloud/test/tiers.test.mjs", "Cloud service test: the fast and strong tiers."),
