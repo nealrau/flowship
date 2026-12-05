@@ -16,7 +16,7 @@ export interface ModelName {
   /** Who made the real model ("NVIDIA", "Anthropic"). None of them is FlowShip. */
   maker?: string;
   /** For Premium: each real model it can run on, its maker, and the id each provider is asked for. */
-  realModels?: (RealModel & { upstream: Record<string, string> })[];
+  realModels?: (RealModel & { upstream: Partial<Record<string, string>> })[];
   /** Its size in words, such as "0.6 billion parameters". */
   size?: string;
   /** The model's id on this device. */
