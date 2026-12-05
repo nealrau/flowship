@@ -75,7 +75,7 @@ core-graphics = "0.25"
 accessibility-sys = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-cpal = "0.16"
+cpal = "0.18"
 windows = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_UI_WindowsAndMessaging",
