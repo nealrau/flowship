@@ -52,5 +52,15 @@ export default defineConfig({
     },
   },
   server: { port: 4321, strictPort: true, fs: { allow: [repo] } },
-  build: { target: 'es2022' },
+  build: {
+    target: 'es2022',
+    // Three pages: the site, and the privacy policy and the terms at their own addresses (/privacy, /terms).
+    rollupOptions: {
+      input: {
+        main: resolve(root, 'index.html'),
+        privacy: resolve(root, 'privacy/index.html'),
+        terms: resolve(root, 'terms/index.html'),
+      },
+    },
+  },
 });

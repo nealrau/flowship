@@ -32,8 +32,16 @@ export const links = {
   clone: `${repoUrl}.git`,
   /** Docs in the repository, as they stand on the stable branch. */
   mcpDocs: `${repoUrl}/blob/${brand.channels.stable.branch}/docs/mcp.md`,
-  privacy: `${repoUrl}/blob/${brand.channels.stable.branch}/docs/privacy.md`,
+  /** The privacy policy and the terms, as pages of this site (docs/privacy.md and docs/terms.md, read at build time). */
+  privacy: '/privacy',
+  terms: '/terms',
 } as const;
+
+/**
+ * FlowShip's cloud service (accounts and Premium). The same address the app is built with
+ * (FLOWSHIP_CLOUD_URL in the release workflows). VITE_CLOUD_URL points a build at another one.
+ */
+export const CLOUD_URL = 'https://api.flowship.figmentimaginative.com';
 
 export const files = {
   dmg: `${brand.name}-mac-arm64.dmg`,

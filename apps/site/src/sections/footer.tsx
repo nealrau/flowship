@@ -55,7 +55,8 @@ const GROUPS: { title: string; items: Item[] }[] = [
       { label: 'Source on GitHub', note: brand.repo, href: links.source, external: true, icon: <Icon name="github" /> },
       { label: 'Report an issue', note: 'Bugs and ideas', href: links.issues, external: true, icon: <Icon name="warning" /> },
       { label: 'Flow MCP docs', note: 'Connect your agents to Flow', href: links.mcpDocs, external: true, icon: <Icon name="file" /> },
-      { label: 'Privacy', note: 'The privacy policy', href: links.privacy, external: true, icon: <Icon name="file" /> },
+      { label: 'Privacy', note: 'The privacy policy', href: links.privacy, icon: <Icon name="file" /> },
+      { label: 'Terms', note: 'The terms of use', href: links.terms, icon: <Icon name="file" /> },
     ],
   },
 ];

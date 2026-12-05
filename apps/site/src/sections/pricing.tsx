@@ -2,19 +2,20 @@
  * Pricing (idea 8): the two plans, and the sign-in and manage-plan flow.
  * Free needs no account. Premium needs an account (Sign in with Google), and
  * the purchase happens on Stripe's own checkout page. The site talks to the
- * FlowShip cloud service (services/cloud) at VITE_CLOUD_URL, or the local one
- * while developing; without one, the buttons say Premium opens soon.
+ * FlowShip cloud service (services/cloud): the one at VITE_CLOUD_URL if a build
+ * sets it, the local one while developing, FlowShip's own otherwise. While the
+ * service says Premium is closed, the buttons say Premium opens soon.
  * Plan text is shared with the app (PLANS in @ui/PlanBadge). Owner: builder-paid.
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { PLANS } from '@ui/PlanBadge';
 import { PremiumLogo } from '@art/PremiumLogo.tsx';
-import { brand, links, models, premiumRoute } from '@site/brand';
+import { brand, CLOUD_URL, links, models, premiumRoute } from '@site/brand';
 import { useSound } from '@site/lib/sound';
 import { PxButton, PxLink } from '@site/components/px';
 import { Icon } from '@site/components/icon';
 
-const CLOUD: string = (import.meta.env.VITE_CLOUD_URL as string | undefined)?.replace(/\/$/, '') || (import.meta.env.DEV ? 'http://localhost:8787' : '');
+const CLOUD: string = (import.meta.env.VITE_CLOUD_URL as string | undefined)?.replace(/\/$/, '') || (import.meta.env.DEV ? 'http://localhost:8787' : CLOUD_URL);
 const PRICING_DOC = `${links.source}/blob/${brand.channels.stable.branch}/docs/pricing.md`;
 
 interface Account {
@@ -151,7 +152,13 @@ export function PremiumAction({
       <PxButton variant="primary" disabled={busy} onClick={() => onPost('/billing/checkout')}>
         Get Premium
       </PxButton>
-      <p className="text-[14px] leading-5 text-ink-muted">You pay on Stripe&rsquo;s page. Cancel any time.</p>
+      <p className="text-[14px] leading-5 text-ink-muted">
+        You pay on Stripe&rsquo;s page. Cancel any time. Buying means you agree to the{' '}
+        <a href={links.terms} className="px-link">
+          terms
+        </a>
+        .
+      </p>
     </div>
   );
 }
