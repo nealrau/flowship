@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::settings::plan::{PlanSettings, loopback_service};
+use crate::settings::plan::{PlanSettings, loopback_service, valid_username};
 use crate::state::AppState;
 
 /// The vault entry that holds the account's session token.
@@ -152,6 +152,10 @@ pub struct RemoteAccount {
     pub account: Option<String>,
     /// Premium given by FlowShip, not bought.
     pub grant: bool,
+    /// The username the person chose (without "@").
+    pub username: Option<String>,
+    /// True when the account has a Google profile photo the service can fetch.
+    pub has_photo: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -179,6 +183,15 @@ pub struct AccountView {
     pub account_id: Option<String>,
     /// Premium given by FlowShip, not bought: nothing to manage in Stripe.
     pub grant: bool,
+    /// The @username without "@", when signed in.
+    pub username: Option<String>,
+    /// True when there is a profile photo to fetch (plan_photo).
+    pub has_photo: bool,
+}
+
+/// The username as the service sends it, or None: nothing else is shown as one.
+pub fn username_of(name: Option<&str>) -> Option<String> {
+    name.filter(|n| valid_username(n)).map(str::to_string)
 }
 
 /// The account number as the service makes it (`acct_` and 32 lowercase hex
@@ -205,6 +218,8 @@ pub fn view_from(plan: &PlanSettings, pace: Option<String>) -> AccountView {
         checked_at: plan.checked_at,
         account_id: None,
         grant: plan.signed_in && plan.grant,
+        username: if plan.signed_in { username_of(Some(&plan.username)) } else { None },
+        has_photo: false,
     }
 }
 
@@ -249,6 +264,33 @@ async fn page(http: &reqwest::Client, base: &str, path: &str, token: &str) -> Re
     if url.starts_with("https://") { Ok(url.to_string()) } else { Err("The FlowShip service sent no page to open.".into()) }
 }
 
+/// The largest photo the app takes from the service (the service sends at most this much).
+pub const PHOTO_MAX_BYTES: usize = 256 * 1024;
+
+/// The account's Google profile photo, through the service (which fetches it
+/// from Google and keeps no copy). Empty when there is none or the answer is
+/// not an image of a sensible size. The page never talks to Google.
+pub async fn fetch_photo(http: &reqwest::Client, base: &str, token: &str) -> Result<Vec<u8>, String> {
+    let res = http.get(format!("{base}/account/photo")).bearer_auth(token).send().await.map_err(|_| "Could not reach the FlowShip service.".to_string())?;
+    if res.status() != reqwest::StatusCode::OK {
+        return Ok(Vec::new());
+    }
+    let image = res.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("image/"));
+    if !image || res.content_length().is_some_and(|n| n as usize > PHOTO_MAX_BYTES) {
+        return Ok(Vec::new());
+    }
+    let bytes = res.bytes().await.map_err(|_| "The photo did not arrive.".to_string())?;
+    Ok(if bytes.len() > PHOTO_MAX_BYTES { Vec::new() } else { bytes.to_vec() })
+}
+
+/// Asks the service to change the username. The service checks it and says
+/// why in one plain sentence when it refuses.
+pub async fn change_username(http: &reqwest::Client, base: &str, token: &str, username: &str) -> Result<String, String> {
+    let res = http.post(format!("{base}/account/username")).bearer_auth(token).json(&json!({ "username": username })).send().await.map_err(|_| "Could not reach the FlowShip service.".to_string())?;
+    let body = json_or_error(res).await?;
+    username_of(body.get("username").and_then(Value::as_str)).ok_or_else(|| "The FlowShip service did not answer as expected.".to_string())
+}
+
 /// After the browser came back: the session goes into the store, then the
 /// account is read. The token is never returned to the webview.
 pub async fn finish_sign_in(http: &reqwest::Client, base: &str, code: &str, verifier: &str, store: &dyn SessionStore) -> Result<RemoteAccount, String> {
@@ -260,7 +302,8 @@ pub async fn finish_sign_in(http: &reqwest::Client, base: &str, code: &str, veri
 /// The settings patch for what the service said.
 fn plan_patch(remote: &RemoteAccount) -> Value {
     let tier = if remote.signed_in { Tier::parse(&remote.plan) } else { Tier::Free };
-    json!({ "plan": { "signedIn": remote.signed_in, "tier": tier.as_str(), "checkedAt": now_ms(), "grant": remote.signed_in && remote.grant } })
+    let username = if remote.signed_in { username_of(remote.username.as_deref()).unwrap_or_default() } else { String::new() };
+    json!({ "plan": { "signedIn": remote.signed_in, "tier": tier.as_str(), "checkedAt": now_ms(), "grant": remote.signed_in && remote.grant, "username": username } })
 }
 
 /* ------------------------------------------------------------ PKCE and the loopback */
@@ -430,6 +473,8 @@ fn remote_view(plan: &PlanSettings, remote: &RemoteAccount) -> AccountView {
         can_manage: remote.can_manage,
         account_id: if remote.signed_in { account_number(remote.account.as_deref()) } else { None },
         grant: remote.signed_in && remote.grant,
+        username: if remote.signed_in { username_of(remote.username.as_deref()) } else { None },
+        has_photo: remote.signed_in && remote.has_photo,
         ..view_from(plan, pace_of(remote))
     }
 }
@@ -514,6 +559,35 @@ pub async fn plan_sign_out(app: AppHandle, state: State<'_, AppState>) -> Result
     Ok(view)
 }
 
+/// The account's profile photo as raw bytes (an ArrayBuffer in the page);
+/// empty when signed out, offline, or when there is no photo. Kept nowhere.
+#[tauri::command]
+pub async fn plan_photo(state: State<'_, AppState>) -> Result<tauri::ipc::Response, String> {
+    let plan = state.settings.get().plan;
+    let mut bytes = Vec::new();
+    if let Some(base) = service_url(&plan).filter(|_| plan.signed_in)
+        && let Some(token) = stored_token(&base).await.ok().flatten()
+    {
+        bytes = fetch_photo(&http()?, &base, &token).await.unwrap_or_default();
+    }
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Changes the @username, then reads the account again.
+#[tauri::command]
+pub async fn plan_set_username(app: AppHandle, state: State<'_, AppState>, username: String) -> Result<AccountView, String> {
+    let plan = state.settings.get().plan;
+    let base = service_url(&plan).ok_or("Accounts are not open yet in this version of FlowShip.")?;
+    let token = stored_token(&base).await?.ok_or("Sign in with Google first.")?;
+    let http = http()?;
+    change_username(&http, &base, &token, &username).await?;
+    let remote = fetch_account(&http, &base, &token).await?;
+    let saved = save(&state, &remote)?;
+    let view = remote_view(&saved, &remote);
+    emit(&app, &view);
+    Ok(view)
+}
+
 async fn open_page(state: &AppState, path: &str) -> Result<(), String> {
     let plan = state.settings.get().plan;
     let base = service_url(&plan).ok_or("Premium is not open yet in this version of FlowShip.")?;
@@ -558,18 +632,23 @@ mod tests {
     }
 
     fn plan(signed_in: bool, tier: &str) -> PlanSettings {
-        PlanSettings { service_url: "http://127.0.0.1:8787".into(), signed_in, tier: tier.into(), checked_at: 1, grant: false }.normalized()
+        PlanSettings { service_url: "http://127.0.0.1:8787".into(), signed_in, tier: tier.into(), checked_at: 1, grant: false, username: String::new() }.normalized()
     }
 
-    /// A tiny stand-in for the FlowShip service: answers each request once, in order.
+    /// A tiny stand-in for the FlowShip service: answers each request once, in order, with JSON.
     fn fake_service(answers: Vec<(&'static str, String)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        fake_service_typed(answers.into_iter().map(|(s, b)| (s, "application/json", b.into_bytes())).collect())
+    }
+
+    /// The same stand-in with a content type and raw bytes for each answer.
+    fn fake_service_typed(answers: Vec<(&'static str, &'static str, Vec<u8>)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         // Never waits for ever: each accept gives up after ten seconds, and the port closes when the thread ends.
         listener.set_nonblocking(true).unwrap();
         let handle = std::thread::spawn(move || {
             let mut seen = Vec::new();
-            for (status, body) in answers {
+            for (status, kind, body) in answers {
                 let deadline = Instant::now() + Duration::from_secs(10);
                 let mut stream = loop {
                     match listener.accept() {
@@ -583,7 +662,8 @@ mod tests {
                 let mut buf = vec![0u8; 16384];
                 let n = stream.read(&mut buf).unwrap();
                 seen.push(String::from_utf8_lossy(&buf[..n]).into_owned());
-                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(&body);
             }
             seen
         });
@@ -744,7 +824,7 @@ mod tests {
         let http = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().unwrap();
         rt.block_on(finish_sign_in(&http, &base, "one-time", "v", &store)).unwrap();
         server.join().unwrap();
-        let at = |url: &str| PlanSettings { service_url: url.into(), signed_in: true, tier: "premium".into(), checked_at: 1, grant: false }.normalized();
+        let at = |url: &str| PlanSettings { service_url: url.into(), signed_in: true, tier: "premium".into(), checked_at: 1, grant: false, username: String::new() }.normalized();
         let same = access_from(&at(&base), &store).expect("the issuing service gets the token");
         assert_eq!(same.base_url, format!("{base}/v1"));
         // Another address (a changed setting, or another build's service) never sees it.
@@ -769,5 +849,60 @@ mod tests {
         assert!(store.get().unwrap().is_none(), "a refused code stores nothing");
         server.join().unwrap();
         assert_eq!(plan_patch(&RemoteAccount::default())["plan"]["signedIn"], false);
+    }
+
+    #[test]
+    fn account_username_and_photo_reach_the_view_and_the_settings() {
+        let remote = RemoteAccount { signed_in: true, plan: "free".into(), username: Some("sam_writes".into()), has_photo: true, ..Default::default() };
+        assert_eq!(plan_patch(&remote)["plan"]["username"], "sam_writes");
+        let mut p = plan(true, "free");
+        p.username = "sam_writes".into();
+        let p = p.normalized();
+        let view = remote_view(&p, &remote);
+        assert_eq!(view.username.as_deref(), Some("sam_writes"));
+        assert!(view.has_photo);
+        assert_eq!(view_from(&p, None).username.as_deref(), Some("sam_writes"), "shown offline from the settings");
+        // Anything that is not a username is never shown as one.
+        let odd = RemoteAccount { signed_in: true, username: Some("<b>Sam</b>".into()), ..Default::default() };
+        assert_eq!(remote_view(&p, &odd).username, None);
+        assert_eq!(plan_patch(&odd)["plan"]["username"], "");
+        let out = RemoteAccount { username: Some("sam_writes".into()), has_photo: true, ..Default::default() };
+        assert_eq!(plan_patch(&out)["plan"]["username"], "", "signed out keeps no username");
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["username"], "sam_writes");
+        assert_eq!(json["hasPhoto"], true);
+    }
+
+    #[test]
+    fn account_photo_comes_through_the_service_and_only_as_an_image() {
+        let png = vec![0x89, b'P', b'N', b'G', 1, 2, 3];
+        let (base, server) = fake_service_typed(vec![
+            ("200 OK", "image/png", png.clone()),
+            ("204 No Content", "text/plain", Vec::new()),
+            ("200 OK", "text/html", b"<html>".to_vec()),
+            ("200 OK", "image/png", vec![0u8; PHOTO_MAX_BYTES + 1]),
+        ]);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let http = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().unwrap();
+        assert_eq!(rt.block_on(fetch_photo(&http, &base, "t")).unwrap(), png);
+        for _ in 0..3 {
+            assert!(rt.block_on(fetch_photo(&http, &base, "t")).unwrap().is_empty());
+        }
+        let seen = server.join().unwrap();
+        assert!(seen.iter().all(|r| r.starts_with("GET /account/photo")));
+        assert!(seen[0].to_ascii_lowercase().contains("authorization: bearer t"));
+    }
+
+    #[test]
+    fn account_username_change_says_why_it_was_refused() {
+        let (base, server) =
+            fake_service(vec![("200 OK", json!({ "username": "kit_writes" }).to_string()), ("409 Conflict", json!({ "error": { "message": "That name is taken. Try another." } }).to_string())]);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let http = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().unwrap();
+        assert_eq!(rt.block_on(change_username(&http, &base, "t", "@Kit_Writes")).unwrap(), "kit_writes");
+        assert_eq!(rt.block_on(change_username(&http, &base, "t", "taken")).unwrap_err(), "That name is taken. Try another.");
+        let seen = server.join().unwrap();
+        assert!(seen[0].starts_with("POST /account/username"));
+        assert!(seen[0].contains("\"username\":\"@Kit_Writes\""));
     }
 }

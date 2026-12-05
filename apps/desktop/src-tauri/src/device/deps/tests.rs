@@ -35,6 +35,7 @@ const CODE: &[&str] = &["apps/desktop/src-tauri/src", "crates", "apps/desktop/en
 /// requests (Google sign-in, Stripe, the model provider) and its tests and scripts, the site asking the service,
 /// the interface's preview text, and a check that looks for the word.
 const NOT_DOWNLOADS: &[(&str, &str)] = &[
+    ("apps/desktop/src-tauri/src/account.rs", "The account's profile photo through FlowShip's service, at most 256 KB, kept in memory only."),
     ("apps/site/src/sections/pricing.tsx", "The site asks the cloud service for the account and checkout."),
     ("apps/desktop/src/bridge/mock.ts", "A sample of code shown in the browser preview's Code mode, not a call."),
     ("scripts/check-extension.mjs", "The extension check searches for the word fetch."),
@@ -51,6 +52,7 @@ const NOT_DOWNLOADS: &[(&str, &str)] = &[
     ("services/cloud/test/live.test.mjs", "Cloud service test: its own health and pages."),
     ("services/cloud/test/names.test.mjs", "Cloud service test: the Premium names and route, and running without brand.json."),
     ("services/cloud/test/pace.test.mjs", "Cloud service test: request pacing."),
+    ("services/cloud/test/profile.test.mjs", "Cloud service test: the username, the picture address and the photo route."),
     ("services/cloud/test/providers.test.mjs", "Cloud service test: the three model providers, through local stand-ins."),
     ("services/cloud/test/store.test.mjs", "Cloud service test: the remote store through a local stand-in of the database's door."),
     ("services/cloud/test/tax.test.mjs", "Cloud service test: checkout and tax against the Stripe stand-in."),

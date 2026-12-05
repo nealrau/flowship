@@ -7,7 +7,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { AccountView } from '@/bridge/areas/plan';
-import { AccountNumber as SiteAccountNumber, PremiumAction, Pricing } from '@site/sections/pricing';
+import { AccountNumber as SiteAccountNumber, AccountProfile as SiteAccountProfile, PremiumAction, Pricing } from '@site/sections/pricing';
 import { MainContext, type MainContextValue } from '../context';
 import { Sidebar, type SidebarProps } from '../sidebar';
 import { AccountSection } from './account-section';
@@ -29,6 +29,8 @@ const account = (over: Partial<AccountView>): AccountView => ({
   checkedAt: 1,
   accountId: null,
   grant: false,
+  username: null,
+  hasPhoto: false,
   ...over,
 });
 const FREE = account({});
@@ -105,6 +107,14 @@ describe('the real Sidebar', () => {
 });
 
 describe('the real Account section', () => {
+  it('shows the pixel avatar, the @username and a field to change it when signed in', () => {
+    const html = renderAccount(account({ username: 'sam_writes' }));
+    expect(images(html)).toContain('@sam_writes');
+    expect(words(html)).toContain('@sam_writes');
+    expect(html).toMatch(/<input[^>]*value="sam_writes"/);
+    expect(images(renderAccount(account({ signedIn: false })))).not.toContain('@sam_writes');
+  });
+
   it('shows the Premium logo, by its accessible name, for a Premium account only', () => {
     expect(images(renderAccount(PREMIUM))).toContain('FlowShip Premium');
     for (const view of [FREE, PROCESSING, account({ status: 'canceled' }), account({ signedIn: false }), null]) {
@@ -203,6 +213,13 @@ describe('the site', () => {
     expect(words(number)).toContain(`Account number ${ID} Copy`);
     expect(words(number)).toContain(NUMBER_LINE);
     expect(number).toContain('aria-label="Copy your account number"');
+  });
+
+  it('a signed-in account shows the pixel avatar and the @username', () => {
+    const html = renderToStaticMarkup(<SiteAccountProfile username="sam_writes" hasPhoto={false} cloud="" />);
+    expect(images(html)).toEqual(['@sam_writes']);
+    expect(html).toContain('data-pixel-avatar="letter"');
+    expect(words(html)).toBe('@sam_writes');
   });
 
   it('after a failed renewal, offers Manage plan to fix the card and no second purchase', () => {

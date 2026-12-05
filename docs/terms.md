@@ -39,6 +39,10 @@ Premium is optional. It gives you models for Agent and Flow without a key of you
 - **Fair use.** Premium is for one person's own use of FlowShip. Do not share an account, resell it, or call the service from anything other than FlowShip. The service may refuse requests that break this, and an account that keeps doing so may be closed, with the unused part of the month refunded.
 - **Changes to Premium.** The price, the models, and the pacing can change. A change to the price applies from your next renewal, and you are told before it does.
 
+## Usernames
+
+- **Your username** is shown with your account. Do not pick one that pretends to be someone else or FlowShip; a username that breaks these terms may be changed or taken back.
+
 ## What you may not do
 
 Do not use FlowShip or its service to break the law, to harm others, to get into systems or accounts that are not yours, or to get around the rules of a model provider. Do not attack, overload, or probe FlowShip's service.

@@ -1,6 +1,7 @@
 /*
  * First launch onboarding. Flow, the assistant, introduces itself and sets
- * FlowShip up with the person in seven steps: hello, every permission in one
+ * FlowShip up with the person in eight steps: hello, an account (sign in with
+ * Google, or continue free), every permission in one
  * pass, the talk key, this computer (StepDevice, owned by the device area: the
  * performance choice, then the one pass that downloads everything it needs,
  * the speech model and the voices included), getting to know you (the
@@ -35,6 +36,7 @@ import { PixelIcon } from '@ui/icons/PixelIcon';
 import { initialMemory, OnboardingContext, type Memory, type OnboardingEnv, type Remember } from './context';
 import { Problem, useMediaQuery } from './kit';
 import { HelloStep } from './step-hello';
+import { AccountStep } from './step-account';
 import { KeyStep } from './step-key';
 import { ModesStep } from './step-modes';
 import { PermissionsStep } from './step-permissions';
@@ -102,6 +104,8 @@ function StepView({ step, onDeviceDone }: { step: StepId; onDeviceDone: () => vo
   switch (step) {
     case 'hello':
       return <HelloStep />;
+    case 'account':
+      return <AccountStep />;
     case 'permissions':
       return <PermissionsStep />;
     case 'key':
