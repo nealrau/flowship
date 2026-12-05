@@ -92,6 +92,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+      # The font and the icons are built files (not in git); the UI imports them.
+      - run: pnpm -r --if-present build:assets
       - name: Build the UI the app embeds
         run: pnpm --filter @flowship/desktop build
       - name: cargo check
