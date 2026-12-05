@@ -100,7 +100,25 @@ CREATE TABLE IF NOT EXISTS sticky (
   tier INTEGER NOT NULL,
   until INTEGER NOT NULL
 );
+-- What each model provider cost this month, with its fee (the spread goes to the lowest). As 002_providers.sql.
+CREATE TABLE IF NOT EXISTS provider_costs (
+  month TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  cost_usd REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (month, provider)
+);
+-- The provider an account's last request ran on, and when (an account stays on it while it is recent).
+CREATE TABLE IF NOT EXISTS account_providers (
+  account_id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
 `;
+
+/** The providers the store records (config.mjs, PROVIDERS); anything else is not recorded. */
+const PROVIDER_NAMES = new Set(['anthropic', 'openai', 'openrouter']);
+/** How long the store keeps an account's last provider (the service uses the last 10 minutes of it). */
+export const ACCOUNT_PROVIDER_KEEP_MS = 86_400_000;
 
 /**
  * Opens (or creates) the database. A new file is readable by this user only
@@ -192,6 +210,11 @@ function wrap(db) {
     purgeRates: q('DELETE FROM rate_windows WHERE until <= ?'),
     purgeLeases: q('DELETE FROM leases WHERE until <= ?'),
     purgeSticky: q('DELETE FROM sticky WHERE until <= ?'),
+    providerCosts: q('SELECT provider, cost_usd FROM provider_costs WHERE month = ?'),
+    addProviderCost: q('INSERT INTO provider_costs (month, provider, cost_usd) VALUES (?, ?, ?) ON CONFLICT(month, provider) DO UPDATE SET cost_usd = cost_usd + excluded.cost_usd'),
+    accountProvider: q('SELECT provider, at FROM account_providers WHERE account_id = ?'),
+    setAccountProvider: q('INSERT INTO account_providers (account_id, provider, at) VALUES (?, ?, ?) ON CONFLICT(account_id) DO UPDATE SET provider = excluded.provider, at = excluded.at'),
+    purgeAccountProviders: q('DELETE FROM account_providers WHERE at < ?'),
     usageFor: q('SELECT * FROM usage WHERE account_id = ? ORDER BY day'),
     purge: q('DELETE FROM oauth_states WHERE expires_at < ?'),
     purgeCodes: q('DELETE FROM app_codes WHERE expires_at < ?'),
@@ -257,6 +280,20 @@ function wrap(db) {
       s.purgeRates.run(now);
       s.purgeLeases.run(now);
       s.purgeSticky.run(now);
+      s.purgeAccountProviders.run(now - ACCOUNT_PROVIDER_KEEP_MS);
+    },
+    /** This month's cost per provider: { anthropic: usd, ... }. */
+    providerCosts: (month) => Object.fromEntries(s.providerCosts.all(month).map((r) => [r.provider, r.cost_usd])),
+    /** The provider an account's last request ran on, and when, or null. */
+    accountProvider: (accountId) => {
+      const r = s.accountProvider.get(accountId);
+      return r ? { provider: r.provider, at: r.at } : null;
+    },
+    /** Adds a served request's cost to its provider's month, and keeps it as the account's last provider. */
+    recordProvider: (accountId, provider, month, cost, now) => {
+      if (!PROVIDER_NAMES.has(provider) || !/^\d{4}-\d{2}$/.test(month ?? '')) return;
+      s.addProviderCost.run(month, provider, Math.max(0, Number(cost) || 0));
+      s.setAccountProvider.run(accountId, provider, now);
     },
     /** The steps the store interface builds on (sqliteStore). */
     statements: s,
@@ -326,12 +363,14 @@ export function sqliteStore(db) {
     },
     sessionByHash: async (h) => plain(db.sessionByHash(h)),
     /** The session, its account, its grant and the account's pacing state, in one step. */
-    sessionState: async (h) => {
+    sessionState: async (h, month) => {
       const session = db.sessionByHash(h);
       if (!session) return null;
       const r = sumFor(session.account_id);
       const bucket = db.bucket(session.account_id);
-      return { session: plain(session), account: plain(db.accountById(session.account_id)), grant: plain(db.grantFor(session.account_id)), bucket: bucket ? { level: bucket.level, at: bucket.at } : null, reserved: r.amount, running: r.n };
+      // With the month (YYYY-MM): what each provider cost in it, and the account's last provider (the spread).
+      const spread = month ? { providerCosts: db.providerCosts(month), provider: db.accountProvider(session.account_id) } : {};
+      return { session: plain(session), account: plain(db.accountById(session.account_id)), grant: plain(db.grantFor(session.account_id)), bucket: bucket ? { level: bucket.level, at: bucket.at } : null, reserved: r.amount, running: r.n, ...spread };
     },
     deleteSession: async (h) => s.deleteSession.run(h).changes === 1,
     insertState: async (r) => {
@@ -387,6 +426,9 @@ export function sqliteStore(db) {
         const overage = Math.max(0, cost - reserved);
         const level = charge(accountId, cost, now, rules);
         if (usage) db.addUsage(accountId, usage.day, usageRow(usage));
+        // A served request: what its provider is paid (with its fee) goes to that provider's month, and the
+        // provider is the account's last.
+        if (usage?.provider) db.recordProvider(accountId, usage.provider, String(usage.day).slice(0, 7), usage.providerCostUsd ?? cost, now);
         return { charged: cost, overage, level };
       });
     },
@@ -443,6 +485,7 @@ export function sqliteStore(db) {
         del('DELETE FROM rate_windows WHERE key LIKE ?', like);
         del('DELETE FROM leases WHERE key LIKE ?', like);
         del('DELETE FROM sticky WHERE key LIKE ?', like);
+        del('DELETE FROM account_providers WHERE account_id LIKE ?', like);
         del('DELETE FROM accounts WHERE id LIKE ?', like);
       });
       return n;

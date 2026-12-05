@@ -584,8 +584,47 @@ export async function fakeUpstream() {
       setTimeout(() => res.destroy(), 20);
       return;
     }
-    if (u.status !== 200) return json(res, u.status, { error: { message: 'Insufficient credits: this account has $3.21 left on key sk-or-v1-secret.' } });
+    const path = new URL(req.url, 'http://x').pathname;
+    // `statusOf` answers one provider's path ('chat/completions', 'messages', 'responses') with its own status.
+    const status = u.statusOf?.[path.split('/').at(-1) === 'completions' ? 'chat/completions' : path.split('/').at(-1)] ?? u.status;
+    if (status !== 200) return json(res, status, { error: { message: 'Insufficient credits: this account has $3.21 left on key sk-or-v1-secret.' } });
     const parsed = JSON.parse(text);
+    // Anthropic's Messages API, as a stand-in: its own events and usage (input without the cached part).
+    if (path.endsWith('/messages')) {
+      const usage = u.anthropicUsage ?? { input_tokens: u.usage.prompt_tokens, output_tokens: u.usage.completion_tokens, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+      if (parsed.stream) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        const ev = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+        ev('message_start', { message: { id: 'msg_1', type: 'message', role: 'assistant', model: parsed.model, content: [], usage: { ...usage, output_tokens: 1 } } });
+        ev('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+        ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Hi' } });
+        ev('content_block_stop', { index: 0 });
+        ev('content_block_start', { index: 1, content_block: { type: 'tool_use', id: 'toolu_1', name: 'click', input: {} } });
+        ev('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: '{"x":' } });
+        ev('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: '1}' } });
+        ev('content_block_stop', { index: 1 });
+        ev('message_delta', { delta: { stop_reason: 'tool_use' }, usage: { output_tokens: usage.output_tokens } });
+        ev('message_stop', {});
+        return res.end();
+      }
+      return json(res, 200, { id: 'msg_1', type: 'message', role: 'assistant', model: parsed.model, content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn', usage });
+    }
+    // OpenAI's Responses API, as a stand-in.
+    if (path.endsWith('/responses')) {
+      const usage = u.responsesUsage ?? { input_tokens: u.usage.prompt_tokens, input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 }, output_tokens: u.usage.completion_tokens, total_tokens: u.usage.prompt_tokens + u.usage.completion_tokens };
+      const done = { id: 'resp_1', object: 'response', status: 'completed', model: parsed.model, output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] }], usage };
+      if (parsed.stream) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        const ev = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+        ev('response.created', { response: { id: 'resp_1', status: 'in_progress' } });
+        ev('response.output_text.delta', { output_index: 0, delta: 'Hi' });
+        ev('response.output_item.added', { output_index: 1, item: { type: 'function_call', call_id: 'call_1', name: 'click', arguments: '' } });
+        ev('response.function_call_arguments.delta', { output_index: 1, delta: '{"x":1}' });
+        ev('response.completed', { response: { ...done, output: [] } });
+        return res.end();
+      }
+      return json(res, 200, done);
+    }
     if (parsed.stream) {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', model: parsed.model, choices: [{ index: 0, delta: { content: 'Hi' } }] })}\n\n`);
@@ -697,8 +736,8 @@ export function brandModels() {
  */
 export function standInNames(upstreamUrl, models = brandModels()) {
   const host = new URL(upstreamUrl).host;
-  const route = models.premiumRoute.route.map((s) => (s.host ? { company: s.company, host } : s));
-  return namesFrom({ ...models, premiumRoute: { route } });
+  const routes = models.premiumRoute.routes.map((r) => ({ ...r, route: r.route.map((s) => (s.host ? { company: s.company, host } : s)) }));
+  return namesFrom({ ...models, premiumRoute: { routes } });
 }
 
 export const WEBHOOK_SECRET = 'whsec_test_standin';
@@ -717,7 +756,7 @@ export const LIVE_SITE_URL = 'https://flowship.example';
  * key, a public https address, Stripe's form of signing secret, a database
  * file) against the live-mode Stripe stand-in. Nothing reaches Stripe.
  */
-export async function startAll(extraEnv = {}, { dbPath, mode = 'test', storage = 'sqlite', names: given, log: givenLog } = {}) {
+export async function startAll(extraEnv = {}, { dbPath, mode = 'test', storage = 'sqlite', names: given, log: givenLog, providers = 'openrouter' } = {}) {
   const live = mode === 'live';
   const tmp = live && !dbPath ? mkdtempSync(join(tmpdir(), 'flowship-live-')) : null;
   const path = dbPath ?? (tmp ? join(tmp, 'cloud.sqlite') : ':memory:');
@@ -743,6 +782,8 @@ export async function startAll(extraEnv = {}, { dbPath, mode = 'test', storage =
     ...google.env,
     ...stripe.env,
     ...upstream.env,
+    // `providers: 'all'`: Anthropic and OpenAI too, each at the same local stand-in (it answers each one's own API).
+    ...(providers === 'all' ? { ANTHROPIC_BASE_URL: upstream.url, ANTHROPIC_KEY: 'anthropic-test-key', OPENAI_BASE_URL: upstream.url, OPENAI_KEY: 'openai-test-key' } : {}),
     ...extraEnv,
   };
   const config = loadConfig(env);

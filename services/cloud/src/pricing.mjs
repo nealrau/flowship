@@ -6,7 +6,8 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PLAN } from './plan.mjs';
-import { loadConfig } from './config.mjs';
+import { PROVIDERS, loadConfig } from './config.mjs';
+import { feeOf } from './providers.mjs';
 import { Pacer, bucketRules, memoryStore } from './bucket.mjs';
 import { cachesPrompts, costOf, loadSnapshot, overageCeiling, pricesFor, reservationFor, worstReservation } from './meter.mjs';
 
@@ -71,8 +72,17 @@ export function calculate() {
   const snapshot = loadSnapshot(join(here, '..', 'pricing'));
   const config = loadConfig({});
   BPT = config.premium.bytesPerToken;
-  const models = config.premium.models;
-  const [strong, economical] = [models[0], models[models.length - 1]];
+  // Every provider Premium can run on. The promises use the most expensive model of each tier among them, so
+  // they hold whichever providers are set and whichever one serves.
+  const tierOn = (i) => PROVIDERS.map((p) => config.providers[p].models[i]);
+  const strongAll = tierOn(0);
+  const fastAll = tierOn(1);
+  const maxOver = (list, fn) => Math.max(...list.map(fn));
+  /** A tier's reservation and cost at its most expensive model. */
+  const reserveOn = (list, size) => maxOver(list, (m) => reservationFor(snapshot, m, size, config.premium).usd);
+  const costOn = (list, counts) => maxOver(list, (m) => costOf(snapshot, m, counts));
+  const [strong, economical] = [strongAll.join(' or '), fastAll.join(' or ')];
+  const models = [...strongAll, ...fastAll];
 
   // Money in: the price, less every payment fee. The card fee at its highest (a foreign card in
   // another currency), and Stripe's 3.5 percent for Managed Payments, counted whether it is on or off.
@@ -90,7 +100,8 @@ export function calculate() {
   const leftExpected = price - feesExpected;
   // The profit rule: models cost at most this much, with the provider's fee; the rest is the margin.
   const modelCap = PLAN.modelShareMax * leftWorst;
-  const upstreamFee = snapshot.upstream.creditFeePercent;
+  // The highest provider fee (OpenRouter's credit fee), counted on every request whichever provider serves.
+  const upstreamFee = Math.max(...PROVIDERS.map((p) => feeOf(snapshot, p)));
 
   const rules = bucketRules(PLAN.bucket);
   const refillPerDay = PLAN.bucket.refillUsdPerMonth / PLAN.bucket.monthDays;
@@ -98,8 +109,8 @@ export function calculate() {
   // The largest overage one request can have (its size limits make this finite),
   // and how many can be running at once on one account.
   const overage = {
-    strong: overageCeiling(snapshot, strong, config.premium.strongMaxTextBytes, config.premium),
-    economical: overageCeiling(snapshot, economical, config.premium.maxTextBytes, config.premium),
+    strong: maxOver(strongAll, (m) => overageCeiling(snapshot, m, config.premium.strongMaxTextBytes, config.premium)),
+    economical: maxOver(fastAll, (m) => overageCeiling(snapshot, m, config.premium.maxTextBytes, config.premium)),
   };
   const largestOverage = Math.max(overage.strong, overage.economical);
   const inFlight = config.premium.maxInFlight;
@@ -112,13 +123,13 @@ export function calculate() {
   const businessWorst = leftWorst - worstPaid;
 
   const perRequest = {};
-  for (const model of [strong, economical]) {
-    perRequest[model] = {
-      stepPlain: costOf(snapshot, model, stepCounts(3, false)),
-      stepCached: costOf(snapshot, model, stepCounts(3, true)),
-      polishPlain: costOf(snapshot, model, polishCounts(false, false)),
-      polishCached: costOf(snapshot, model, polishCounts(true, true)),
-      stepReservation: reservationFor(snapshot, model, sizeOf(stepCounts(3, false), 1), config.premium).usd,
+  for (const [name, list] of [[strong, strongAll], [economical, fastAll]]) {
+    perRequest[name] = {
+      stepPlain: costOn(list, stepCounts(3, false)),
+      stepCached: costOn(list, stepCounts(3, true)),
+      polishPlain: costOn(list, polishCounts(false, false)),
+      polishCached: costOn(list, polishCounts(true, true)),
+      stepReservation: reserveOn(list, sizeOf(stepCounts(3, false), 1)),
     };
   }
 
@@ -146,21 +157,21 @@ export function calculate() {
     events.sort((a, b) => a.at - b.at);
     const tally = { cost: 0, requests: 0, strong: 0, askedStrong: 0, paced: 0, waitedMs: 0 };
     let lastPolish = -Infinity;
-    const fast = models.length - 1;
+    const fast = 1;
     const run = (counts, images, wantStrong) => {
       const size = sizeOf(counts, images);
       let tier = fast;
       let r = null;
       if (wantStrong) {
         tally.askedStrong += 1;
-        const strongCost = size.textBytes <= config.premium.strongMaxTextBytes ? reservationFor(snapshot, strong, size, config.premium).usd : Infinity;
+        const strongCost = size.textBytes <= config.premium.strongMaxTextBytes ? reserveOn(strongAll, size) : Infinity;
         if (strongCost <= rules.capacity) {
           r = pacer.reserve('u', strongCost);
           if (r.ok) tier = 0;
         }
       }
       if (tier !== 0) {
-        const fastCost = reservationFor(snapshot, economical, size, config.premium).usd;
+        const fastCost = reserveOn(fastAll, size);
         r = pacer.reserve('u', fastCost);
         if (!r.ok) {
           tally.paced += 1;
@@ -173,7 +184,7 @@ export function calculate() {
           }
         }
       }
-      const actual = costOf(snapshot, models[tier], counts);
+      const actual = costOn(tier === 0 ? strongAll : fastAll, counts);
       pacer.settle('u', r.id, actual);
       tally.cost += actual;
       tally.requests += 1;
@@ -239,13 +250,14 @@ export function calculate() {
     return {
       name,
       textBytes,
-      stepMinutes: costOf(snapshot, economical, stepOfSize(textBytes, false)) / refillPerMinute,
-      stepCachedMinutes: costOf(snapshot, economical, stepOfSize(textBytes, true)) / refillPerMinute,
-      firstStepMinutes: reservationFor(snapshot, economical, size, config.premium).usd / refillPerMinute,
+      stepMinutes: costOn(fastAll, stepOfSize(textBytes, false)) / refillPerMinute,
+      stepCachedMinutes: costOn(fastAll, stepOfSize(textBytes, true)) / refillPerMinute,
+      firstStepMinutes: reserveOn(fastAll, size) / refillPerMinute,
     };
   });
   const row = (n) => table.find((t) => t.name === n);
-  const worst = worstReservation(snapshot, economical, config.premium);
+  // The largest reservation on the fast tier, at its most expensive model.
+  const worst = fastAll.map((m) => worstReservation(snapshot, m, config.premium)).reduce((a, b) => (b.usd > a.usd ? b : a));
   const waits = {
     stepMinutes: row('typical').stepMinutes,
     stepCachedMinutes: row('typical').stepCachedMinutes,
@@ -306,7 +318,9 @@ export function calculate() {
     ['A heavy month never costs more than the worst case', heavyPlain.cost <= worstModel],
     ['Every Premium model caches prompts', models.every((m) => cachesPrompts(snapshot, m))],
     // Keeps ordinary tasks quick: no accepted request is reserved at the long-prompt price.
-    ['The largest accepted request stays below the fast model\u2019s long-prompt price', pricesFor(snapshot, economical, worst.inputTokens).input === pricesFor(snapshot, economical, 0).input],
+    ['The largest accepted request stays below the fast model\u2019s long-prompt price, on every provider', fastAll.every((m) => pricesFor(snapshot, m, worst.inputTokens).input === pricesFor(snapshot, m, 0).input)],
+    // OpenAI's tiers were chosen at or below Claude's prices, so no tier costs more on OpenAI.
+    ['No OpenAI model costs more than the Claude model of its tier', [0, 1].every((i) => ['input', 'output', 'cacheRead', 'cacheWrite'].every((k) => pricesFor(snapshot, config.providers.openai.models[i])[k] <= pricesFor(snapshot, config.providers.anthropic.models[i])[k]))],
     ['The service runs with the plan’s bucket', config.bucket.capacityUsd === PLAN.bucket.capacityUsd && config.bucket.refillUsdPerMonth === PLAN.bucket.refillUsdPerMonth && config.bucket.monthDays === PLAN.bucket.monthDays],
   ];
 

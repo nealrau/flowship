@@ -17,20 +17,37 @@ import { appSignIn, authed, brandModels, deliver, premiumAccount, standInNames, 
 
 const cloud = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-test('the defaults agree with brand.json: the two Claude models through OpenRouter, from FlowShip to Anthropic', () => {
+test('the defaults agree with brand.json: Claude directly and through OpenRouter, and OpenAI, each route from FlowShip to the models’ maker', () => {
   const names = namesFrom(brandModels());
-  assert.deepEqual(names.route.map((s) => s.company), ['FlowShip', 'OpenRouter', 'Anthropic']);
-  assert.deepEqual(premiumMismatch(loadConfig({}), names), []);
-  assert.deepEqual(names.upstream, loadConfig({}).premium.models, 'strongest first, as PREMIUM_MODELS');
+  assert.deepEqual(
+    names.routes.map((r) => [r.provider, r.route.map((s) => s.company)]),
+    [
+      ['anthropic', ['FlowShip', 'Anthropic']],
+      ['openrouter', ['FlowShip', 'OpenRouter', 'Anthropic']],
+      ['openai', ['FlowShip', 'OpenAI']],
+    ],
+  );
+  // With all three keys set, every provider's models and address agree with brand.json.
+  const all = loadConfig({ OPENROUTER_KEY: 'k', ANTHROPIC_KEY: 'k', OPENAI_KEY: 'k' });
+  assert.deepEqual(premiumMismatch(all, names), []);
+  for (const p of ['anthropic', 'openai', 'openrouter']) assert.deepEqual(names.providers[p].models, all.providers[p].models, `${p}: strongest first`);
+  assert.deepEqual(names.providers.openai.runsOn, ['GPT-6.2 Sol', 'GPT-6 Luna']);
+  assert.deepEqual(names.providers.anthropic.runsOn, ['Claude Sonnet 5.5', 'Claude Haiku 5.5']);
+  // UPSTREAM_API_KEY is still taken as OpenRouter's key.
+  assert.equal(loadConfig({ UPSTREAM_API_KEY: 'old' }).providers.openrouter.apiKey, 'old');
+  assert.equal(loadConfig({ UPSTREAM_API_KEY: 'old', OPENROUTER_KEY: 'new' }).providers.openrouter.apiKey, 'new');
 });
 
 test('a different model or host is named; live mode refuses with one plain line, test mode warns', async () => {
   const env = await startAll();
   try {
     const names = namesFrom(brandModels()); // the real route: openrouter.ai, while the stand-in listens locally
-    const otherModels = loadConfig({ PREMIUM_MODELS: 'openai/gpt-6.2,openai/gpt-6.2-mini' });
+    const otherModels = loadConfig({ OPENROUTER_KEY: 'k', OPENAI_KEY: 'k', PREMIUM_MODELS: 'openai/gpt-6.2,openai/gpt-6.2-mini', OPENAI_MODELS: 'gpt-6.2-astra,gpt-6-luna' });
     const problems = premiumMismatch(otherModels, names);
     assert.ok(problems.some((p) => p.includes('PREMIUM_MODELS is openai/gpt-6.2')), problems.join('; '));
+    assert.ok(problems.some((p) => p.includes('OPENAI_MODELS is gpt-6.2-astra')), problems.join('; '));
+    // A provider whose key is not set is not checked.
+    assert.ok(!problems.some((p) => p.includes('ANTHROPIC')), problems.join('; '));
     assert.ok(premiumMismatch(env.config, names).some((p) => p.includes("brand.json's route says openrouter.ai (OpenRouter)")));
 
     const live = { ...env.config, stripe: { ...env.config.stripe, mode: 'live' } };
@@ -48,7 +65,7 @@ test('a different model or host is named; live mode refuses with one plain line,
 test('when the route goes to OpenRouter, the request is pinned to the route\u2019s company and no other', async () => {
   // The route as brand.json writes it (OpenRouter with its pin), at the stand-in's address.
   const models = brandModels();
-  const pinnedNames = (url) => namesFrom({ ...models, premiumRoute: { route: models.premiumRoute.route.map((s) => (s.host ? { ...s, host: new URL(url).host } : s)) } });
+  const pinnedNames = (url) => namesFrom({ ...models, premiumRoute: { routes: models.premiumRoute.routes.map((r) => ({ ...r, route: r.route.map((s) => (s.host ? { ...s, host: new URL(url).host } : s)) })) } });
   const env = await startAll({}, { names: pinnedNames });
   try {
     const token = await premiumAccount(env, 'pin-1');
@@ -60,7 +77,7 @@ test('when the route goes to OpenRouter, the request is pinned to the route\u201
     await env.close();
   }
   // The stand-in names the other tests use carry no pin, so nothing extra is sent there.
-  assert.ok(standInNames('http://127.0.0.1:1').route.every((s) => !('provider' in s)));
+  assert.ok(standInNames('http://127.0.0.1:1').routes.every((r) => r.route.every((s) => !('provider' in s))));
 });
 
 test('without brand.json the service still signs in and takes Stripe’s events; the model routes answer 503, and nobody can buy', async () => {

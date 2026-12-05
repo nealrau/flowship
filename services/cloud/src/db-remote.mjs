@@ -27,9 +27,11 @@ const usageArgs = (u = {}) => ({
   cost_usd: u.costUsd ?? 0,
   paced: u.paced ?? 0,
   overage_usd: u.overageUsd ?? 0,
+  // The provider that served the request (services/cloud/sql/002_providers.sql); absent when none did.
+  ...(u.provider ? { provider: u.provider, provider_cost_usd: u.providerCostUsd ?? null } : {}),
 });
 const usageFromArgs = (a) =>
-  a && { day: a.day, requests: a.requests, inputTokens: a.input_tokens, cachedTokens: a.cached_tokens, cacheWriteTokens: a.cache_write_tokens, outputTokens: a.output_tokens, costUsd: a.cost_usd, paced: a.paced, overageUsd: a.overage_usd };
+  a && { day: a.day, requests: a.requests, inputTokens: a.input_tokens, cachedTokens: a.cached_tokens, cacheWriteTokens: a.cache_write_tokens, outputTokens: a.output_tokens, costUsd: a.cost_usd, paced: a.paced, overageUsd: a.overage_usd, ...(a.provider ? { provider: a.provider, providerCostUsd: a.provider_cost_usd ?? undefined } : {}) };
 /** A reserve answer: snake_case on the wire, camelCase in the service. */
 const reserveOut = (r) => {
   if (!r) return r;
@@ -70,7 +72,7 @@ export const OPS = {
     fromArgs: (a) => [a.token_hash, a.account_id, a.kind, a.now, a.expires_at],
   },
   sessionByHash: { op: 'session_by_hash', read: true, toArgs: (h) => ({ token_hash: h }), fromArgs: (a) => [a.token_hash] },
-  sessionState: { op: 'session_state', read: true, toArgs: (h) => ({ token_hash: h }), fromArgs: (a) => [a.token_hash] },
+  sessionState: { op: 'session_state', read: true, toArgs: (h, month) => clean({ token_hash: h, month }), fromArgs: (a) => [a.token_hash, a.month] },
   deleteSession: { op: 'delete_session', toArgs: (h) => ({ token_hash: h }), fromArgs: (a) => [a.token_hash] },
   insertState: {
     op: 'insert_state',

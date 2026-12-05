@@ -11,7 +11,7 @@
 
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ready as isReady, missingSettings, isLoopbackHost } from './config.mjs';
+import { ready as isReady, missingSettings, isLoopbackHost, configuredProviders, PROVIDER_KEYS, PROVIDERS } from './config.mjs';
 import { PLAN, paidPlanActive } from './plan.mjs';
 import { AuthError, authorizationUrl, challengeOf, exchangeCode, jwksCache, randomToken, verifyIdToken } from './google.mjs';
 import { PREMIUM_STATUSES, StripeError, checkoutParams, stripeClient, verifyWebhook } from './stripe.mjs';
@@ -19,6 +19,7 @@ import { bucketRules, levelAt } from './bucket.mjs';
 import { StorageConflict, StorageError } from './store.mjs';
 import { MeterError, cachesPrompts, costOf, measure, readUsage, reservationFor } from './meter.mjs';
 import { MISMATCH_LINE, premiumMismatch, premiumNames, upstreamStop } from './models.mjs';
+import { ADAPTERS, COOLDOWN_MS, feeOf, providerOrder } from './providers.mjs';
 
 const hex = (text) => createHash('sha256').update(text).digest('hex');
 const sameText = (a, b) => {
@@ -216,8 +217,14 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
     log(`warning: ${MISMATCH_LINE} (${mismatch.join('; ')})`);
   }
   // OpenRouter sends a model to one of several companies unless told which: the route's company, and no other.
-  const stop = names && !mismatch.length ? upstreamStop(names) : null;
-  const pinned = stop?.provider ? { order: [stop.provider], allow_fallbacks: false } : null;
+  const pins = {};
+  for (const p of PROVIDERS) {
+    const stop = names && !mismatch.length ? upstreamStop(names, p) : null;
+    pins[p] = stop?.provider ? { order: [stop.provider], allow_fallbacks: false } : null;
+  }
+  /** The providers whose key is set, and until when each one that refused is left out (this instance). */
+  const live = configuredProviders(config);
+  const coolUntil = new Map();
   const modelsReady = () => isReady.models(config) && names !== null;
   const rules = bucketRules(config.bucket);
   /** The pacing figures every whole step carries. */
@@ -253,13 +260,18 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
   const keyFor = jwksCache(config.google.jwksUrl, fetchImpl, now);
   const secure = config.publicUrl.startsWith('https://');
   const redirectUri = `${config.publicUrl}/auth/google/callback`;
-  const models = config.premium.models;
+  // Two tiers, strongest first, on every provider: Flagship (strong) and Clipper (fast).
+  const TIERS = 2;
+  for (const p of live) if (config.providers[p].models.length !== TIERS) throw new Error(`The ${p} provider needs two models, strongest first.`);
   if (snapshot) {
-    for (const m of models) {
-      if (!snapshot.models[m]) throw new Error(`PREMIUM_MODELS lists ${m}, which has no price in the snapshot.`);
-      if (!cachesPrompts(snapshot, m)) log(`note: ${m} has no prompt cache price; prefer a model whose provider caches prompts`);
+    for (const p of live) {
+      for (const m of config.providers[p].models) {
+        if (!snapshot.models[m]) throw new Error(`The ${p} provider lists ${m}, which has no price in the snapshot.`);
+        if (!cachesPrompts(snapshot, m)) log(`note: ${m} has no prompt cache price; prefer a model whose provider caches prompts`);
+      }
     }
   }
+  const month = () => new Date(now()).toISOString().slice(0, 7);
   const stripeConfig = stripeApi ? { ...config.stripe, apiBase: stripeApi } : config.stripe;
   const stripe = () => stripeClient(stripeConfig, fetchImpl);
   const subjectHash = (sub) => createHmac('sha256', config.sessionSecret).update(`google:${sub}`).digest('hex');
@@ -304,9 +316,11 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
       viaCookie = Boolean(token);
     }
     if (!token) return null;
-    const state = await store.sessionState(hex(token));
+    const state = await store.sessionState(hex(token), month());
     if (!state?.session || state.session.expires_at < now() || !state.account) return null;
-    return { token, tokenHash: state.session.token_hash, account: state.account, grant: state.grant ?? null, pace: { bucket: state.bucket ?? null, reserved: Number(state.reserved ?? 0), running: Number(state.running ?? 0) }, viaCookie };
+    // The spread: what each provider cost this month, and the provider of the account's last request.
+    const spread = { costs: state.providerCosts ?? {}, last: state.provider ?? null };
+    return { token, tokenHash: state.session.token_hash, account: state.account, grant: state.grant ?? null, pace: { bucket: state.bucket ?? null, reserved: Number(state.reserved ?? 0), running: Number(state.running ?? 0) }, spread, viaCookie };
   };
 
   /** A cookie-authenticated change must come from an allowed origin (no cross-site posts). */
@@ -928,9 +942,11 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
     const limits = { ...config.premium, maxOutputTokens: maxTokens };
     if (size.textBytes > config.premium.maxTextBytes) throw tooLarge();
     // The strongest model takes requests up to its own, smaller size limit (the overage ceiling, docs/pricing.md).
-    const costs = models.map((m, i) => {
-      if (i < models.length - 1 && size.textBytes > config.premium.strongMaxTextBytes) return Infinity;
-      const r = reservationFor(snapshot, m, size, limits).usd;
+    // Each tier is reserved at its most expensive model among the providers that are set, so the reservation
+    // holds whichever provider serves; the charge is the serving model's real cost.
+    const costs = [...Array(TIERS).keys()].map((i) => {
+      if (i < TIERS - 1 && size.textBytes > config.premium.strongMaxTextBytes) return Infinity;
+      const r = Math.max(...live.map((p) => reservationFor(snapshot, config.providers[p].models[i], size, limits).usd));
       return r > rules.capacity ? Infinity : r;
     });
     if (costs.every((c) => !Number.isFinite(c))) throw tooLarge();
@@ -938,9 +954,9 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
     // Fast first: the tier the request asks for (flow-flagship: strong; anything else: fast). The strong
     // tier serves only when asked for and the allowance can pay for it now; otherwise the fast tier does.
     // Pacing (waiting) happens only when even the fast tier cannot be paid.
-    const fast = models.length - 1;
+    const fast = TIERS - 1;
     const askedStrong = body.model === names.ids.strong && Number.isFinite(costs[0]);
-    const tierName = (i) => (i === 0 && models.length > 1 ? 'strong' : 'fast');
+    const tierName = (i) => (i === 0 ? 'strong' : 'fast');
     const deadline = now() + config.premium.paceHoldMs;
     let tier;
     let reservation;
@@ -1016,9 +1032,14 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
       await sleep(Math.max(1, Math.min(waitMs, left)));
     }
 
-    const model = models[tier];
-    forward.model = model;
-    if (pinned) forward.provider = pinned;
+    // Which provider serves: the account's own while its last request was recent (a task keeps one provider
+    // and its prompt cache stays warm), else the one that cost least this month. One that refused before any
+    // model ran is left out for COOLDOWN_MS (unless every provider is).
+    const resting = live.filter((p) => (coolUntil.get(p) ?? 0) > now());
+    const fresh = live.filter((p) => !resting.includes(p));
+    const order = providerOrder({ available: fresh.length ? fresh : live, costs: session.spread.costs, last: session.spread.last, now: now() });
+    let provider = null;
+    let model = '';
 
     // When the client goes away, the provider request is stopped too.
     const abort = new AbortController();
@@ -1032,15 +1053,14 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
     let settled = false;
     /**
      * The charge, made before the reply's last byte (Vercel may freeze or end the function once the response is
-     * sent, and a charge after it could be lost): the real usage when it was read; nothing when the request never
-     * reached the provider or the provider refused it before running a model (a 4xx, which providers do not
-     * bill); otherwise the whole reservation. Once only. When it fails the reply still ends, and the reservation
-     * is left for the stale rule.
+     * sent, and a charge after it could be lost): the real usage at the serving model's prices when it was read; nothing when the request reached no provider or every provider refused it before running a
+     * model (a 4xx, which providers do not bill); otherwise the whole reservation. Once only. When it fails the
+     * reply still ends, and the reservation is left for the stale rule.
      */
     const settleNow = async () => {
       if (settled) return;
       settled = true;
-      const actual = counts ? costOf(snapshot, model, counts, { oneHourCache: size.oneHourCache }) : !sent || refused ? 0 : null;
+      const actual = counts && provider ? costOf(snapshot, model, counts, { oneHourCache: size.oneHourCache }) : !sent || refused ? 0 : null;
       // As the store charges it: the real cost, or the whole reservation when the usage never arrived.
       const cost = actual === null ? reservedAmount : Math.max(0, actual);
       const usage = {
@@ -1053,6 +1073,9 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
         costUsd: cost,
         overageUsd: Math.max(0, cost - reservedAmount),
         paced,
+        // The provider that served it: its month's cost grows by what it is paid (with its fee), and the
+        // account stays on it for a while.
+        ...(provider ? { provider, providerCostUsd: cost * (1 + feeOf(snapshot, provider)) } : {}),
       };
       try {
         // Removing the reservation, charging and adding the day's usage: one whole step.
@@ -1062,28 +1085,68 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
         log(`settling a request failed: ${error instanceof StorageError ? `${error.op} ${error.status}` : (error?.name ?? 'error')}`);
       }
     };
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(REQUEST_LIMIT_MS)]);
     try {
-      sent = true;
-      const upstream = await fetchImpl(`${config.upstream.baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${config.upstream.apiKey}`, 'content-type': 'application/json', 'x-title': 'FlowShip' },
-        body: JSON.stringify(forward),
-        // A generation may take minutes; none may hold the account's slot for ever.
-        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(REQUEST_LIMIT_MS)]),
-      });
-      const headers = { 'content-type': upstream.headers.get('content-type') ?? 'application/json', 'cache-control': 'no-store', 'x-flowship-tier': tierName(tier), 'x-flow-tier': String(tier), 'x-flow-model': model, 'x-flow-paced': String(paced) };
+      let upstream = null;
+      for (const p of order) {
+        const pModel = config.providers[p].models[tier];
+        const call = ADAPTERS[p].request(forward, { model: pModel, maxTokens, tier, pin: pins[p], apiKey: config.providers[p].apiKey, baseUrl: config.providers[p].baseUrl, accountId: account.id });
+        sent = true;
+        refused = false;
+        let answer;
+        try {
+          // A generation may take minutes; none may hold the account's slot for ever.
+          answer = await fetchImpl(call.url, { method: 'POST', headers: call.headers, body: JSON.stringify(call.body), signal });
+        } catch (error) {
+          if (!neverSent(error)) throw error;
+          // It never reached the provider: nothing ran, nothing is billed; the next provider is tried.
+          sent = false;
+          log(`provider ${p} could not be reached`);
+          coolUntil.set(p, now() + COOLDOWN_MS);
+          continue;
+        }
+        if (!answer.ok && FREE_REFUSALS.has(answer.status)) {
+          // Refused before any model ran, and not billed: bad request, no key, no credit, forbidden, rate limited.
+          // The provider's own words can name its account or its credit: they stay in our log as a status only.
+          await answer.body?.cancel().catch(() => {});
+          log(`provider ${p} answered ${answer.status}`);
+          refused = true;
+          coolUntil.set(p, now() + COOLDOWN_MS);
+          continue;
+        }
+        provider = p;
+        model = pModel;
+        upstream = answer;
+        break;
+      }
+      if (!upstream) {
+        // Every provider refused before any model ran, or none could be reached: nothing is billed.
+        await settleNow();
+        return send(res, 502, { error: { type: 'upstream', code: 'model_service', message: 'The model service could not answer this request. Try again in a moment.' } });
+      }
+      const adapter = ADAPTERS[provider];
+      const translated = Boolean(adapter.json);
+      // The real model that served, by its maker's name, and the company the request went to (next to the tier).
+      const headers = {
+        'content-type': translated ? (forward.stream ? 'text/event-stream' : 'application/json') : (upstream.headers.get('content-type') ?? 'application/json'),
+        'cache-control': 'no-store',
+        'x-flowship-tier': tierName(tier),
+        'x-flowship-model': names.providers[provider]?.runsOn[tier] ?? model,
+        'x-flowship-provider': upstreamStop(names, provider)?.company ?? provider,
+        'x-flow-tier': String(tier),
+        'x-flow-model': model,
+        'x-flow-paced': String(paced),
+      };
       if (!upstream.ok) {
-        // The provider's own words can name its account or its credit: they stay in our log as a status only.
         await upstream.body?.cancel().catch(() => {});
-        log(`provider answered ${upstream.status}`);
-        // Refused before any model ran, and not billed: bad request, no key, no credit, forbidden, rate limited.
+        log(`provider ${provider} answered ${upstream.status}`);
         // Anything else (a timeout such as 408 or 499, a 5xx) may have run, so it costs the reservation.
-        refused = FREE_REFUSALS.has(upstream.status);
         await settleNow();
         send(res, 502, { error: { type: 'upstream', code: 'model_service', message: 'The model service could not answer this request. Try again in a moment.' } });
       } else if (!forward.stream || !upstream.body) {
-        const text = await upstream.text();
+        let text = await upstream.text();
         try {
+          if (translated) text = adapter.json(text, model);
           counts = readUsage(JSON.parse(text).usage);
         } catch {
           counts = null;
@@ -1093,11 +1156,12 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
         res.end(text);
       } else {
         res.writeHead(upstream.status, headers);
+        const translate = translated ? adapter.stream(model) : null;
         let pending = '';
         const decoder = new TextDecoder();
-        for await (const chunk of upstream.body) {
-          res.write(chunk);
-          pending += decoder.decode(chunk, { stream: true });
+        /** Reads the usage from the chat-format lines as they pass (only counts are read). */
+        const scan = (text) => {
+          pending += text;
           let nl;
           while ((nl = pending.indexOf('\n')) >= 0) {
             const line = pending.slice(0, nl).trim();
@@ -1110,6 +1174,18 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
                 /* a partial or non-JSON line: not usage */
               }
             }
+          }
+        };
+        for await (const chunk of upstream.body) {
+          if (translate) {
+            const out = translate(decoder.decode(chunk, { stream: true }));
+            if (out) {
+              res.write(out);
+              scan(out);
+            }
+          } else {
+            res.write(chunk);
+            scan(decoder.decode(chunk, { stream: true }));
           }
         }
         // After the last chunk is written and before the stream is ended.
@@ -1149,7 +1225,8 @@ export function createService({ config, store, snapshot, fetch: fetchImpl = fetc
     'GET /': (req, res) => statusPage(req, res),
     // For the site and for a host's health check. It never calls Stripe, and it says only
     // whether Premium can be bought now; what is missing stays on the service's own page and in its log.
-    'GET /health': (req, res) => send(res, 200, { ok: true, premium: premiumReady() }),
+    // It also names the provider keys that are not set (names only, never a value): Premium runs on the others.
+    'GET /health': (req, res) => send(res, 200, { ok: true, premium: premiumReady(), providersMissing: PROVIDERS.filter((p) => !live.includes(p)).map((p) => PROVIDER_KEYS[p]) }),
     'GET /auth/google/start': (req, res, url) => signInStart(req, res, url),
     'GET /auth/google/callback': (req, res, url) => signInCallback(req, res, url),
     'POST /auth/app/exchange': (req, res) => appExchange(req, res),
