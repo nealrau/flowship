@@ -154,11 +154,18 @@ wait_for() {
           if printf '%s' "$CLIP" | grep -Eq '^rk_live_[A-Za-z0-9]{16,}$'; then KEY="$CLIP"; CLIP=""; return 0; fi
           state="partial" ;;
         sk_live_*)
-          CLIP=""
-          printf '' | pbcopy
-          echo "Refused: that is a secret key (sk_live_). Use a restricted key (rk_live_): a restricted key limits what a leak can do. Nothing was sent; the clipboard is cleared." >&2
-          echo "Create one in the Stripe dashboard: live mode, Developers, API keys, Create restricted key (the owner steps list its permissions)." >&2
-          exit 1 ;;
+          # The owner's own choice, off unless asked for: a standard secret key can do everything in the Stripe
+          # account, so a leak is far worse than with a restricted key. FLOWSHIP_ALLOW_SECRET_KEY=yes accepts it.
+          if [ "${FLOWSHIP_ALLOW_SECRET_KEY:-}" = "yes" ]; then
+            if printf '%s' "$CLIP" | grep -Eq '^sk_live_[A-Za-z0-9]{16,}$'; then KEY="$CLIP"; CLIP=""; return 0; fi
+            state="partial"
+          else
+            CLIP=""
+            printf '' | pbcopy
+            echo "Refused: that is a secret key (sk_live_). Use a restricted key (rk_live_): a restricted key limits what a leak can do. Nothing was sent; the clipboard is cleared." >&2
+            echo "Create one in the Stripe dashboard: live mode, Developers, API keys, Create restricted key (the owner steps list its permissions)." >&2
+            exit 1
+          fi ;;
         sk_test_*|rk_test_*)
           CLIP=""
           printf '' | pbcopy
@@ -315,7 +322,11 @@ check() {
     exit 1
   fi
 }
-check "Stripe key" "$KEY" '^rk_live_[A-Za-z0-9]{16,}$'
+if [ "${FLOWSHIP_ALLOW_SECRET_KEY:-}" = "yes" ]; then
+  check "Stripe key" "$KEY" '^(rk|sk)_live_[A-Za-z0-9]{16,}$'
+else
+  check "Stripe key" "$KEY" '^rk_live_[A-Za-z0-9]{16,}$'
+fi
 check "signing secret" "$SECRET" '^whsec_[A-Za-z0-9]{24,}$'
 check "price" "$PRICE" '^price_[A-Za-z0-9_]+$'
 check "portal configuration" "$PORTAL" '^bpc_[A-Za-z0-9_]+$'
