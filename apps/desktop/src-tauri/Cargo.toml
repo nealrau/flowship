@@ -76,7 +76,7 @@ accessibility-sys = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 cpal = "0.16"
-windows = { version = "0.61", features = [
+windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse",
