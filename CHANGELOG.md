@@ -10,6 +10,7 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ### Changed
 
+- Prompt Mode fits the prompt to the request and to the assistant. It tells a coding task from a question, a writing request, a research ask, or an analysis, and tells Claude, Claude Code, ChatGPT, Codex, Cursor's web agents, Gemini, Copilot, Perplexity, and others apart. Each prompt follows that maker's published prompting advice, such as XML tags for Claude and a goal with a done check for Codex, and keeps only your words. Prompt Mode now also runs in the Codex app and in a terminal running Claude Code. [Prompt Mode](docs/prompt-mode.md).
 - What Flow knows keeps learning from your folders. Once you allow Folders, Flow learns the names in your file names as well as your folder names (never what is inside a file), looks again every 20 minutes at the lowest priority, and ranks every name by how often and how lately it shows up, so a project you start today is known today. A word that sounds like one of your names is spelled your way ("Crillion" becomes Krillion once a Krillion folder or file exists). A spelling you fix just after you dictate is learned with how it was heard and counts for more. Names Flow no longer finds in your folders are forgotten after 30 days. [Privacy](docs/privacy.md).
 
 ## [0.2.0] - 2026-12-04
