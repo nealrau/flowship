@@ -190,10 +190,11 @@ fn expand(raw: &str, home: &Path) -> PathBuf {
     }
 }
 
-/// "~/Desktop/Projects/Flowship" for a folder in the home folder.
+/// "~/Desktop/Projects/Flowship" for a folder in the home folder, with forward
+/// slashes on Windows too, so the same folder reads the same everywhere.
 fn tilde(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
-        Ok(rest) => format!("~/{}", rest.display()),
+        Ok(rest) => format!("~/{}", rest.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")),
         Err(_) => path.display().to_string(),
     }
 }

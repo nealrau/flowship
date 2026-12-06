@@ -9,10 +9,14 @@
 //! the user is switched out, and while a dictation records; it starts again
 //! after.
 //!
-//! How it hears: the speech engine records short pieces back to back (it has
-//! no way to hand audio to FlowShip in memory, so each piece is a file). The
-//! next piece starts the moment one ends, and the one that ended is checked
-//! while the next records, so nothing said in between is lost. Each piece is
+//! How it hears: the speech engine keeps one recording open for as long as the
+//! listener hears, and cuts it into short pieces (`audio.split`; it has no way
+//! to hand audio to FlowShip in memory, so each piece is a file). The
+//! microphone stays on between pieces: opening and closing it every two
+//! seconds made the microphone indicator flicker on and off, and each start
+//! lagged while the device woke. The piece that ended is checked while the
+//! next records, so nothing said in between is lost. An engine that cannot cut
+//! a recording gets the old way: each piece its own recording. Each piece is
 //! read and its file deleted at once, on every path: a normal end, an error,
 //! a dictation that took the microphone, and at the next launch for a piece
 //! a crash left behind (`listening-pieces.txt` lists the open ones). The end
@@ -134,6 +138,12 @@ pub trait Mic: Send + Sync {
     fn start(&self) -> impl Future<Output = Result<String, String>> + Send;
     /// Ends the piece. Its audio file, which may already be gone.
     fn cancel(&self, id: &str) -> impl Future<Output = PathBuf> + Send;
+    /// Cuts the open recording without closing the microphone: the file with what
+    /// was heard since the last cut. None when the engine cannot (an older engine,
+    /// or the recording already ended); the loop then ends it and starts a new one.
+    fn split(&self, _id: &str) -> impl Future<Output = Option<PathBuf>> + Send {
+        async { None }
+    }
     /// The voice gate's speech ranges, or None without a gate.
     fn segments(&self, samples: Vec<f32>) -> impl Future<Output = Option<Vec<(usize, usize)>>> + Send;
     /// The speech model's words.
@@ -273,12 +283,24 @@ fn safe_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
-/// Deletes listener pieces a crash left behind. Run at launch.
+/// Deletes listener pieces a crash left behind: the open recording (`<id>.wav`)
+/// and any cut piece not read yet (`<id>-<n>.wav`). Run at launch.
 pub fn sweep(dir: &Path) -> usize {
     let Ok(text) = std::fs::read_to_string(registry(dir)) else { return 0 };
+    let ids: Vec<&str> = text.lines().map(str::trim).filter(|id| safe_id(id)).collect();
     let mut n = 0;
-    for id in text.lines().map(str::trim).filter(|id| safe_id(id)) {
+    for id in &ids {
         if std::fs::remove_file(dir.join(format!("{id}.wav"))).is_ok() {
+            n += 1;
+        }
+    }
+    let cut_of = |name: &str| {
+        ids.iter()
+            .any(|id| name.strip_prefix(id).and_then(|rest| rest.strip_prefix('-')).and_then(|rest| rest.strip_suffix(".wav")).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+    };
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if cut_of(&name) && std::fs::remove_file(entry.path()).is_ok() {
             n += 1;
         }
     }
@@ -316,25 +338,36 @@ static OPEN_PIECE: Mutex<Option<String>> = Mutex::new(None);
 pub async fn run<M: Mic, C: Control>(mic: &M, ctl: &C, dir: &Path, timing: Timing, mut heard: impl FnMut(Heard)) {
     let mut pieces = Pieces::new(ctl.listening());
     let mut last: Option<Vec<f32>> = None;
+    // The recording open now: one for as long as the listener hears, cut into pieces with the microphone left on.
+    let mut open: Option<String> = None;
     let quiet = |ctl: &C| ctl.dictating() || !ctl.present() || ctl.speaking();
     while ctl.running() {
         pieces.how = ctl.listening();
         if quiet(ctl) {
+            if let Some(id) = open.take() {
+                close(mic, dir, &id).await;
+            }
             pieces = Pieces::new(ctl.listening());
             last = None;
             tokio::time::sleep(timing.poll).await;
             continue;
         }
-        let id = match mic.start().await {
-            Ok(id) => id,
-            Err(_) => {
-                tokio::time::sleep(timing.poll).await;
-                continue;
-            }
+        let id = match &open {
+            Some(id) => id.clone(),
+            None => match mic.start().await {
+                Ok(id) => {
+                    register(dir, &id);
+                    listening_opened();
+                    *OPEN_PIECE.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.clone());
+                    open = Some(id.clone());
+                    id
+                }
+                Err(_) => {
+                    tokio::time::sleep(timing.poll).await;
+                    continue;
+                }
+            },
         };
-        register(dir, &id);
-        listening_opened();
-        *OPEN_PIECE.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.clone());
         let started = Instant::now();
         // The piece before this one is checked while this one records.
         if let Some(samples) = last.take()
@@ -345,18 +378,41 @@ pub async fn run<M: Mic, C: Control>(mic: &M, ctl: &C, dir: &Path, timing: Timin
         while started.elapsed() < timing.piece && ctl.running() && !quiet(ctl) {
             tokio::time::sleep(timing.tick).await;
         }
-        OPEN_PIECE.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let path = mic.cancel(&id).await;
-        listening_closed();
-        let samples = take_piece(&path);
-        unregister(dir, &id);
-        if ctl.running() && !quiet(ctl) {
-            last = Some(samples);
-        } else {
+        if !ctl.running() || quiet(ctl) {
             // What was gathered while Flow spoke, a dictation recorded, or nobody was there is dropped.
+            if let Some(id) = open.take() {
+                close(mic, dir, &id).await;
+            }
             pieces = Pieces::new(ctl.listening());
+            continue;
+        }
+        last = Some(match mic.split(&id).await {
+            Some(path) => take_piece(&path),
+            None => {
+                // The engine could not cut the recording: end it, and the next piece starts a new one.
+                open = None;
+                close(mic, dir, &id).await
+            }
+        });
+    }
+    if let Some(id) = open.take() {
+        close(mic, dir, &id).await;
+    }
+}
+
+/// Ends the listener's recording: the microphone closes, the audio not cut yet is read and its file deleted.
+async fn close<M: Mic>(mic: &M, dir: &Path, id: &str) -> Vec<f32> {
+    {
+        let mut open = OPEN_PIECE.lock().unwrap_or_else(|e| e.into_inner());
+        if open.as_deref() == Some(id) {
+            open.take();
         }
     }
+    let path = mic.cancel(id).await;
+    listening_closed();
+    let samples = take_piece(&path);
+    unregister(dir, id);
+    samples
 }
 
 /// The real engine.
@@ -382,6 +438,9 @@ impl Mic for EngineMic {
             Some(speech) => speech.cancel_piece(id).await,
             None => PathBuf::new(),
         }
+    }
+    async fn split(&self, id: &str) -> Option<PathBuf> {
+        self.speech()?.split_piece(id).await
     }
     async fn segments(&self, samples: Vec<f32>) -> Option<Vec<(usize, usize)>> {
         self.speech()?.voice_segments(samples).await
@@ -605,9 +664,15 @@ mod tests {
         /// Words the model "hears", one per piece, in order.
         words: Mutex<Vec<String>>,
         starts: AtomicUsize,
+        /// Pieces handed out: each start and each cut.
+        pieces: AtomicUsize,
+        /// Whether the microphone indicator was on at each cut.
+        on_at_cuts: Mutex<Vec<bool>>,
         fail_start: AtomicBool,
         lose_session: bool,
         speech: bool,
+        /// The engine can cut a recording (`audio.split`); false is an older engine.
+        cuts: bool,
     }
 
     impl FakeMic {
@@ -616,9 +681,12 @@ mod tests {
                 dir: dir.to_path_buf(),
                 words: Mutex::new(words.iter().rev().map(|w| w.to_string()).collect()),
                 starts: AtomicUsize::new(0),
+                pieces: AtomicUsize::new(0),
+                on_at_cuts: Mutex::new(Vec::new()),
                 fail_start: AtomicBool::new(false),
                 lose_session: false,
                 speech: true,
+                cuts: true,
             }
         }
     }
@@ -629,9 +697,20 @@ mod tests {
                 return Err("busy".into());
             }
             let n = self.starts.fetch_add(1, Ordering::SeqCst);
+            self.pieces.fetch_add(1, Ordering::SeqCst);
             let id = format!("0000{n:04}-aaaa-bbbb");
             crate::audio::write_wav(&self.dir.join(format!("{id}.wav")), &vec![0.1f32; 2 * RATE]).unwrap();
             Ok(id)
+        }
+        async fn split(&self, id: &str) -> Option<PathBuf> {
+            if !self.cuts {
+                return None;
+            }
+            self.on_at_cuts.lock().unwrap().push(super::mic().listening);
+            let n = self.pieces.fetch_add(1, Ordering::SeqCst);
+            let path = self.dir.join(format!("{id}-{n}.wav"));
+            crate::audio::write_wav(&path, &vec![0.1f32; 2 * RATE]).unwrap();
+            Some(path)
         }
         async fn cancel(&self, id: &str) -> PathBuf {
             let path = self.dir.join(format!("{id}.wav"));
@@ -700,10 +779,10 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = seen.clone();
         let c = ctl.clone();
-        let starts_before = mic.starts.load(Ordering::SeqCst);
+        let pieces_before = mic.pieces.load(Ordering::SeqCst);
         tauri::async_runtime::block_on(async {
             let stopper = async {
-                while mic.starts.load(Ordering::SeqCst) < starts_before + pieces {
+                while mic.pieces.load(Ordering::SeqCst) < pieces_before + pieces {
                     tokio::time::sleep(Duration::from_millis(2)).await;
                 }
                 tokio::time::sleep(Duration::from_millis(30)).await;
@@ -900,14 +979,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The microphone opens once and stays on while the listener hears: the
+    /// recording is cut into pieces, never closed and opened again, so the
+    /// indicator does not flicker and no piece waits for the device to wake.
+    #[test]
+    fn listen_keeps_one_recording_open_and_cuts_it_into_pieces() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        change_mic(|c| *c = Counts::default());
+        let dir = temp();
+        let mic = FakeMic::new(&dir, &["", "", "Hey Flow, open Safari"]);
+        let heard = run_pieces(&mic, 5);
+        assert_eq!(mic.starts.load(Ordering::SeqCst), 1, "one recording for every piece");
+        let cuts = mic.on_at_cuts.lock().unwrap().clone();
+        assert!(cuts.len() >= 4 && cuts.iter().all(|on| *on), "the indicator stayed on at every cut: {cuts:?}");
+        assert!(heard.iter().any(|h| matches!(h, Heard::Request { request, .. } if request.contains("Safari"))), "{heard:?}");
+        assert!(wavs(&dir).is_empty(), "every piece and the recording itself are deleted: {:?}", wavs(&dir));
+        assert!(!super::mic().listening, "off once the listener stops");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An engine without `audio.split`: each piece is a recording of its own, as before.
+    #[test]
+    fn listen_without_cuts_records_each_piece_on_its_own() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        change_mic(|c| *c = Counts::default());
+        let dir = temp();
+        let mut mic = FakeMic::new(&dir, &["", "Hey Flow, open Safari"]);
+        mic.cuts = false;
+        let heard = run_pieces(&mic, 3);
+        assert!(mic.starts.load(Ordering::SeqCst) >= 3, "a recording per piece");
+        assert!(heard.iter().any(|h| matches!(h, Heard::Request { request, .. } if request.contains("Safari"))), "{heard:?}");
+        assert!(wavs(&dir).is_empty(), "{:?}", wavs(&dir));
+        assert!(!super::mic().listening);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn listen_sweep_deletes_pieces_a_crash_left_behind() {
         let dir = temp();
         std::fs::write(dir.join("0000abcd-1.wav"), b"x").unwrap();
+        std::fs::write(dir.join("0000abcd-1-7.wav"), b"x").unwrap();
         std::fs::write(dir.join("keep-me.wav"), b"x").unwrap();
+        std::fs::write(dir.join("0000abcd-1-notes.wav"), b"x").unwrap();
         register(&dir, "0000abcd-1");
         register(&dir, "../../escape");
-        assert_eq!(sweep(&dir), 1);
+        assert_eq!(sweep(&dir), 2, "the recording and its cut piece");
+        std::fs::remove_file(dir.join("0000abcd-1-notes.wav")).unwrap();
         let left = wavs(&dir);
         assert_eq!(left, vec!["keep-me.wav".to_string()], "only listed pieces, and no paths outside the folder");
         let _ = std::fs::remove_dir_all(dir);

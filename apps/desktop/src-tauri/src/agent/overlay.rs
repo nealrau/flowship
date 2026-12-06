@@ -246,6 +246,7 @@ impl Overlay {
             // The panel never becomes key, so every click is a first click: the banner's buttons need it.
             .accept_first_mouse(true)
             .visible(false)
+            .background_throttling(crate::ui::OVERLAY_THROTTLING)
             .build()?;
         // Click-through and above full-screen apps.
         if let Err(e) = crate::platform::make_overlay(&window, false) {
@@ -257,15 +258,25 @@ impl Overlay {
         let working = self.working.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(PAGE_LOAD).await;
-            let latest = lock(&last).clone();
-            if let Some(visual) = latest.filter(|v| v.active) {
-                let _ = app.emit("agent-visual", &visual);
-            }
-            let work = lock(&working).clone();
-            if let Some(work) = work {
-                let _ = app.emit("agent-working", &work);
-            }
+            resend(&app, &last, &working);
         });
         Ok(window)
+    }
+
+    /// The overlay's page was loaded again (macOS ended its process): it gets what it shows again.
+    pub fn page_loaded(&self) {
+        resend(&self.app, &self.last, &self.working);
+    }
+}
+
+/// The latest picture and the task Flow is working on, for a page that has just loaded.
+fn resend(app: &AppHandle, last: &Mutex<Option<AgentVisual>>, working: &Mutex<Option<AgentWorking>>) {
+    let latest = lock(last).clone();
+    if let Some(visual) = latest.filter(|v| v.active) {
+        let _ = app.emit("agent-visual", &visual);
+    }
+    let work = lock(working).clone();
+    if let Some(work) = work {
+        let _ = app.emit("agent-working", &work);
     }
 }

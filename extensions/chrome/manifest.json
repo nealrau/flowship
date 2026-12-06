@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FlowShip for Chrome",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Lets Flow, the assistant in the FlowShip app on your Mac, work in Chrome. It talks only to FlowShip on this computer.",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAiEIPDaUxmZ/FRQ8akOdVRFCCAA+Xin0snJHz1viY/eQokZ/cTAYMn8V8x+8iUD5Sj33LvOJIVcDUjeDc/WJd5G/+ceWgHghnkrqGizZsglmdkGpkCzl8aE50OT+5tC4OGMAE6W4wCSsaE2xFW9MrRNXOyLbWfhROwzzTqMHKxDOCS04pbGg2llpIpQuz6kHlKasAm5YAEFFcvhRewRCZB4O1eCGa2NjvpN4CBTqAu0ZpMxtvb3olQmZMPqM4mAKGakAow3VQhHDoVU3K8w3aucM5a2rOBxJvBoej/eGtzTQnPItYyaa08e2L7SjbJquelQgzrFwvkbqCwSVRBJA+jQIDAQAB",

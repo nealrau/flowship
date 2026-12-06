@@ -8,6 +8,22 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-06
+
+A small bug update, and the first Windows installer.
+
+### Added
+
+- The first Windows version: an installer for 64-bit Windows on the Releases page, `FlowShip_0.2.1_x64-setup.exe`. It is a preview that has not yet been tried on a PC, so expect rough edges, and tell us what you find.
+
+### Changed
+
+- FlowShip is in the Dock while it runs, as well as in the menu bar. A click on its Dock icon opens the FlowShip window, or setup if it is not finished.
+
+### Fixed
+
+- The dictation popup, Flow's box and ring, and the approval queue sometimes stopped appearing while the app kept working. macOS paused their hidden pages and could unload them after a few minutes; now they stay ready, and a page macOS ends is loaded again.
+- The wake word listener turned the microphone on and off every two seconds, so the microphone indicator flickered and listening lagged. It now keeps one recording open while it listens. It still stops while the screen is locked, while you dictate, and while Flow speaks.
 ## [0.2.0] - 2026-12-04
 
 The Flow upgrade: Ghost mode, the approval queue, a wake word without a key, Buddies, Premium, a setup for each device, a Chrome extension, a reliable update system, and a live transcript.
@@ -134,7 +150,8 @@ The first preview, for Apple silicon Macs on macOS 26 or later.
 - Not notarized by Apple yet, so the first launch needs Open Anyway in System Settings, Privacy & Security.
 - No Windows build yet.
 
-[Unreleased]: https://github.com/nealrau/flowship/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/nealrau/flowship/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/nealrau/flowship/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/nealrau/flowship/compare/v0.1.1...v0.2.0
 [0.1.2]: https://github.com/nealrau/flowship/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/nealrau/flowship/compare/v0.1.0...v0.1.1

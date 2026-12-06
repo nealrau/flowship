@@ -43,7 +43,7 @@ const pages = join(root, 'apps/desktop/src');
 /* ------------------------------------------------------------ the lists */
 
 /** FlowShip's own functions whose only job is to bring a FlowShip window forward. */
-const OWN_RAISERS = ['show_main', 'show_main_now', 'show_wake_plan', 'show_onboarding', 'finish_onboarding', 'focus'];
+const OWN_RAISERS = ['show_main', 'show_main_now', 'show_wake_plan', 'show_onboarding', 'finish_onboarding', 'reopen', 'focus'];
 
 /**
  * Methods that can show a window, raise it, or give it the keyboard: Tauri's
@@ -82,7 +82,10 @@ const CALLS = [
   ['ui.rs focus', '.set_focus(', 1, 'activates', 'the one place a FlowShip window is raised'],
   ['ui.rs create_bubble', 'WebviewWindowBuilder::new', 1, 'quiet', 'the dictation bubble: made hidden, shown by show_overlay'],
   // Who asks for the main window. None of these is an approval path.
-  ['lib.rs run', 'show_main', 1, 'activates', 'a second launch opens the window'],
+  ['ui.rs reopen', 'show_main', 1, 'activates', 'the Dock icon clicked, or FlowShip opened again: the main window'],
+  ['ui.rs reopen', 'show_onboarding', 1, 'activates', 'the Dock icon clicked, or FlowShip opened again, before setup is done: setup'],
+  ['lib.rs run', 'reopen', 1, 'activates', 'a second launch opens the window'],
+  ['lib.rs on_run_event', 'reopen', 1, 'activates', 'a click on the Dock icon opens the window'],
   ['lib.rs setup', 'show_onboarding', 1, 'activates', 'first launch: onboarding'],
   ['tray.rs on_menu', 'show_main', 1, 'activates', "the menu bar's Open"],
   ['updater.rs check_in_background', 'show_main', 1, 'activates', 'an update the user asked about'],

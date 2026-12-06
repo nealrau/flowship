@@ -11,7 +11,7 @@ final class CaptureProcessor: @unchecked Sendable {
     private var resampler: Resampler
     private var gain: AutoGain?
     private var meter = LevelMeter()
-    private let wav: WAVWriter
+    private var wav: WAVWriter
     private let recognizerInput: AsyncStream<[Float]>.Continuation?
     private let onLive: @Sendable () -> Void
     private let onLevel: @Sendable (Double, Double) -> Void
@@ -77,6 +77,21 @@ final class CaptureProcessor: @unchecked Sendable {
         wav.finish()
         recognizerInput?.finish()
         return wav.frames
+    }
+
+    /// Closes the WAV written so far and goes on in `next`, with the microphone
+    /// still running: a buffer in flight lands whole in one file or the other,
+    /// and the resampler keeps what it holds for the next file, so nothing is
+    /// lost between them. Returns the closed file's 16 kHz frames, or nil when
+    /// the recording has already ended (`next` is then not used).
+    func split(into next: WAVWriter) -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return nil }
+        let done = wav
+        done.finish()
+        wav = next
+        return done.frames
     }
 
     private func handle(_ chunk: [Float]) {
@@ -151,6 +166,8 @@ final class CaptureSession: @unchecked Sendable {
     let processor: CaptureProcessor
     let recognizer: RecognitionSession?
     var configObserver: NSObjectProtocol?
+    /// How many times `audio.split` has cut this recording.
+    var splits = 0
 
     init(
         id: String, options: CaptureOptions, audioURL: URL, engine: AVAudioEngine?, feed: TestFeed? = nil,
@@ -406,6 +423,43 @@ actor AudioController {
         }
         if let recognizer = session.recognizer { Task { await recognizer.cancel() } }
         return ["audioPath": .string(session.audioURL.path)]
+    }
+
+    /// Cuts a record-only recording without stopping the microphone (the wake
+    /// word listener): what was recorded since the last cut moves to
+    /// `<id>-<n>.wav`, which is returned, and recording goes on into `<id>.wav`.
+    /// The open file is renamed first, so audio arriving meanwhile still lands
+    /// in the piece; the new file is then swapped in under the processor's lock.
+    func split(_ params: Params) throws -> JSON {
+        let requested = try params.optionalString("sessionId")
+        guard let session = active, requested == nil || requested == session.id else {
+            throw EngineError("unknown_session", "No active recording" + (requested.map { " with id \($0)." } ?? "."))
+        }
+        guard session.recognizer == nil else {
+            throw EngineError("invalid_params", "Only a record-only recording can be split.")
+        }
+        session.splits += 1
+        let piece = session.audioURL.deletingLastPathComponent().appendingPathComponent("\(session.id)-\(session.splits).wav")
+        try? FileManager.default.removeItem(at: piece)
+        do {
+            try FileManager.default.moveItem(at: session.audioURL, to: piece)
+        } catch {
+            throw EngineError("audio_file_error", "Could not cut the recording: \(error.localizedDescription)")
+        }
+        let next: WAVWriter
+        do {
+            next = try WAVWriter(url: session.audioURL)
+        } catch {
+            // Put the file back so the recording goes on where it was.
+            try? FileManager.default.moveItem(at: piece, to: session.audioURL)
+            throw error
+        }
+        guard let frames = session.processor.split(into: next) else {
+            next.finish()
+            try? FileManager.default.removeItem(at: session.audioURL)
+            throw EngineError("unknown_session", "The recording has already ended.")
+        }
+        return ["audioPath": .string(piece.path), "durationMs": .int(frames * 1000 / Int(EngineAudio.sampleRate))]
     }
 
     /// Stops any recording without a reply (shutdown, stdin closed, signals).

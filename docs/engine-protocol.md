@@ -146,6 +146,16 @@ The microphone is released before recognition finishes, so the next `audio.start
 
 Result: `{ "audioPath": "..." }`. Recognition is discarded; the audio is kept for a possible undo (the app deletes it later). Errors: `unknown_session`.
 
+### audio.split
+
+| Param | Type | Default |
+|---|---|---|
+| `sessionId` | string | the active session |
+
+Cuts a `record-only` recording without stopping the microphone, for the wake word listener: what was recorded since the last cut moves to `<sessionId>-<n>.wav` (n counts from 1), and recording goes on into `<sessionId>.wav`. No sample is lost or doubled between pieces. The microphone, its indicator and the `recording` event are untouched.
+
+Result: `{ "audioPath": "...", "durationMs": 1600 }`, the piece just cut. Errors: `unknown_session` (no such recording, or it has ended), `invalid_params` (a recording with the apple engine), `audio_file_error`.
+
 ### transcribe.file
 
 Transcribes an audio file through the same streaming recognizer as live capture.

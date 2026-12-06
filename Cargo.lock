@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "flowship"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "accessibility-sys",
  "anyhow",
@@ -1414,11 +1414,11 @@ dependencies = [
 
 [[package]]
 name = "flowship-core"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "flowship-llm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "flowship-core",
  "llama-cpp-2",
@@ -1427,7 +1427,7 @@ dependencies = [
 
 [[package]]
 name = "flowship-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1436,7 +1436,7 @@ dependencies = [
 
 [[package]]
 name = "flowship-voice"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ptts",
  "serde_json",

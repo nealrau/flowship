@@ -2,7 +2,7 @@ import Foundation
 import Synchronization
 
 enum EngineInfo {
-    static let version = "0.2.0"
+    static let version = "0.2.1"
     static let protocolVersion = 1
 }
 
@@ -93,6 +93,8 @@ final class Server: Sendable {
             return try await audio.stop(p)
         case "audio.cancel":
             return try await audio.cancel(p)
+        case "audio.split":
+            return try await audio.split(p)
         case "transcribe.file":
             return try await transcribeFile(p)
         case "sound.play":
