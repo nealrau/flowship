@@ -247,8 +247,8 @@ pub fn data_map(database: &str, audio: &str) -> Vec<DataSource> {
         DataSource {
             id: "folders",
             name: "Folders",
-            reads: "Folder names in the folders you approve, and the folders Agent may use. Never what is inside your files.",
-            kept: db("Folder names and paths"),
+            reads: "Folder names, and the names in file names, in the folders you approve and the folders Agent may use, looked at again every 20 minutes. Never what is inside your files.",
+            kept: db("Folder names and paths, and names from file names with the folder they are in"),
             leaves: Leaves::AsksFirst,
             note: "Only after you say yes: the folders a request mentions, and the paths of the folders Agent may use.".into(),
         },
@@ -263,7 +263,7 @@ pub fn data_map(database: &str, audio: &str) -> Vec<DataSource> {
         DataSource {
             id: "dictation",
             name: "Dictation",
-            reads: "The app and site you dictate in, names on screen that you say, and the text before a wake word.",
+            reads: "The app and site you dictate in, names on screen that you say, spellings you fix just after you dictate, and the text before a wake word.",
             kept: db("Names, apps and sites"),
             leaves: Leaves::AsksFirst,
             note: "Only after you say yes: the names a request mentions, and for a wake word request, the text you just dictated and the window it went into.".into(),

@@ -3,9 +3,8 @@
 //! The app (bundle id on macOS, executable name on Windows), the window title,
 //! and for browsers the page URL decide an `AppKind`. The kind picks the writing
 //! style category and the app mode: Prompt Mode for AI chat apps, code-aware
-//! output in editors and terminals. Names from context live in `text.rs`.
-
-use crate::task;
+//! output in editors and terminals. Names from context live in `text.rs`; how
+//! Prompt Mode shapes a request for each agent lives in `prompt.rs`.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppKind {
@@ -66,8 +65,19 @@ impl AppKind {
     }
 }
 
-const AI_CHAT_APPS: &[&str] =
-    &["com.openai.chat", "com.anthropic.claudefordesktop", "ai.perplexity.mac", "com.google.gemini", "com.microsoft.copilot", "chatgpt.exe", "claude.exe", "perplexity.exe", "copilot.exe"];
+const AI_CHAT_APPS: &[&str] = &[
+    "com.openai.chat",
+    "com.openai.codex",
+    "com.anthropic.claudefordesktop",
+    "ai.perplexity.mac",
+    "com.google.gemini",
+    "com.microsoft.copilot",
+    "chatgpt.exe",
+    "codex.exe",
+    "claude.exe",
+    "perplexity.exe",
+    "copilot.exe",
+];
 const AI_CHAT_HOSTS: &[&str] = &[
     "chatgpt.com",
     "chat.openai.com",
@@ -83,8 +93,9 @@ const AI_CHAT_HOSTS: &[&str] = &[
     "meta.ai",
     "huggingface.co/chat",
     "t3.chat",
+    "cursor.com/agents",
 ];
-const AI_CHAT_TITLES: &[&str] = &["chatgpt", "claude", "gemini", "perplexity", "copilot", "deepseek", "grok", "le chat", "poe"];
+const AI_CHAT_TITLES: &[&str] = &["chatgpt", "claude", "codex", "gemini", "perplexity", "copilot", "deepseek", "grok", "le chat", "poe"];
 const CODE_APPS: &[&str] = &[
     "com.microsoft.vscode",
     "com.todesktop.230313mzl4w4u92",
@@ -169,6 +180,10 @@ pub fn classify(app_id: &str, title: &str, url: Option<&str>) -> AppKind {
         return AppKind::Code;
     }
     if is(TERMINAL_APPS) {
+        // Claude Code names itself in the terminal's title: what is said there is a prompt, not a command.
+        if title.to_ascii_lowercase().contains("claude code") {
+            return AppKind::AiChat;
+        }
         return AppKind::Terminal;
     }
     if is(EMAIL_APPS) {
@@ -217,67 +232,6 @@ pub fn classify(app_id: &str, title: &str, url: Option<&str>) -> AppKind {
     AppKind::Other
 }
 
-const FORMAT_HINTS: &[&str] = &[
-    "as a table",
-    "in a table",
-    "bullet",
-    "as json",
-    "in json",
-    "as a list",
-    "in markdown",
-    "words or less",
-    "words or fewer",
-    "under ",
-    "one paragraph",
-    "step by step",
-    "with examples",
-    "in spanish",
-    "in french",
-    "in german",
-    "format",
-];
-
-/// Prompt Mode: shapes cleaned dictation into a clear prompt for an AI chat app.
-/// Short requests pass through untouched. Longer ones keep the speaker's own
-/// words but separate the ask, the background, and the requirements.
-pub fn prompt_mode(text: &str) -> String {
-    let sentences = text.matches(['.', '?', '!']).count();
-    if sentences < 2 || text.contains('\n') {
-        return text.to_string();
-    }
-    let t = task::shape(text);
-    let mut requirements: Vec<String> = t.constraints.clone();
-    // Format wishes read better as requirements than as background.
-    let mut context_parts: Vec<String> = Vec::new();
-    for s in t.context.split_inclusive(['.', '?', '!']).map(str::trim).filter(|s| !s.is_empty()) {
-        if FORMAT_HINTS.iter().any(|h| s.to_ascii_lowercase().contains(h)) {
-            requirements.push(s.to_string());
-        } else {
-            context_parts.push(s.to_string());
-        }
-    }
-    let explicit_done: Vec<&String> = t.done_when.iter().filter(|d| !d.starts_with("The change works")).collect();
-    for d in explicit_done {
-        requirements.push(d.clone());
-    }
-    if t.goal.is_empty() || (requirements.is_empty() && context_parts.is_empty()) {
-        return text.to_string();
-    }
-    let mut out = t.goal.clone();
-    if !context_parts.is_empty() {
-        out.push_str("\n\nContext: ");
-        out.push_str(&context_parts.join(" "));
-    }
-    if !requirements.is_empty() {
-        out.push_str("\n\nRequirements:");
-        for r in requirements {
-            out.push_str("\n- ");
-            out.push_str(r.trim_end_matches('.'));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,17 +247,14 @@ mod tests {
         assert_eq!(classify("com.todesktop.230313mzl4w4u92", "client.ts", None), AppKind::Code);
         assert_eq!(classify("Code.exe", "main.rs", None), AppKind::Code);
         assert_eq!(classify("com.apple.Terminal", "zsh", None), AppKind::Terminal);
+        assert_eq!(classify("com.googlecode.iterm2", "Claude Code", None), AppKind::AiChat);
+        assert_eq!(classify("com.openai.codex", "Codex", None), AppKind::AiChat);
+        assert_eq!(classify("com.apple.Safari", "Agents", Some("https://cursor.com/agents")), AppKind::AiChat);
+        assert_eq!(classify("com.apple.Safari", "Cursor: the AI code editor", Some("https://cursor.com/")), AppKind::Browser);
         assert_eq!(classify("com.apple.Safari", "Trip ideas - Claude", None), AppKind::AiChat);
         assert_eq!(classify("com.apple.Safari", "The Claude Shannon biography", None), AppKind::Browser);
         assert_eq!(classify("com.example.unknown", "", None), AppKind::Other);
         assert_eq!(AppKind::Email.style_category(), StyleCategory::Email);
         assert_eq!(AppKind::AiChat.mode_label(), Some("prompt"));
-    }
-
-    #[test]
-    fn prompt_mode_structures_longer_asks() {
-        let out = prompt_mode("I'm planning a trip to Lisbon in May. Can you suggest a three day itinerary. Keep it walkable. Put it in a table.");
-        assert_eq!(out, "Suggest a three day itinerary.\n\nContext: I'm planning a trip to Lisbon in May.\n\nRequirements:\n- Keep it walkable\n- Put it in a table");
-        assert_eq!(prompt_mode("What is the capital of Peru?"), "What is the capital of Peru?");
     }
 }

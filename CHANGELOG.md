@@ -8,6 +8,10 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+### Changed
+
+- What Flow knows keeps learning from your folders. Once you allow Folders, Flow learns the names in your file names as well as your folder names (never what is inside a file), looks again every 20 minutes at the lowest priority, and ranks every name by how often and how lately it shows up, so a project you start today is known today. A word that sounds like one of your names is spelled your way ("Crillion" becomes Krillion once a Krillion folder or file exists). A spelling you fix just after you dictate is learned with how it was heard and counts for more. Names Flow no longer finds in your folders are forgotten after 30 days. [Privacy](docs/privacy.md).
+
 ## [0.2.0] - 2026-12-04
 
 The Flow upgrade: Ghost mode, the approval queue, a wake word without a key, Buddies, Premium, a setup for each device, a Chrome extension, a reliable update system, and a live transcript.

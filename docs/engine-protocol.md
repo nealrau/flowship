@@ -245,6 +245,7 @@ Cleans up a dictated transcript with the on-device model. The Rust side always h
 |---|---|---|---|
 | `text` | string | required | Raw transcript |
 | `instructions` | string | none | The user's own preferences, added to the prompt |
+| `prompt` | string | none | Prompt Mode's shaping guide for the kind of request and the agent (`flowship_core::prompt::guide`, [Prompt Mode](prompt-mode.md)). When given, the text is shaped into a prompt instead of cleaned, and the answer is checked with the guide's labels and tags set aside |
 | `appName` | string | none | Where the text goes ("Slack", "Mail") |
 | `names` | [string] | `[]` | Names and terms to spell exactly |
 | `tone` | string or null | null | `formal`, `casual`, `very-casual`, `excited` |

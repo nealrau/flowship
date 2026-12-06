@@ -1,11 +1,14 @@
 //! Reading names from this Mac for what Flow knows (D83): installed apps,
-//! folder names, and site names from browser history. Only names are kept:
-//! an app's name and bundle id, a folder's name and path, a site's name and
-//! address. Page titles are read to find a site's own name and then dropped.
+//! folder names and the names in file names, and site names from browser
+//! history. Only names are kept: an app's name and bundle id, a folder's name
+//! and path, a name from a file's name and the folder it is in, a site's name
+//! and address. Page titles are read to find a site's own name and then
+//! dropped. What is inside a file is never read.
 
 use super::{Note, Source};
 use crate::db::KnownInput;
-use flowship_core::known::squash;
+use flowship_core::known::{Lexicon, rank, squash};
+use std::time::SystemTime;
 use rusqlite::{Connection, OpenFlags};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -34,7 +37,7 @@ pub fn apps(roots: &[PathBuf]) -> Vec<KnownInput> {
     {
         // Windows: the Start menu's shortcuts (idea 9, `platform::windows::known`).
         let _ = roots;
-        return crate::platform::windows::known::apps().into_iter().map(|(name, detail)| KnownInput { kind: "app".into(), name, detail, app: None, uses: 0 }).collect();
+        return crate::platform::windows::known::apps().into_iter().map(|(name, detail)| KnownInput { kind: "app".into(), name, detail, ..KnownInput::default() }).collect();
     }
     #[allow(unreachable_code)]
     let mut seen: HashSet<String> = HashSet::new();
@@ -50,7 +53,7 @@ pub fn apps(roots: &[PathBuf]) -> Vec<KnownInput> {
         if name.chars().count() < 2 || name.contains('.') || ["uninstall", "installer", "helper", "updater"].iter().any(|w| lower.contains(w)) || !seen.insert(lower) {
             return;
         }
-        out.push(KnownInput { kind: "app".into(), name: name.to_string(), detail: read("CFBundleIdentifier").map(str::to_string), app: None, uses: 0 });
+        out.push(KnownInput { kind: "app".into(), name: name.to_string(), detail: read("CFBundleIdentifier").map(str::to_string), ..KnownInput::default() });
     };
     for root in roots {
         let Ok(entries) = std::fs::read_dir(root) else { continue };
@@ -87,9 +90,14 @@ fn hidden(path: &Path) -> bool {
 
 /// How deep below each folder names are read.
 const FOLDER_DEPTH: usize = 3;
-/// Folders looked at, and names kept, at most.
+/// Folders and files looked at, at most.
 const MAX_FOLDERS: usize = 6000;
+const MAX_FILES: usize = 40_000;
+/// Folder names, and names from file names, kept at most: the likeliest
+/// (`flowship_core::known::rank`), so a folder made today gets in even when
+/// there are more names than fit.
 const MAX_PLACES: usize = 600;
+const MAX_WORDS: usize = 800;
 
 /// Folder names that say nothing about the user: build output, code layout,
 /// caches. They are not kept, and nothing inside them is read.
@@ -215,34 +223,245 @@ fn folder_name(name: &str) -> bool {
     letters * 2 >= len && !GENERIC.contains(&name.to_lowercase().as_str())
 }
 
-/// Folder names under `roots`, a few levels down, shallow ones first.
-pub fn folders(roots: &[PathBuf], home: &Path) -> Vec<KnownInput> {
-    let mut out = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut queue: VecDeque<(PathBuf, usize)> = roots.iter().map(|r| (r.clone(), 0)).collect();
-    let mut visited = 0;
-    while let Some((dir, depth)) = queue.pop_front() {
-        visited += 1;
-        if visited > MAX_FOLDERS || out.len() >= MAX_PLACES {
-            break;
-        }
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        let mut children: Vec<PathBuf> = entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect();
-        children.sort();
-        for child in children {
-            let Some(name) = child.file_name().and_then(|n| n.to_str()) else { continue };
-            if !folder_name(name) {
-                continue;
-            }
-            if seen.insert(name.to_lowercase()) {
-                out.push(KnownInput { kind: "place".into(), name: name.to_string(), detail: Some(tilde(&child, home)), app: None, uses: 0 });
-            }
-            let project = PROJECT_MARKERS.iter().any(|m| child.join(m).exists());
-            if depth + 1 < FOLDER_DEPTH && !project {
-                queue.push_back((child, depth + 1));
+/// Words file names are full of that name nothing of the user's: what
+/// cameras, screenshots and exports call files, and words the word list
+/// writes with a capital (months, days).
+const FILE_NOISE: &[&str] = &[
+    "screenshot",
+    "screenshots",
+    "untitled",
+    "unnamed",
+    "image",
+    "photo",
+    "video",
+    "recording",
+    "capture",
+    "captura",
+    "bildschirmfoto",
+    "readme",
+    "changelog",
+    "license",
+    "todo",
+    "todos",
+    "jpeg",
+    "heic",
+    "webp",
+    "docx",
+    "xlsx",
+    "pptx",
+    "macos",
+    "iphone",
+    "ipad",
+    "january",
+    "february",
+    "march",
+    "april",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+];
+
+/// Shaped like a word someone named: a vowel, and no run of five consonants
+/// ("Krillion" yes, "Xkcdfjq" no).
+fn wordlike(token: &str) -> bool {
+    let mut run = 0;
+    let mut vowel = false;
+    for c in token.chars().flat_map(char::to_lowercase) {
+        if "aeiouy".contains(c) {
+            vowel = true;
+            run = 0;
+        } else {
+            run += 1;
+            if run >= 5 {
+                return false;
             }
         }
     }
+    vowel
+}
+
+/// "DeltaMath" gives "Delta" and "Math".
+fn camel_parts(token: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (i, c) in token.char_indices().skip(1) {
+        if c.is_uppercase() && token[..i].chars().last().is_some_and(char::is_lowercase) {
+            parts.push(&token[start..i]);
+            start = i;
+        }
+    }
+    parts.push(&token[start..]);
+    parts
+}
+
+/// The names in a file's name: "Krillion" in "Krillion pitch v3.key",
+/// "DeltaMath" in "DeltaMath_unit4.pdf", "Acme" in "Invoice Acme 2026.pdf".
+/// A name is written with a capital, has four letters or more, and is not an
+/// ordinary word (so "Pitch" and "Invoice" are not names), not all capitals
+/// ("IMG"), and not what cameras and screenshots call files. One run of
+/// capitals in two parts stays whole ("DeltaMath"); longer runs are read part
+/// by part ("KrillionPitchDeck" gives "Krillion").
+pub fn file_words(file: &str, lexicon: &Lexicon) -> Vec<String> {
+    let stem = match file.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && (1..=8).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) => stem,
+        _ => file,
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |token: &str| {
+        let len = token.chars().count();
+        let first_capital = token.chars().next().is_some_and(char::is_uppercase);
+        let has_lower = token.chars().any(char::is_lowercase);
+        if (4..=24).contains(&len)
+            && first_capital
+            && has_lower
+            && token.chars().all(char::is_alphabetic)
+            && wordlike(token)
+            && !FILE_NOISE.contains(&token.to_lowercase().as_str())
+            && !lexicon.is_word(token)
+            && !out.iter().any(|o| o.eq_ignore_ascii_case(token))
+        {
+            out.push(token.to_string());
+        }
+    };
+    // Letters only: "Krillion2026" gives "Krillion".
+    for token in stem.split(|c: char| !c.is_alphabetic()).filter(|t| !t.is_empty()) {
+        let parts = camel_parts(token);
+        if parts.len() <= 2 {
+            push(token);
+        } else {
+            for part in parts {
+                push(part);
+            }
+        }
+    }
+    out
+}
+
+/// One name a folder walk found: how many folders and files carry it, the
+/// newest of them, and where it first showed up.
+struct Seen {
+    name: String,
+    detail: String,
+    uses: u32,
+    touched: Option<SystemTime>,
+}
+
+impl Seen {
+    fn add(&mut self, touched: Option<SystemTime>) {
+        self.uses = self.uses.saturating_add(1);
+        self.touched = self.touched.max(touched);
+    }
+
+    fn weight(&self, now: SystemTime) -> u32 {
+        let days = self.touched.map(|t| now.duration_since(t).map(|d| d.as_secs_f64() / 86_400.0).unwrap_or(0.0));
+        rank(self.uses, days)
+    }
+
+    fn into_input(self, kind: &str) -> KnownInput {
+        let touched = self.touched.map(|t| crate::db::iso(time::OffsetDateTime::from(t)));
+        KnownInput { kind: kind.into(), name: self.name, detail: Some(self.detail), app: None, uses: self.uses, touched }
+    }
+}
+
+/// The likeliest `max` names, likeliest first.
+fn likeliest(seen: Vec<Seen>, max: usize, now: SystemTime, kind: &str) -> Vec<KnownInput> {
+    let mut seen: Vec<(u32, Seen)> = seen.into_iter().map(|s| (s.weight(now), s)).collect();
+    seen.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    seen.into_iter().take(max).map(|(_, s)| s.into_input(kind)).collect()
+}
+
+/// Folder names under `roots`, a few levels down, shallow ones first, and the
+/// names in the names of the files in them (with a word list to tell names
+/// from words; none without one). Each name counts the folders and files that
+/// carry it and keeps the newest one's time, and the likeliest are kept, so
+/// what was made or changed lately always gets in. Code projects are named
+/// but not read inside, and no file is ever opened.
+pub fn folders(roots: &[PathBuf], home: &Path, lexicon: Option<&Lexicon>) -> Vec<KnownInput> {
+    let mut places: Vec<Seen> = Vec::new();
+    let mut place_at: HashMap<String, usize> = HashMap::new();
+    let mut words: Vec<Seen> = Vec::new();
+    let mut word_at: HashMap<String, usize> = HashMap::new();
+    let mut queue: VecDeque<(PathBuf, usize)> = roots.iter().map(|r| (r.clone(), 0)).collect();
+    let (mut visited, mut files) = (0, 0);
+    while let Some((dir, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > MAX_FOLDERS {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<std::fs::DirEntry> = entries.flatten().collect();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let Ok(kind) = entry.file_type() else { continue };
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else { continue };
+            if kind.is_dir() {
+                let child = entry.path();
+                if !folder_name(name) {
+                    continue;
+                }
+                let touched = entry.metadata().and_then(|m| m.modified()).ok();
+                match place_at.get(&name.to_lowercase()) {
+                    Some(&i) => places[i].add(touched),
+                    None => {
+                        place_at.insert(name.to_lowercase(), places.len());
+                        places.push(Seen { name: name.to_string(), detail: tilde(&child, home), uses: 1, touched });
+                    }
+                }
+                let project = PROJECT_MARKERS.iter().any(|m| child.join(m).exists());
+                if depth + 1 < FOLDER_DEPTH && !project {
+                    queue.push_back((child, depth + 1));
+                }
+            } else if kind.is_file() && !name.starts_with('.') {
+                let Some(lexicon) = lexicon else { continue };
+                files += 1;
+                if files > MAX_FILES {
+                    continue;
+                }
+                let found = file_words(name, lexicon);
+                if found.is_empty() {
+                    continue;
+                }
+                let touched = entry.metadata().and_then(|m| m.modified()).ok();
+                for word in found {
+                    match word_at.get(&word.to_lowercase()) {
+                        Some(&i) => words[i].add(touched),
+                        None => {
+                            word_at.insert(word.to_lowercase(), words.len());
+                            words.push(Seen { name: word, detail: tilde(&dir, home), uses: 1, touched });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // A file named after its folder ("Krillion/Krillion deck.key") makes the folder likelier, not a second name.
+    let by_squash: HashMap<String, usize> = places.iter().enumerate().map(|(i, p)| (squash(&p.name), i)).collect();
+    let mut kept: Vec<Seen> = Vec::new();
+    for word in words {
+        match by_squash.get(&squash(&word.name)) {
+            Some(&i) => {
+                let place = &mut places[i];
+                place.uses = place.uses.saturating_add(word.uses);
+                place.touched = place.touched.max(word.touched);
+            }
+            None => kept.push(word),
+        }
+    }
+    let now = SystemTime::now();
+    let mut out = likeliest(places, MAX_PLACES, now, "place");
+    out.extend(likeliest(kept, MAX_WORDS, now, "word"));
     out
 }
 
@@ -349,7 +568,7 @@ pub fn sites_from(visits: &[Visit], browser: &str) -> Vec<KnownInput> {
         .filter(|(_, s)| s.visits >= MIN_VISITS)
         .filter_map(|(host, s)| {
             let name = site_name(&host, &s.titles)?;
-            Some(KnownInput { kind: "site".into(), name, detail: Some(s.origin), app: Some(browser.to_string()), uses: s.visits })
+            Some(KnownInput { kind: "site".into(), name, detail: Some(s.origin), app: Some(browser.to_string()), uses: s.visits, touched: None })
         })
         .collect();
     out.sort_by(|a, b| b.uses.cmp(&a.uses).then_with(|| a.name.cmp(&b.name)));
@@ -563,7 +782,7 @@ mod tests {
         std::fs::write(home.join("Desktop/Projects/Flowship/Cargo.toml"), "").unwrap();
         let roots = folder_roots(&home, &["~/Desktop".to_string(), "~/Documents".to_string()]);
         assert_eq!(roots.len(), 2);
-        let found = folders(&roots, &home);
+        let found = folders(&roots, &home, None);
         let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
         assert!(names.contains(&"Flowship") && names.contains(&"Projects") && names.contains(&"School"), "{names:?}");
         assert!(names.contains(&"Client A") && names.contains(&"Drafts"), "three levels down: {names:?}");
@@ -572,6 +791,74 @@ mod tests {
         let flowship = found.iter().find(|f| f.name == "Flowship").unwrap();
         assert_eq!(flowship.detail.as_deref(), Some("~/Desktop/Projects/Flowship"));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn words() -> Lexicon {
+        Lexicon::from_lines("pitch\ndeck\ninvoice\nnotes\nfinal\nmath\ndelta\nreport\nplan\nunit\nthe\nsend\nme")
+    }
+
+    #[test]
+    fn names_in_file_names_but_not_words_or_noise() {
+        let l = words();
+        assert_eq!(file_words("Krillion pitch v3.key", &l), ["Krillion"]);
+        assert_eq!(file_words("Krillion_Pitch_Deck.pdf", &l), ["Krillion"]);
+        assert_eq!(file_words("KrillionPitchDeck.key", &l), ["Krillion"], "a long run of capitals is read part by part");
+        assert_eq!(file_words("DeltaMath unit 4 notes.pdf", &l), ["DeltaMath"], "two parts stay whole");
+        assert_eq!(file_words("Invoice Acme 2026.pdf", &l), ["Acme"]);
+        assert_eq!(file_words("Krillion2026Q3 report.docx", &l), ["Krillion"]);
+        // Words, capitals only, noise, lowercase, junk: nothing.
+        for none in ["Final Report.pdf", "IMG_1234.HEIC", "Screenshot 2026-12-06 at 10.31.22.png", "notes about krillion.txt", "Xkcdfjq.txt", "December plan.txt", "a.b"] {
+            assert!(file_words(none, &l).is_empty(), "{none}: {:?}", file_words(none, &l));
+        }
+    }
+
+    fn touch(path: &Path, days_ago: u64) {
+        let when = SystemTime::now() - std::time::Duration::from_secs(days_ago * 86_400);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(when).unwrap();
+    }
+
+    #[test]
+    fn folder_and_file_names_are_counted_and_ranked() {
+        let home = std::env::temp_dir().join(format!("flowship-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for dir in ["Desktop/Krillion", "Desktop/Clients", "Desktop/Projects/Flowship"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        std::fs::write(home.join("Desktop/Projects/Flowship/Cargo.toml"), "").unwrap();
+        std::fs::write(home.join("Desktop/Projects/Flowship/Zorbanite plan.txt"), "").unwrap();
+        for file in ["Desktop/Krillion/Krillion deck.key", "Desktop/Clients/Invoice Acme.pdf", "Desktop/Clients/Acme notes.txt", "Desktop/Clients/Vellora pitch.key"] {
+            std::fs::write(home.join(file), "never read").unwrap();
+        }
+        touch(&home.join("Desktop/Clients/Vellora pitch.key"), 400);
+        let roots = folder_roots(&home, &["~/Desktop".to_string()]);
+        let found = folders(&roots, &home, Some(&words()));
+        let get = |kind: &str, name: &str| found.iter().find(|f| f.kind == kind && f.name == name).cloned();
+        // A file named after its folder makes the folder likelier, not a second name.
+        let krillion = get("place", "Krillion").unwrap();
+        assert_eq!((krillion.uses, krillion.detail.as_deref()), (2, Some("~/Desktop/Krillion")));
+        assert!(get("word", "Krillion").is_none());
+        // Two files name Acme; the folder it is in is kept, never the file's insides.
+        let acme = get("word", "Acme").unwrap();
+        assert_eq!((acme.uses, acme.detail.as_deref()), (2, Some("~/Desktop/Clients")));
+        assert!(acme.touched.as_deref().is_some_and(|t| t.ends_with('Z')));
+        // Inside a code project nothing is read.
+        assert!(get("word", "Zorbanite").is_none());
+        // Likeliest first: Acme (two files, today) before Vellora (one file, a year ago).
+        let order: Vec<&str> = found.iter().filter(|f| f.kind == "word").map(|f| f.name.as_str()).collect();
+        assert_eq!(order, ["Acme", "Vellora"]);
+        // Without a word list, only folder names.
+        assert!(folders(&roots, &home, None).iter().all(|f| f.kind == "place"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn when_names_do_not_all_fit_the_recent_ones_stay() {
+        let now = SystemTime::now();
+        let ago = |days: u64| Some(now - std::time::Duration::from_secs(days * 86_400));
+        let seen = |name: &str, uses: u32, touched| Seen { name: name.into(), detail: "~/Desktop".into(), uses, touched };
+        let kept = likeliest(vec![seen("Oldproj", 3, ago(700)), seen("Krillion", 1, ago(0)), seen("Midproj", 2, ago(60))], 2, now, "place");
+        let names: Vec<&str> = kept.iter().map(|k| k.name.as_str()).collect();
+        assert_eq!(names, ["Krillion", "Midproj"]);
     }
 
     #[test]

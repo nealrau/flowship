@@ -465,7 +465,8 @@ pub struct ContextSettings {
     pub contacts: bool,
     /// Names of installed apps.
     pub apps: bool,
-    /// Names of folders in the approved folders and project folders.
+    /// Names of folders, and names in file names, in the approved folders and
+    /// project folders (never what is inside a file).
     pub folders: bool,
     /// Names of sites, from browser history.
     pub browser: bool,
