@@ -8,10 +8,10 @@
 use super::{Note, Source};
 use crate::db::KnownInput;
 use flowship_core::known::{Lexicon, rank, squash};
-use std::time::SystemTime;
 use rusqlite::{Connection, OpenFlags};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /* ------------------------------------------------------------------- apps */
 

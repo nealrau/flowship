@@ -819,7 +819,11 @@ mod tests {
 
         // In the database: the fixed name now outweighs a name that sounds the same.
         let db = Db::open_in_memory().unwrap();
-        db.known_replace_source("folders", &[KnownInput { kind: "word".into(), name: "Krilian".into(), uses: 1, ..Default::default() }, KnownInput { kind: "place".into(), name: "Krillion".into(), uses: 1, ..Default::default() }]).unwrap();
+        db.known_replace_source(
+            "folders",
+            &[KnownInput { kind: "word".into(), name: "Krilian".into(), uses: 1, ..Default::default() }, KnownInput { kind: "place".into(), name: "Krillion".into(), uses: 1, ..Default::default() }],
+        )
+        .unwrap();
         assert_eq!(dictate(&db, "the crillion deck"), "The crillion deck.", "two names sound alike: nothing changes");
         let fixed = learn_from_correction("Krillion", &ranked(db.known_all().unwrap()), Some(&l)).unwrap();
         db.known_bump("dictation", &fixed).unwrap();
