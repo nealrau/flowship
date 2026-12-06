@@ -10,8 +10,13 @@
 //!   into a name, so a name replaces what was heard only when it sounds the
 //!   same, what was heard is not an ordinary English word, and exactly one
 //!   known name fits.
+//!   `apply_known_sounds` then respells a word that sounds like one of the
+//!   user's own names ("Crillion" for a project folder named Krillion), with
+//!   the same care.
 //! - Agent reads what a request is about (`mentions`): "DeltaMath" is a site
 //!   the user visits, "Ashlee" is one of their contacts, "Flowship" a folder.
+//! - Every name has a `weight` (`rank`): how often it came up, with what came
+//!   up lately counting more, so when two names fit, the likelier one wins.
 
 use crate::text::{edit_distance, name_key};
 use crate::token::{Tok, lower};
@@ -56,13 +61,16 @@ pub struct Known {
     pub detail: Option<String>,
     /// The app a site is used in ("Safari").
     pub app: Option<String>,
-    /// How often it came up (visits, dictations, requests). More is likelier.
+    /// How often it came up (visits, files, dictations, requests). More is likelier.
     pub uses: u32,
+    /// How likely it is to come up now: `uses`, with recent ones counting
+    /// more (`rank`). Names are ordered and ties are broken by it.
+    pub weight: u32,
 }
 
 impl Known {
     pub fn new(kind: KnownKind, name: &str) -> Known {
-        Known { kind, name: name.trim().to_string(), detail: None, app: None, uses: 0 }
+        Known { kind, name: name.trim().to_string(), detail: None, app: None, uses: 0, weight: 0 }
     }
 
     pub fn detail(mut self, detail: &str) -> Known {
@@ -75,10 +83,38 @@ impl Known {
         self
     }
 
+    /// How often it came up; the weight follows when nothing says how lately.
     pub fn uses(mut self, uses: u32) -> Known {
         self.uses = uses;
+        self.weight = uses;
         self
     }
+
+    pub fn weight(mut self, weight: u32) -> Known {
+        self.weight = weight;
+        self
+    }
+}
+
+/// Uses this many days old count for half of what fresh ones do, and the
+/// boost a name gets for showing up lately halves too.
+pub const HALF_LIFE_DAYS: f64 = 30.0;
+/// What showing up today is worth on top of the uses: a project folder made
+/// this week ranks with names used a few times.
+const FRESH: f64 = 4.0;
+
+/// A name's weight from how often it came up and how many days ago it last
+/// did (None when nothing says). Frequency lasts: old uses keep at least half
+/// their worth. Recency is a boost that fades: a name seen today gets `FRESH`
+/// more, one seen a month ago half that.
+pub fn rank(uses: u32, days_ago: Option<f64>) -> u32 {
+    let fresh = match days_ago {
+        Some(days) if days.is_finite() => 0.5f64.powf(days.max(0.0) / HALF_LIFE_DAYS),
+        _ => 0.25,
+    };
+    let lasting = 0.5 + 0.5 * fresh;
+    let weight = f64::from(uses) * lasting + FRESH * fresh;
+    weight.round().clamp(0.0, f64::from(u32::MAX)) as u32
 }
 
 /// Lowercase letters and digits only: "DeltaMath", "delta math" and
@@ -223,9 +259,9 @@ fn camel(name: &str) -> bool {
     name.chars().any(char::is_lowercase) && name.chars().skip(1).any(char::is_uppercase)
 }
 
-fn by_uses(known: &[Known]) -> Vec<&Known> {
+fn by_weight(known: &[Known]) -> Vec<&Known> {
     let mut sorted: Vec<&Known> = known.iter().collect();
-    sorted.sort_by(|a, b| b.uses.cmp(&a.uses).then_with(|| a.name.cmp(&b.name)));
+    sorted.sort_by(|a, b| b.weight.cmp(&a.weight).then_with(|| b.uses.cmp(&a.uses)).then_with(|| a.name.cmp(&b.name)));
     sorted
 }
 
@@ -240,7 +276,7 @@ pub fn apply_known_terms(toks: Vec<Tok>, known: &[Known], lexicon: Option<&Lexic
     let mut joined: HashMap<String, &str> = HashMap::new();
     let mut exact: HashMap<String, &str> = HashMap::new();
     let mut phrases: Vec<(Vec<String>, Vec<&str>)> = Vec::new();
-    for k in by_uses(known) {
+    for k in by_weight(known) {
         let name = k.name.trim();
         if name.is_empty() || name.chars().count() > 40 {
             continue;
@@ -349,7 +385,7 @@ pub fn apply_known_people(toks: Vec<Tok>, known: &[Known], lexicon: Option<&Lexi
                 continue;
             }
             let entry = parts.entry(lower(part)).or_insert_with(|| (part.to_string(), 0));
-            entry.1 = entry.1.saturating_add(k.uses.max(1));
+            entry.1 = entry.1.saturating_add(k.weight.max(1));
         }
     }
     if parts.is_empty() {
@@ -394,6 +430,91 @@ pub fn apply_known_people(toks: Vec<Tok>, known: &[Known], lexicon: Option<&Lexi
                 Some(spelled) => {
                     changed = true;
                     Tok::Word(format!("{spelled}{suffix}"))
+                }
+                None => t,
+            }
+        })
+        .collect();
+    (out, changed)
+}
+
+/// Whether a known name can stand in for a word that sounds like it: one
+/// word of letters, five or more, written with a capital ("Krillion",
+/// "DeltaMath"), and not an ordinary word.
+fn sound_target(k: &Known, lexicon: &Lexicon) -> bool {
+    let name = k.name.trim();
+    k.kind != KnownKind::Person
+        && !name.contains(char::is_whitespace)
+        && name.chars().all(char::is_alphabetic)
+        && name.chars().count() >= 5
+        && name.chars().any(char::is_uppercase)
+        && !lexicon.is_word(name)
+}
+
+/// Respells a word that sounds like one of the user's own names, other than
+/// people (`apply_known_people` does those): "Crillion" and "krillian" become
+/// "Krillion" when Krillion is a project folder, a file's name, or a word the
+/// user taught Flow by fixing it. As careful as the rest: the name is one word
+/// of five letters or more that is not an ordinary word; what was heard is not
+/// an ordinary word or a known spelling either, sounds the same, and differs by
+/// two letters at most; and exactly one name fits, or one weighs far more than
+/// the others. Words in `keep` (the dictionary's, names on screen) stay.
+pub fn apply_known_sounds(toks: Vec<Tok>, known: &[Known], lexicon: Option<&Lexicon>, keep: &[String]) -> (Vec<Tok>, bool) {
+    let Some(lexicon) = lexicon else {
+        return (toks, false);
+    };
+    // Spellings Flow already knows, of any kind: these are never respelled.
+    let mut spelled: HashSet<String> = HashSet::new();
+    let mut targets: HashMap<String, (String, u32)> = HashMap::new();
+    for k in known {
+        for part in k.name.split_whitespace() {
+            spelled.insert(lower(part));
+        }
+        if sound_target(k, lexicon) {
+            let name = k.name.trim();
+            let entry = targets.entry(lower(name)).or_insert_with(|| (name.to_string(), 0));
+            entry.1 = entry.1.saturating_add(k.weight.max(1));
+        }
+    }
+    if targets.is_empty() {
+        return (toks, false);
+    }
+    spelled.extend(keep.iter().flat_map(|k| k.split_whitespace()).map(lower));
+    let mut by_key: HashMap<String, Vec<(&str, u32)>> = HashMap::new();
+    for (name, weight) in targets.values() {
+        by_key.entry(name_key(name)).or_default().push((name.as_str(), *weight));
+    }
+
+    let mut changed = false;
+    let out = toks
+        .into_iter()
+        .map(|t| {
+            let Tok::Word(w) = &t else { return t };
+            let (core, suffix) = split_possessive(w);
+            let len = core.chars().count();
+            if len < 4 || !core.chars().all(char::is_alphabetic) {
+                return t;
+            }
+            let lw = lower(core);
+            if spelled.contains(&lw) || lexicon.is_word(&lw) {
+                return t;
+            }
+            let Some(candidates) = by_key.get(&name_key(core)) else { return t };
+            let mut alike = candidates.clone();
+            alike.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            let pick = match alike.as_slice() {
+                [only] => Some(only.0),
+                [top, next, ..] if top.1 >= 3 && top.1 >= next.1.saturating_mul(3) => Some(top.0),
+                _ => None,
+            };
+            let close = |name: &&str| {
+                let d = edit_distance(&lower(name), &lw);
+                d <= 2 && d * 3 <= len.max(name.chars().count())
+            };
+            match pick.filter(close) {
+                Some(name) => {
+                    changed = true;
+                    Tok::Word(format!("{name}{suffix}"))
                 }
                 None => t,
             }
@@ -501,9 +622,9 @@ pub fn mentions<'a>(text: &str, known: &'a [Known], lexicon: Option<&Lexicon>) -
         }
         exact.push(k);
     }
-    let rank = |list: &mut Vec<&Known>| list.sort_by(|a, b| b.uses.cmp(&a.uses).then_with(|| a.name.len().cmp(&b.name.len()).reverse()));
-    rank(&mut exact);
-    rank(&mut sound);
+    let order = |list: &mut Vec<&Known>| list.sort_by(|a, b| b.weight.cmp(&a.weight).then_with(|| a.name.len().cmp(&b.name.len()).reverse()));
+    order(&mut exact);
+    order(&mut sound);
     let mut out: Vec<&Known> = Vec::new();
     for k in exact.into_iter().chain(sound) {
         if !out.iter().any(|o| o.kind == k.kind && o.name.eq_ignore_ascii_case(&k.name)) {
@@ -617,6 +738,60 @@ mod tests {
         assert_eq!(people("Hi Ashley", &used), "Hi Ashlee");
         // No word list: nothing is respelled by sound.
         assert_eq!(render(&apply_known_people(tokenize("Hi Ashley"), &k, None).0), "Hi Ashley");
+    }
+
+    fn sounds(raw: &str, known: &[Known]) -> String {
+        render(&apply_known_sounds(tokenize(raw), known, Some(&lexicon()), &[]).0)
+    }
+
+    #[test]
+    fn weight_counts_how_often_and_how_lately() {
+        // Seen today: the uses plus a boost; the boost fades, the uses keep half.
+        assert_eq!(rank(1, Some(0.0)), 5);
+        assert_eq!(rank(0, Some(0.0)), 4);
+        assert_eq!(rank(40, Some(0.0)), 44);
+        assert_eq!(rank(40, Some(30.0)), 32);
+        assert_eq!(rank(40, Some(3650.0)), 20);
+        // Nothing says when: a little boost.
+        assert_eq!(rank(0, None), 1);
+        assert_eq!(rank(10, None), 7);
+        // A new project folder seen today outranks one last touched a year ago.
+        assert!(rank(2, Some(0.0)) > rank(2, Some(365.0)));
+        assert_eq!(rank(1, Some(f64::NAN)), rank(1, None));
+        assert_eq!(Known::new(KnownKind::App, "Figma").uses(7).weight, 7);
+        assert_eq!(Known::new(KnownKind::App, "Figma").uses(7).weight(2).weight, 2);
+    }
+
+    #[test]
+    fn a_misheard_project_name_is_respelled_by_sound() {
+        let k = vec![Known::new(KnownKind::Place, "Krillion").detail("~/Desktop/Projects/Krillion").weight(5), Known::new(KnownKind::Word, "Zephyrly").weight(2)];
+        assert_eq!(sounds("the Crillion deck is ready", &k), "the Krillion deck is ready");
+        assert_eq!(sounds("send the krillian numbers", &k), "send the Krillion numbers");
+        assert_eq!(sounds("Krilion's roadmap", &k), "Krillion's roadmap");
+        // Ordinary words stay, even when they are close: "trillion" is a word.
+        let mut with_words = Lexicon::from_lines("trillion\nthe\ndeck");
+        assert_eq!(render(&apply_known_sounds(tokenize("a trillion dollars"), &k, Some(&with_words), &[]).0), "a trillion dollars");
+        with_words = lexicon();
+        // A word that does not sound the same stays.
+        assert_eq!(render(&apply_known_sounds(tokenize("the Kraken deck"), &k, Some(&with_words), &[]).0), "the Kraken deck");
+        // The dictionary's own words stay.
+        assert_eq!(render(&apply_known_sounds(tokenize("the Crillion deck"), &k, Some(&with_words), &["Crillion".into()]).0), "the Crillion deck");
+        // People are `apply_known_people`'s, and short names are too risky.
+        let people = vec![Known::new(KnownKind::Person, "Ashlee Smith"), Known::new(KnownKind::Word, "Zuko")];
+        assert_eq!(sounds("Ashleigh met Zucko", &people), "Ashleigh met Zucko");
+        // Without a word list nothing is respelled by sound.
+        assert_eq!(render(&apply_known_sounds(tokenize("the Crillion deck"), &k, None, &[]).0), "the Crillion deck");
+    }
+
+    #[test]
+    fn the_likelier_name_wins_by_sound_and_a_tie_changes_nothing() {
+        let tie = vec![Known::new(KnownKind::Place, "Krillion").weight(4), Known::new(KnownKind::Word, "Krilian").weight(4)];
+        assert_eq!(sounds("the Crillion deck", &tie), "the Crillion deck");
+        let lately = vec![Known::new(KnownKind::Place, "Krillion").weight(15), Known::new(KnownKind::Word, "Krilian").weight(2)];
+        assert_eq!(sounds("the Crillion deck", &lately), "the Krillion deck");
+        // The same name found twice (a folder and a file's name) is one candidate.
+        let twice = vec![Known::new(KnownKind::Place, "Krillion"), Known::new(KnownKind::Word, "Krillion")];
+        assert_eq!(sounds("the Crillion deck", &twice), "the Krillion deck");
     }
 
     #[test]

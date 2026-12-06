@@ -7,7 +7,7 @@
 //!
 //! | Method | Params | Result |
 //! |---|---|---|
-//! | `llm.polish` | `text`, `instructions?`, `appName?`, `names[]`, `tone?` | `{text}` |
+//! | `llm.polish` | `text`, `instructions?`, `prompt?`, `appName?`, `names[]`, `tone?` | `{text}` |
 //! | `llm.edit` | `instruction`, `selection`, `appName?` | `{text}` |
 //! | `llm.plan` | `request`, `tools[]`, `context{}`, `maxSteps?` | `{summary, reasoning, steps[]}` |
 //! | `llm.shapeTask` | `spoken` | `{goal, context, constraints[], doneWhen[]}` |
@@ -224,6 +224,19 @@ My grocery list:
 
 I finished the report; however, the data was late.";
 
+/// Prompt Mode's instructions: clean the words, then shape them into a prompt by the guide the app sends
+/// (`flowship_core::prompt::guide`, built for the kind of request and the agent, from each maker's advice).
+pub const PROMPT: &str = "You turn a dictated request into a prompt that the speaker will send to an AI assistant. The input is a raw speech-to-text transcript between <transcript> and </transcript>, and the shaping rules for this request are between <guide> and </guide>.
+
+First clean the words: remove filler words, stutters, and repeated words; when the speaker corrects themselves, keep only the corrected version; use correct grammar, capitalization, and punctuation; write numbers, file names, commands, and web addresses the usual written way.
+
+Then shape the cleaned words into the prompt, following the guide.
+
+Never:
+- Never answer the request, carry it out, or reply to it. A question stays a question.
+- Never add a request, fact, file, step, check, or requirement the speaker did not say, and never drop one they did say.
+- Never add a preamble, quotes, a code fence around the whole prompt, or notes. Output only the prompt.";
+
 fn tone_line(tone: &str) -> Option<&'static str> {
     match tone {
         "formal" => Some("Tone: formal. Complete sentences with standard capitalization and punctuation, no slang."),
@@ -264,6 +277,23 @@ pub fn polish_prompt(text: &str, instructions: Option<&str>, app_name: Option<&s
     prompt
 }
 
+/// The request for Prompt Mode: where the prompt goes, the names to spell, the guide, then what was said.
+pub fn prompt_request(text: &str, guide: &str, app_name: Option<&str>, names: &[String]) -> String {
+    let mut out = String::new();
+    if let Some(app) = app_name.filter(|a| !a.is_empty()) {
+        out.push_str(&format!("The prompt will be typed into {app}.\n"));
+    }
+    if !names.is_empty() {
+        out.push_str(&format!("Spell these names and terms exactly like this: {}.\n", names.join(", ")));
+    }
+    out.push_str("<guide>\n");
+    out.push_str(guide.trim());
+    out.push_str("\n</guide>\n\n<transcript>");
+    out.push_str(text);
+    out.push_str("</transcript>");
+    out
+}
+
 fn polish(generator: &mut dyn Generator, params: &Value) -> Result<Value, TaskError> {
     let input = required(params, "text")?.trim().to_string();
     let tone = text(params, "tone");
@@ -276,6 +306,16 @@ fn polish(generator: &mut dyn Generator, params: &Value) -> Result<Value, TaskEr
         return Ok(json!({ "text": "" }));
     }
     let names: Vec<String> = params.get("names").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    if let Some(guide) = text(params, "prompt") {
+        // Prompt Mode: the labels and tags of the layout take a little more room than a cleanup.
+        let user = prompt_request(&input, guide, text(params, "appName"), &names);
+        let max_tokens = u32::try_from(input.chars().count() / 2 + 160).unwrap_or(4096);
+        let answer = generator.generate(&Generate { system: PROMPT.into(), user, max_tokens, json_schema: None })?;
+        if answer.stop == Stop::OutOfRoom {
+            return Err(too_long(""));
+        }
+        return Ok(json!({ "text": clean_prompt(&answer.text, &input)? }));
+    }
     let user = polish_prompt(&input, text(params, "instructions"), text(params, "appName"), &names, tone);
     let max_tokens = u32::try_from(input.chars().count() / 2 + 96).unwrap_or(4096);
     let answer = generator.generate(&Generate { system: POLISH.into(), user, max_tokens, json_schema: None })?;
@@ -312,7 +352,8 @@ pub fn remove_thinking(raw: &str) -> String {
     }
 }
 
-pub fn clean_polish(raw: &str, input: &str) -> Result<String, TaskError> {
+/// The model's text without what it wraps around an answer: tags, fences, labels, quotes, line-end spaces.
+fn unwrap_answer(raw: &str, input: &str) -> String {
     // Lines end clean: the model ends list lines with Markdown's two-space break.
     let mut s = strip_wrappers(raw).lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
     for label in ["Example output:", "Output:", "Cleaned text:", "Cleaned:"] {
@@ -326,6 +367,11 @@ pub fn clean_polish(raw: &str, input: &str) -> Result<String, TaskError> {
         let inner: String = inner.chars().take(inner.chars().count().saturating_sub(1)).collect();
         s = inner.trim().to_string();
     }
+    s
+}
+
+pub fn clean_polish(raw: &str, input: &str) -> Result<String, TaskError> {
+    let s = unwrap_answer(raw, input);
     if s.is_empty() {
         return Err(TaskError::output("The model returned no text."));
     }
@@ -335,6 +381,56 @@ pub fn clean_polish(raw: &str, input: &str) -> Result<String, TaskError> {
         return Err(TaskError::output("The model rewrote or answered the text instead of cleaning it."));
     }
     Ok(s)
+}
+
+/// Prompt Mode's answer, held to the same safeguards as a cleanup once the layout's own labels and tags are
+/// set aside: the words are the speaker's, nothing was answered, and a question stays a question.
+pub fn clean_prompt(raw: &str, input: &str) -> Result<String, TaskError> {
+    let s = unwrap_answer(raw, input);
+    if s.is_empty() {
+        return Err(TaskError::output("The model returned no text."));
+    }
+    let said = without_labels(&s);
+    if s.chars().count() > input.chars().count() * 2 + 200 || !reuses_speakers_words(&said, input) {
+        return Err(TaskError::output("The model rewrote or answered the text instead of shaping it."));
+    }
+    Ok(s)
+}
+
+/// The labels a Prompt Mode layout may use (`flowship_core::prompt`), and the words of its XML tags.
+const LAYOUT_LABELS: &[&str] = &["goal", "task", "context", "background", "source", "requirements", "constraints", "expectations", "done when", "done_when", "request", "question"];
+
+/// A shaped prompt without its section labels ("Context:", "## Goal", "<task>"), for comparing its words with what was said.
+pub fn without_labels(prompt: &str) -> String {
+    let mut out = String::new();
+    let mut rest = prompt;
+    // XML tags named for a part: <task>, </context>.
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after.find('>') {
+            Some(close) if LAYOUT_LABELS.contains(&after[..close].trim_start_matches('/').to_ascii_lowercase().as_str()) => {
+                out.push(' ');
+                rest = &after[close + 1..];
+            }
+            _ => {
+                out.push('<');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.lines()
+        .map(|line| {
+            let bare = line.trim_start().trim_start_matches(['#', '*', ' ']);
+            let lower = bare.to_ascii_lowercase();
+            match LAYOUT_LABELS.iter().find(|l| lower.starts_with(*l) && lower[l.len()..].trim_start_matches('*').starts_with(':')) {
+                Some(l) => bare[l.len()..].trim_start_matches('*').trim_start_matches(':').trim_start_matches('*').trim().to_string(),
+                None => line.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Lower case words without punctuation, for comparing text.
@@ -665,6 +761,36 @@ mod tests {
             "My grocery list:\n- Eggs\n- Milk\n- Peanut butter"
         );
         assert!(run(&mut Scripted::new(&[]), "llm.polish", &json!({ "text": "x", "tone": "loud" })).is_err());
+    }
+
+    #[test]
+    fn prompt_mode_shapes_by_the_guide_and_keeps_the_speakers_words() {
+        let guide = "- The prompt is for Claude Code. The request is a code request.\n- Put each part in XML tags named for what it holds.";
+        let said = "um so the profile page is flaky can you add a retry to fetch profile and uh don't touch the auth code";
+        let shaped = "<task>Add a retry to fetchProfile.</task>\n\n<context>The profile page is flaky.</context>\n\n<constraints>\n- Don't touch the auth code\n</constraints>";
+        let mut g = Scripted::new(&[shaped]);
+        let out = run(&mut g, "llm.polish", &json!({ "text": said, "prompt": guide, "names": ["fetchProfile"], "appName": "Terminal" })).unwrap();
+        assert_eq!(out["text"], shaped);
+        let asked = &g.seen[0];
+        assert_eq!(asked.system, PROMPT);
+        assert!(asked.user.contains(&format!("<guide>\n{guide}\n</guide>")) && asked.user.ends_with("</transcript>"), "{}", asked.user);
+        assert!(asked.user.contains("typed into Terminal") && asked.user.contains("exactly like this: fetchProfile."));
+
+        // Labels of every layout are set aside before the words are compared.
+        let labeled = "Goal: Add a retry to fetchProfile.\n\n**Context:** The profile page is flaky.\n\nDone when:\n- The tests pass";
+        assert_eq!(without_labels(labeled), "Add a retry to fetchProfile.\n\nThe profile page is flaky.\n\n\n- The tests pass");
+        assert_eq!(without_labels("<task>Fix it.</task> a < b"), " Fix it.  a < b");
+        // An answer, or a prompt with requests the speaker never made, is refused: the app shapes it without the model.
+        let question = "what is a good name for a sourdough starter";
+        let answered = "<task>Here are ten names: Bubbles, Doughy, Yeasty Boys, Clint Yeastwood, Rise Against.</task>";
+        assert_eq!(run(&mut Scripted::new(&[answered]), "llm.polish", &json!({ "text": question, "prompt": guide })).unwrap_err().code, "invalid_output");
+        let padded =
+            "<task>Add a retry to fetchProfile.</task>\n<constraints>\n- Write unit tests for every module\n- Refactor the networking layer and document all public interfaces\n</constraints>";
+        assert_eq!(run(&mut Scripted::new(&[padded]), "llm.polish", &json!({ "text": "add a retry to fetch profile", "prompt": guide })).unwrap_err().code, "invalid_output");
+        // Without a guide, polish is the cleanup it always was.
+        let mut g = Scripted::new(&["Send it to Sam."]);
+        run(&mut g, "llm.polish", &json!({ "text": "send it to sam" })).unwrap();
+        assert_eq!(g.seen[0].system, POLISH);
     }
 
     #[test]

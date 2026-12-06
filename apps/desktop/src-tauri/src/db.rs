@@ -5,6 +5,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -92,6 +93,7 @@ CREATE TABLE IF NOT EXISTS known (
     uses       INTEGER NOT NULL DEFAULT 0,
     first_seen TEXT NOT NULL,
     last_seen  TEXT NOT NULL,
+    touched    TEXT,
     UNIQUE (kind, name)
 );
 CREATE INDEX IF NOT EXISTS known_source ON known (source);
@@ -106,6 +108,12 @@ CREATE TABLE IF NOT EXISTS known_tombstones (
 
 /// Sources that learn over time; a scan of the Mac takes their names over.
 const LEARNED_SOURCES: &str = "('dictation', 'tasks')";
+
+/// The columns of a known name, in `Db::known_row`'s order.
+const KNOWN_COLUMNS: &str = "id, kind, name, detail, app, source, uses, first_seen, last_seen, touched";
+
+/// The later of two optional times in SQL: `a` is the row's, `b` the new one's.
+const LATER_TOUCHED: &str = "CASE WHEN excluded.touched IS NULL THEN known.touched WHEN known.touched IS NULL OR excluded.touched > known.touched THEN excluded.touched ELSE known.touched END";
 
 /* ------------------------------------------------------------------ types */
 
@@ -187,6 +195,10 @@ pub struct KnownEntry {
     pub uses: u32,
     pub first_seen: String,
     pub last_seen: String,
+    /// When it last came up: the newest file or folder carrying it, the last
+    /// visit, the last dictation. None when its source does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub touched: Option<String>,
 }
 
 /// A name found by a scan or learned in use.
@@ -197,6 +209,17 @@ pub struct KnownInput {
     pub detail: Option<String>,
     pub app: Option<String>,
     pub uses: u32,
+    /// When it last came up, as `now_iso` writes it; None when unknown.
+    pub touched: Option<String>,
+}
+
+/// What one scan changed for its source.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Replaced {
+    /// Names the source holds now.
+    pub total: usize,
+    /// Names it did not hold before.
+    pub added: usize,
 }
 
 /// One page of known names and how many match in all.
@@ -322,6 +345,11 @@ impl Db {
         }
         conn.execute_batch(USAGE_SCHEMA)?;
         conn.execute_batch(KNOWN_SCHEMA)?;
+        // Databases from before recency was kept gain the column (empty).
+        let has_touched: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('known') WHERE name = 'touched')", [], |r| r.get(0))?;
+        if !has_touched {
+            conn.execute_batch("ALTER TABLE known ADD COLUMN touched TEXT")?;
+        }
         Ok(conn)
     }
 
@@ -525,6 +553,25 @@ impl Db {
         self.dictionary_upsert(DictionaryInput { id: None, term: term.to_string(), heard_as: None, source: "learned".into() }).map(Some)
     }
 
+    /// Learns how a word was misheard: the next time speech gives `heard`,
+    /// `term` is written. Not when `heard` already leads somewhere, differs
+    /// only in its capitals, or the user deleted the learned word before.
+    pub fn dictionary_learn_heard(&self, term: &str, heard: &str) -> DbResult<Option<DictionaryEntry>> {
+        let (term, heard) = (term.trim(), heard.trim());
+        if term.is_empty() || heard.is_empty() || term.chars().count() > MAX_TERM || heard.chars().count() > MAX_TERM || term.to_lowercase() == heard.to_lowercase() {
+            return Ok(None);
+        }
+        {
+            let conn = self.lock();
+            let taken: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM dictionary WHERE heard_as = ?1 COLLATE NOCASE)", [heard], |r| r.get(0)).map_err(err)?;
+            let tombstoned: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM learned_tombstones WHERE term = ?1)", [term], |r| r.get(0)).map_err(err)?;
+            if taken || tombstoned {
+                return Ok(None);
+            }
+        }
+        self.dictionary_upsert(DictionaryInput { id: None, term: term.to_string(), heard_as: Some(heard.to_string()), source: "learned".into() }).map(Some)
+    }
+
     /* ----------------------------------------------------------- snippets */
 
     fn snippet_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Snippet> {
@@ -629,6 +676,7 @@ impl Db {
             uses: u32::try_from(r.get::<_, i64>(6)?).unwrap_or(u32::MAX),
             first_seen: r.get(7)?,
             last_seen: r.get(8)?,
+            touched: r.get(9)?,
         })
     }
 
@@ -637,24 +685,33 @@ impl Db {
     /// in use are taken over, and names the user removed stay removed.
     /// Returns how many names the source holds now.
     pub fn known_replace_source(&self, source: &str, found: &[KnownInput]) -> DbResult<usize> {
+        self.known_refresh_source(source, found, None).map(|r| r.total)
+    }
+
+    /// Like `known_replace_source`, but a name the scan no longer finds is
+    /// kept while it was last found after `keep_since` (an ISO time): a folder
+    /// on a drive that is not plugged in, or one macOS did not let FlowShip
+    /// read this time, is not forgotten at once.
+    pub fn known_refresh_source(&self, source: &str, found: &[KnownInput], keep_since: Option<&str>) -> DbResult<Replaced> {
         let now = now_iso();
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(err)?;
-        // Every name this source had is unmarked; the ones found again are marked below.
-        tx.execute("UPDATE known SET last_seen = '' WHERE source = ?1", [source]).map_err(err)?;
+        let mut added = 0usize;
         {
             let mut removed = tx.prepare("SELECT 1 FROM known_tombstones WHERE kind = ?1 AND name = ?2").map_err(err)?;
+            let mut held = tx.prepare("SELECT 1 FROM known WHERE kind = ?1 AND name = ?2 AND source = ?3").map_err(err)?;
             let mut upsert = tx
                 .prepare(&format!(
-                    "INSERT INTO known (id, kind, name, detail, app, source, uses, first_seen, last_seen)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+                    "INSERT INTO known (id, kind, name, detail, app, source, uses, first_seen, last_seen, touched)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)
                      ON CONFLICT(kind, name) DO UPDATE SET
                         name = CASE WHEN known.source IN {LEARNED_SOURCES} OR known.source = excluded.source THEN excluded.name ELSE known.name END,
                         detail = COALESCE(excluded.detail, known.detail),
                         app = COALESCE(excluded.app, known.app),
                         source = CASE WHEN known.source IN {LEARNED_SOURCES} THEN excluded.source ELSE known.source END,
                         uses = MAX(known.uses, excluded.uses),
-                        last_seen = excluded.last_seen"
+                        last_seen = excluded.last_seen,
+                        touched = {LATER_TOUCHED}"
                 ))
                 .map_err(err)?;
             for item in found {
@@ -662,17 +719,35 @@ impl Db {
                 if name.is_empty() || removed.exists(params![item.kind, name]).map_err(err)? {
                     continue;
                 }
-                upsert.execute(params![new_id(), item.kind, name, item.detail, item.app, source, i64::from(item.uses), now]).map_err(err)?;
+                if !held.exists(params![item.kind, name, source]).map_err(err)? {
+                    added += 1;
+                }
+                upsert.execute(params![new_id(), item.kind, name, item.detail, item.app, source, i64::from(item.uses), now, item.touched]).map_err(err)?;
             }
         }
-        tx.execute("DELETE FROM known WHERE source = ?1 AND last_seen = ''", [source]).map_err(err)?;
+        // Not found this time (names compare without case, like the table does), and not kept.
+        let found: HashSet<(String, String)> = found.iter().map(|i| (i.kind.clone(), i.name.trim().to_lowercase())).collect();
+        let unseen: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id, kind, name, last_seen FROM known WHERE source = ?1").map_err(err)?;
+            let rows = stmt.query_map([source], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))).map_err(err)?;
+            let rows = rows.collect::<Result<Vec<_>, _>>().map_err(err)?;
+            rows.into_iter()
+                .filter(|(_, kind, name, last_seen)| !found.contains(&(kind.clone(), name.to_lowercase())) && keep_since.is_none_or(|since| last_seen.as_str() < since))
+                .map(|(id, ..)| id)
+                .collect()
+        };
+        for id in unseen {
+            tx.execute("DELETE FROM known WHERE id = ?1", [id]).map_err(err)?;
+        }
         let count: i64 = tx.query_row("SELECT COUNT(*) FROM known WHERE source = ?1", [source], |r| r.get(0)).map_err(err)?;
         tx.commit().map_err(err)?;
-        Ok(usize::try_from(count).unwrap_or(0))
+        // A name taken over from dictation or a request counts as new to the source.
+        Ok(Replaced { total: usize::try_from(count).unwrap_or(0), added })
     }
 
-    /// One more use of a name, from dictation or a request; adds it when it
-    /// is new. False when the user removed it before.
+    /// One more use of a name, from dictation or a request (`item.uses` more
+    /// when it says so: a correction counts for more); adds it when it is
+    /// new. It came up now. False when the user removed it before.
     pub fn known_bump(&self, source: &str, item: &KnownInput) -> DbResult<bool> {
         let name = item.name.trim();
         if name.is_empty() {
@@ -684,14 +759,15 @@ impl Db {
             return Ok(false);
         }
         conn.execute(
-            "INSERT INTO known (id, kind, name, detail, app, source, uses, first_seen, last_seen)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7)
+            "INSERT INTO known (id, kind, name, detail, app, source, uses, first_seen, last_seen, touched)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, ?7, ?7, ?7)
              ON CONFLICT(kind, name) DO UPDATE SET
-                uses = known.uses + 1,
+                uses = known.uses + excluded.uses,
                 detail = COALESCE(known.detail, excluded.detail),
                 app = COALESCE(excluded.app, known.app),
-                last_seen = excluded.last_seen",
-            params![new_id(), item.kind, name, item.detail, item.app, source, now_iso()],
+                last_seen = excluded.last_seen,
+                touched = excluded.touched",
+            params![new_id(), item.kind, name, item.detail, item.app, source, now_iso(), i64::from(item.uses.max(1))],
         )
         .map_err(err)?;
         Ok(true)
@@ -700,7 +776,7 @@ impl Db {
     /// Everything known, most used first.
     pub fn known_all(&self) -> DbResult<Vec<KnownEntry>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare("SELECT id, kind, name, detail, app, source, uses, first_seen, last_seen FROM known ORDER BY uses DESC, name").map_err(err)?;
+        let mut stmt = conn.prepare(&format!("SELECT {KNOWN_COLUMNS} FROM known ORDER BY uses DESC, name")).map_err(err)?;
         let rows = stmt.query_map([], Db::known_row).map_err(err)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(err)
     }
@@ -715,7 +791,7 @@ impl Db {
         let total: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM known WHERE {filter}"), params![like, kind], |r| r.get(0)).map_err(err)?;
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT id, kind, name, detail, app, source, uses, first_seen, last_seen FROM known WHERE {filter}
+                "SELECT {KNOWN_COLUMNS} FROM known WHERE {filter}
                  ORDER BY uses DESC, name LIMIT ?3 OFFSET ?4"
             ))
             .map_err(err)?;
@@ -736,7 +812,7 @@ impl Db {
     pub fn known_remove(&self, id: &str) -> DbResult<Option<KnownEntry>> {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(err)?;
-        let entry = tx.query_row("SELECT id, kind, name, detail, app, source, uses, first_seen, last_seen FROM known WHERE id = ?1", [id], Db::known_row).optional().map_err(err)?;
+        let entry = tx.query_row(&format!("SELECT {KNOWN_COLUMNS} FROM known WHERE id = ?1"), [id], Db::known_row).optional().map_err(err)?;
         if let Some(e) = &entry {
             tx.execute("DELETE FROM known WHERE id = ?1", [id]).map_err(err)?;
             tx.execute("INSERT OR IGNORE INTO known_tombstones (kind, name) VALUES (?1, ?2)", params![e.kind, e.name]).map_err(err)?;
@@ -751,8 +827,8 @@ impl Db {
         let tx = conn.transaction().map_err(err)?;
         tx.execute("DELETE FROM known_tombstones WHERE kind = ?1 AND name = ?2", params![entry.kind, entry.name]).map_err(err)?;
         tx.execute(
-            "INSERT OR IGNORE INTO known (id, kind, name, detail, app, source, uses, first_seen, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![entry.id, entry.kind, entry.name, entry.detail, entry.app, entry.source, i64::from(entry.uses), entry.first_seen, entry.last_seen],
+            "INSERT OR IGNORE INTO known (id, kind, name, detail, app, source, uses, first_seen, last_seen, touched) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![entry.id, entry.kind, entry.name, entry.detail, entry.app, entry.source, i64::from(entry.uses), entry.first_seen, entry.last_seen, entry.touched],
         )
         .map_err(err)?;
         tx.commit().map_err(err)
@@ -944,5 +1020,73 @@ mod tests {
         assert_eq!(db.known_clear_source("apps").unwrap(), 2);
         db.known_clear().unwrap();
         assert!(db.known_all().unwrap().is_empty());
+    }
+
+    #[test]
+    fn known_names_keep_when_they_came_up_and_folders_keep_a_while() {
+        let db = Db::open_in_memory().unwrap();
+        let place = |name: &str, uses: u32, touched: &str| KnownInput { kind: "place".into(), name: name.into(), uses, touched: Some(touched.into()), ..Default::default() };
+        let first = db.known_refresh_source("folders", &[place("Krillion", 2, "2026-12-01T10:00:00.000Z"), place("Taxes", 1, "2025-01-01T10:00:00.000Z")], None).unwrap();
+        assert_eq!(first, Replaced { total: 2, added: 2 });
+        // An older time never replaces a newer one; a newer one does.
+        db.known_refresh_source("folders", &[place("Krillion", 3, "2026-11-01T10:00:00.000Z"), place("Taxes", 1, "2026-12-05T10:00:00.000Z")], None).unwrap();
+        let all = db.known_all().unwrap();
+        let get = |n: &str| all.iter().find(|e| e.name == n).unwrap().clone();
+        assert_eq!((get("Krillion").uses, get("Krillion").touched.as_deref()), (3, Some("2026-12-01T10:00:00.000Z")));
+        assert_eq!(get("Taxes").touched.as_deref(), Some("2026-12-05T10:00:00.000Z"));
+        // Not found this time, but found lately: kept. Found long ago: forgotten.
+        let kept = db.known_refresh_source("folders", &[place("Krillion", 3, "2026-12-01T10:00:00.000Z")], Some("2000-01-01T00:00:00.000Z")).unwrap();
+        assert_eq!(kept, Replaced { total: 2, added: 0 });
+        let gone = db.known_refresh_source("folders", &[place("Krillion", 3, "2026-12-01T10:00:00.000Z")], Some("2999-01-01T00:00:00.000Z")).unwrap();
+        assert_eq!(gone.total, 1);
+        // A use in dictation counts as many uses as it says, and is now.
+        let word = KnownInput { kind: "word".into(), name: "Zephyrly".into(), uses: 3, ..Default::default() };
+        assert!(db.known_bump("dictation", &word).unwrap());
+        assert!(db.known_bump("dictation", &KnownInput { uses: 0, ..word }).unwrap());
+        let z = db.known_all().unwrap().into_iter().find(|e| e.name == "Zephyrly").unwrap();
+        assert_eq!(z.uses, 4);
+        assert!(z.touched.as_deref().is_some_and(|t| t > "2026-01-01"), "{:?}", z.touched);
+        // Removing and restoring keeps the time.
+        let removed = db.known_remove(&z.id).unwrap().unwrap();
+        db.known_restore(&removed).unwrap();
+        assert_eq!(db.known_all().unwrap().into_iter().find(|e| e.name == "Zephyrly").unwrap().touched, z.touched);
+    }
+
+    #[test]
+    fn a_database_from_before_recency_gains_the_column() {
+        let path = std::env::temp_dir().join(format!("flowship-known-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE known (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL COLLATE NOCASE, detail TEXT, app TEXT, source TEXT NOT NULL,
+                    uses INTEGER NOT NULL DEFAULT 0, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, UNIQUE (kind, name));
+                 INSERT INTO known VALUES ('a', 'place', 'Krillion', '~/Desktop/Krillion', NULL, 'folders', 1, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z');",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let all = db.known_all().unwrap();
+        assert_eq!((all[0].name.as_str(), all[0].touched.as_deref()), ("Krillion", None));
+        assert!(db.known_bump("dictation", &KnownInput { kind: "place".into(), name: "Krillion".into(), ..Default::default() }).unwrap());
+        assert!(db.known_all().unwrap()[0].touched.is_some());
+        drop(db);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn a_misheard_word_is_learned_with_how_it_was_heard() {
+        let db = Db::open_in_memory().unwrap();
+        let e = db.dictionary_learn_heard("Krillion", "Crillion").unwrap().unwrap();
+        assert_eq!((e.term.as_str(), e.heard_as.as_deref(), e.source.as_str()), ("Krillion", Some("Crillion"), "learned"));
+        // Already heard that way, only capitals apart, or empty: nothing new.
+        assert!(db.dictionary_learn_heard("Krilion", "crillion").unwrap().is_none());
+        assert!(db.dictionary_learn_heard("Krillion", "krillion").unwrap().is_none());
+        assert!(db.dictionary_learn_heard(" ", "x").unwrap().is_none());
+        // Deleted, it stays deleted.
+        db.dictionary_remove(&e.id).unwrap();
+        assert!(db.dictionary_learn_heard("Krillion", "Krilian").unwrap().is_none());
     }
 }

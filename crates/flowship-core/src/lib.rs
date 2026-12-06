@@ -21,6 +21,7 @@ pub mod model_pick;
 pub mod permissions;
 pub mod pipeline;
 pub mod plan;
+pub mod prompt;
 pub mod providers;
 pub mod refusal;
 pub mod smart;
@@ -36,5 +37,6 @@ pub mod wake;
 
 pub use known::{Known, KnownKind, Lexicon};
 pub use pipeline::{Cleanup, Context, Options, Output, Stage, process};
-pub use smart::{AppKind, StyleCategory, classify, prompt_mode};
+pub use prompt::{Agent, PromptKind};
+pub use smart::{AppKind, StyleCategory, classify};
 pub use text::{DictEntry, Snippet, Tone};

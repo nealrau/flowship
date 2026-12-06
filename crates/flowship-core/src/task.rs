@@ -37,6 +37,12 @@ fn tidy_sentence(s: &str) -> String {
     t
 }
 
+/// True when a sentence asks for something ("can you", "add", "fix"), as `shape` decides the goal.
+pub fn asks(sentence: &str) -> bool {
+    let l = sentence.to_lowercase();
+    GOAL.iter().any(|g| l.contains(g))
+}
+
 pub fn shape(spoken: &str) -> StructuredTask {
     let cleaned = render(&remove_fillers(tokenize(spoken)).0);
     let mut parts: Vec<String> = Vec::new();
