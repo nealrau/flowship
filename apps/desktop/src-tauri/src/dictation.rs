@@ -990,8 +990,10 @@ pub fn method_id(method: InsertMethod) -> &'static str {
 }
 
 /// About 10 s after inserting, compares the field with what FlowShip typed. A
-/// single corrected spelling becomes a learned dictionary word. The field text
-/// is held in memory only for the comparison.
+/// single corrected spelling becomes a learned dictionary word (with how it was
+/// heard, `learn_from`), and, while What Flow knows learns from dictation, a
+/// name Flow weighs more (`Knowledge::learn_correction`). The field text is
+/// held in memory only for the comparison.
 fn schedule_learning(app: AppHandle, inserted: String, before: String, after: String) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(LEARN_AFTER).await;
@@ -1003,15 +1005,33 @@ fn schedule_learning(app: AppHandle, inserted: String, before: String, after: St
         let Some(now) = now else { return };
         let Some(region) = scribe::inserted_region(&now, &before, &after) else { return };
         let Some(correction) = flowship_core::learn::detect_correction(inserted.trim(), region.trim()) else { return };
-        match state.db.dictionary_learn(&correction.corrected) {
-            Ok(Some(entry)) => {
+        let knowledge = state.knowledge.clone();
+        let db = state.db.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            if let Some(entry) = learn_from(&db, &correction) {
                 log::info!("learned a word from a correction");
                 let _ = app.emit("learned-word", &entry);
             }
-            Ok(None) => {}
-            Err(e) => log::warn!("could not save a learned word: {e}"),
-        }
+            // What Flow knows learns it too: the name counts for more, and a
+            // word that sounds like it is spelled its way next time (D83).
+            knowledge.learn_correction(&correction.corrected);
+        })
+        .await;
     });
+}
+
+/// What the dictionary learns from one spelling fix. When what was heard is
+/// not an ordinary word, the entry says it was heard that way, so "Crillion"
+/// is written "Krillion" from then on; an ordinary word that was heard
+/// ("trillion") is never turned into the name everywhere, so then only the
+/// word itself is learned. One entry, so one notice with one Undo.
+fn learn_from(db: &crate::db::Db, correction: &flowship_core::learn::Correction) -> Option<crate::db::DictionaryEntry> {
+    let misheard = crate::knowledge::lexicon().is_some_and(|l| !l.is_word(&correction.heard));
+    let learned = if misheard { db.dictionary_learn_heard(&correction.corrected, &correction.heard) } else { db.dictionary_learn(&correction.corrected) };
+    learned.unwrap_or_else(|e| {
+        log::warn!("could not save a learned word: {e}");
+        None
+    })
 }
 
 /* -------------------------------------------------------- last transcript */

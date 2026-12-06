@@ -261,7 +261,7 @@ function Switches({ smart, prompt }: { smart: boolean; prompt: boolean }) {
         disabled={!smart}
         description={
           smart
-            ? 'In ChatGPT, Claude, Gemini, Perplexity, Copilot and other AI chats, in their apps or the browser, a rambling request becomes a clear prompt.'
+            ? 'In ChatGPT, Claude, Codex, Claude Code, Gemini, Perplexity, Copilot and other AI chats, a rambling request becomes a clear prompt, shaped for the kind of request and for that assistant.'
             : 'Needs Smart mode.'
         }
       >

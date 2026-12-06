@@ -4,10 +4,20 @@
 //! Windows are created from async tasks, never from menu or command handlers
 //! on the main thread (on Windows that can deadlock, see wry issue 583).
 
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const MAIN: &str = "main";
 pub const ONBOARDING: &str = "onboarding";
+
+/// The overlays (the dictation popup, Flow's box and ring, the approval queue) keep their pages running while
+/// their window is hidden. WebKit's default suspends a hidden page and may unload it after a few minutes; the
+/// overlays are hidden most of the time, so a suspended page could be ordered in and never paint: the panel came
+/// up empty, and the popup and Flow's box were gone while the app kept working. A hidden overlay page does nothing
+/// until an event comes, so running costs next to nothing.
+pub const OVERLAY_THROTTLING: BackgroundThrottlingPolicy = BackgroundThrottlingPolicy::Disabled;
+/// A page that was loaded again needs a moment before it hears events.
+const PAGE_RELOAD: std::time::Duration = std::time::Duration::from_millis(700);
 
 /// Creates the hidden, non-activating bubble panel.
 pub fn create_bubble(app: &AppHandle) -> tauri::Result<WebviewWindow> {
@@ -29,6 +39,7 @@ pub fn create_bubble(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .focusable(false)
         .accept_first_mouse(true)
         .visible(false)
+        .background_throttling(OVERLAY_THROTTLING)
         .build()?;
     if let Err(e) = crate::platform::make_overlay(&window, true) {
         log::warn!("could not turn the bubble into an overlay: {e}");
@@ -111,6 +122,39 @@ pub fn finish_onboarding(app: &AppHandle) {
         }
         if let Err(e) = show_main_now(&app) {
             log::warn!("could not open the main window: {e}");
+        }
+    });
+}
+
+/// The Dock icon was clicked, or FlowShip was opened again: setup while it is not done, the main window after.
+pub fn reopen(app: &AppHandle) {
+    let in_setup = app.get_webview_window(ONBOARDING).is_some() || app.try_state::<crate::state::AppState>().is_some_and(|state| !crate::commands::onboarding_done(&state));
+    if in_setup {
+        show_onboarding(app);
+    } else {
+        show_main(app);
+    }
+}
+
+/// macOS ended a window's page process (memory pressure, a WebKit crash). Without a reload the window stays
+/// blank for the rest of the session: an overlay would order in empty. The page loads again; the popup and the
+/// queue read their state when they load, and Flow's overlay is sent its state again once its page can hear it.
+#[cfg(target_os = "macos")]
+pub fn page_ended(webview: &tauri::Webview) {
+    let label = webview.label().to_string();
+    log::warn!("the page of the {label} window stopped; loading it again");
+    let webview = webview.clone();
+    // Not from inside WebKit's callback: the reload goes through the event loop.
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = webview.reload() {
+            log::warn!("could not load the page of the {label} window again: {e}");
+            return;
+        }
+        if label == crate::agent::OVERLAY_LABEL {
+            tokio::time::sleep(PAGE_RELOAD).await;
+            if let Some(agent) = webview.app_handle().try_state::<crate::agent::AgentState>() {
+                agent.overlay_page_loaded();
+            }
         }
     });
 }

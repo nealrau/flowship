@@ -57,7 +57,7 @@ const SOURCES: readonly SourceInfo[] = [
     description: WINDOWS ? 'Names in your Windows Contacts folder. FlowShip asks you first.' : 'Names in Contacts. macOS asks you first.',
   },
   { key: 'apps', label: 'Apps', icon: 'app-window', description: WINDOWS ? 'The names of the apps on this PC.' : 'The names of the apps on this Mac.' },
-  { key: 'folders', label: 'Folders', icon: 'folder', description: 'Folder names in Desktop, Documents, Downloads, and project folders.' },
+  { key: 'folders', label: 'Folders', icon: 'folder', description: 'Folder names, and names in file names, in Desktop, Documents, Downloads, and project folders. Never what is inside a file.' },
   {
     key: 'browser',
     label: 'Sites',
@@ -66,7 +66,7 @@ const SOURCES: readonly SourceInfo[] = [
       ? 'Site names from your browser history. FlowShip asks you first. Only the name and address are kept.'
       : 'Site names from your browser history. Only the name and address are kept.',
   },
-  { key: 'dictation', label: 'While you dictate', icon: 'mic', description: 'The app and site you dictate in, and names on screen that you say.' },
+  { key: 'dictation', label: 'While you dictate', icon: 'mic', description: 'The app and site you dictate in, names on screen that you say, and spellings you fix just after.' },
   { key: 'tasks', label: 'Your requests', icon: 'agent', description: 'Names your Agent requests mention, so the ones you use come first.' },
 ];
 

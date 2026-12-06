@@ -48,6 +48,7 @@ pub use tools::Vars;
 use types::AgentPlan;
 // For the `uia` layer, which shows the same cursor and writes to the same log.
 pub use actionlog::ActionLog;
+pub use overlay::LABEL as OVERLAY_LABEL;
 pub use overlay::main_screen;
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use types::{ActionLogEntry, AgentVisual, Cursor, CursorAction, Mode, Outcome, PlanStep, Rect, StepStatus};
@@ -104,6 +105,12 @@ impl AgentState {
     /// layer). Esc capture for those is set by `uia` itself.
     pub fn show_visual(&self, visual: &AgentVisual) {
         self.overlay.apply(visual);
+    }
+
+    /// The overlay's page was loaded again: it gets the picture and the task it shows again.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn overlay_page_loaded(&self) {
+        self.overlay.page_loaded();
     }
 
     /// The action log, shared with the `uia` layer.

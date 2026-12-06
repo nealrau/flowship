@@ -4,19 +4,18 @@
 //! dictionary, names from context, snippets, Prompt Mode, style, cursor fit).
 //! With Medium cleanup, or Prompt Mode in an AI chat app, the on-device model
 //! may polish the text first: it gets 2.5 s, and the deterministic text is
-//! used whenever it is slower, unavailable, or refuses.
+//! used whenever it is slower, unavailable, or refuses. In Prompt Mode the
+//! model follows `flowship_core::prompt::guide` for the kind of request and the
+//! agent it is for (docs/prompt-mode.md).
 
 use crate::settings::{CleanupLevel, Settings, StyleTone};
-use flowship_core::{AppKind, Cleanup, Context, DictEntry, Known, Lexicon, Options, Snippet, Stage, classify, process};
+use flowship_core::{Agent, AppKind, Cleanup, Context, DictEntry, Known, Lexicon, Options, Snippet, Stage, classify, process, prompt};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 
 /// The model's whole budget, engine side.
 const POLISH_BUDGET_MS: u64 = 4000;
-
-const PROMPT_INSTRUCTIONS: &str =
-    "Shape this into a clear prompt for an AI assistant: the request first, then any background, then requirements as a short list. Keep the speaker's own words. Do not answer it.";
 
 /// Everything decided about one dictation before its text is processed.
 #[derive(Clone, Debug)]
@@ -25,6 +24,8 @@ pub struct Plan {
     pub ctx: Context,
     pub kind: Option<AppKind>,
     pub prompt_mode: bool,
+    /// In Prompt Mode, the assistant the prompt is for (Claude, Codex, ChatGPT...), which shapes it.
+    pub agent: Agent,
     pub polish: bool,
     pub tone: Option<StyleTone>,
     pub app_name: Option<String>,
@@ -105,6 +106,7 @@ pub fn plan(settings: &Settings, dictionary: Vec<DictEntry>, snippets: Vec<Snipp
     // An AI chat app with Prompt Mode off: no prompt shaping, and no style either.
     let effective_kind = if kind == Some(AppKind::AiChat) && !prompt_mode { None } else { kind };
     let tone = if kind == Some(AppKind::AiChat) { None } else { tone_for(settings, kind) };
+    let agent = if prompt_mode { prompt::agent_for(target.app_id, target.window_title, target.url) } else { Agent::Other };
     let opts = Options {
         cleanup: settings.cleanup.core(),
         backtrack: settings.backtrack,
@@ -114,6 +116,7 @@ pub fn plan(settings: &Settings, dictionary: Vec<DictEntry>, snippets: Vec<Snipp
         tone: tone.map(StyleTone::core),
         smart: settings.smart_mode,
         app_kind: effective_kind,
+        prompt_agent: agent,
     };
     let ctx = Context {
         names: if settings.smart_mode { target.names } else { Vec::new() },
@@ -124,7 +127,7 @@ pub fn plan(settings: &Settings, dictionary: Vec<DictEntry>, snippets: Vec<Snipp
     };
     let polish = llm_available && settings.polish_enabled() && settings.cleanup != CleanupLevel::None && (settings.cleanup == CleanupLevel::Medium || prompt_mode);
     let app_name = Some(target.app_name.trim().to_string()).filter(|n| !n.is_empty());
-    Plan { opts, ctx, kind, prompt_mode, polish, tone, app_name }
+    Plan { opts, ctx, kind, prompt_mode, agent, polish, tone, app_name }
 }
 
 /// Deterministic processing only.
@@ -157,9 +160,15 @@ pub async fn run(models_dir: &std::path::Path, raw: &str, plan: &Plan) -> Proces
         }
     }
     names.truncate(30);
+    // Prompt Mode: what kind of request this is and who it is for pick the model's shaping rules.
+    let guide = plan.prompt_mode.then(|| {
+        let kind = prompt::kind_of(&base.text, plan.agent);
+        log::info!("prompt mode: a {} request for {}", kind.id(), plan.agent.id());
+        prompt::guide(kind, plan.agent)
+    });
     let params = json!({
         "text": base.text,
-        "instructions": if plan.prompt_mode { Some(PROMPT_INSTRUCTIONS) } else { None },
+        "prompt": guide,
         "appName": plan.app_name,
         "names": names,
         "tone": if plan.prompt_mode { None } else { plan.tone.map(StyleTone::id) },
@@ -195,6 +204,7 @@ pub async fn run(models_dir: &std::path::Path, raw: &str, plan: &Plan) -> Proces
         tone: None,
         smart: false,
         app_kind: None,
+        prompt_agent: Agent::Other,
     };
     let post = process(&polished, &post_opts, &plan.ctx);
     let mut edits: Vec<String> = base.edits.iter().map(|e| e.to_string()).collect();
@@ -261,6 +271,8 @@ mod tests {
 
         let chat = plan(&s, vec![], vec![], target("com.openai.chat", "ChatGPT"), true);
         assert!(chat.prompt_mode);
+        assert_eq!(chat.agent, Agent::ChatGpt);
+        assert_eq!(chat.opts.prompt_agent, Agent::ChatGpt);
         assert!(chat.polish);
         assert_eq!(chat.tone, None);
         assert_eq!(smart_label(&s, chat.kind).as_deref(), Some("prompt"));
@@ -268,6 +280,7 @@ mod tests {
         let no_prompt = Settings { prompt_mode: false, ..s.clone() };
         let chat_off = plan(&no_prompt, vec![], vec![], target("com.openai.chat", "ChatGPT"), true);
         assert!(!chat_off.prompt_mode);
+        assert_eq!(chat_off.agent, Agent::Other);
         assert_eq!(chat_off.opts.app_kind, None);
         assert_eq!(smart_label(&no_prompt, chat_off.kind), None);
 
@@ -276,6 +289,33 @@ mod tests {
         assert!(!plan(&medium, vec![], vec![], target("com.apple.mail", "Inbox"), false).polish, "no model, no polish");
         let off = Settings { cleanup: CleanupLevel::Medium, polish_model: "off".into(), ..Settings::default() };
         assert!(!plan(&off, vec![], vec![], target("com.apple.mail", "Inbox"), true).polish);
+    }
+
+    #[test]
+    fn prompt_mode_picks_the_agent_and_shapes_for_it() {
+        let s = Settings { polish_model: crate::llm::QWEN3_4B.into(), cleanup: CleanupLevel::Light, ..Settings::default() };
+        let at = |app_id: &'static str, title: &'static str, url: Option<&'static str>| plan(&s, vec![], vec![], Target { url, ..target(app_id, title) }, false);
+
+        let claude_code = at("com.googlecode.iterm2", "Claude Code", None);
+        assert!(claude_code.prompt_mode, "Claude Code in a terminal takes prompts, not shell commands");
+        assert_eq!(claude_code.agent, Agent::ClaudeCode);
+        let out = deterministic("um so the profile page is flaky. can you add a retry to fetch profile. done when the profile tests pass", &claude_code);
+        assert_eq!(out.text, "<task>Add a retry to fetch profile.</task>\n\n<context>The profile page is flaky.</context>\n\n<done_when>\n- The profile tests pass\n</done_when>");
+        assert!(out.edits.contains(&"prompt mode".to_string()));
+
+        assert_eq!(at("com.openai.codex", "Codex", None).agent, Agent::Codex);
+        assert_eq!(at("com.google.Chrome", "Codex", Some("https://chatgpt.com/codex")).agent, Agent::Codex);
+        assert_eq!(at("com.apple.Safari", "Agents", Some("https://cursor.com/agents")).agent, Agent::Cursor);
+        let gemini = at("com.apple.Safari", "Gemini", Some("https://gemini.google.com/app"));
+        assert_eq!(gemini.agent, Agent::Gemini);
+        assert_eq!(
+            deterministic("I'm going to Lisbon in may. what should I see in three days? keep it walkable", &gemini).text,
+            "Context: I'm going to Lisbon in may.\n\nRequirements:\n- Keep it walkable\n\nWhat should I see in three days?"
+        );
+        // A plain terminal is still a terminal, and outside an AI chat there is no agent.
+        let shell = at("com.googlecode.iterm2", "zsh", None);
+        assert!(!shell.prompt_mode);
+        assert_eq!(shell.agent, Agent::Other);
     }
 
     #[test]

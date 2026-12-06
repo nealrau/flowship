@@ -146,6 +146,16 @@ The microphone is released before recognition finishes, so the next `audio.start
 
 Result: `{ "audioPath": "..." }`. Recognition is discarded; the audio is kept for a possible undo (the app deletes it later). Errors: `unknown_session`.
 
+### audio.split
+
+| Param | Type | Default |
+|---|---|---|
+| `sessionId` | string | the active session |
+
+Cuts a `record-only` recording without stopping the microphone, for the wake word listener: what was recorded since the last cut moves to `<sessionId>-<n>.wav` (n counts from 1), and recording goes on into `<sessionId>.wav`. No sample is lost or doubled between pieces. The microphone, its indicator and the `recording` event are untouched.
+
+Result: `{ "audioPath": "...", "durationMs": 1600 }`, the piece just cut. Errors: `unknown_session` (no such recording, or it has ended), `invalid_params` (a recording with the apple engine), `audio_file_error`.
+
 ### transcribe.file
 
 Transcribes an audio file through the same streaming recognizer as live capture.
@@ -245,6 +255,7 @@ Cleans up a dictated transcript with the on-device model. The Rust side always h
 |---|---|---|---|
 | `text` | string | required | Raw transcript |
 | `instructions` | string | none | The user's own preferences, added to the prompt |
+| `prompt` | string | none | Prompt Mode's shaping guide for the kind of request and the agent (`flowship_core::prompt::guide`, [Prompt Mode](prompt-mode.md)). When given, the text is shaped into a prompt instead of cleaned, and the answer is checked with the guide's labels and tags set aside |
 | `appName` | string | none | Where the text goes ("Slack", "Mail") |
 | `names` | [string] | `[]` | Names and terms to spell exactly |
 | `tone` | string or null | null | `formal`, `casual`, `very-casual`, `excited` |

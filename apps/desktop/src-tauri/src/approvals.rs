@@ -572,6 +572,7 @@ pub fn queue_window_config(spec: &WindowSpec, title: &str) -> tauri::utils::conf
         focusable: spec.focusable,
         accept_first_mouse: spec.accept_first_mouse,
         visible: false,
+        background_throttling: Some(crate::ui::OVERLAY_THROTTLING),
         ..Default::default()
     }
 }

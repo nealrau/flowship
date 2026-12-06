@@ -242,7 +242,7 @@ export interface ContextSettings {
   contacts: boolean;
   /** Names of installed apps. */
   apps: boolean;
-  /** Folder names in the approved folders and project folders. */
+  /** Folder names, and names in file names, in the approved folders and project folders. */
   folders: boolean;
   /** Site names from browser history. */
   browser: boolean;

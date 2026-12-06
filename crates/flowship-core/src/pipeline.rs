@@ -6,8 +6,9 @@
 //! and finally fitting the text to the cursor.
 
 use crate::edits::{backtrack, remove_fillers, spoken_commands, spoken_lists};
-use crate::known::{Known, Lexicon, apply_known_people, apply_known_terms, known_in};
-use crate::smart::{AppKind, prompt_mode};
+use crate::known::{Known, Lexicon, apply_known_people, apply_known_sounds, apply_known_terms, known_in};
+use crate::prompt::{self, Agent};
+use crate::smart::AppKind;
 use crate::text::{DictEntry, Snippet, Tone, apply_context_names, apply_dictionary, apply_snippets, apply_tone, finish_sentences, fit_to_cursor};
 use crate::token::{render, tokenize};
 use std::sync::Arc;
@@ -35,6 +36,8 @@ pub struct Options {
     pub smart: bool,
     /// Where the text is going, from `smart::classify`.
     pub app_kind: Option<AppKind>,
+    /// In an AI chat, the assistant the prompt is for (`prompt::agent_for`), which picks Prompt Mode's layout.
+    pub prompt_agent: Agent,
 }
 
 impl Options {
@@ -152,6 +155,15 @@ pub fn process(raw: &str, opts: &Options, ctx: &Context) -> Output {
         if c {
             mark(&mut stages, "names from your Mac", render(&toks));
         }
+        // Then the user's other names by sound ("Crillion" for Krillion); the
+        // dictionary's words and the names on screen stay as they are.
+        let keep: Vec<String> = opts.dictionary.iter().flat_map(|d| [Some(d.term.clone()), d.heard_as.clone()]).flatten().chain(ctx.names.iter().cloned()).collect();
+        let (t, c) = apply_known_sounds(toks, &ctx.known, lexicon, &keep);
+        toks = t;
+        from_mac |= c;
+        if c {
+            mark(&mut stages, "names from your Mac", render(&toks));
+        }
     }
     if from_mac {
         edits.push("names from your Mac");
@@ -179,7 +191,7 @@ pub fn process(raw: &str, opts: &Options, ctx: &Context) -> Output {
     if opts.cleanup != Cleanup::None {
         match kind {
             Some(AppKind::AiChat) => {
-                let shaped = prompt_mode(&text);
+                let shaped = prompt::shape(&text, opts.prompt_agent);
                 if shaped != text {
                     edits.push("prompt mode");
                 }
@@ -294,6 +306,24 @@ mod tests {
     }
 
     #[test]
+    fn a_name_learned_later_fixes_how_it_was_heard() {
+        use crate::known::{Known, KnownKind, Lexicon};
+        let lexicon = Some(Arc::new(Lexicon::from_lines("send\nthe\ndeck\nto\nme\nnumbers\nfor")));
+        // Before Flow knows the name, the recognizer's spelling stays.
+        let before = Context { lexicon: lexicon.clone(), known: Arc::new(vec![Known::new(KnownKind::App, "Notes")]), ..Default::default() };
+        assert_eq!(process("send me the crillion deck", &Options::light(), &before).text, "Send me the crillion deck.");
+        // After a folder named Krillion shows up, it is spelled the folder's way.
+        let after = Context { lexicon, known: Arc::new(vec![Known::new(KnownKind::Place, "Krillion").weight(5)]), ..Default::default() };
+        let out = process("send me the crillion deck", &Options::light(), &after);
+        assert_eq!(out.text, "Send me the Krillion deck.");
+        assert!(out.edits.contains(&"names from your Mac"));
+        assert_eq!(process("the krillion numbers", &Options::light(), &after).text, "The Krillion numbers.");
+        // A dictionary entry the user wrote for that sound still wins.
+        let opts = Options { dictionary: vec![DictEntry { term: "Crillion Labs".into(), heard_as: Some("crillion".into()) }], ..Options::light() };
+        assert_eq!(process("send me the crillion deck", &opts, &after).text, "Send me the Crillion Labs deck.");
+    }
+
+    #[test]
     fn corrections_the_way_people_say_them() {
         let ctx = Context { names: vec!["Ashlee".into()], ..Default::default() };
         let said = |raw: &str| process(raw, &Options::light(), &ctx);
@@ -352,6 +382,10 @@ mod tests {
         let out = process("um I'm planning a trip to Lisbon in may. can you suggest a three day itinerary. keep it walkable", &chat, &Context::default());
         assert_eq!(out.text, "Suggest a three day itinerary.\n\nContext: I'm planning a trip to Lisbon in may.\n\nRequirements:\n- Keep it walkable");
         assert!(out.edits.contains(&"prompt mode"));
+        // The agent picks the layout, and the tags and lines come through the rest of the pipeline whole.
+        let codex = Options { app_kind: Some(AppKind::AiChat), prompt_agent: Agent::ClaudeCode, ..Options::light() };
+        let out = process("um so the profile page is flaky. can you add a retry to fetch profile. don't touch the auth code", &codex, &Context { before_cursor: "> ".into(), ..Default::default() });
+        assert_eq!(out.text, "<task>Add a retry to fetch profile.</task>\n\n<context>The profile page is flaky.</context>\n\n<constraints>\n- Don't touch the auth code\n</constraints>");
         let term = Options { app_kind: Some(AppKind::Terminal), ..Options::light() };
         assert_eq!(process("git status", &term, &Context::default()).text, "Git status");
         let off = Options { smart: false, ..Options::light() };

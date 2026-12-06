@@ -55,7 +55,7 @@ pub fn from_contact(given: &str, family: &str, nickname: &str, company: &str, ou
     let full = format!("{given} {family}").trim().to_string();
     let mut push = |kind: &str, name: &str, detail: Option<String>| {
         if usable(name) && seen.insert((kind.to_string(), name.to_lowercase())) {
-            out.push(KnownInput { kind: kind.into(), name: name.to_string(), detail, app: None, uses: 0 });
+            out.push(KnownInput { kind: kind.into(), name: name.to_string(), detail, ..KnownInput::default() });
         }
     };
     push("person", &full, None);

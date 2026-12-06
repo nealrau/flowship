@@ -1,0 +1,7 @@
+# Every text file is checked out with LF line endings, on Windows too. Tests read
+# their own source and match it line by line, and the Windows CI job failed them
+# when Git turned the endings into CRLF.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf

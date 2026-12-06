@@ -63,13 +63,13 @@ pub fn run() {
 
     let builder = tauri::Builder::default()
         // Must be first: a second launch focuses the running app instead.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| ui::show_main(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| ui::reopen(app)))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None));
     #[cfg(target_os = "macos")]
-    let builder = builder.plugin(tauri_nspanel::init());
+    let builder = builder.plugin(tauri_nspanel::init()).on_web_content_process_terminate(ui::page_ended);
 
     let app = builder
         .setup(move |app| setup(app, paths))
@@ -208,9 +208,10 @@ pub fn run() {
 }
 
 fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::error::Error>> {
-    // A menu bar app: no Dock icon, windows still open on demand.
+    // In the Dock as well as the menu bar: the Dock shows FlowShip is open, and a click on it opens the window
+    // (RunEvent::Reopen). The overlays are panels that never activate, so this takes no focus from anyone.
     #[cfg(target_os = "macos")]
-    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    app.set_activation_policy(tauri::ActivationPolicy::Regular);
 
     let handle = app.handle().clone();
     let settings = Arc::new(settings::SettingsStore::load(paths.settings_file()));
@@ -369,6 +370,9 @@ fn on_run_event(app: &AppHandle, event: RunEvent) {
                 api.prevent_exit();
             }
         }
+        // A click on the Dock icon while FlowShip runs.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => ui::reopen(app),
         RunEvent::Exit => {
             if let Some(state) = app.try_state::<AppState>() {
                 state.engine.shutdown();

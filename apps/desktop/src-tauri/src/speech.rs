@@ -645,6 +645,19 @@ impl Speech {
         self.audio_dir.join(format!("{id}.wav"))
     }
 
+    /// Cuts the listener's open recording without closing the microphone: the
+    /// file with what was heard since the last cut (`audio.split`). None when the
+    /// engine cannot (an engine from before the command, or the recording ended).
+    pub async fn split_piece(&self, id: &str) -> Option<PathBuf> {
+        match self.engine.request("audio.split", json!({ "sessionId": id }), Duration::from_secs(5)).await {
+            Ok(v) => v.get("audioPath").and_then(Value::as_str).map(PathBuf::from),
+            Err(e) => {
+                log::debug!("listener piece not cut: {}", e.code());
+                None
+            }
+        }
+    }
+
     /// The voice gate's speech ranges in audio held in memory (16 kHz mono),
     /// for the wake word listener's end of an utterance. None when no gate is loaded.
     pub async fn voice_segments(&self, samples: Vec<f32>) -> Option<Vec<(usize, usize)>> {
