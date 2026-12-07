@@ -51,7 +51,7 @@ const NOT_A_REQUEST: &[&str] =
 /// A request that starts with "the" or "a" needs one of them somewhere
 /// ("the CodeHS assignment, do it"), and so does a wake word said mid-sentence
 /// with no pause ("the deck is ready hey flow send this").
-const COMMANDS: &[&str] = &[
+pub(crate) const COMMANDS: &[&str] = &[
     "do",
     "open",
     "send",

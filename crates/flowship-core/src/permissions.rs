@@ -219,6 +219,9 @@ pub fn classify_auto(step: &ValidStep) -> Verdict {
                     Verdict::Pause("Flow cannot tell everything this script does, so it checks with you first.".into())
                 }
             }
+            // Obvious mode's recipes: the person asked for exactly this, and saying the opposite undoes it.
+            "music.play" | "music.control" => Verdict::Run("Only plays, pauses or skips music. Pause or skip again to undo it.".into()),
+            "volume.set" => Verdict::Run("Only changes how loud the sound is. Set it back at any time.".into()),
             "shortcuts.run" => Verdict::Pause("Shortcuts can do anything they are built to do, so Flow checks with you first.".into()),
             _ => Verdict::Pause("Flow is not sure this change is safe, so it checks with you first.".into()),
         },
