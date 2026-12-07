@@ -140,7 +140,7 @@ export const SECTION_PAGES: Partial<Record<SettingsSection, readonly PageInfo[]>
   agent: [
     { id: 'permissions', label: 'Permissions', icon: 'shield', keywords: 'watch ghost ninja manual auto rogue custom' },
     { id: 'rules', label: 'Custom rules', icon: 'mode-custom', keywords: 'ask allow trusted folders sites tools' },
-    { id: 'voice', label: 'Voice', icon: 'sound-on', keywords: 'spoken replies voices pace download' },
+    { id: 'voice', label: 'Voice', icon: 'sound-on', keywords: 'spoken replies voices pace pitch expressiveness volume preview download' },
     { id: 'wake', label: 'Wake word', icon: 'mic', keywords: 'hey flow trigger dictate call agent code ghost ninja' },
     { id: 'folders', label: 'Folders', icon: 'folder', keywords: 'approved folders files' },
     { id: 'remote', label: 'Remote model', icon: 'runs-cloud', keywords: 'leaves your mac provider key cloud' },

@@ -14,6 +14,7 @@ import type { PrivacyBridge, PrivacyEvents, PrivacySettings } from './areas/priv
 import type { ProviderBridge, ProviderEvents, ProviderSettings } from './areas/providers';
 import type { TriggerBridge, TriggerEvents, TriggerSettings } from './areas/triggers';
 import type { UpdateSettings } from './areas/updates';
+import type { VoiceSettings, VoiceTuning } from './areas/voices';
 
 export type Mode = 'scribe' | 'agent' | 'code';
 
@@ -204,7 +205,7 @@ export interface Settings {
   speakReplies: boolean;
   /** Voice id from voice.list(). */
   agentVoice: string;
-  /** Speaking pace from 0.8 to 1.2; 1 is the voice's natural pace. */
+  /** The chosen voice's pace, 0.8 to 1.6, as earlier builds read it. Each voice's own tuning is in `voices`. */
   voicePace: number;
   /** The pace was moved past the old default of 1 once (settings.rs). */
   voicePaceV2?: boolean;
@@ -228,6 +229,8 @@ export interface Settings {
   privacy: PrivacySettings;
   browser: BrowserSettings;
   updates: UpdateSettings;
+  /** How each of Flow's voices is tuned: pace, pitch, expressiveness and volume (bridge/areas/voices.ts). */
+  voices: VoiceSettings;
 }
 
 /* ---------- What Flow knows (D83) ---------- */
@@ -715,8 +718,11 @@ export interface Bridge {
   };
   voice: {
     list(): Promise<VoiceInfo[]>;
-    /** Says a short sample line in that voice. */
-    preview(voiceId: string): Promise<void>;
+    /**
+     * Says a line in that voice: `text`, or the sample line when it is empty. `tuning` is how the
+     * voice should sound for this once (the sliders as they stand); without it the voice's saved tuning.
+     */
+    preview(voiceId: string, options?: { text?: string; tuning?: VoiceTuning }): Promise<void>;
     /** Says text in the chosen voice (or the one given). Progress arrives as 'speech' events. */
     speak(text: string, options?: { id?: string; voiceId?: string }): Promise<void>;
     /** Stops at once: Esc, the Stop button, or when you start talking. */

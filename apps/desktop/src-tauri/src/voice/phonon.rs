@@ -10,12 +10,17 @@
 //!   made (`voice.begin`, then `voice.chunk`), which plays it through
 //!   AVAudioEngine; a time-pitch unit applies the pace without changing the
 //!   pitch.
+//! - The worker is asked for the voice's tuning (`delivery`): the model's
+//!   temperature, and pitch, melody, loudness and volume shaped in the audio.
+//!   A pitch change makes the audio shorter or longer, and the player's rate
+//!   makes up for it.
 //! - The helper cannot time words in raw audio, so the caption highlight
 //!   follows an estimate: how far playback is through the audio made so far,
 //!   spread over the words by length, with a little extra for pauses.
 //! - A stop (Esc, Stop, barge-in, a newer reply) ends forwarding at once and
 //!   tells the worker to stop making audio.
 
+use super::delivery::Delivery;
 use super::{SpeakRequest, VOICE_MODEL_ID};
 use crate::engine::Engine;
 use crate::state::AppState;
@@ -472,14 +477,15 @@ pub async fn stream_reply(engine: &Engine, dir: PathBuf, request: &SpeakRequest,
         return Ok(());
     }
     let sample_rate = worker.sample_rate();
-    let begin = json!({ "id": request.token, "sampleRate": sample_rate, "rate": request.pace });
+    let delivery = Delivery::of(&request.tuning);
+    let begin = json!({ "id": request.token, "sampleRate": sample_rate, "rate": delivery.rate });
     engine.request("voice.begin", begin, HELPER_WAIT).await.map_err(|e| format!("audio output could not start: {e}"))?;
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Piece>();
     let voice = request.voice_id.strip_prefix("phonon-").unwrap_or(&request.voice_id);
     let speak_id = worker.next_id.fetch_add(1, Ordering::Relaxed);
     MAKING.store(speak_id, Ordering::SeqCst);
-    let made = worker.send_as(speak_id, "speak", json!({ "text": request.text, "voice": voice }), Some(tx)).await?;
+    let made = worker.send_as(speak_id, "speak", delivery.speak_params(&request.text, voice, super::center_hz(&request.voice_id)), Some(tx)).await?;
     if !is_current(generation) {
         // A stop came between asking and sending.
         worker.stop(speak_id).await;
@@ -487,7 +493,7 @@ pub async fn stream_reply(engine: &Engine, dir: PathBuf, request: &SpeakRequest,
     }
 
     let progress = Arc::new(Mutex::new(Progress::default()));
-    follow_words(request, progress.clone(), hooks);
+    follow_words(request, delivery.rate, progress.clone(), hooks);
     let mut sent = false;
     let mut stopped = false;
     while let Some(mut batch) = rx.recv().await {
@@ -543,10 +549,12 @@ pub async fn stream_reply(engine: &Engine, dir: PathBuf, request: &SpeakRequest,
 }
 
 /// Moves the caption highlight while the reply plays.
-fn follow_words(request: &SpeakRequest, progress: Arc<Mutex<Progress>>, hooks: Hooks) {
+/// `rate` is the player's: how many seconds of the audio made play each second.
+fn follow_words(request: &SpeakRequest, rate: f64, progress: Arc<Mutex<Progress>>, hooks: Hooks) {
     let words = Words::new(&request.text);
-    let estimate = request.text.chars().count() as f64 / CHARS_PER_SECOND;
-    let pace = request.pace;
+    // The audio is as long as the voice's natural pace makes it, times what the pitch change adds or removes.
+    let estimate = request.text.chars().count() as f64 / CHARS_PER_SECOND * (request.tuning.pace / rate);
+    let pace = rate;
     tauri::async_runtime::spawn(async move {
         let mut shown = None;
         loop {
@@ -573,6 +581,7 @@ fn follow_words(request: &SpeakRequest, progress: Arc<Mutex<Progress>>, hooks: H
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::voices::VoiceTuning;
 
     #[test]
     fn audio_joins_only_on_whole_base64_groups() {
@@ -684,6 +693,117 @@ mod tests {
         });
     }
 
+    /// Time from asking for a reply to its first sound, through the whole path
+    /// (the worker, the real Swift helper, the audio output): once with no
+    /// worker running, then warm. Each reply is stopped the moment it sounds,
+    /// so almost nothing is heard. Needs FLOWSHIP_PHONON_DIR,
+    /// FLOWSHIP_ENGINE_PATH and a built worker.
+    /// `cargo test -p flowship phonon_first_sound -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn phonon_first_sound() {
+        let dir = PathBuf::from(std::env::var("FLOWSHIP_PHONON_DIR").expect("FLOWSHIP_PHONON_DIR"));
+        assert!(std::env::var_os("FLOWSHIP_ENGINE_PATH").is_some(), "set FLOWSHIP_ENGINE_PATH");
+        assert!(available(), "no voice worker was built");
+        let plan = "Here's my plan: find your default browser, pick a trusted ad blocker for it, and open its store page.";
+        tauri::async_runtime::block_on(async move {
+            let engine = Engine::start(std::env::temp_dir());
+            let mut events = engine.subscribe();
+            engine.request("voice.list", json!({}), HELPER_WAIT).await.unwrap();
+            let mut warm = Vec::new();
+            for n in 0..13 {
+                let token = format!("first-{n}");
+                let (voice, text) = if n % 2 == 0 { ("phonon-hadley", plan) } else { ("phonon-zoey", crate::voice::SAMPLE_LINE) };
+                let request = first_sound_request(&token, text, voice);
+                let hooks = Hooks { speaking: Arc::new(|| true), range: Arc::new(|_| {}) };
+                let (engine_for_reply, dir) = (engine.clone(), dir.clone());
+                let started = Instant::now();
+                let reply = tokio::spawn(async move { stream_reply(&engine_for_reply, dir, &request, hooks).await });
+                loop {
+                    let event = tokio::time::timeout(Duration::from_secs(20), events.recv()).await.expect("no event").expect("events closed");
+                    if event.name == "voiceStart" && event.data.get("id").and_then(Value::as_str) == Some(token.as_str()) {
+                        break;
+                    }
+                }
+                let first = started.elapsed().as_secs_f64() * 1000.0;
+                cancel();
+                engine.request("voice.stop", json!({}), HELPER_WAIT).await.unwrap();
+                reply.await.unwrap().unwrap();
+                if n == 0 {
+                    println!("first sound with no worker running: {first:.0} ms");
+                } else {
+                    warm.push(first);
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            warm.sort_by(f64::total_cmp);
+            println!("first sound, warm: median {:.0} ms, fastest {:.0} ms, slowest {:.0} ms over {} replies", warm[warm.len() / 2], warm[0], warm[warm.len() - 1], warm.len());
+            close("test", false).await;
+            engine.shutdown();
+        });
+    }
+
+    fn first_sound_request(token: &str, text: &str, voice: &str) -> SpeakRequest {
+        let tuning = match std::env::var("FLOWSHIP_VOICE_TUNED").as_deref() {
+            // Every control away from its default, so the worker shapes the audio.
+            Ok("1") => VoiceTuning { pace: 1.2, pitch: 2.0, expressiveness: 1.0, volume: 0.8 },
+            _ => VoiceTuning::default(),
+        };
+        SpeakRequest { token: token.into(), text: text.into(), voice_id: voice.into(), tuning }
+    }
+
+    /// How long a short reply plays through the real helper at each end of
+    /// Pace, and with the pitch moved: pace changes the time, pitch does not.
+    /// Played quietly (volume 0.1), about five seconds in all. Needs
+    /// FLOWSHIP_PHONON_DIR, FLOWSHIP_ENGINE_PATH and a built worker.
+    /// `cargo test -p flowship phonon_pace_and_pitch -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn phonon_pace_and_pitch() {
+        let dir = PathBuf::from(std::env::var("FLOWSHIP_PHONON_DIR").expect("FLOWSHIP_PHONON_DIR"));
+        assert!(std::env::var_os("FLOWSHIP_ENGINE_PATH").is_some(), "set FLOWSHIP_ENGINE_PATH");
+        assert!(available(), "no voice worker was built");
+        tauri::async_runtime::block_on(async move {
+            let engine = Engine::start(std::env::temp_dir());
+            let mut events = engine.subscribe();
+            engine.request("voice.list", json!({}), HELPER_WAIT).await.unwrap();
+            let mut seconds = Vec::new();
+            for (n, (pace, pitch)) in [(0.8, 0.0), (1.6, 0.0), (1.2, 0.0), (1.2, 3.0), (1.2, -3.0)].into_iter().enumerate() {
+                let token = format!("pace-{n}");
+                let request = SpeakRequest { token: token.clone(), text: "All done.".into(), voice_id: "phonon-hadley".into(), tuning: VoiceTuning { pace, pitch, expressiveness: 0.5, volume: 0.1 } };
+                let hooks = Hooks { speaking: Arc::new(|| true), range: Arc::new(|_| {}) };
+                let (engine_for_reply, dir) = (engine.clone(), dir.clone());
+                let reply = tokio::spawn(async move { stream_reply(&engine_for_reply, dir, &request, hooks).await });
+                let mut started = None;
+                loop {
+                    let event = tokio::time::timeout(Duration::from_secs(20), events.recv()).await.expect("no event").expect("events closed");
+                    if event.data.get("id").and_then(Value::as_str) != Some(token.as_str()) {
+                        continue;
+                    }
+                    match event.name.as_str() {
+                        "voiceStart" => started = Some(Instant::now()),
+                        "voiceDone" => break,
+                        "voiceStopped" => panic!("the reply was cut off"),
+                        _ => {}
+                    }
+                }
+                let played = started.expect("no voiceStart").elapsed().as_secs_f64();
+                reply.await.unwrap().unwrap();
+                println!("pace {pace}, pitch {pitch:+}: played in {played:.2} s");
+                seconds.push(played);
+            }
+            close("test", false).await;
+            engine.shutdown();
+            // Half the pace, twice the time (within the player's buffering).
+            let ratio = seconds[0] / seconds[1];
+            assert!((1.7..=2.3).contains(&ratio), "pace 0.8 against 1.6 played {ratio:.2} times as long");
+            // Three semitones either way: the same time as the voice's own pitch, within 12 percent.
+            for moved in &seconds[3..] {
+                assert!((moved / seconds[2] - 1.0).abs() < 0.12, "pitch changed the time: {moved:.2} s against {:.2} s", seconds[2]);
+            }
+        });
+    }
+
     /// The whole path a reply takes in FlowShip: the worker, the real Swift
     /// helper, playback (it is audible), the caption clock, a stop partway
     /// through, the idle close, and a reply from a closed worker. Needs
@@ -717,7 +837,7 @@ mod tests {
             engine.request("voice.list", json!({}), HELPER_WAIT).await.unwrap();
 
             let speak = |token: &'static str, text: &'static str, pace: f64, voice: &'static str, speaking: &Arc<AtomicBool>, ranges: &Arc<Mutex<Vec<[usize; 2]>>>| {
-                let request = SpeakRequest { token: token.into(), text: text.into(), pace, voice_id: voice.into() };
+                let request = SpeakRequest { token: token.into(), text: text.into(), voice_id: voice.into(), tuning: VoiceTuning { pace, ..VoiceTuning::default() } };
                 let (engine, dir, hooks) = (engine.clone(), dir.clone(), hooks(speaking, ranges));
                 tokio::spawn(async move { stream_reply(&engine, dir, &request, hooks).await })
             };
