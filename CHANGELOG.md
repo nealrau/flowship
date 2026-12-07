@@ -8,6 +8,10 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+### Added
+
+- Obvious mode. A plain request, like "Hey Flow, play some Christmas music", "open Safari", "pause the music" or "set the volume to 40 percent", runs at once from a fixed recipe on your Mac instead of being planned by a model, so it is done in a second or two and uses no key. In a longer request ("play some Christmas music, and then tidy my Downloads folder") the plain part runs first and the rest goes to Flow as before, in the order you said it. Music plays in Apple Music: a kind of music, an artist or a song from its catalog, or one of your own playlists. To find it, FlowShip sends only the search words to Apple's public search. Anything that sends, buys, deletes or changes a setting, and anything with a condition or a time in it, still goes to the full agent. Your permission mode, Watch and Ghost, the approval queue and the rules for a request Flow only heard apply as before. The bubble shows one line when it is done, such as "Playing Christmas music in Apple Music". The switch is in Settings, Agent, Permissions, and it is on by default. [Obvious mode](docs/obvious-mode.md).
+
 ## [0.2.1] - 2026-12-06
 
 A bug update, the first Windows installer, a Prompt Mode that fits each request and assistant, and names Flow keeps learning from your folders.

@@ -18,6 +18,7 @@ While you dictate, say "Hey Flow" and the rest of your sentence goes to Flow. Wh
 - You can set your own wake word in the same place. Two short words work best, and it has to start a sentence.
 - Say "in ghost mode" or "in watch mode" to choose how Flow works this time.
 - Coding work, like "fix the failing test", goes to Code.
+- A plain request, like "play some Christmas music" or "open Safari", runs at once from a fixed recipe, with no model planning it. In a longer request ("play some Christmas music, and then tidy my Downloads folder") the plain part runs first and the rest goes to Flow as usual. See [Obvious mode](obvious-mode.md).
 
 ## The wake word without a key
 
@@ -43,5 +44,7 @@ Anyone near your computer, a video or a call included, can say the wake word. So
 6. A heard coding request does not start a Code session. After your Allow in the queue, it waits in Code as a draft for you to start.
 
 You can turn on Ask before running what Flow heard. Then Flow asks in the approval queue first, and no window comes forward. It is off by default.
+
+A heard request that [Obvious mode](obvious-mode.md) can do from a recipe follows every rule above: the same pause with Stop, Auto mode at most, and Allow and Deny only.
 
 See [Ghost mode and the approval queue](ghost-mode.md) for the queue, and [privacy](privacy.md) for what the listener does with audio.
