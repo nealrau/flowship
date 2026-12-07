@@ -428,6 +428,9 @@ pub struct Settings {
     /// runs from a fixed recipe instead of being planned by a model
     /// (docs/obvious-mode.md). On unless the user turns it off.
     pub obvious_mode: bool,
+    /// Smart parsing: a request said while dictating without the wake word
+    /// ("open Safari") goes to Flow, and Flow asks when it could be either.
+    pub smart_requests: bool,
     /// Trigger keys and the wake word (idea 1). A settings file from before
     /// chords reads `upgraded()`, so the upgrade changes no key.
     #[serde(default = "triggers::TriggerSettings::upgraded")]
@@ -585,6 +588,7 @@ impl Default for Settings {
             wake_enabled: true,
             wake_word: default_wake_word(),
             obvious_mode: true,
+            smart_requests: true,
             triggers: Default::default(),
             ghost: Default::default(),
             providers: Default::default(),
@@ -910,6 +914,7 @@ mod tests {
             "wakeEnabled",
             "wakeWord",
             "obviousMode",
+            "smartRequests",
             // One nested value per Flow upgrade area (bridge/areas/*.ts).
             "triggers",
             "ghost",

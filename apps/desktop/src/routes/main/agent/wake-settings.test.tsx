@@ -4,7 +4,7 @@
 //   pnpm --filter @flowship/desktop exec vitest run wake-settings
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ListenSwitch } from './wake-settings';
+import { ListenSwitch, SMART_REQUESTS_WORDS } from './wake-settings';
 
 const noop = () => undefined;
 const REASON = 'Not available on this computer yet: FlowShip cannot tell here when the screen is locked.';
@@ -31,5 +31,14 @@ describe('the switch for listening without a key', () => {
     const html = renderToStaticMarkup(<ListenSwitch on ready availability={null} wakeWord="Hey Flow" onChange={noop} />);
     expect(switchTag(html)).toContain(' disabled=""');
     expect(switchTag(html)).toContain('aria-checked="false"');
+  });
+});
+
+describe('the smart parsing switch', () => {
+  it('says when Flow takes a request, when it asks, and what happens with no answer', () => {
+    expect(SMART_REQUESTS_WORDS).toContain('without the wake word');
+    expect(SMART_REQUESTS_WORDS).toContain('clearly for Flow');
+    expect(SMART_REQUESTS_WORDS).toContain('asks at the edge of the screen');
+    expect(SMART_REQUESTS_WORDS).toContain('types them if you do not answer');
   });
 });

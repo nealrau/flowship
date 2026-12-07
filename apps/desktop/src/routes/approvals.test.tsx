@@ -33,6 +33,20 @@ describe('approval queue page', () => {
     expect(heading(pay!)).toBe('Flow in Safari');
   });
 
+  it('names the buttons of a smart parsing question by what each answer does', () => {
+    const [own] = sampleApprovals(NOW);
+    const card: ApprovalCard = { ...own!, id: 'intent-1', source: 'intent', app: undefined, title: 'Ask Flow to do this?', detail: 'You said: “Open Safari”.', scope: 'intent:1', choices: ['allow', 'deny'] };
+    expect(choiceButtons(card).map((b) => [b.choice, b.label])).toEqual([
+      ['allow', 'Ask Flow'],
+      ['deny', 'Type it'],
+    ]);
+    const html = renderToStaticMarkup(<ApprovalQueue cards={[card]} onAnswer={() => {}} now={NOW} />);
+    expect(html).toContain('>Ask Flow<');
+    expect(html).toContain('>Type it<');
+    expect(html).not.toContain('>Allow<');
+    expect(html).not.toContain('This one always waits for your answer.');
+  });
+
   it('sends the choice for the card', async () => {
     const [task] = sampleApprovals(NOW);
     const answer = vi.fn(async () => 1);

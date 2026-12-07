@@ -901,7 +901,8 @@ impl Platform for Mac {
 
     fn front_window(&self, app: &AppRef) -> Option<(Ax, WindowRef)> {
         let element = self.app_element(app).ok()?;
-        let window = element.element("AXFocusedWindow").or_else(|| element.element("AXMainWindow")).or_else(|| element.elements("AXWindows", 1).into_iter().next())?;
+        let window =
+            element.element("AXFocusedWindow").filter(|w| !covers_main(w, &element)).or_else(|| element.element("AXMainWindow")).or_else(|| element.elements("AXWindows", 1).into_iter().next())?;
         let info = read_info(&window).ok().flatten()?;
         let frame = info.frame.unwrap_or([0.0; 4]);
         Some((window, WindowRef { title: info.title, frame }))
@@ -909,7 +910,7 @@ impl Platform for Mac {
 
     fn windows(&self, app: &AppRef) -> Option<Vec<Ax>> {
         let element = self.app_element(app).ok()?;
-        Some(element.elements("AXWindows", 200))
+        Some(every_window(&element))
     }
 
     fn same(&self, a: &Ax, b: &Ax) -> bool {
@@ -1251,10 +1252,7 @@ impl Platform for Mac {
         let Ok(element) = self.app_element(app) else { return Vec::new() };
         let deadline = Instant::now() + WALK_BUDGET;
         let mut out = Vec::new();
-        for window in element.elements("AXChildren", 64) {
-            if window.string("AXRole").as_deref() != Some("AXWindow") {
-                continue;
-            }
+        for window in every_window(&element) {
             let title = window.string("AXTitle").unwrap_or_default();
             // Only the window's chrome: the tab bar sits outside the page.
             let mut stack = vec![(window.clone(), 0usize)];
@@ -1309,6 +1307,71 @@ impl Platform for Mac {
         }
         Ax::owned(raw).and_then(|e| e.pid()) == Some(pid)
     }
+}
+
+/// The focused window is only a full-screen cover over the app's main window:
+/// a video a browser plays in full screen. It holds the picture and nothing
+/// else, so the main window (the page, the tab bar) is the one to read.
+fn covers_main(focused: &Ax, app: &Ax) -> bool {
+    if focused.string("AXSubrole").as_deref() != Some("AXDialog") || focused.boolean("AXFullScreen") != Some(true) {
+        return false;
+    }
+    // SAFETY: both references are live CF objects.
+    app.element("AXMainWindow").is_some_and(|main| unsafe { CFEqual(main.0 as CFTypeRef, focused.0 as CFTypeRef) == 0 } && main.string("AXSubrole").as_deref() == Some("AXStandardWindow"))
+}
+
+/// What opening an app by name would meet (`uia::opening`).
+pub(crate) fn opening(name: &str) -> super::Opening {
+    let wanted = name.trim().to_lowercase();
+    let own = crate::brand::app_name().to_lowercase();
+    if wanted == own || wanted == format!("{own}.app") {
+        return super::Opening::Own;
+    }
+    // Only an exact name or bundle id: "Notes" must not find "Quick Notes".
+    let apps: Vec<AppRef> = autoreleasepool(|_| {
+        let list = NSWorkspace::sharedWorkspace().runningApplications();
+        (0..list.count()).map(|i| list.objectAtIndex(i)).filter(|a| a.activationPolicy() == NSApplicationActivationPolicy::Regular).map(|a| app_ref(&a)).collect()
+    });
+    let Some(app) = apps.into_iter().find(|a| a.name.to_lowercase() == wanted || a.bundle_id.to_lowercase() == wanted) else { return super::Opening::No };
+    if app.pid == own_pid() {
+        return super::Opening::Own;
+    }
+    // Running with no window (the last one was closed): opening it is what brings a window back.
+    match Ax::application(app.pid) {
+        Some(element) if !every_window(&element).is_empty() => super::Opening::Running(app),
+        _ => super::Opening::No,
+    }
+}
+
+/// Brings a running app to the front, with no reopen event: no new window, no second copy.
+pub(crate) fn bring_up(app: &AppRef) -> bool {
+    autoreleasepool(|_| {
+        NSRunningApplication::runningApplicationWithProcessIdentifier(app.pid).is_some_and(|a| {
+            a.unhide();
+            a.activateWithOptions(NSApplicationActivationOptions::empty())
+        })
+    })
+}
+
+/// Every window of an app that Accessibility will give: the listed ones, and
+/// the main and focused windows, which the list leaves out while another
+/// window of the app covers them. A browser playing a video in full screen
+/// lists only the video's window; its real window, with the tab bar, is then
+/// only the app's main window. Each window once, the listed ones first.
+fn every_window(app: &Ax) -> Vec<Ax> {
+    let mut found: Vec<Ax> = Vec::new();
+    let listed = app.elements("AXWindows", 200).into_iter().chain(app.elements("AXChildren", 64));
+    for window in listed.chain(app.element("AXMainWindow")).chain(app.element("AXFocusedWindow")) {
+        if window.string("AXRole").as_deref() != Some("AXWindow") {
+            continue;
+        }
+        // SAFETY: both references are live CF objects.
+        if found.iter().any(|w| unsafe { CFEqual(w.0 as CFTypeRef, window.0 as CFTypeRef) != 0 }) {
+            continue;
+        }
+        found.push(window);
+    }
+    found
 }
 
 /// The element sits inside a web page (an `AXWebArea` above it).

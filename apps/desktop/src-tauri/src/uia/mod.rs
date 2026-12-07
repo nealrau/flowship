@@ -3226,6 +3226,48 @@ impl<P: Platform> Uia<P> {
     }
 }
 
+/* ------------------------------------------------------------ opening an app */
+
+/// What opening an app by name would meet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Opening {
+    /// FlowShip itself: Flow never opens its own app.
+    Own,
+    /// The app runs and has a window: it is brought up, never started again.
+    Running(AppRef),
+    /// Not running, or running with no window: the system opens it.
+    No,
+}
+
+/// What opening `name` would meet on this system. Where running apps cannot
+/// be asked (not macOS), FlowShip's own name is still refused.
+pub fn opening(name: &str) -> Opening {
+    #[cfg(target_os = "macos")]
+    return macos::opening(name);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let (wanted, own) = (name.trim().to_lowercase(), crate::brand::app_name().to_lowercase());
+        if wanted == own || wanted == format!("{own}.exe") { Opening::Own } else { Opening::No }
+    }
+}
+
+/// Brings a running app forward without opening it again.
+pub fn bring_up(app: &AppRef) -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::bring_up(app);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+/// What Flow says instead of opening its own app.
+pub fn own_app_refusal() -> String {
+    let (app, flow) = (crate::brand::app_name(), crate::brand::assistant_name());
+    format!("{app} is already open, and {flow} does not open {app} or work in its windows. Do not try this again: go on with the request in the app it is about, or say what stopped you.")
+}
+
 /* ------------------------------------------------------------ app wiring */
 
 /// Whether Screen Recording is granted, asking the helper through `request`.

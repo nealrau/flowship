@@ -20,6 +20,19 @@ While you dictate, say "Hey Flow" and the rest of your sentence goes to Flow. Wh
 - Coding work, like "fix the failing test", goes to Code.
 - A plain request, like "play some Christmas music" or "open Safari", runs at once from a fixed recipe, with no model planning it. In a longer request ("play some Christmas music, and then tidy my Downloads folder") the plain part runs first and the rest goes to Flow as usual. See [Obvious mode](obvious-mode.md).
 
+## A request without the wake word
+
+You can also just say the request while you dictate. Flow tells a request from words to type, and asks you when it cannot tell.
+
+- "Flow, open Safari" always goes to Flow. Saying the name first is the sure way.
+- A command about your computer, like "open Safari", "close all windows", or "do my DeltaMath homework", goes to Flow when no text field is selected. There is nowhere to type it, so it is for Flow.
+- The same command said with the cursor in a text field could be either. A card at the edge of the screen asks, with two buttons: Ask Flow and Type it. The card never takes your typing focus. With no answer in 12 seconds, the words are typed.
+- A sentence for a person, like "send me the report by Friday" or "close the window when you leave", is typed as always.
+- In an AI chat, a code editor, or a terminal, commands are what you type. There, only "Flow" at the start hands one to Flow.
+- A voice edit and a key bound to Flow work as before. This only reads plain dictation.
+
+It is on by default. Turn it off in Settings, Agent, Wake word, with "Tell requests for Flow from dictation". The check runs on your Mac and sends nothing anywhere.
+
 ## The wake word without a key
 
 Settings, Agent, Wake word has a second switch: Listen for the wake word without a key. It is off until you turn it on.

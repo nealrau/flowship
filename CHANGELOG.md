@@ -8,6 +8,19 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-07
+
+Flow tells a request from dictation without the wake word, reads a browser's tabs while a video plays in full screen, and no longer opens an app that is already open.
+
+### Added
+
+- Smart parsing. Say a request while you dictate, without the wake word, and Flow tells it from words to type. "Flow, open Safari" always goes to Flow. A command about your computer, like "open Safari" or "do my DeltaMath homework", goes to Flow when no text field is selected. When it could be either, such as "close the window" said into a chat box, a card at the edge of the screen asks, with Ask Flow and Type it. With no answer in 12 seconds the words are typed. In an AI chat, a code editor, or a terminal, only "Flow" at the start hands a command over, because commands are what you type there. Turn it off in Settings, Agent, Wake word. [Starting Flow](docs/wake-word.md).
+
+### Fixed
+
+- Flow could not read Safari's tabs while a video played in full screen, so a request about a tab failed. macOS then lists only the video's window; Flow now also reads the browser's main window, where the tab bar is. The same holds for every browser, and reading the screen now gives the page instead of the video's cover.
+- After a failed read, Flow tried to open an app that was already running, which could start a second copy or a new window. An app that is running with a window is now brought up and never started again, and Flow never opens FlowShip itself. When a browser's tabs cannot be read, Flow is told to read the page in front and to say what it found, not to open the browser again.
+
 ## [0.2.2] - 2026-12-06
 
 Obvious mode for plain requests, voices you can shape, a Prompt Mode that fits each request and assistant, names Flow keeps learning from your folders, and fixes for the overlays, the Dock icon and the wake word microphone.
@@ -154,7 +167,8 @@ The first preview, for Apple silicon Macs on macOS 26 or later.
 - Not notarized by Apple yet, so the first launch needs Open Anyway in System Settings, Privacy & Security.
 - No Windows build yet.
 
-[Unreleased]: https://github.com/nealrau/flowship/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/nealrau/flowship/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/nealrau/flowship/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/nealrau/flowship/compare/v0.2.0...v0.2.2
 [0.2.0]: https://github.com/nealrau/flowship/compare/v0.1.1...v0.2.0
 [0.1.2]: https://github.com/nealrau/flowship/compare/v0.1.1...v0.2.0

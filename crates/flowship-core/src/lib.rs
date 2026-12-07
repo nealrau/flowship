@@ -12,6 +12,7 @@ pub mod dictation;
 pub mod diff;
 pub mod disclosure;
 pub mod edits;
+pub mod intent;
 pub mod interview;
 pub mod known;
 pub mod learn;

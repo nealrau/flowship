@@ -57,6 +57,13 @@ export function allowAllWords(card: ApprovalCard): string {
 
 /** The buttons a card offers, in order: Allow, Deny, and Allow all when offered. */
 export function choiceButtons(card: ApprovalCard): ChoiceButton[] {
+  // Smart parsing asks what the words were for, not for permission: the buttons say what each answer does.
+  if (card.source === 'intent') {
+    return [
+      { choice: 'allow', label: `Ask ${FLOW}`, aria: `Ask ${FLOW} to do it: ${card.title}`, variant: 'primary' },
+      { choice: 'deny', label: 'Type it', aria: 'Type the words instead', variant: 'secondary' },
+    ];
+  }
   const out: ChoiceButton[] = [];
   for (const choice of card.choices) {
     if (choice === 'allow') out.push({ choice, label: 'Allow', aria: `Allow: ${card.title}`, variant: 'primary' });
@@ -98,7 +105,7 @@ function QueueCard({ card, now, onAnswer, busy }: { card: ApprovalCard; now: num
       </p>
       <h2 className="text-[14px] leading-5 font-medium text-ink">{card.title}</h2>
       {card.detail && <p className="text-[13px] leading-5 text-ink-muted">{card.detail}</p>}
-      {always && card.source !== 'mcp' && <p className="text-[12px] leading-4 text-ink-muted">This one always waits for your answer.</p>}
+      {always && card.source !== 'mcp' && card.source !== 'intent' && <p className="text-[12px] leading-4 text-ink-muted">This one always waits for your answer.</p>}
       {card.heard && (
         <p data-heard className="text-[12px] leading-4 font-medium text-ink">
           {HEARD_LINE}

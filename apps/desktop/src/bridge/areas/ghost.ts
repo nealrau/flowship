@@ -19,8 +19,11 @@ export type ApprovalChoice = 'allow' | 'deny' | 'allowAll';
 /** One request waiting in the approval queue (`Card` in src-tauri/src/approvals.rs). */
 export interface ApprovalCard {
   id: string;
-  /** Who asks: Flow's own task, another agent through Flow MCP, Buddies, or a cloud request with personal data. */
-  source: 'agent' | 'mcp' | 'buddies' | 'disclosure';
+  /**
+   * Who asks: Flow's own task, another agent through Flow MCP, Buddies, a cloud request with personal data, or
+   * smart parsing ("intent": what was dictated may be a request for Flow; allow asks Flow, deny types it).
+   */
+  source: 'agent' | 'mcp' | 'buddies' | 'disclosure' | 'intent';
   /** The other agent's name, for "mcp". */
   client?: string;
   /** What Flow wants to do, one line. */

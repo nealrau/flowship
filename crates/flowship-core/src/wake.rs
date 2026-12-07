@@ -170,14 +170,14 @@ const MODES: &[(&str, SaidMode)] = &[
 ];
 
 /// One word of a text: where it is and its lowercase letters.
-struct Span {
-    start: usize,
-    end: usize,
-    core: String,
-    capital: bool,
+pub(crate) struct Span {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) core: String,
+    pub(crate) capital: bool,
 }
 
-fn spans(text: &str) -> Vec<Span> {
+pub(crate) fn spans(text: &str) -> Vec<Span> {
     let mut out = Vec::new();
     let mut start: Option<usize> = None;
     let is_part = |c: char| c.is_alphanumeric() || c == '\'' || c == '\u{2019}';
@@ -202,7 +202,7 @@ fn span(text: &str, start: usize, end: usize) -> Span {
     Span { start, end, core: lower(word).replace('\u{2019}', "'"), capital: word.chars().next().is_some_and(char::is_uppercase) }
 }
 
-fn same_word(heard: &str, said: &str) -> bool {
+pub(crate) fn same_word(heard: &str, said: &str) -> bool {
     heard == said
         || ALIKE.iter().any(|group| group.contains(&heard) && group.contains(&said))
         || (said.chars().count() >= 4 && heard.chars().next() == said.chars().next() && edit_distance(heard, said) <= 1)
@@ -216,7 +216,7 @@ fn starts_clause(text: &str, word: &Span) -> bool {
 }
 
 /// Takes "in ghost mode" from the start or the end of a request.
-fn take_mode(request: &str) -> (String, Option<SaidMode>) {
+pub(crate) fn take_mode(request: &str) -> (String, Option<SaidMode>) {
     let trim = |s: &str| s.trim_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':' | '-')).to_string();
     let request = trim(request);
     let lowered = request.to_ascii_lowercase();
@@ -246,9 +246,9 @@ pub const BROWSERS: &[&str] = &["Safari", "Chrome", "Arc", "Firefox", "Edge", "B
 /// Words that point at an app by name: "in Safari", "using Chrome".
 const POINTERS: &[&str] = &["in", "on", "using", "use", "with", "open", "from", "via", "into", "launch"];
 /// Work in a browser is Agent work.
-const WEB_WORDS: &[&str] = &["browser", "tab", "tabs", "website", "webpage", "web"];
+pub(crate) const WEB_WORDS: &[&str] = &["browser", "tab", "tabs", "website", "webpage", "web"];
 /// Schoolwork on a site is Agent work, even when the class is about coding.
-const SCHOOL_WORDS: &[&str] = &["homework", "assignment", "assignments", "quiz", "quizzes", "worksheet", "lesson", "lessons", "classwork", "exam", "course", "class"];
+pub(crate) const SCHOOL_WORDS: &[&str] = &["homework", "assignment", "assignments", "quiz", "quizzes", "worksheet", "lesson", "lessons", "classwork", "exam", "course", "class"];
 /// Sites for learning to code, squashed: work on them is Agent work.
 const LEARNING_SITES: &[&str] =
     &["codehs", "codecademy", "codeacademy", "leetcode", "replit", "codeorg", "hackerrank", "codewars", "freecodecamp", "w3schools", "khanacademy", "scratch", "codeavengers", "tynker"];
@@ -263,13 +263,13 @@ fn browser_like(word: &str) -> bool {
 }
 
 /// The request names a browser: "in Safari", "on chrom", "using Firefox".
-fn names_browser(words: &[String]) -> bool {
+pub(crate) fn names_browser(words: &[String]) -> bool {
     words.iter().enumerate().any(|(i, w)| (i > 0 && POINTERS.contains(&words[i - 1].as_str()) && browser_like(w)) || matches!(w.as_str(), "safari" | "firefox"))
 }
 
 /// The request names a site for learning to code, in one to three words
 /// ("CodeHS", "Code HS", "code dot org" gives "code", "org").
-fn names_learning_site(words: &[String]) -> bool {
+pub(crate) fn names_learning_site(words: &[String]) -> bool {
     (0..words.len()).any(|i| {
         let mut joined = String::new();
         words.iter().skip(i).take(3).filter(|w| w.as_str() != "dot").any(|w| {

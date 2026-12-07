@@ -521,6 +521,20 @@ impl Host for SystemHost {
     }
 
     fn open_app(&self, name: &str, background: bool) -> Result<(), String> {
+        // An app that already runs is brought up, never started again, and Flow never opens FlowShip:
+        // a second copy of either helps no request.
+        match crate::uia::opening(name) {
+            crate::uia::Opening::Own => return Err(crate::uia::own_app_refusal()),
+            crate::uia::Opening::Running(app) => {
+                // Ghost mode leaves it where it is.
+                if !background {
+                    crate::uia::bring_up(&app);
+                }
+                log::info!("agent: the app to open already runs; brought up, not opened again");
+                return Ok(());
+            }
+            crate::uia::Opening::No => {}
+        }
         let out = if cfg!(target_os = "windows") {
             // Ghost mode never gets here on Windows (`ghost_open_refusal`) until a minimized start is confirmed on a PC;
             // the background open still asks for one (W18).

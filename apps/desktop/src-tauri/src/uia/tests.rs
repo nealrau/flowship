@@ -3683,3 +3683,43 @@ fn ghost_run_holds_an_element_until_its_task_ends() {
     // A refusal makes nothing the run's own.
     assert!(!u.holds_elements());
 }
+
+/// Safari's tabs for real: Safari must be running with a window. Prints
+/// counts only, never a title.
+/// `cargo test -p flowship uia::tests::live_safari_tabs -- --ignored --nocapture`
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn live_safari_tabs() {
+    let u = Uia::new(Native::default(), Hooks::quiet(Mode::Ghost));
+    assert!(u.platform().trusted(), "this process needs Accessibility");
+    for name in ["Safari", "safari", "com.apple.Safari"] {
+        let started = std::time::Instant::now();
+        match u.tabs(name) {
+            Ok((app, tabs)) => {
+                println!("{name}: pid {} ({}), {} tabs, {} showing, in {} ms", app.pid, app.bundle_id, tabs.len(), tabs.iter().filter(|t| t.selected).count(), started.elapsed().as_millis())
+            }
+            Err(e) => println!("{name}: failed: {}", e.logged()),
+        }
+    }
+    let (app, tabs) = u.tabs("Safari").unwrap();
+    assert!(!tabs.is_empty(), "Safari's tabs were not read");
+    // Opening it again would only bring it up: it runs and has a window.
+    assert_eq!(opening("Safari"), Opening::Running(app.clone()));
+    assert_eq!(opening("com.apple.Safari"), Opening::Running(app));
+    assert_eq!(opening("An App That Is Not Installed"), Opening::No);
+}
+
+/// Flow never opens FlowShip, by any spelling of its name, and says so in words the model can act on.
+#[test]
+fn flow_does_not_open_its_own_app() {
+    let own = crate::brand::app_name();
+    for name in [own.to_string(), own.to_lowercase(), format!(" {own} "), format!("{own}.app"), format!("{own}.exe")] {
+        if cfg!(target_os = "macos") && name.ends_with(".exe") || cfg!(not(target_os = "macos")) && name.ends_with(".app") {
+            continue;
+        }
+        assert_eq!(opening(&name), Opening::Own, "{name}");
+    }
+    let said = own_app_refusal();
+    assert!(said.contains("already open") && said.contains("Do not try this again"), "{said}");
+}
