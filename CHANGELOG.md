@@ -8,13 +8,14 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
-## [0.2.1] - 2026-12-06
+## [0.2.2] - 2026-12-06
 
-A bug update, the first Windows installer, a Prompt Mode that fits each request and assistant, and names Flow keeps learning from your folders.
+Obvious mode for plain requests, voices you can shape, a Prompt Mode that fits each request and assistant, names Flow keeps learning from your folders, and fixes for the overlays, the Dock icon and the wake word microphone.
 
 ### Added
 
-- The first Windows version: an installer for 64-bit Windows on the Releases page, `FlowShip_0.2.1_x64-setup.exe`. It is a preview that has not yet been tried on a PC, so expect rough edges, and tell us what you find.
+- Obvious mode. A plain request, like "Hey Flow, play some Christmas music", "open Safari", "pause the music" or "set the volume to 40 percent", runs at once from a fixed recipe on your Mac instead of being planned by a model, so it is done in a second or two and uses no key. In a longer request ("play some Christmas music, and then tidy my Downloads folder") the plain part runs first and the rest goes to Flow as before, in the order you said it. Music plays in Apple Music: a kind of music, an artist or a song from its catalog, or one of your own playlists. To find it, FlowShip sends only the search words to Apple's public search. Anything that sends, buys, deletes or changes a setting, and anything with a condition or a time in it, still goes to the full agent. Your permission mode, Watch and Ghost, the approval queue and the rules for a request Flow only heard apply as before. The bubble shows one line when it is done, such as "Playing Christmas music in Apple Music". The switch is in Settings, Agent, Permissions, and it is on by default. [Obvious mode](docs/obvious-mode.md).
+- You can shape how Flow sounds. Settings, Agent, Voice now shows the five voices with a line on each one's character and a Preview, and four sliders for the chosen voice: Pace, Pitch, Expressiveness (from flat and calm to lively) and Volume, each with a reset. Type any line and press Play to hear it with the sliders as they stand. Every voice keeps its own settings, and the pace you had set carries over to all of them. The Mac voice, which stands in while the voices download, follows pace, pitch and volume. Replies start as fast as before. [Flow's voices](docs/voices.md).
 
 ### Changed
 
@@ -153,8 +154,8 @@ The first preview, for Apple silicon Macs on macOS 26 or later.
 - Not notarized by Apple yet, so the first launch needs Open Anyway in System Settings, Privacy & Security.
 - No Windows build yet.
 
-[Unreleased]: https://github.com/nealrau/flowship/compare/v0.2.1...HEAD
-[0.2.1]: https://github.com/nealrau/flowship/compare/v0.2.0...v0.2.1
+[Unreleased]: https://github.com/nealrau/flowship/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/nealrau/flowship/compare/v0.2.0...v0.2.2
 [0.2.0]: https://github.com/nealrau/flowship/compare/v0.1.1...v0.2.0
 [0.1.2]: https://github.com/nealrau/flowship/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/nealrau/flowship/compare/v0.1.0...v0.1.1

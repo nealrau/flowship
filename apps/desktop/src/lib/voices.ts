@@ -1,10 +1,12 @@
 /**
  * Flow's voices for spoken Agent replies (decision D70).
  *
- * Five stock voices from Phonon's catalogue (gradium/phonon-voices, Apache-2.0) run on one shared
+ * Five voices from Phonon's catalogue (gradium/phonon-voices, Apache-2.0) run on one shared
  * local model, Phonon 31M English (gradium/phonon-31m-en, Apache-2.0). They were picked to run
- * from calm to playful; the descriptions paraphrase the catalogue's own. The Mac's built-in voice
- * is the instant fallback while the voice model downloads, and whenever it is not available.
+ * from calm to playful; each line says what sets the voice apart (the catalogue's own words, plus
+ * what was measured on this model: docs/voices.md). The Mac's built-in voice is the instant
+ * fallback while the voice model downloads, and whenever it is not available. Each voice keeps
+ * its own tuning (bridge/areas/voices.ts).
  * Pinned download URLs and hashes live in the native models module.
  */
 import type { VoiceInfo } from '@/bridge/types';
@@ -15,11 +17,11 @@ export const VOICE_MODEL_ID = 'phonon-31m-en';
 export const VOICE_MODEL_BYTES = 64_512_352 + 277_967 + 4_634 + 5 * 256_136;
 
 export const PHONON_VOICES: readonly Omit<VoiceInfo, 'ready'>[] = [
-  { id: 'phonon-hadley', name: 'Hadley', locale: 'en-US', engine: 'phonon', modelId: VOICE_MODEL_ID, description: 'Settled, even, and kind.' },
-  { id: 'phonon-preston', name: 'Preston', locale: 'en-US', engine: 'phonon', modelId: VOICE_MODEL_ID, description: 'Steady and focused, with a low, calm core.' },
-  { id: 'phonon-hugh', name: 'Hugh', locale: 'en-GB', engine: 'phonon', modelId: VOICE_MODEL_ID, description: 'Soft and close, with lively pitch.' },
+  { id: 'phonon-hadley', name: 'Hadley', locale: 'en-US', engine: 'phonon', modelId: VOICE_MODEL_ID, description: 'Settled and kind, bright and clear.' },
+  { id: 'phonon-preston', name: 'Preston', locale: 'en-US', engine: 'phonon', modelId: VOICE_MODEL_ID, description: 'Low and steady, calm and focused.' },
+  { id: 'phonon-hugh', name: 'Hugh', locale: 'en-GB', engine: 'phonon', modelId: VOICE_MODEL_ID, description: 'Soft and close, with a lively lilt.' },
   { id: 'phonon-bryony', name: 'Bryony', locale: 'en-GB', engine: 'phonon', modelId: VOICE_MODEL_ID, description: 'Warm and brisk, with a light lift.' },
-  { id: 'phonon-zoey', name: 'Zoey', locale: 'en-US', engine: 'phonon', modelId: VOICE_MODEL_ID, description: 'Playful and upbeat.' },
+  { id: 'phonon-zoey', name: 'Zoey', locale: 'en-US', engine: 'phonon', modelId: VOICE_MODEL_ID, description: 'Playful and upbeat, quick and high.' },
 ];
 
 export const APPLE_VOICE: Omit<VoiceInfo, 'ready'> = {
@@ -27,7 +29,7 @@ export const APPLE_VOICE: Omit<VoiceInfo, 'ready'> = {
   name: 'Mac voice',
   locale: 'system',
   engine: 'apple',
-  description: 'The spoken content voice from System Settings. Ready now, nothing to download.',
+  description: 'The stand-in, from System Settings.',
 };
 
 export const DEFAULT_VOICE = 'phonon-hadley';

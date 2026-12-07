@@ -98,6 +98,7 @@ const CALLS = [
   ['wake.rs open_code', '"navigate"', 1, 'activates', 'the same'],
   ['wake.rs run', 'show_wake_plan', 1, 'activates', "the person's own request that Flow cannot do at all: said where they can act on it; never an approval"],
   ['wake.rs show', 'show_wake_plan', 1, 'activates', "a heard request Flow cannot do, after the person's own Allow on its card in the queue"],
+  ['agent/obvious.rs cannot', 'show_wake_plan', 1, 'activates', "Obvious mode handed the rest of the person's own request to the full agent, which cannot do it at all: said where they can act on it, as wake.rs run does; never an approval, never for a heard request (those run through wake.rs run_legs, which calls nothing that raises a window), and never for an obvious part itself"],
   ['wake.rs heard_flow', '.show(', 1, 'activates', "`host.show`, reached only on Ok(true): the person's own Allow on the card"],
   ['agent.rs show_wake_plan', 'show_main', 1, 'activates', 'a request Flow cannot do at all; never an approval'],
   ['agent.rs show_wake_plan', '"navigate"', 1, 'activates', 'the same'],

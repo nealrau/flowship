@@ -19,6 +19,7 @@ pub mod privacy;
 pub mod providers;
 pub mod triggers;
 pub mod updates;
+pub mod voices;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -405,7 +406,9 @@ pub struct Settings {
     pub speak_replies: bool,
     /// A voice id from `voice_list`.
     pub agent_voice: String,
-    /// 0.8 to 1.6; 1 is the voice's natural pace. 1.2 by default: at 1, Flow sounded slow.
+    /// The chosen voice's pace, 0.8 to 1.6 (1 is its natural pace; 1.2 by default: at 1,
+    /// Flow sounded slow). Each voice's own tuning is in `voices`; this copy of the
+    /// chosen voice's pace is what earlier builds read.
     pub voice_pace: f64,
     /// The pace was looked at since the default became 1.2; settings saved by
     /// earlier builds hold the old default of 1 and are moved up once.
@@ -421,6 +424,10 @@ pub struct Settings {
     pub wake_enabled: bool,
     /// "Hey Flow" unless the user chose their own words.
     pub wake_word: String,
+    /// Obvious mode: a plain, harmless request ("play some Christmas music")
+    /// runs from a fixed recipe instead of being planned by a model
+    /// (docs/obvious-mode.md). On unless the user turns it off.
+    pub obvious_mode: bool,
     /// Trigger keys and the wake word (idea 1). A settings file from before
     /// chords reads `upgraded()`, so the upgrade changes no key.
     #[serde(default = "triggers::TriggerSettings::upgraded")]
@@ -441,6 +448,10 @@ pub struct Settings {
     pub browser: browser::BrowserSettings,
     /// Updates and the Dev and Stable channels (idea 15).
     pub updates: updates::UpdateSettings,
+    /// How each of Flow's voices is tuned (docs/voices.md). A settings file from
+    /// before tunings reads `from_before()`, and its one pace goes to every voice.
+    #[serde(default = "voices::VoiceSettings::from_before")]
+    pub voices: voices::VoiceSettings,
 }
 
 /// The wake word everyone starts with: "Hey" and the assistant's name (D85).
@@ -573,6 +584,7 @@ impl Default for Settings {
             context: ContextSettings::default(),
             wake_enabled: true,
             wake_word: default_wake_word(),
+            obvious_mode: true,
             triggers: Default::default(),
             ghost: Default::default(),
             providers: Default::default(),
@@ -582,6 +594,7 @@ impl Default for Settings {
             privacy: Default::default(),
             browser: Default::default(),
             updates: Default::default(),
+            voices: Default::default(),
         }
     }
 }
@@ -635,6 +648,8 @@ impl Settings {
         self.privacy = self.privacy.normalized();
         self.browser = self.browser.normalized();
         self.updates = self.updates.normalized();
+        self.voices = self.voices.normalized(self.voice_pace, &crate::voice::voice_ids());
+        self.voice_pace = self.voices.tuning(&self.agent_voice).pace;
         self
     }
 
@@ -664,7 +679,14 @@ fn polish_model_for(saved: &str, runs_here: bool) -> String {
 pub fn merge_patch(base: &Settings, patch: &serde_json::Value) -> Result<Settings, String> {
     let mut value = serde_json::to_value(base).map_err(|e| e.to_string())?;
     merge_json(&mut value, patch);
-    let merged: Settings = serde_json::from_value(value).map_err(|e| format!("Those settings are not valid: {e}"))?;
+    let mut merged: Settings = serde_json::from_value(value).map_err(|e| format!("Those settings are not valid: {e}"))?;
+    // A pace sent the old way (one for all voices) sets the chosen voice's pace.
+    if patch.get("voices").is_none()
+        && let Some(pace) = patch.get("voicePace").and_then(serde_json::Value::as_f64)
+    {
+        let voice = merged.agent_voice.clone();
+        merged.voices.set_pace(&voice, pace);
+    }
     Ok(merged.normalized())
 }
 
@@ -829,6 +851,7 @@ mod tests {
         assert_eq!(v["agentVoice"], json!("phonon-hadley"));
         assert_eq!(v["voicePace"], json!(1.2));
         assert_eq!((v["wakeEnabled"].clone(), v["wakeWord"].clone()), (json!(true), json!("Hey Flow")));
+        assert_eq!(v["obviousMode"], json!(true));
         assert_eq!(v["context"], json!({ "allowed": false, "asked": false, "contacts": true, "apps": true, "folders": true, "browser": true, "dictation": true, "tasks": true }));
         if cfg!(target_os = "windows") {
             assert_eq!(v["pushKey"], json!("ctrl-win"));
@@ -886,6 +909,7 @@ mod tests {
             "context",
             "wakeEnabled",
             "wakeWord",
+            "obviousMode",
             // One nested value per Flow upgrade area (bridge/areas/*.ts).
             "triggers",
             "ghost",
@@ -896,6 +920,7 @@ mod tests {
             "privacy",
             "browser",
             "updates",
+            "voices",
         ];
         let obj = v.as_object().unwrap();
         assert_eq!(obj.len(), fields.len());
@@ -956,6 +981,52 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_file_from_before_tunings_gives_its_pace_to_every_voice() {
+        // As 0.2.0 and earlier wrote it: one pace, no `voices`.
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old["voicePace"] = json!(1.45);
+        old["agentVoice"] = json!("phonon-zoey");
+        old.as_object_mut().unwrap().remove("voices");
+        let s = serde_json::from_value::<Settings>(old.clone()).unwrap().normalized();
+        assert!(s.voices.pace_carried);
+        for id in crate::voice::voice_ids() {
+            assert_eq!(s.voices.tuning(id), voices::VoiceTuning { pace: 1.45, ..Default::default() }, "{id}");
+        }
+        assert_eq!(s.voice_pace, 1.45);
+        // Saved and loaded again, nothing moves.
+        let again = serde_json::from_value::<Settings>(serde_json::to_value(&s).unwrap()).unwrap().normalized();
+        assert_eq!(again, s);
+
+        // Older still: the first default of 1 moves up to 1.2 before it is carried.
+        old["voicePace"] = json!(1.0);
+        old.as_object_mut().unwrap().remove("voicePaceV2");
+        let s = serde_json::from_value::<Settings>(old).unwrap().normalized();
+        assert_eq!(s.voice_pace, 1.2);
+        assert_eq!(s.voices.tuning("phonon-zoey"), voices::VoiceTuning::default());
+    }
+
+    #[test]
+    fn each_voice_keeps_its_own_tuning() {
+        let base = Settings::default();
+        let tuned = merge_patch(&base, &json!({ "voices": { "tuning": { "phonon-zoey": { "pace": 1.5, "pitch": 2, "expressiveness": 0.9, "volume": 0.6 } } } })).unwrap();
+        let tuned = merge_patch(&tuned, &json!({ "voices": { "tuning": { "phonon-hugh": { "pitch": -1.5 } } } })).unwrap();
+        assert_eq!(tuned.voices.tuning("phonon-zoey"), voices::VoiceTuning { pace: 1.5, pitch: 2.0, expressiveness: 0.9, volume: 0.6 });
+        assert_eq!(tuned.voices.tuning("phonon-hugh"), voices::VoiceTuning { pitch: -1.5, ..Default::default() });
+        assert_eq!(tuned.voices.tuning("phonon-hadley"), voices::VoiceTuning::default());
+        // One control of one voice changes alone.
+        let quieter = merge_patch(&tuned, &json!({ "voices": { "tuning": { "phonon-zoey": { "volume": 0.3 } } } })).unwrap();
+        assert_eq!(quieter.voices.tuning("phonon-zoey"), voices::VoiceTuning { pace: 1.5, pitch: 2.0, expressiveness: 0.9, volume: 0.3 });
+        // The old pace field follows the chosen voice.
+        assert_eq!(tuned.voice_pace, 1.2);
+        let zoey = merge_patch(&tuned, &json!({ "agentVoice": "phonon-zoey" })).unwrap();
+        assert_eq!(zoey.voice_pace, 1.5);
+        // And a pace sent the old way sets the chosen voice's pace only.
+        let slower = merge_patch(&zoey, &json!({ "voicePace": 0.9 })).unwrap();
+        assert_eq!(slower.voices.tuning("phonon-zoey").pace, 0.9);
+        assert_eq!(slower.voices.tuning("phonon-hadley").pace, 1.2);
+    }
+
+    #[test]
     fn an_old_default_pace_moves_up_once() {
         let mut old = serde_json::to_value(Settings::default()).unwrap();
         old["voicePace"] = json!(1.0);
@@ -965,7 +1036,7 @@ mod tests {
         assert_eq!((s.voice_pace, s.voice_pace_v2), (1.2, true));
         // Chosen afterwards, 1 stays 1.
         let mut chosen = s.clone();
-        chosen.voice_pace = 1.0;
+        chosen.voices.set_pace(&chosen.agent_voice.clone(), 1.0);
         assert_eq!(chosen.normalized().voice_pace, 1.0);
     }
 

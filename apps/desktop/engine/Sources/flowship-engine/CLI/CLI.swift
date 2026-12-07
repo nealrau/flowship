@@ -15,6 +15,10 @@ enum CLI {
           flowship-engine polish "<text>" [--tone formal|casual|very-casual|excited] [--names "A,B"]
                                    [--app Slack] [--instructions "..."] [--timeout 2500]
           flowship-engine sounds <dir>      Render the interface sounds to WAV files.
+          flowship-engine voice <file.wav> "<text>" [--rate 1.2] [--pitch 1] [--volume 1] [--any-voice]
+                                            Render the Mac voice to a WAV file without playing it, as
+                                            voice.speak would say it. --any-voice lets a compact voice
+                                            stand in when no Enhanced or Premium voice is installed.
           flowship-engine --version
 
         Feeding: by default audio is fed as fast as possible and latency covers the whole
@@ -49,6 +53,8 @@ enum CLI {
             return await polish(Arguments(rest))
         case "sounds":
             return sounds(Arguments(rest))
+        case "voice":
+            return await voice(Arguments(rest))
         default:
             printError("unknown command \"\(command)\"\n\n\(usage)")
             return 2
@@ -265,6 +271,26 @@ enum CLI {
         }
     }
 
+    // MARK: voice
+
+    private static func voice(_ a: Arguments) async -> Int32 {
+        guard a.positional.count >= 2 else {
+            printError("voice needs an output file and the text to say")
+            return 2
+        }
+        let number = { (key: String) in a.value(key).flatMap(Double.init) ?? 1 }
+        do {
+            let made = try await VoiceOutput.render(a.positional[1], pace: number("rate"), pitch: number("pitch"), volume: number("volume"), anyVoice: a.flag("any-voice"))
+            try WAVWriter.write(made.samples, sampleRate: UInt32(made.sampleRate), to: URL(fileURLWithPath: a.positional[0]))
+            let peak = made.samples.map { abs($0) }.max() ?? 0
+            print("\(a.positional[0])  \(made.voice)  \(String(format: "%.2f", Double(made.samples.count) / made.sampleRate)) s  peak \(String(format: "%.3f", peak))")
+            return 0
+        } catch {
+            printError("\(error)")
+            return 1
+        }
+    }
+
     private static func printError(_ message: String) {
         _ = FD.writeAll(2, "error: \(message)\n")
     }
@@ -275,7 +301,7 @@ struct Arguments {
     private(set) var positional: [String] = []
     private var values: [String: String] = [:]
     private var flags: Set<String> = []
-    private static let valued: Set<String> = ["locale", "context", "transcriber", "tone", "names", "app", "instructions", "timeout"]
+    private static let valued: Set<String> = ["locale", "context", "transcriber", "tone", "names", "app", "instructions", "timeout", "rate", "pitch", "volume"]
 
     init(_ args: [String]) {
         var i = 0

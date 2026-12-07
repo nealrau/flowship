@@ -1,15 +1,22 @@
 /*
- * Settings > Agent > Voice (decisions D68, D70): spoken replies on or off and
- * the pace, the five voices and the Mac voice as one compact choice with a
- * Preview each (the chosen voice's accent and character under it), and the
- * shared voice download in one line.
+ * Settings > Agent > Voice (decisions D68, D70; docs/voices.md): spoken
+ * replies on or off; the five voices, each with a line on its character and a
+ * Preview, and the Mac voice that stands in for them; the chosen voice's own
+ * tuning (pace, pitch, expressiveness and volume, each with a reset); a line
+ * to type and hear; and the shared voice download in one line.
+ *
+ * A slider moves the page's own copy of the tuning at once, so the next
+ * preview already uses it, and saves it for that voice when the drag or key
+ * press settles. Every voice keeps its own tuning.
  */
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { bridge } from '@/bridge';
+import { DEFAULT_TUNING, TUNING, TUNING_KEYS, isDefault, keepTuning, tuningFor, tuningText, withTuning, type TuningKey, type VoiceTuning } from '@/bridge/areas/voices';
 import type { ModelInfo, VoiceInfo } from '@/bridge/types';
-import { APPLE_VOICE, PHONON_VOICES, VOICE_MODEL_ID } from '@/lib/voices';
+import { APPLE_VOICE, PHONON_VOICES, SAMPLE_LINE, VOICE_MODEL_ID } from '@/lib/voices';
 import { Button } from '@ui/components/button';
 import { cn } from '@ui/components/cn';
+import { Textarea } from '@ui/components/input';
 import { FrameLayer } from '@ui/components/pixel';
 import { ProgressBar, formatBytes } from '@ui/components/progress';
 import { Slider } from '@ui/components/slider';
@@ -17,7 +24,7 @@ import { Switch } from '@ui/components/switch';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from './flow';
 import { errorText } from './panel';
-import { useVoiceSettings } from './speech';
+import { useSpeech, useVoiceSettings } from './speech';
 
 /** The voices with their readiness, refreshed whenever a model download moves. */
 function useVoices(): VoiceInfo[] {
@@ -45,18 +52,145 @@ function localeText(voice: VoiceInfo): string {
   return voice.locale;
 }
 
+/** The longest line the preview says (the app cuts it there too). */
+const MAX_LINE = 600;
+
+const TUNING_LABEL: Record<TuningKey, string> = { pace: 'Pace', pitch: 'Pitch', expressiveness: 'Expressiveness', volume: 'Volume' };
+
+/** One control of a voice's tuning: its name, its value in words, a reset to its default, and the slider. */
+export function TuningSlider({ name, value, disabled, note, onChange, onCommit }: { name: TuningKey; value: number; disabled?: boolean; note?: string; onChange: (value: number) => void; onCommit: (value: number) => void }) {
+  const labelId = useId();
+  const limits = TUNING[name];
+  const atDefault = isDefault(name, value);
+  const label = TUNING_LABEL[name];
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <div className="flex min-w-0 items-center gap-2">
+        <span id={labelId} className={cn('shrink-0 font-pixel text-px-1', disabled ? 'text-ink-muted' : 'text-ink')}>
+          {label}
+        </span>
+        <span className="ml-auto min-w-0 truncate text-right text-[13px] leading-5 text-ink-muted">{note ?? tuningText(name, value)}</span>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          disabled={disabled || atDefault}
+          aria-label={`Reset ${label.toLowerCase()} to ${tuningText(name, limits.default).toLowerCase()}`}
+          title={`Reset ${label.toLowerCase()}`}
+          onClick={() => {
+            onChange(limits.default);
+            onCommit(limits.default);
+          }}
+        >
+          <PixelIcon name="undo" />
+        </Button>
+      </div>
+      <Slider
+        aria-labelledby={labelId}
+        min={limits.min}
+        max={limits.max}
+        step={limits.step}
+        value={value}
+        disabled={disabled}
+        formatValue={(v) => note ?? tuningText(name, v)}
+        onValueChange={(v) => onChange(keepTuning(name, v))}
+        onValueCommit={(v) => onCommit(keepTuning(name, v))}
+        className="w-full"
+      />
+    </div>
+  );
+}
+
+/** One voice: the choice itself (a radio) with its accent and a line on its character, and its Preview. */
+function VoiceCard({
+  voice,
+  selected,
+  tabbable,
+  disabled,
+  register,
+  onChoose,
+  onPreview,
+}: {
+  voice: VoiceInfo;
+  selected: boolean;
+  tabbable: boolean;
+  disabled: boolean;
+  register: (node: HTMLButtonElement | null) => void;
+  onChoose: () => void;
+  onPreview: () => void;
+}) {
+  const descriptionId = useId();
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      <button
+        ref={register}
+        type="button"
+        role="radio"
+        aria-checked={selected}
+        aria-describedby={descriptionId}
+        tabIndex={tabbable ? 0 : -1}
+        disabled={disabled}
+        onClick={onChoose}
+        className="group/voice relative isolate flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-2.5 py-1 text-left"
+      >
+        <FrameLayer className={cn(selected ? '[--frame-fill:var(--paper-sunken)]' : '[--frame-color:var(--rule)] [--frame-fill:var(--paper)] group-hover/voice:[--frame-fill:var(--paper-sunken)]')} />
+        <span aria-hidden className="relative isolate grid size-4 shrink-0 place-items-center">
+          <FrameLayer className="[--frame-fill:var(--paper)]" />
+          {selected && <span className="block size-2 bg-ink" />}
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="shrink-0 font-pixel text-px-1 text-ink">{voice.name}</span>
+            <span className="min-w-0 truncate text-[12px] leading-5 text-ink-muted">{localeText(voice)}</span>
+            {!voice.ready && (
+              <span className="ml-auto shrink-0 text-ink-muted" title="After the voice download">
+                <PixelIcon name="download" />
+                <span className="sr-only">, after the voice download</span>
+              </span>
+            )}
+          </span>
+          <span id={descriptionId} className="text-[13px] leading-[18px] text-ink-muted">
+            {voice.description}
+          </span>
+        </span>
+      </button>
+      <Button size="icon-sm" variant="ghost" aria-label={`Preview ${voice.name}`} title={`Preview ${voice.name}`} onClick={onPreview}>
+        <PixelIcon name="play" />
+      </Button>
+    </div>
+  );
+}
+
 export function VoiceSettings() {
   const [voice, setVoice, ready] = useVoiceSettings();
   const voices = useVoices();
+  const speech = useSpeech();
   const listId = useId();
-  const paceId = useId();
-  const detailId = useId();
+  const tuningId = useId();
+  const lineId = useId();
   const radios = useRef(new Map<string, HTMLButtonElement>());
-  const [pace, setPace] = useState(voice.voicePace);
-  useEffect(() => setPace(voice.voicePace), [voice.voicePace]);
+  const [line, setLine] = useState('');
 
   const chosen = voices.find((v) => v.id === voice.agentVoice);
+  const chosenId = chosen?.id ?? voice.agentVoice;
+  const isMac = chosenId === APPLE_VOICE.id;
   const waiting = chosen && !chosen.ready;
+  // How the chosen voice is named inside a sentence.
+  const spokenName = isMac ? 'the Mac voice' : (chosen?.name ?? 'the voice');
+
+  // The sliders as they stand. They follow the saved tuning of whichever voice is chosen.
+  const saved = tuningFor(voice.voices, chosenId);
+  const savedKey = `${chosenId}:${saved.pace}:${saved.pitch}:${saved.expressiveness}:${saved.volume}`;
+  const [draft, setDraft] = useState<VoiceTuning>(saved);
+  useEffect(() => setDraft(saved), [savedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const saveTuning = (next: VoiceTuning) => setVoice({ voices: withTuning(voice.voices, chosenId, next) });
+  const allDefault = TUNING_KEYS.every((key) => isDefault(key, draft[key]));
+  const speaking = speech?.state === 'speaking';
+
+  const preview = (id: string) => {
+    const tuning = id === chosenId ? draft : tuningFor(voice.voices, id);
+    void bridge.voice.preview(id, { text: line.trim() || undefined, tuning }).catch(() => {});
+  };
 
   const onListKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -73,101 +207,116 @@ export function VoiceSettings() {
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="relative isolate flex flex-wrap items-center justify-between gap-x-8 gap-y-3 px-4 py-3">
-        <FrameLayer lg className="[--frame-color:var(--rule)] [--frame-fill:var(--paper-raised)]" />
-        <Switch
-          checked={voice.speakReplies}
-          disabled={!ready}
-          onCheckedChange={(speakReplies) => {
-            setVoice({ speakReplies });
-            if (!speakReplies) void bridge.voice.stop();
-          }}
-          label="Spoken replies"
-          description="Esc stops the voice. Replies always show as text."
-        />
-        <div className="flex items-center gap-3">
-          <span id={paceId} className="font-pixel text-px-1 text-ink">
-            Pace
-          </span>
-          <Slider
-            aria-labelledby={paceId}
-            min={0.8}
-            max={1.6}
-            step={0.05}
-            value={pace}
-            disabled={!ready}
-            formatValue={(v) => `${v.toFixed(2)}x`}
-            onValueChange={setPace}
-            onValueCommit={(voicePace) => setVoice({ voicePace: Math.round(voicePace * 100) / 100 })}
-            className="w-40"
-          />
-        </div>
-      </div>
+    <div className="flex flex-col gap-2.5">
+      <Switch
+        checked={voice.speakReplies}
+        disabled={!ready}
+        onCheckedChange={(speakReplies) => {
+          setVoice({ speakReplies });
+          if (!speakReplies) void bridge.voice.stop();
+        }}
+        label="Spoken replies"
+        description="Esc stops the voice. Replies always show as text."
+      />
 
-      <div className="flex flex-col gap-2">
+      {/* A grid, so the download's one line sits beside the heading and its notes under the voices. */}
+      <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-2">
         <span id={listId} className="font-pixel text-px-1 text-ink">
           {FLOW}&apos;s voice
         </span>
-        <div role="radiogroup" aria-labelledby={listId} aria-describedby={detailId} onKeyDown={onListKey} className="grid grid-cols-2 gap-1.5 @2xl:grid-cols-3">
-          {voices.map((v) => {
-            const selected = v.id === voice.agentVoice;
+        <VoiceDownload waitingFor={waiting ? chosen.name : null} />
+        <div role="radiogroup" aria-labelledby={listId} onKeyDown={onListKey} className="col-span-2 row-start-2 grid grid-cols-1 gap-x-2 gap-y-1 @2xl:grid-cols-2">
+          {voices.map((v) => (
+            <VoiceCard
+              key={v.id}
+              voice={v}
+              selected={v.id === voice.agentVoice}
+              tabbable={v.id === voice.agentVoice || (!chosen && v.id === voices[0]?.id)}
+              disabled={!ready}
+              register={(node) => {
+                if (node) radios.current.set(v.id, node);
+                else radios.current.delete(v.id);
+              }}
+              onChoose={() => setVoice({ agentVoice: v.id })}
+              onPreview={() => preview(v.id)}
+            />
+          ))}
+        </div>
+      </div>
+
+      <div role="group" aria-labelledby={tuningId} className="flex min-w-0 flex-col gap-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4">
+          <span id={tuningId} className="font-pixel text-px-1 text-ink">
+            How {spokenName} sounds
+          </span>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!ready || allDefault}
+            onClick={() => {
+              setDraft(DEFAULT_TUNING);
+              saveTuning(DEFAULT_TUNING);
+            }}
+          >
+            Reset all
+          </Button>
+        </div>
+        <div className="grid grid-cols-1 gap-x-6 gap-y-1 @2xl:grid-cols-2">
+          {TUNING_KEYS.map((key) => {
+            // The Mac voice has no control for it; it follows the other three.
+            const unavailable = key === 'expressiveness' && isMac;
             return (
-              <div key={v.id} className="flex min-w-0 items-center gap-1">
-                <button
-                  ref={(node) => {
-                    if (node) radios.current.set(v.id, node);
-                    else radios.current.delete(v.id);
-                  }}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  tabIndex={selected || (!chosen && v.id === voices[0]?.id) ? 0 : -1}
-                  disabled={!ready}
-                  onClick={() => setVoice({ agentVoice: v.id })}
-                  className="group/voice relative isolate flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 px-2.5 text-left"
-                >
-                  <FrameLayer
-                    className={cn(
-                      selected ? '[--frame-fill:var(--paper-sunken)]' : '[--frame-color:var(--rule)] [--frame-fill:var(--paper)] group-hover/voice:[--frame-fill:var(--paper-sunken)]',
-                    )}
-                  />
-                  <span aria-hidden className="relative isolate grid size-4 shrink-0 place-items-center">
-                    <FrameLayer className="[--frame-fill:var(--paper)]" />
-                    {selected && <span className="block size-2 bg-ink" />}
-                  </span>
-                  <span className="min-w-0 truncate font-pixel text-px-1 text-ink">{v.name}</span>
-                  {!v.ready && (
-                    <span className="ml-auto shrink-0 text-ink-muted" title="After the voice download">
-                      <PixelIcon name="download" />
-                      <span className="sr-only">, after the voice download</span>
-                    </span>
-                  )}
-                </button>
-                <Button size="icon-sm" variant="ghost" aria-label={`Preview ${v.name}`} title={`Preview ${v.name}`} onClick={() => void bridge.voice.preview(v.id)}>
-                  <PixelIcon name="play" />
-                </Button>
-              </div>
+              <TuningSlider
+                key={key}
+                name={key}
+                value={draft[key]}
+                disabled={!ready || unavailable}
+                note={unavailable ? 'Not for the Mac voice' : undefined}
+                onChange={(value) => setDraft((d) => ({ ...d, [key]: value }))}
+                onCommit={(value) => saveTuning({ ...draft, [key]: value })}
+              />
             );
           })}
         </div>
-        <p id={detailId} className="text-[13px] leading-5 text-ink-muted">
-          {chosen ? (
-            <>
-              <span className="text-ink">{chosen.name}</span>: {localeText(chosen)}. {chosen.description}
-              {waiting ? ` ${FLOW} uses the Mac voice until the download is done.` : ''}
-            </>
-          ) : null}
-        </p>
       </div>
 
-      <VoiceDownload />
+      <div className="flex min-w-0 items-stretch gap-2">
+        <Textarea
+          id={lineId}
+          rows={2}
+          maxLength={MAX_LINE}
+          value={line}
+          aria-label={`A line for ${spokenName} to say`}
+          placeholder={`Type a line to hear it in this voice. Empty, ${FLOW} says the sample line.`}
+          onChange={(event) => setLine(event.target.value)}
+          onKeyDown={(event) => {
+            // Enter plays; Shift+Enter starts a new line.
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              preview(chosenId);
+            }
+          }}
+        />
+        <div className="flex shrink-0 flex-col justify-between gap-1">
+          <Button size="sm" icon={<PixelIcon name="play" />} disabled={!ready} onClick={() => preview(chosenId)}>
+            Play
+          </Button>
+          <Button size="sm" variant="secondary" icon={<PixelIcon name="stop" />} disabled={!speaking} onClick={() => void bridge.voice.stop().catch(() => {})}>
+            Stop
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }
 
-/** The voices' shared download in one line: its size and a button, progress, or done. Download runs the setup's pass for the voices alone, and Cancel stops only them. */
-function VoiceDownload() {
+/**
+ * The voices' shared download, in two pieces of the grid it sits in: one line beside the heading (its size and a
+ * button, progress, or done), and under the voices what stands in while the chosen voice is not ready, what the
+ * voices run on, and a download that failed. Download runs the setup's pass for the voices alone, and Cancel
+ * stops only them.
+ */
+function VoiceDownload({ waitingFor }: { waitingFor: string | null }) {
   const [model, setModel] = useState<ModelInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -200,12 +349,12 @@ function VoiceDownload() {
   const size = formatBytes(model.sizeBytes);
   const pct = Math.round((model.progress ?? 0) * 100);
   return (
-    <div className="flex flex-col gap-1">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+    <>
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
         {model.status === 'downloading' ? (
           <>
             <span className="text-[13px] leading-5 text-ink">Downloading {model.name}, {pct}%</span>
-            <ProgressBar value={pct} max={100} valueText={`${pct} percent`} aria-label="Voice download" className="w-40" />
+            <ProgressBar value={pct} max={100} valueText={`${pct} percent`} aria-label="Voice download" className="w-32" />
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => bridge.models.cancel(model.id))}>
               Cancel
             </Button>
@@ -233,13 +382,20 @@ function VoiceDownload() {
           </>
         )}
       </div>
-      {model.runsOn && <p className="text-[12px] leading-4 text-ink-muted">{model.runsOn}</p>}
-      {error && (
-        <p role="alert" className="flex items-start gap-2 text-[13px] leading-5 text-ink">
-          <PixelIcon name="warning" className="mt-[2px] shrink-0" />
-          <span className="bg-mark px-1 text-on-mark">{error}</span>
-        </p>
+      {(waitingFor || model.runsOn || error) && (
+        <div className="col-span-2 row-start-3 flex flex-col gap-1">
+          <p className="text-[12px] leading-4 text-ink-muted">
+            {waitingFor ? `The Mac voice speaks for ${waitingFor} until then. ` : ''}
+            {model.runsOn}
+          </p>
+          {error && (
+            <p role="alert" className="flex items-start gap-2 text-[13px] leading-5 text-ink">
+              <PixelIcon name="warning" className="mt-[2px] shrink-0" />
+              <span className="bg-mark px-1 text-on-mark">{error}</span>
+            </p>
+          )}
+        </div>
       )}
-    </div>
+    </>
   );
 }

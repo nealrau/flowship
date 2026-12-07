@@ -110,7 +110,7 @@ export const tauriBridge: Bridge = {
   },
   voice: {
     list: () => call('voice_list'),
-    preview: (voiceId) => call('voice_preview', { voiceId }),
+    preview: (voiceId, options) => call('voice_preview', { voiceId, text: options?.text ?? null, tuning: options?.tuning ?? null }),
     speak: (text, options) => call('voice_speak', { text, id: options?.id ?? null, voiceId: options?.voiceId ?? null }),
     stop: () => call('voice_stop'),
   },

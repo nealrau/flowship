@@ -20,6 +20,7 @@ import { privacyDefaults, privacyMock } from './areas/privacy';
 import { providerDefaults, providerMock } from './areas/providers';
 import { triggerDefaults, triggerMock } from './areas/triggers';
 import { updateDefaults, updatesMock } from './areas/updates';
+import { browserDelivery, tuningFor, voiceDefaults, type VoiceTuning } from './areas/voices';
 import { shapeSpokenTask } from '@/lib/task-shaper';
 import { applyPermissions, DEFAULT_CUSTOM_RULES } from '@/lib/permissions';
 import { CALENDAR_DAYS, estimateTokens, localDate, usageStats } from '@/lib/streak';
@@ -114,6 +115,7 @@ let settings: Settings = {
   context: mockContextSettings(),
   wakeEnabled: true,
   wakeWord: 'Hey Flow',
+  obviousMode: true,
   triggers: triggerDefaults,
   ghost: ghostDefaults,
   providers: providerDefaults,
@@ -123,6 +125,7 @@ let settings: Settings = {
   privacy: privacyDefaults,
   browser: browserDefaults,
   updates: updateDefaults,
+  voices: voiceDefaults,
 };
 
 const contextMock = mockContext(emit, () => settings.context);
@@ -418,7 +421,8 @@ function stopSpeech() {
   speaking = null;
 }
 
-function speakText(speechId: string, raw: string, chosen: string) {
+/** Says `raw` in the chosen voice, tuned as that voice is saved or as `tuning` says (pace, pitch and volume; the browser has no expressiveness). */
+function speakText(speechId: string, raw: string, chosen: string, tuning: VoiceTuning = tuningFor(settings.voices, chosen)) {
   stopSpeech();
   const text = forSpeech(raw);
   if (!text) return;
@@ -436,8 +440,10 @@ function speakText(speechId: string, raw: string, chosen: string) {
   if (local) {
     const u = new SpeechSynthesisUtterance(text);
     u.voice = local;
-    u.rate = settings.voicePace;
-    u.pitch = PREVIEW_PITCH[voice.id] ?? 1;
+    const delivery = browserDelivery(tuning);
+    u.rate = delivery.rate;
+    u.pitch = Math.min(2, (PREVIEW_PITCH[voice.id] ?? 1) * delivery.pitch);
+    u.volume = delivery.volume;
     u.onboundary = (e) => {
       if (speaking !== state || e.name !== 'word') return;
       const w = words.find(([start, end]) => e.charIndex >= start && e.charIndex < end) ?? words.find(([start]) => start >= e.charIndex);
@@ -449,7 +455,7 @@ function speakText(speechId: string, raw: string, chosen: string) {
     return;
   }
   let i = 0;
-  const msPerWord = 60_000 / (165 * settings.voicePace);
+  const msPerWord = 60_000 / (165 * tuning.pace);
   const tick = () => {
     if (speaking !== state) return;
     const w = words[i++];
@@ -699,7 +705,10 @@ export const mockBridge: Bridge = {
       const channelChanged = patch.updateChannel && patch.updateChannel !== settings.updateChannel;
       const mcpTurnedOn = patch.mcpEnabled === true && !settings.mcpEnabled;
       const contextBefore = settings.context;
-      settings = { ...settings, ...patch, context: { ...settings.context, ...patch.context } };
+      // Like the app: a voice's tuning merges into the others, and the old pace field follows the chosen voice.
+      const voices = { ...settings.voices, ...patch.voices, tuning: { ...settings.voices.tuning, ...patch.voices?.tuning } };
+      settings = { ...settings, ...patch, context: { ...settings.context, ...patch.context }, voices };
+      settings.voicePace = tuningFor(settings.voices, settings.agentVoice).pace;
       if (patch.context) contextMock.settingsChanged(contextBefore, settings.context);
       if (channelChanged) void updatesApi.channelChanged();
       if (mcpTurnedOn) startMcpDemo();
@@ -975,8 +984,8 @@ export const mockBridge: Bridge = {
     async list() {
       return voiceList();
     },
-    async preview(voiceId) {
-      speakText('preview', SAMPLE_LINE, voiceId);
+    async preview(voiceId, options) {
+      speakText('preview', options?.text?.trim() || SAMPLE_LINE, voiceId, options?.tuning);
     },
     async speak(text, options) {
       speakText(options?.id ?? id(), text, options?.voiceId ?? settings.agentVoice);

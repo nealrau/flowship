@@ -96,17 +96,54 @@ final class VoiceOutput: NSObject, AVSpeechSynthesizerDelegate, @unchecked Senda
         pick(identifier: nil, language: language) != nil
     }
 
-    func speak(_ p: Params) throws -> JSON {
-        let id = try p.string("id")
-        let text = try p.string("text")
-        let pace = try p.double("rate", default: 1)
-        guard let voice = Self.pick(identifier: try p.optionalString("voice"), language: try p.optionalString("language")) else {
-            throw EngineError("no_natural_voice", "No natural Mac voice is installed, so Flow shows this reply as text only.")
-        }
+    /// What the Mac voice is asked to say, with the voice's tuning (docs/voices.md):
+    /// the pace as a multiple of the default rate, a multiple of the voice's own
+    /// pitch, and a share of full volume.
+    static func utterance(_ text: String, voice: AVSpeechSynthesisVoice, pace: Double, pitch: Double, volume: Double) -> AVSpeechUtterance {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice
         let rate = AVSpeechUtteranceDefaultSpeechRate * Float(max(0.5, min(2, pace)))
         utterance.rate = max(AVSpeechUtteranceMinimumSpeechRate, min(AVSpeechUtteranceMaximumSpeechRate, rate))
+        utterance.pitchMultiplier = Float(max(0.5, min(2, pitch)))
+        utterance.volume = Float(max(0, min(1, volume)))
+        return utterance
+    }
+
+    /// Renders the Mac voice to mono samples without playing it, for the
+    /// `voice` command line mode: the same utterance `speak` makes. With
+    /// `anyVoice`, a compact voice may stand in when no natural one is
+    /// installed (Flow itself never speaks with one).
+    static func render(_ text: String, pace: Double, pitch: Double, volume: Double, anyVoice: Bool) async throws -> (samples: [Float], sampleRate: Double, voice: String) {
+        let natural = pick(identifier: nil, language: nil)
+        guard let voice = natural ?? (anyVoice ? AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode()) : nil) else {
+            throw EngineError("no_natural_voice", "No natural Mac voice is installed.")
+        }
+        let utterance = utterance(text, voice: voice, pace: pace, pitch: pitch, volume: volume)
+        let synth = AVSpeechSynthesizer()
+        let collected = Rendered()
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            synth.write(utterance) { buffer in
+                guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 else {
+                    // An empty buffer marks the end.
+                    if collected.finish() { done.resume() }
+                    return
+                }
+                collected.append(pcm)
+            }
+        }
+        return (collected.samples, collected.sampleRate, voice.identifier)
+    }
+
+    func speak(_ p: Params) throws -> JSON {
+        let id = try p.string("id")
+        let text = try p.string("text")
+        let pace = try p.double("rate", default: 1)
+        let pitch = try p.double("pitch", default: 1)
+        let volume = try p.double("volume", default: 1)
+        guard let voice = Self.pick(identifier: try p.optionalString("voice"), language: try p.optionalString("language")) else {
+            throw EngineError("no_natural_voice", "No natural Mac voice is installed, so Flow shows this reply as text only.")
+        }
+        let utterance = Self.utterance(text, voice: voice, pace: pace, pitch: pitch, volume: volume)
         let chosen = utterance.voice?.identifier ?? ""
         let key = ObjectIdentifier(utterance)
         queue.sync { stopStream(emit: true) }
@@ -270,5 +307,36 @@ final class VoiceOutput: NSObject, AVSpeechSynthesizerDelegate, @unchecked Senda
         }
         queue.sync { stopStream(emit: true) }
         return [:]
+    }
+}
+
+/// The audio `VoiceOutput.render` collects from the synthesizer's callbacks.
+private final class Rendered: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var samples: [Float] = []
+    private(set) var sampleRate: Double = 22_050
+    private var finished = false
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        lock.withLock {
+            sampleRate = buffer.format.sampleRate
+            let count = Int(buffer.frameLength)
+            if let floats = buffer.floatChannelData?[0] {
+                samples.append(contentsOf: UnsafeBufferPointer(start: floats, count: count))
+            } else if let ints = buffer.int16ChannelData?[0] {
+                samples.append(contentsOf: UnsafeBufferPointer(start: ints, count: count).map { Float($0) / 32768 })
+            } else if let ints = buffer.int32ChannelData?[0] {
+                samples.append(contentsOf: UnsafeBufferPointer(start: ints, count: count).map { Float($0) / 2_147_483_648 })
+            }
+        }
+    }
+
+    /// True the first time only, so the end is reported once.
+    func finish() -> Bool {
+        lock.withLock {
+            let first = !finished
+            finished = true
+            return first
+        }
     }
 }

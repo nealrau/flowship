@@ -192,8 +192,12 @@ Says text with a Mac voice. A new reply (either kind) cuts off the one playing.
 | `id` | string | required; echoed in this reply's events |
 | `text` | string | required |
 | `rate` | number | `1`: the pace, as a multiple of the default speaking rate (clamped to 0.5..2) |
+| `pitch` | number | `1`: a multiple of the voice's own pitch (clamped to 0.5..2; `AVSpeechUtterance.pitchMultiplier`) |
+| `volume` | number | `1`: a share of full volume (clamped to 0..1; `AVSpeechUtterance.volume`) |
 | `voice` | string | the system voice (below); an AVSpeechSynthesisVoice identifier picks one |
 | `language` | string | the system language (`defaultLanguage`) |
+
+`pitch` and `volume` carry the voice's tuning (docs/voices.md). An engine from before them ignores both and speaks at the voice's own pitch and full volume; nothing else changes.
 
 Result: `{ voice }`, the identifier that will speak, as soon as speaking is scheduled. Without `voice`, the engine uses the system voice for the language when it is Enhanced or Premium, otherwise the best installed Enhanced or Premium voice for the language (Premium first), otherwise the system voice. Events: `voiceStart`, then `voiceWord` for each word, then `voiceDone` or `voiceStopped` (see Spoken replies).
 
@@ -205,7 +209,7 @@ Starts a reply whose audio comes from the caller (Hailer's voices, made by the `
 |---|---|---|
 | `id` | string | required; echoed in this reply's events |
 | `sampleRate` | number | `24000` (8000 to 96000) |
-| `rate` | number | `1`: the pace (clamped to 0.5..2), applied with a time-pitch unit so the voice keeps its pitch |
+| `rate` | number | `1`: the playback rate (clamped to 0.5..2), applied with a time-pitch unit so the voice keeps its pitch. The app sends the pace divided by 2^(semitones/12) when the worker moved the pitch, because that audio is shorter or longer by the same factor (docs/voices.md) |
 
 Result: `{}` once the output is running. Errors: `invalid_params` (sample rate), `voice_error` (no audio output).
 
@@ -473,7 +477,7 @@ Original sounds synthesized in code from the shared recipes in `packages/ui/src/
 
 - One reply plays at a time. `voice.speak` and `voice.begin` cut off the reply playing, which reports `voiceStopped`; `voice.stop` stops either kind at once.
 - Events, each with the reply's `id`: `voiceStart` when sound starts; `voiceWord` with `location` and `length` of the word about to be spoken, in UTF-16 code units of `text` (the same as JavaScript string indices), for Mac voices only (streamed audio has no word timing, so Rust estimates it); `voiceDone` when the whole reply has played; `voiceStopped` when it was cut off. Every reply ends with exactly one of the last two.
-- Mac voices come from AVSpeechSynthesizer and stop with `stopSpeaking(at: .immediate)`. Rate `1` is `AVSpeechUtteranceDefaultSpeechRate`.
+- Mac voices come from AVSpeechSynthesizer and stop with `stopSpeaking(at: .immediate)`. Rate `1` is `AVSpeechUtteranceDefaultSpeechRate`. `flowship-engine voice <file.wav> "<text>" [--rate] [--pitch] [--volume] [--any-voice]` renders the same utterance to a WAV file without playing it, to measure what rate, pitch and volume do.
 - Streamed audio plays through its own AVAudioEngine (player, time-pitch unit, main mixer), separate from capture and the interface sounds. The engine starts with the first reply and is reused while the sample rate stays the same.
 - Measured on the development Mac (Apple M6): `voice.begin` to `voiceStart` is about 0.1 s for a warm engine, about 0.15 s the first time; a 6.6 s reply played at rate 1.2 finished in 5.8 s; `voice.stop` reported `voiceStopped` within a few milliseconds, and a chunk sent after it got `voice_stopped`.
 

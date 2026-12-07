@@ -155,6 +155,31 @@ pub const TOOLS: &[Tool] = &[
         macos: true,
         windows: false,
     },
+    // Obvious mode's recipes (`obvious.rs`). No model is offered these: they run only from a request Obvious mode recognized.
+    Tool {
+        name: "music.play",
+        description: "Search Apple Music for a genre, an artist, a song or one of the user's playlists and play the best match (macOS).",
+        parameters: r#"{"type":"object","properties":{"query":{"type":"string"},"kind":{"type":"string"},"artist":{"type":"string"},"label":{"type":"string"}},"required":["query"]}"#,
+        risk: Risk::Change,
+        macos: true,
+        windows: false,
+    },
+    Tool {
+        name: "music.control",
+        description: "Pause or resume Apple Music, or skip to the next or the previous song (macOS).",
+        parameters: r#"{"type":"object","properties":{"action":{"type":"string"}},"required":["action"]}"#,
+        risk: Risk::Change,
+        macos: true,
+        windows: false,
+    },
+    Tool {
+        name: "volume.set",
+        description: "Set the sound volume to a level from 0 to 100, turn it up or down a step, or mute or unmute it (macOS).",
+        parameters: r#"{"type":"object","properties":{"level":{"type":"string"},"change":{"type":"string"}}}"#,
+        risk: Risk::Change,
+        macos: true,
+        windows: false,
+    },
     Tool {
         name: "handoff.install",
         description: "Hand an installation to the user: FlowShip opens the official page and the user clicks Install themselves.",
@@ -164,6 +189,13 @@ pub const TOOLS: &[Tool] = &[
         windows: true,
     },
 ];
+
+/// The tools a model may plan with. Obvious mode's recipes are left out:
+/// they run only from a request Obvious mode recognized, so what a planner
+/// is offered is what it was offered before.
+pub fn planner_tools() -> impl Iterator<Item = &'static Tool> {
+    TOOLS.iter().filter(|t| !crate::obvious::TOOLS.contains(&t.name))
+}
 
 pub fn tool(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.name == name)
