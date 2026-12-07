@@ -32,6 +32,7 @@ pub fn step_app(tool: &str, args: &Args, vars: &Vars) -> Option<String> {
         "browser.open_tab" => arg("browser").or_else(|| vars.get("default_browser").cloned()),
         "open.url" | "handoff.install" => vars.get("default_browser").cloned(),
         "open.settings" => Some(if cfg!(target_os = "windows") { "Settings" } else { "System Settings" }.to_string()),
+        "music.play" | "music.control" => Some("Music".to_string()),
         _ => arg("app"),
     }
 }
@@ -182,6 +183,13 @@ pub struct Runtime {
     active: Mutex<Option<String>>,
 }
 
+/// A step of the plan just played, paused or skipped music (Obvious mode's
+/// recipes). What Flow would say is on screen; said aloud, it would be on
+/// top of the song.
+fn over_music(entry: &Entry) -> bool {
+    entry.plan.steps.iter().any(|step| step.status == StepStatus::Done && step.tool.starts_with("music."))
+}
+
 /// Plain words for a placeholder that has no value yet.
 fn needed(name: &str) -> String {
     match name {
@@ -220,8 +228,9 @@ impl Runtime {
         }
         entry.plan.reply = Some(reply.clone());
         (self.hooks.emit)(&entry.plan);
-        // Flow does not speak to an empty room for a request it heard (L13 d).
-        if entry.origin.may_act((self.hooks.present)()) {
+        // Flow does not speak to an empty room for a request it heard (L13 d),
+        // and does not talk over music it just started or changed: the line is on screen.
+        if entry.origin.may_act((self.hooks.present)()) && !over_music(entry) {
             (self.hooks.say)(&entry.plan.id, &reply);
         }
     }
@@ -280,6 +289,18 @@ impl Runtime {
             (self.hooks.say)(&plan.id, reply);
         }
         plan
+    }
+
+    /// The plan as it stands, when no step of it is running right now (None
+    /// while one is, or when the plan is gone).
+    pub fn peek(&self, plan_id: &str) -> Option<AgentPlan> {
+        let slot = self.slot(plan_id).ok()?;
+        slot.entry.try_lock().ok().map(|entry| entry.plan.clone())
+    }
+
+    /// Stop or Esc ended this plan.
+    pub fn was_stopped(&self, plan_id: &str) -> bool {
+        self.slot(plan_id).is_ok_and(|slot| slot.stop.load(Ordering::SeqCst))
     }
 
     /// Where a stored plan's request came from.
@@ -664,7 +685,7 @@ pub mod tests {
         Harness { rt, host, events, visuals, said, sandbox }
     }
 
-    fn said(h: &Harness) -> Vec<String> {
+    pub fn said(h: &Harness) -> Vec<String> {
         h.said.lock().unwrap().clone()
     }
 

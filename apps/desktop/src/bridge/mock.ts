@@ -114,6 +114,7 @@ let settings: Settings = {
   context: mockContextSettings(),
   wakeEnabled: true,
   wakeWord: 'Hey Flow',
+  obviousMode: true,
   triggers: triggerDefaults,
   ghost: ghostDefaults,
   providers: providerDefaults,

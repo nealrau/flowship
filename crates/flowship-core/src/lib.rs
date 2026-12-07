@@ -18,6 +18,7 @@ pub mod learn;
 pub mod listen;
 pub mod live;
 pub mod model_pick;
+pub mod obvious;
 pub mod permissions;
 pub mod pipeline;
 pub mod plan;

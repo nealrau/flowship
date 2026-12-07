@@ -9,7 +9,7 @@
 //! because there is no tokenizer here. The prompts themselves are the real ones: `flowship_llm::run`
 //! builds each request, with the real tools list of Agent for the plan.
 
-use flowship_core::agent::TOOLS;
+use flowship_core::agent::planner_tools;
 use flowship_core::device::{self as rules, Preference, SpeechNeed, System, fixtures};
 use flowship_llm::{Admission, Answer, Generate, Generator, TaskError, admit, run};
 use serde_json::{Value, json};
@@ -90,8 +90,7 @@ fn prose_of(chars: usize) -> String {
 
 /// The catalog's tools in the engine's format, as `agent/plan.rs` (`engine_tools`) builds them.
 fn engine_tools(windows: bool) -> Vec<Value> {
-    TOOLS
-        .iter()
+    planner_tools()
         .filter(|t| if windows { t.windows } else { t.macos })
         .filter_map(|t| {
             let parameters: Value = serde_json::from_str(t.parameters).ok()?;

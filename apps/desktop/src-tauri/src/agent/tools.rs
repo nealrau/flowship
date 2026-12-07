@@ -289,6 +289,23 @@ pub fn describe(tool: &str, args: &Args, windows: bool) -> Option<String> {
         "files.move" => format!("Moves {} to {}.", a("from"), a("to")),
         "files.make_folder" => format!("Makes the folder {}.", a("path")),
         "files.trash" => format!("Moves {} to the {}.", a("path"), if windows { "Recycle Bin" } else { "Trash" }),
+        "music.play" => match a("kind") {
+            "playlist" => format!("Plays your playlist \"{}\" in Apple Music.", a("query")),
+            _ => format!("Searches Apple Music for \"{}\" and plays the best match. The search words go to Apple.", [a("query"), a("artist")].join(" ").trim()),
+        },
+        "music.control" => match a("action") {
+            "pause" => "Pauses Apple Music.".to_string(),
+            "resume" => "Carries on with what Apple Music was playing.".to_string(),
+            "next" => "Skips to the next song in Apple Music.".to_string(),
+            _ => "Goes back to the previous song in Apple Music.".to_string(),
+        },
+        "volume.set" => match (arg(args, "level"), a("change")) {
+            (Some(level), _) => format!("Sets the sound volume to {level} percent."),
+            (None, "up") => "Turns the sound volume up one step.".to_string(),
+            (None, "down") => "Turns the sound volume down one step.".to_string(),
+            (None, "mute") => "Mutes the sound.".to_string(),
+            _ => "Turns the sound back on.".to_string(),
+        },
         "handoff.install" => {
             let app = crate::brand::app_name();
             match arg(args, "url") {
@@ -450,6 +467,19 @@ fn run_tool(tool: &str, args: &Args, vars: &Vars, host: &dyn Host, env: &ExecEnv
         "files.trash" => {
             let (message, undo) = files::trash(&env.files, need("path")?)?;
             Ok(StepOutcome { undo: Some(undo), ..StepOutcome::done(message) })
+        }
+        // Obvious mode's recipes (music.rs): fixed, with no model in them.
+        "music.play" => {
+            macos_only("Playing in Apple Music")?;
+            super::music::play(host, args)
+        }
+        "music.control" => {
+            macos_only("Controlling Apple Music")?;
+            super::music::control(host, args)
+        }
+        "volume.set" => {
+            macos_only("Changing the volume this way")?;
+            super::music::volume(host, args)
         }
         "handoff.install" => {
             let app = crate::brand::app_name();

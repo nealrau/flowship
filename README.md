@@ -36,6 +36,8 @@ Names come out right. FlowShip spells them the way they look on your screen and,
 
 Ask Flow to do things on your Mac, by voice or text. This is Agent. On a new install, hold fn and press A to ask by voice. Or say "Hey Flow" in the middle of dictating to hand off a task. You can also turn on the wake word without a key. It is off until you do. [How it works](docs/wake-word.md).
 
+A plain request, like "play some Christmas music" or "open Safari", runs at once from a fixed recipe on your Mac, with no model planning it. In a longer request the plain part runs first and the rest goes to Flow. [Obvious mode](docs/obvious-mode.md).
+
 Flow works in one of two ways. In Watch mode you see each step. In Ghost mode Flow works in the background while you keep typing, and a small indicator below the notch shows that it is busy and in which app. In Ghost mode Flow types only into a field it focused itself or typed into by name, and it asks first before it changes a field that holds your text. [Ghost mode and the approval queue](docs/ghost-mode.md).
 
 Flow asks for your OK in a small queue at the right edge of the screen. The queue never takes your typing focus. Each card offers Allow and Deny, and Allow All where that is safe.

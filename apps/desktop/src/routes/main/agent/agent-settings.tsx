@@ -20,6 +20,7 @@ import { CustomRulesEditor } from './custom-rules';
 import { EXECUTION_LINE, ExecutionPicker } from './execution';
 import { FLOW } from './flow';
 import { FoldersSettings } from './folders-settings';
+import { ObviousSwitch } from './obvious-settings';
 import { HARD_LIMITS, PERMISSION_INFO, PermissionLine, PermissionPicker, useAgentPermission } from './permission';
 import { useAgent } from './use-agent';
 import { VoiceSettings } from './voice-settings';
@@ -80,6 +81,8 @@ function PermissionsPage() {
           />
           <PermissionLine mode={permission.mode} id={permissionLineId} />
         </div>
+        <Rule />
+        <ObviousSwitch on={settings?.obviousMode ?? true} ready={Boolean(settings)} onChange={(obviousMode) => void updateSettings({ obviousMode })} />
       </Panel>
       <Note icon="lock">In every mode: {HARD_LIMITS}</Note>
     </div>

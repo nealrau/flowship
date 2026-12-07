@@ -216,6 +216,8 @@ export interface Settings {
   wakeEnabled: boolean;
   /** "Hey Flow" unless the user chose their own words. */
   wakeWord: string;
+  /** Obvious mode: a plain, harmless request runs from a fixed recipe, with no model planning it (docs/obvious-mode.md). */
+  obviousMode: boolean;
   /* Flow upgrade areas: one file per area under ./settings (docs/flow-upgrade/contracts.md). */
   triggers: TriggerSettings;
   ghost: GhostSettings;

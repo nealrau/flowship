@@ -33,7 +33,7 @@ On Windows there is no engine: audio is captured with cpal and transcribed with 
 | `keys.rs` | Code mode keys in the system keychain (service "FlowShip Code"); masked hints in SQLite. |
 | `updater.rs` | Background checks every 6 hours, download, "Update FlowShip", install and relaunch. |
 | `commands.rs` | The commands in `bridge/tauri.ts` (plus `dictation_undo`, `dictation_copy_last`, and `dictation_action` for the bubble's Download or Retry). |
-| `agent.rs`, `code/` | The Agent runtime (plans, permission modes, Watch and Ghost, the action log) and the Code runtime (provider-neutral tool loop). |
+| `agent.rs`, `code/` | The Agent runtime (plans, permission modes, Watch and Ghost, the action log) and the Code runtime (provider-neutral tool loop). `agent/obvious.rs` and `agent/music.rs` are [Obvious mode](obvious-mode.md): a plain request ("play some Christmas music") becomes a plan from a fixed recipe with no model, and a longer request runs its plain parts first and hands the rest to the agent, in the order said. The words are read in `flowship_core::obvious`. |
 | `uia/` | Flow's see-and-act layer (D72): outlines of the front window as accessibility elements with expiring ids, find, press, values, focus, typing, keys and scrolling posted to one process, menu commands, `look` (window capture and OCR in the Swift helper), and `point` with Flow's cursor. A `Platform` trait with the macOS implementation (`uia/macos.rs`); other systems say it is not available yet. Never moves the pointer; refuses password-like fields in every mode. |
 | `mcp/` | FlowShip's end of Flow MCP: the socket server (only while `mcpEnabled` is on), the client list and its approvals, each tool on `uia/` under `ui_risk::decide_ui`, waiting events while the user decides, Esc and `mcp_stop`, and action-log entries with the client's name. |
 | `escape.rs` | One Esc for dictation, Agent runs, actions through Flow MCP, and speech. |
@@ -109,7 +109,7 @@ FlowShip never opens the keychain just to check that note, and never waits for i
 
 ## Network
 
-Model downloads (Hugging Face, pinned revision), update checks and downloads (GitHub release manifests from `brand.json`), and later Code mode. Nothing else. The `offline` flag in `system_info` reflects the last download or update attempt; FlowShip does not probe the network.
+Model downloads (Hugging Face, pinned revision), update checks and downloads (GitHub release manifests from `brand.json`), Code mode and Agent tasks on a saved key, and, for Obvious mode's music recipe, Apple's public search at itunes.apple.com, which gets the search words and the Mac's region only. Nothing else. The `offline` flag in `system_info` reflects the last download or update attempt; FlowShip does not probe the network.
 
 ## Failure handling
 
