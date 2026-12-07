@@ -55,6 +55,9 @@ export function ListenSwitch({
   );
 }
 
+/** What smart parsing does, under its switch. */
+export const SMART_REQUESTS_WORDS = `Say a request without the wake word, like “open Safari”. ${FLOW} takes it when it is clearly for ${FLOW}, asks at the edge of the screen when it could be words to type, and types them if you do not answer.`;
+
 export function WakeSettings() {
   const { settings, updateSettings } = useMain();
   const saved = settings?.wakeWord ?? `Hey ${FLOW}`;
@@ -108,6 +111,13 @@ export function WakeSettings() {
           onCheckedChange={(next) => void updateSettings({ wakeEnabled: next })}
           label="Listen for the wake word while you dictate"
           description={`What you say after it goes to ${FLOW}. What you said before it is typed as usual.`}
+        />
+        <Switch
+          checked={settings?.smartRequests ?? true}
+          disabled={!settings}
+          onCheckedChange={(next) => void updateSettings({ smartRequests: next })}
+          label={`Tell requests for ${FLOW} from dictation`}
+          description={SMART_REQUESTS_WORDS}
         />
         <ListenSwitch
           on={settings?.triggers.listen ?? false}

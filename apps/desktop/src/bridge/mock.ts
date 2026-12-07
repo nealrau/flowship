@@ -114,6 +114,7 @@ let settings: Settings = {
   cleanupV2: true,
   context: mockContextSettings(),
   wakeEnabled: true,
+  smartRequests: true,
   wakeWord: 'Hey Flow',
   obviousMode: true,
   triggers: triggerDefaults,

@@ -331,6 +331,14 @@ fn failure(e: &UiaError) -> (String, String) {
     (e.to_string(), e.logged())
 }
 
+/// What the model hears when a browser's tabs cannot be listed. It says what
+/// to do next, so the model does not open the browser or a window again.
+fn no_tabs(app: &str) -> String {
+    format!(
+        "{app} is open, but its tab bar cannot be read right now (it may have one tab with the tab bar hidden, or its window may be on another desktop). Do not open {app} again and do not open a new window. Read the screen with app \"{app}\" to see the page in front; if the page the user means is not there, tell them what you found and stop."
+    )
+}
+
 /// What Claude is told about the job. Fixed for the whole task, so the prompt cache holds.
 pub fn system_prompt() -> String {
     system_prompt_for(cfg!(target_os = "windows"))
@@ -439,7 +447,7 @@ fn screen_tool_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "open",
-            "Open a web address in the default browser, or an app by name. Only when it is not open already.",
+            "Open a web address in the default browser, or an app by name. Only when it is not open already: an app that is running is brought up, never started a second time.",
             json!({ "type": "object", "properties": { "url": { "type": "string" }, "app": { "type": "string" } } }),
         ),
         spec(
@@ -926,7 +934,7 @@ impl Run {
                                 self.end_step(&step, &format!("Found {} tabs in {}", tabs.len(), app.name), "done", None);
                                 let lines: Vec<String> =
                                     tabs.iter().enumerate().map(|(i, t)| format!("{}. {}{} (window \"{}\")", i + 1, t.title, if t.selected { " (showing)" } else { "" }, t.window)).collect();
-                                (text(if lines.is_empty() { format!("{} shows no tab bar.", app.name) } else { lines.join("\n") }), false)
+                                (text(if lines.is_empty() { no_tabs(&app.name) } else { lines.join("\n") }), false)
                             }
                             Ok(Err(e)) => {
                                 // The model hears the error; the Agent screen shows the words meant for a person.

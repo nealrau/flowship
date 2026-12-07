@@ -810,6 +810,20 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
         crate::wake::hand_to_flow(app, w.clone(), crate::wake::Dictated { app: ctx.app.name.clone(), title: ctx.window_title.clone(), text: String::new() });
         return;
     }
+    // Smart parsing: a request said with no wake word ("open Safari") goes to Flow when it is certain,
+    // and Flow asks when it could as well be words to type. Voice edits and chords for Flow are not read this way.
+    if wake.is_none()
+        && matches!(mode, Mode::Hold | Mode::HandsFree)
+        && settings.smart_requests
+        && let Some(w) = crate::wake::smart_request(app, &transcript.text, &settings.wake_word, crate::wake::place_for(&ctx.app.id, &ctx.window_title, ctx.url.as_deref(), ctx.editable)).await
+    {
+        discard_audio();
+        let words = transcript_stages(&transcript.text, Some(("", &w.request)), &[]);
+        state.bubble.finish_with_transcript(BubbleState::Inserted, Some(format!("{} is on it", crate::brand::assistant_name())), Duration::from_millis(1600), words);
+        play(state, "done");
+        crate::wake::hand_to_flow(app, w, crate::wake::Dictated { app: ctx.app.name.clone(), title: ctx.window_title.clone(), text: String::new() });
+        return;
+    }
     let heard = wake.as_ref().map_or_else(|| transcript.text.clone(), |w| w.before.clone());
 
     let mut on_screen: Vec<String> = Vec::new();

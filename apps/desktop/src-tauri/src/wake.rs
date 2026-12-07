@@ -94,6 +94,67 @@ pub fn hand_request(app: &AppHandle, request: &str, code: Option<bool>, dictated
     run(app, wake, dictated);
 }
 
+/* ------------------------------------------------------------ smart parsing */
+
+/// How long the question about a dictation waits. With no answer the words are typed: the talk key means "type this".
+pub const INTENT_WAIT: Duration = Duration::from_secs(12);
+
+/// On the bubble while the question waits at the edge of the screen.
+pub fn intent_line(flow: &str) -> String {
+    format!("For {flow}, or to type? Answer at the edge of the screen.")
+}
+
+/// The card for a dictation that reads like a request and may be words to
+/// type (`flowship_core::intent`). Allow asks Flow and Deny types the words;
+/// the queue page names the buttons that way. The answer is for these words
+/// only: there is no Allow All.
+pub fn intent_request(flow: &str, request: &str, id: &str) -> flowship_core::approvals::Request {
+    use flowship_core::approvals::{Request, Scope, Source};
+    Request {
+        id: id.to_string(),
+        source: Source::Intent,
+        title: format!("Ask {flow} to do this?"),
+        detail: format!("You said: \u{201c}{}\u{201d}. It sounds like a request for {flow}, and it could be words to type. With no answer it is typed.", short(request)),
+        app: None,
+        scope: Scope::person(format!("intent:{id}")),
+        choices: Request::choices(false),
+    }
+}
+
+/// Where the words would go, for smart parsing. A field that is not a text
+/// field for certain is the only place with nowhere to type.
+pub fn place_for(app_id: &str, title: &str, url: Option<&str>, editable: bool) -> flowship_core::intent::Place {
+    use flowship_core::smart::AppKind;
+    let prompt_box = matches!(flowship_core::smart::classify(app_id, title, url), AppKind::AiChat | AppKind::Code | AppKind::Terminal);
+    flowship_core::intent::Place { editable, prompt_box }
+}
+
+/// Smart parsing for one dictation with no wake word in it: the request to
+/// hand to Flow, or None for words to type. Certain requests come back at
+/// once; a doubtful one is asked about in the approval queue, which takes no
+/// focus, and only the person's own "Ask Flow" on that card makes it a request.
+pub async fn smart_request(app: &AppHandle, transcript: &str, wake_word: &str, place: flowship_core::intent::Place) -> Option<Wake> {
+    use flowship_core::intent::{Intent, classify};
+    let state = app.state::<crate::state::AppState>();
+    let known = state.knowledge.known();
+    let lexicon = crate::knowledge::lexicon();
+    match classify(transcript, wake_word, &known, lexicon.as_deref(), place) {
+        Intent::Dictation => None,
+        Intent::Request(wake) => {
+            log::info!("wake: smart parsing took a dictation as a request");
+            Some(wake)
+        }
+        Intent::Unsure(wake) => {
+            let flow = crate::brand::assistant_name();
+            state.bubble.set_message(intent_line(flow));
+            let asked = intent_request(flow, &wake.request, &crate::db::new_id());
+            let answer = crate::approvals::ask_person(app, asked, INTENT_WAIT).await;
+            log::info!("wake: smart parsing asked; {}", if answer.allowed() { "a request" } else { "typed" });
+            answer.allowed().then_some(wake)
+        }
+    }
+}
+
 /* ------------------------------------------- what the always-on listener heard */
 
 /// How long a heard request waits on screen before anything happens with it.
@@ -904,6 +965,31 @@ fn run(app: &AppHandle, wake: Wake, dictated: Dictated) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_smart_parsing_card_asks_about_these_words_only() {
+        use flowship_core::approvals::{Choice, Source};
+        let card = intent_request("Flow", "Open Safari and do my DeltaMath homework", "abc");
+        assert_eq!(card.source, Source::Intent);
+        assert_eq!(card.title, "Ask Flow to do this?");
+        assert!(card.detail.contains("\u{201c}Open Safari and do my DeltaMath homework\u{201d}"), "{}", card.detail);
+        assert!(card.detail.ends_with("With no answer it is typed."), "{}", card.detail);
+        assert_eq!(card.choices, vec![Choice::Allow, Choice::Deny], "no Allow All: each dictation is asked about by itself");
+        assert_eq!(card.scope.name, "intent:abc");
+        assert!(!card.scope.origin.heard(), "the person said it with their own key");
+        assert_eq!(intent_line("Flow"), "For Flow, or to type? Answer at the edge of the screen.");
+    }
+
+    #[test]
+    fn a_prompt_box_is_where_commands_are_typed() {
+        // An AI chat, a code editor and a terminal take commands as text; other apps do not.
+        assert!(place_for("com.apple.Terminal", "zsh", None, true).prompt_box);
+        assert!(place_for("com.openai.chat", "ChatGPT", None, true).prompt_box);
+        assert!(place_for("com.apple.Safari", "ChatGPT", Some("https://chatgpt.com/"), true).prompt_box);
+        let mail = place_for("com.apple.mail", "Inbox", None, false);
+        assert!(!mail.prompt_box && !mail.editable);
+        assert!(!place_for("com.apple.Safari", "DeltaMath", Some("https://www.deltamath.com/app"), true).prompt_box);
+    }
     use std::sync::Mutex;
 
     #[test]

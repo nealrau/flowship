@@ -68,16 +68,20 @@ pub enum Source {
     Buddies,
     /// A task would send personal data to a cloud model (idea 14).
     Disclosure,
+    /// What was dictated reads like a request for Flow, and may be words to
+    /// type: Allow asks Flow, Deny types it (smart parsing).
+    Intent,
 }
 
 impl Source {
-    /// The wire name: "agent", "mcp", "buddies", "disclosure".
+    /// The wire name: "agent", "mcp", "buddies", "disclosure", "intent".
     pub fn id(&self) -> &'static str {
         match self {
             Source::Agent => "agent",
             Source::Mcp(_) => "mcp",
             Source::Buddies => "buddies",
             Source::Disclosure => "disclosure",
+            Source::Intent => "intent",
         }
     }
 }

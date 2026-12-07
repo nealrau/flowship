@@ -115,6 +115,7 @@ const CALLS = [
   ['agent/overlay.rs create', 'WebviewWindowBuilder::new', 1, 'quiet', "the indicator's window: made hidden, shown by show_overlay"],
   // Other apps, in Watch mode only.
   ['uia/macos.rs activate', 'activateWithOptions', 1, 'other-app', 'Watch mode brings the app Flow works in forward; Ghost mode never calls it (Uia::bring_forward)'],
+  ['uia/macos.rs bring_up', 'activateWithOptions', 1, 'other-app', "Flow's open tool, for an app that already runs: Watch mode brings that app forward, never started a second time; Ghost mode never calls it, and FlowShip itself is refused before it (uia::opening)"],
   ['uia/windows.rs activate', 'SetForegroundWindow', 1, 'other-app', 'Watch mode brings the app Flow works in forward; Ghost mode never calls it (Uia::bring_forward)'],
   ['uia/windows.rs activate', 'ShowWindow(SW_RESTORE)', 1, 'other-app', "the same: the other app's minimized window is restored first"],
   ['uia/windows.rs focus', '.SetFocus(', 1, 'other-app', "UI Automation's focus on an element of another app"],

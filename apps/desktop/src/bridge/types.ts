@@ -219,6 +219,8 @@ export interface Settings {
   wakeWord: string;
   /** Obvious mode: a plain, harmless request runs from a fixed recipe, with no model planning it (docs/obvious-mode.md). */
   obviousMode: boolean;
+  /** Smart parsing: a request said while dictating with no wake word goes to Flow; Flow asks when unsure. */
+  smartRequests: boolean;
   /* Flow upgrade areas: one file per area under ./settings (docs/flow-upgrade/contracts.md). */
   triggers: TriggerSettings;
   ghost: GhostSettings;
