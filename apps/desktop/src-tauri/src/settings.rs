@@ -421,6 +421,10 @@ pub struct Settings {
     pub wake_enabled: bool,
     /// "Hey Flow" unless the user chose their own words.
     pub wake_word: String,
+    /// Obvious mode: a plain, harmless request ("play some Christmas music")
+    /// runs from a fixed recipe instead of being planned by a model
+    /// (docs/obvious-mode.md). On unless the user turns it off.
+    pub obvious_mode: bool,
     /// Trigger keys and the wake word (idea 1). A settings file from before
     /// chords reads `upgraded()`, so the upgrade changes no key.
     #[serde(default = "triggers::TriggerSettings::upgraded")]
@@ -573,6 +577,7 @@ impl Default for Settings {
             context: ContextSettings::default(),
             wake_enabled: true,
             wake_word: default_wake_word(),
+            obvious_mode: true,
             triggers: Default::default(),
             ghost: Default::default(),
             providers: Default::default(),
@@ -829,6 +834,7 @@ mod tests {
         assert_eq!(v["agentVoice"], json!("phonon-hadley"));
         assert_eq!(v["voicePace"], json!(1.2));
         assert_eq!((v["wakeEnabled"].clone(), v["wakeWord"].clone()), (json!(true), json!("Hey Flow")));
+        assert_eq!(v["obviousMode"], json!(true));
         assert_eq!(v["context"], json!({ "allowed": false, "asked": false, "contacts": true, "apps": true, "folders": true, "browser": true, "dictation": true, "tasks": true }));
         if cfg!(target_os = "windows") {
             assert_eq!(v["pushKey"], json!("ctrl-win"));
@@ -886,6 +892,7 @@ mod tests {
             "context",
             "wakeEnabled",
             "wakeWord",
+            "obviousMode",
             // One nested value per Flow upgrade area (bridge/areas/*.ts).
             "triggers",
             "ghost",

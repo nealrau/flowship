@@ -49,6 +49,10 @@ export const KNOWN_TOOLS = [
   'script.applescript',
   'shortcuts.run',
   'shell.run',
+  // Obvious mode's recipes (docs/obvious-mode.md).
+  'music.play',
+  'music.control',
+  'volume.set',
 ];
 
 function joinTitles(titles: string[]): string {

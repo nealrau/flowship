@@ -123,6 +123,13 @@ export function classifyAuto(step: StepLike): Decision {
         }
         return { verdict: 'pause', reason: 'Flow cannot tell everything this script does, so it checks with you first.' };
       }
+      // Obvious mode's recipes (docs/obvious-mode.md), as in flowship_core::permissions.
+      if (step.tool === 'music.play' || step.tool === 'music.control') {
+        return { verdict: 'run', reason: 'Only plays, pauses or skips music. Pause or skip again to undo it.' };
+      }
+      if (step.tool === 'volume.set') {
+        return { verdict: 'run', reason: 'Only changes how loud the sound is. Set it back at any time.' };
+      }
       if (step.tool === 'shortcuts.run') {
         return { verdict: 'pause', reason: 'Shortcuts can do anything they are built to do, so Flow checks with you first.' };
       }

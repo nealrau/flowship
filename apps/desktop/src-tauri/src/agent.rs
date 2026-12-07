@@ -24,6 +24,8 @@
 mod actionlog;
 pub mod buddies;
 mod files;
+mod music;
+pub mod obvious;
 mod overlay;
 mod plan;
 mod runtime;
@@ -393,6 +395,13 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
     if !mentioned.is_empty() {
         log::info!("agent: the request names {} thing(s) this Mac knows", mentioned.len());
     }
+    // Obvious mode: every part of the request is plain and harmless, so its recipes are the plan and no model is asked.
+    if let Some(quicks) = obvious::whole(app, &request).await
+        && let Some(built) = plan::obvious_plan(&request, &quicks, windows, new_id(), now_iso())
+    {
+        log::info!("agent: an obvious request ({} step(s)), planned from its recipe with no model", quicks.len());
+        return Ok(agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin));
+    }
     if let Some(built) = plan::known_plan(&request, &mentioned, windows, new_id(), now_iso()) {
         log::info!("agent: opening something this Mac knows, with a built-in plan");
         return Ok(agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin));
@@ -523,6 +532,17 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
         vars.insert("frontmost_app.id".into(), a.id.clone());
     }
     Ok(agent.runtime.insert_from(built, vars, &prefs(&state).policy, origin))
+}
+
+/// Stores the plan for obvious parts of a request that were said in a row
+/// (Obvious mode). No model is asked and nothing leaves the computer here.
+/// The plan keeps its origin like any other, so a heard one runs in Auto
+/// mode at most and its questions offer Allow and Deny only.
+pub fn quick_plan(app: &AppHandle, text: &str, quicks: &[flowship_core::obvious::Quick], origin: Origin) -> Result<AgentPlan, String> {
+    let state = app.state::<AppState>();
+    let agent = app.state::<AgentState>();
+    let built = plan::obvious_plan(text, quicks, cfg!(target_os = "windows"), new_id(), now_iso()).ok_or_else(|| format!("{} cannot do that here.", crate::brand::assistant_name()))?;
+    Ok(agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin))
 }
 
 /// What Flow says when a request is more than its on-device model can do and
@@ -1109,8 +1129,10 @@ mod origin_tests {
         let agent: String = code(include_str!("agent.rs")).split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(agent.contains("let mentioned = if origin.heard() { state.knowledge.mentions(&request) } else { state.knowledge.learn_request(&request) };"));
         assert_eq!(agent.matches("learn_request(").count(), 1);
-        // Every plan `plan_request` stores carries the origin: a built-in plan, a screen task or its needs-a-key note, a screen task as the fallback, and a planned one.
-        assert_eq!(agent.matches("agent.runtime.insert_from(").count(), 4);
+        // Every plan `plan_request` stores carries the origin: an obvious one, a built-in plan, a screen task or its needs-a-key note,
+        // a screen task as the fallback, and a planned one. So does the plan `quick_plan` stores for an obvious part of a longer request.
+        assert_eq!(agent.matches("agent.runtime.insert_from(").count(), 6);
+        assert_eq!(agent.matches("agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin)").count(), 3, "both of Obvious mode's plans and the built-in one, each with its origin");
         assert!(!agent.contains("agent.runtime.insert("), "no plan is stored without its origin");
         assert_eq!(agent.matches("origin }").count(), 2, "the dictated context and the remote planner both ask with the origin");
         assert!(agent.contains("plan::build_plan_from(origin,"));

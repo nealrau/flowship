@@ -7,7 +7,7 @@
 use super::tools::describe;
 use super::types::{AgentPlan, Args, PlanStep, StepStatus};
 use crate::platform::AppInfo;
-use flowship_core::agent::{StepDraft, TOOLS, fallback_plan, validate};
+use flowship_core::agent::{StepDraft, fallback_plan, planner_tools, validate};
 use flowship_core::known::{Known, KnownKind, squash};
 use flowship_core::listen::Origin;
 use serde_json::{Map, Value, json};
@@ -38,8 +38,7 @@ pub struct BuiltPlan {
 
 /// The catalog tools available on this system, in the engine's format.
 pub fn engine_tools(windows: bool) -> Vec<Value> {
-    TOOLS
-        .iter()
+    planner_tools()
         .filter(|t| if windows { t.windows } else { t.macos })
         .filter_map(|t| {
             let parameters: Value = serde_json::from_str(t.parameters).ok()?;
@@ -292,6 +291,28 @@ pub fn known_plan(request: &str, known: &[Known], windows: bool, id: String, cre
     let (summary, reasoning, reply) = builtin_summary(&drafts);
     let mut built = assemble(request, &drafts, vec![None], summary, reasoning, format!("{} built-in plan", crate::brand::app_name()), windows, id, created_at);
     built.plan.reply = Some(reply);
+    Some(built)
+}
+
+/// What the plan of an obvious request says made it: no model did.
+pub fn obvious_model() -> String {
+    format!("{} Obvious mode", crate::brand::app_name())
+}
+
+/// Obvious mode (docs/obvious-mode.md): the plan for parts of a request that
+/// are plain and harmless, one step per recipe, in the order they were said.
+/// No model is asked. Each step's risk comes from the catalog and whether it
+/// waits comes from the permission mode, as for any plan. None when a recipe
+/// is not on this system.
+pub fn obvious_plan(request: &str, quicks: &[flowship_core::obvious::Quick], windows: bool, id: String, created_at: String) -> Option<BuiltPlan> {
+    let drafts: Vec<StepDraft> = quicks.iter().map(flowship_core::obvious::Quick::step).collect();
+    validate(&drafts, windows).ok()?;
+    let titles: Vec<&str> = drafts.iter().map(|d| d.title.as_str()).collect();
+    let summary = format!("{}.", titles.join(", then "));
+    let reasoning = format!("Obvious mode: this request is plain, so {} did it from a fixed recipe on this computer. No model planned it.", crate::brand::assistant_name());
+    let mut built = assemble(request, &drafts, vec![None; drafts.len()], summary, Some(reasoning), obvious_model(), windows, id, created_at);
+    // Nothing is said before it is done: the result is the line, said once.
+    built.plan.reply = Some(String::new());
     Some(built)
 }
 

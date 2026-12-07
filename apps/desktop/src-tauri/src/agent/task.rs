@@ -3552,7 +3552,7 @@ mod tests {
             }
             async fn plan(&self, _request: &str) -> Result<HeardPlan, String> {
                 self.note("plan");
-                Ok(HeardPlan { id: "plan-1".into(), view: json!({}), empty: false })
+                Ok(HeardPlan { id: "plan-1".into(), view: json!({}), empty: false, legs: Vec::new() })
             }
             fn show(&self, _plan: &HeardPlan) {}
             async fn run(&self, _plan: &HeardPlan) {

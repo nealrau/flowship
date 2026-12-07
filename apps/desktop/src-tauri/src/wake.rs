@@ -9,7 +9,14 @@
 //!
 //! A request the always-on listener heard is different (L13): see
 //! `hand_heard` and `heard_flow`.
+//!
+//! Obvious mode (docs/obvious-mode.md): a part of a request that is plain
+//! and harmless ("play some Christmas music") runs at once from a fixed
+//! recipe, and the rest goes to the full agent as before, in the order it
+//! was said (`agent::obvious`). An obvious part is a plan like any other,
+//! so every rule above and every rule for a heard request still holds.
 
+use crate::agent::obvious::{self, Leg};
 use crate::agent::{Mode, Origin};
 use flowship_core::wake::{SaidMode, Wake};
 use serde_json::json;
@@ -265,6 +272,33 @@ pub struct HeardPlan {
     pub view: serde_json::Value,
     /// No steps: Flow cannot do it, or a key is missing.
     pub empty: bool,
+    /// The plans of a request Obvious mode cut into parts, in the order the
+    /// parts were said. Empty for a request that is one plan (`id`).
+    pub legs: Vec<HeardLeg>,
+}
+
+/// One part of a heard request that Obvious mode cut into parts.
+pub struct HeardLeg {
+    pub id: String,
+    /// The recipes, for a part that runs from them; None for the full agent's part.
+    pub quicks: Option<Vec<flowship_core::obvious::Quick>>,
+    /// No steps: Flow cannot do this part.
+    pub empty: bool,
+}
+
+/// The plan of a heard request in parts: the first part's id, every part's
+/// steps in order (so a card that asks first counts and names them all), and
+/// empty only when no part has a step.
+pub fn heard_plan_of(parts: Vec<(serde_json::Value, Option<Vec<flowship_core::obvious::Quick>>)>) -> HeardPlan {
+    let text = |plan: &serde_json::Value, key: &str| plan.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let steps = |plan: &serde_json::Value| plan.get("steps").and_then(|s| s.as_array()).cloned().unwrap_or_default();
+    let all: Vec<serde_json::Value> = parts.iter().flat_map(|(plan, _)| steps(plan)).collect();
+    let mut view = parts.first().map(|(plan, _)| plan.clone()).unwrap_or_default();
+    if let Some(map) = view.as_object_mut() {
+        map.insert("steps".into(), serde_json::Value::Array(all.clone()));
+    }
+    let legs: Vec<HeardLeg> = parts.into_iter().map(|(plan, quicks)| HeardLeg { id: text(&plan, "id"), empty: steps(&plan).is_empty(), quicks }).collect();
+    HeardPlan { id: legs.first().map(|leg| leg.id.clone()).unwrap_or_default(), view, empty: all.is_empty(), legs }
 }
 
 /// Why a heard request waits for the person in the approval queue.
@@ -700,10 +734,36 @@ impl HeardHost for AppHeard {
     }
 
     async fn plan(&self, request: &str) -> Result<HeardPlan, String> {
+        // Obvious mode: the parts are read on this computer. An obvious part's plan is its recipe; only what is
+        // left for the full agent is planned by a model. Every part is planned before any runs, so a card that
+        // asks first can say all of it, and a heard request never starts half of itself.
+        if let Some(legs) = obvious::read_parts(&self.app, request).await.map(obvious::legs) {
+            let mut plans = Vec::new();
+            for leg in legs {
+                let planned = match leg {
+                    Leg::Quick { text, quicks } => crate::agent::quick_plan(&self.app, &text, &quicks, Origin::Heard).map(|plan| (plan, Some(quicks))),
+                    Leg::Rest { text } => crate::agent::plan_request(&self.app, text, None, Origin::Heard).await.map(|plan| (plan, None)),
+                };
+                match planned {
+                    Ok((plan, quicks)) => {
+                        crate::agent::mark_wake(&plan.id);
+                        plans.push((serde_json::to_value(&plan).unwrap_or_default(), quicks));
+                    }
+                    Err(e) => {
+                        if let Some(state) = self.state() {
+                            state.bubble.error(e.clone());
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            log::info!("wake: a heard request in {} part(s), with Obvious mode", plans.len());
+            return Ok(heard_plan_of(plans));
+        }
         match crate::agent::plan_request(&self.app, request.to_string(), None, Origin::Heard).await {
             Ok(plan) => {
                 crate::agent::mark_wake(&plan.id);
-                Ok(HeardPlan { id: plan.id.clone(), empty: plan.steps.is_empty(), view: serde_json::to_value(&plan).unwrap_or_default() })
+                Ok(HeardPlan { id: plan.id.clone(), empty: plan.steps.is_empty(), view: serde_json::to_value(&plan).unwrap_or_default(), legs: Vec::new() })
             }
             Err(e) => {
                 if let Some(state) = self.state() {
@@ -720,6 +780,9 @@ impl HeardHost for AppHeard {
     }
 
     async fn run(&self, plan: &HeardPlan) {
+        if !plan.legs.is_empty() {
+            return self.run_legs(plan).await;
+        }
         if let Some(state) = self.state() {
             state.bubble.finish(crate::bubble::BubbleState::Inserted, Some(format!("{} is on it", crate::brand::assistant_name())), Duration::from_millis(1600));
         }
@@ -736,6 +799,40 @@ impl HeardHost for AppHeard {
 
     fn stop_run(&self, plan: &HeardPlan) {
         crate::agent::stop_plan(&self.app, &plan.id);
+        // Every part of it: the one that runs, and the ones that have not started.
+        for leg in plan.legs.iter().filter(|leg| leg.id != plan.id) {
+            crate::agent::stop_plan(&self.app, &leg.id);
+        }
+    }
+}
+
+impl AppHeard {
+    /// Runs the parts of a heard request in the order they were said. Each
+    /// is a heard plan of its own: no mode from the words, Auto at most, and
+    /// a step that needs the person's OK waits in the queue with Allow and
+    /// Deny only. Stop, Esc and a locked screen end all of it (`stop_run`).
+    async fn run_legs(&self, plan: &HeardPlan) {
+        let legs: Vec<&HeardLeg> = plan.legs.iter().filter(|leg| !leg.empty).collect();
+        // An obvious part shows its own line when it is done, a moment from now.
+        if legs.first().is_some_and(|leg| leg.quicks.is_none())
+            && let Some(state) = self.state()
+        {
+            state.bubble.finish(crate::bubble::BubbleState::Inserted, Some(format!("{} is on it", crate::brand::assistant_name())), Duration::from_millis(1600));
+        }
+        let mut ends = Vec::new();
+        for (i, leg) in legs.iter().enumerate() {
+            let end = obvious::run_leg(&self.app, &leg.id, None, i + 1 < legs.len()).await;
+            if let Some(quicks) = &leg.quicks {
+                obvious::show_quick_end(&self.app, quicks, &end);
+            }
+            let stopped = end == obvious::LegEnd::Stopped;
+            ends.push(end);
+            if stopped {
+                break;
+            }
+        }
+        // How each part ended, never its words or a reason a model wrote from them.
+        log::info!("wake: the heard request's parts ended ({})", obvious::ends_line(&ends));
     }
 }
 
@@ -773,6 +870,14 @@ fn run(app: &AppHandle, wake: Wake, dictated: Dictated) {
     let app = app.clone();
     log::info!("wake: an Agent request{}", if wake.mode.is_some() { ", with its mode" } else { "" });
     tauri::async_runtime::spawn(async move {
+        // Obvious mode: read on this computer, before anything is planned.
+        if let Some(legs) = obvious::read_parts(&app, &wake.request).await.map(obvious::legs) {
+            // The obvious parts run at once from their recipes; the rest goes to the full agent, in the order said.
+            let host = obvious::PersonRelay { app: app.clone(), mode: mode_of(wake.mode), context: context_for(&dictated) };
+            let ends = obvious::relay(&host, &legs).await;
+            log::info!("wake: Obvious mode ran {} part(s) ({})", legs.len(), obvious::ends_line(&ends));
+            return;
+        }
         let plan = match crate::agent::plan_request(&app, wake.request.clone(), context_for(&dictated), Origin::Person).await {
             Ok(plan) => plan,
             Err(e) => {
@@ -920,7 +1025,7 @@ mod tests {
             }
             tokio::time::sleep(self.plan_takes).await;
             self.note("planned");
-            Ok(HeardPlan { id: "plan-1".into(), view: json!({}), empty: self.empty_plan })
+            Ok(HeardPlan { id: "plan-1".into(), view: json!({}), empty: self.empty_plan, legs: Vec::new() })
         }
         fn show(&self, _plan: &HeardPlan) {
             self.note("show");
@@ -1069,17 +1174,17 @@ mod tests {
 
         // The cards, as the queue shows them: a heard request's own question (Allow and Deny only, the
         // heard mark, a scope no standing answer is kept for), with what was heard and what Allow does.
-        let plan = HeardPlan { id: "p7".into(), view: json!({ "steps": [{ "title": "Open Mail" }, { "title": "Write to Sam" }, { "title": "Send it" }] }), empty: false };
+        let plan = HeardPlan { id: "p7".into(), view: json!({ "steps": [{ "title": "Open Mail" }, { "title": "Write to Sam" }, { "title": "Send it" }] }), empty: false, legs: Vec::new() };
         let card = held_request("Flow", Held::Confirm, "send Sam the report", Some(&plan), "heard-p7");
         assert_eq!(card.title, "Run what Flow heard?");
         assert_eq!(card.detail, "Flow heard: \u{201c}send Sam the report\u{201d}. It would take 3 steps, starting with \u{201c}Open Mail\u{201d}. You chose to see what Flow hears before it runs.");
         assert!(card.scope.origin.heard() && !card.offers_allow_all() && card.scope.name == "heard:heard-p7" && card.id == "heard-p7");
-        let one = HeardPlan { id: "p8".into(), view: json!({ "steps": [{ "title": "Open Mail" }] }), empty: false };
+        let one = HeardPlan { id: "p8".into(), view: json!({ "steps": [{ "title": "Open Mail" }] }), empty: false, legs: Vec::new() };
         assert_eq!(
             held_request("Flow", Held::Confirm, "open Mail", Some(&one), "heard-p8").detail,
             "Flow heard: \u{201c}open Mail\u{201d}. It would take one step: \u{201c}Open Mail\u{201d}. You chose to see what Flow hears before it runs."
         );
-        let cannot = held_request("Flow", Held::Cannot, "book a flight", Some(&HeardPlan { id: "p9".into(), view: json!({}), empty: true }), "heard-p9");
+        let cannot = held_request("Flow", Held::Cannot, "book a flight", Some(&HeardPlan { id: "p9".into(), view: json!({}), empty: true, legs: Vec::new() }), "heard-p9");
         assert_eq!(cannot.title, "Open this request on the Agent screen?");
         assert_eq!(cannot.detail, "Flow heard: \u{201c}book a flight\u{201d}. Flow cannot do it by itself. The Agent screen says why.");
         let code = held_request("Flow", Held::Code, "fix the failing test", None, "heard-code-1");
@@ -1150,6 +1255,71 @@ mod tests {
             }
             assert!(!slot.stop() && !slot.busy(), "nothing is waiting any more");
         }
+    }
+
+    /// Obvious mode and a heard request (L13): the request's parts are read
+    /// where the plan is made, which `heard_flow` reaches only after the
+    /// pause, so an obvious part gets the same pause and Stop as anything
+    /// else, and nothing reads or runs it before.
+    #[test]
+    fn wake_heard_obvious_parts_are_read_only_after_the_pause() {
+        let wake: String = include_str!("wake.rs").split("mod tests").next().unwrap_or_default().to_string();
+        // Two places read the parts: the heard plan, and the person's own request.
+        assert_eq!(wake.matches("obvious::read_parts(").count(), 2);
+        let heard_plan = wake.split("async fn plan(&self, request: &str) -> Result<HeardPlan, String> {").nth(1).expect("AppHeard::plan");
+        assert!(heard_plan.split("fn show(&self").next().unwrap_or_default().contains("obvious::read_parts(&self.app, request)"));
+        let person = wake.split("fn run(app: &AppHandle, wake: Wake, dictated: Dictated) {").nth(1).expect("the person's own run");
+        assert!(person.contains("obvious::read_parts(&app, &wake.request)"));
+        // What the listener heard enters through `hand_heard`, which reads no parts and starts nothing but the flow.
+        let hand_heard = wake.split("pub fn hand_heard(").nth(1).and_then(|rest| rest.split("\n}\n").next()).expect("hand_heard");
+        assert!(!hand_heard.contains("obvious") && !hand_heard.contains("quick_plan") && hand_heard.contains("heard_flow(&host, &wake.request, code, &HEARD, HEARD_PAUSE, HEARD_TICK)"));
+        // The flow itself: an obvious request stopped in its pause was never planned and never ran.
+        let slot = HeardSlot::new();
+        let host = Fake::new();
+        let end = tauri::async_runtime::block_on(async {
+            let stop = async {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                assert!(slot.stop(), "the request was waiting in its pause");
+            };
+            let both = async { tokio::join!(heard_flow(&host, "play some Christmas music", false, &slot, PAUSE, TICK), stop).0 };
+            tokio::time::timeout(Duration::from_secs(10), both).await.expect("the heard flow ends")
+        });
+        assert_eq!(end, HeardEnd::Stopped);
+        assert_eq!(host.names(), vec!["pause", "stopped"], "shown with Stop, and nothing else");
+        // Left alone, it is planned only when the pause is over.
+        let host = Fake::new();
+        let started = Instant::now();
+        let end = tauri::async_runtime::block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), heard_flow(&host, "play some Christmas music", false, &HeardSlot::new(), PAUSE, TICK)).await.expect("the heard flow ends")
+        });
+        assert_eq!(end, HeardEnd::Ran);
+        assert!(host.at("plan").expect("planned").duration_since(started) >= PAUSE, "nothing before the pause ends");
+    }
+
+    /// A heard request in parts is one request to the flow: its card counts
+    /// every part's steps, its id is the first part's, and it is empty only
+    /// when no part can do anything.
+    #[test]
+    fn wake_heard_request_in_parts_is_one_plan_to_the_flow() {
+        use flowship_core::obvious::{Control, Quick};
+        let music = json!({ "id": "q1", "request": "pause the music", "steps": [{ "title": "Pause the music" }] });
+        let rest = json!({ "id": "p2", "request": "tidy my Downloads folder", "steps": [{ "title": "List files in Downloads" }, { "title": "Make a folder" }] });
+        let plan = heard_plan_of(vec![(music.clone(), Some(vec![Quick::Control(Control::Pause)])), (rest, None)]);
+        assert_eq!((plan.id.as_str(), plan.empty, plan.legs.len()), ("q1", false, 2));
+        assert_eq!(plan.legs.iter().map(|leg| (leg.id.as_str(), leg.quicks.is_some(), leg.empty)).collect::<Vec<_>>(), vec![("q1", true, false), ("p2", false, false)]);
+        assert_eq!(plan.view["steps"].as_array().map(Vec::len), Some(3));
+        let card = held_request("Flow", Held::Confirm, "pause the music and then tidy my Downloads folder", Some(&plan), "heard-q1");
+        assert_eq!(
+            card.detail,
+            "Flow heard: \u{201c}pause the music and then tidy my Downloads folder\u{201d}. It would take 3 steps, starting with \u{201c}Pause the music\u{201d}. You chose to see what Flow hears before it runs."
+        );
+        assert!(card.scope.origin.heard() && !card.offers_allow_all(), "Allow and Deny only, as for every heard request");
+        // The rest cannot be done: the part that can still runs, and the request is not empty.
+        let cannot = json!({ "id": "p3", "steps": [] });
+        let plan = heard_plan_of(vec![(music, Some(vec![Quick::Control(Control::Pause)])), (cannot.clone(), None)]);
+        assert!(!plan.empty && plan.legs[1].empty);
+        // Nothing can be done at all.
+        assert!(heard_plan_of(vec![(cannot, None)]).empty);
     }
 
     #[test]
@@ -1417,9 +1587,13 @@ mod tests {
     /// The listener's requests enter in one place, as heard, and nothing else is.
     #[test]
     fn wake_heard_enters_in_one_place_with_its_origin() {
+        // (Obvious mode's part of this is checked below and in `wake_heard_obvious_parts_are_read_only_after_the_pause`.)
         let wake: String =
             include_str!("wake.rs").split("mod tests").next().unwrap_or_default().lines().filter(|l| !l.trim_start().starts_with("//")).flat_map(str::split_whitespace).collect::<Vec<_>>().join(" ");
-        assert_eq!(wake.matches("Origin::Heard").count(), 2, "the heard plan and the heard Code draft, both inside AppHeard");
+        assert_eq!(wake.matches("Origin::Heard").count(), 4, "the heard plan, the heard Code draft, and the two kinds of parts Obvious mode cuts a heard request into, all inside AppHeard");
+        assert!(wake.contains("crate::agent::quick_plan(&self.app, &text, &quicks, Origin::Heard)"), "an obvious part of a heard request is a heard plan");
+        assert!(wake.contains("crate::agent::plan_request(&self.app, text, None, Origin::Heard)"), "and so is the rest of it");
+        assert!(wake.contains("obvious::run_leg(&self.app, &leg.id, None,"), "no mode from the words for a part either");
         assert!(wake.contains("plan_request(&self.app, request.to_string(), None, Origin::Heard)"));
         assert!(wake.contains("open_code(&self.app, request.to_string(), Origin::Heard)"));
         assert!(wake.contains("crate::agent::run_plan(&self.app, &plan.id, None)"), "no mode from the words");
