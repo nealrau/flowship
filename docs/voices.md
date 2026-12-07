@@ -63,7 +63,7 @@ Time from asking for a reply to its first sound, through the worker, the helper 
 
 | | First sound |
 |---|---|
-| 0.2.1 | 28 to 38 ms |
+| Before voice shaping | 28 to 38 ms |
 | Now, default tuning | 28 to 39 ms |
 | Now, every control moved | 28 to 42 ms |
 

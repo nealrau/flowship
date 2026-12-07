@@ -982,7 +982,7 @@ mod tests {
 
     #[test]
     fn a_settings_file_from_before_tunings_gives_its_pace_to_every_voice() {
-        // As 0.2.1 wrote it: one pace, no `voices`.
+        // As 0.2.0 and earlier wrote it: one pace, no `voices`.
         let mut old = serde_json::to_value(Settings::default()).unwrap();
         old["voicePace"] = json!(1.45);
         old["agentVoice"] = json!("phonon-zoey");
