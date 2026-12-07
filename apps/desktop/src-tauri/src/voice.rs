@@ -1,7 +1,7 @@
 //! Flow's voice (D68, D70): Agent replies spoken aloud, always shown on screen
 //! too. Two backends sit behind one trait:
 //!
-//! - Phonon 31M English (`phonon`): five stock voices on one local model, made
+//! - Phonon 31M English (`phonon`): five voices on one local model, made
 //!   by the `flowship-voice` worker process (D73), which closes when Flow has
 //!   been quiet for a while so its memory goes back to the system. Ready once
 //!   the files are downloaded (pinned in `models.rs`) and this build ships the
@@ -10,6 +10,10 @@
 //!   whenever the chosen voice is not ready, and for a reply Phonon could not
 //!   start.
 //!
+//! Each voice has its own tuning (pace, pitch, expressiveness, volume;
+//! `settings::voices`), turned into what the model, the worker and the player
+//! are asked for in `delivery` (docs/voices.md).
+//!
 //! Progress goes out as 'speech' events (`SpeechState`); word ranges are
 //! UTF-16 offsets, the same as JavaScript string indices. Speech stops on
 //! Esc, on Stop, when the user starts dictating, and when a new reply starts.
@@ -17,9 +21,12 @@
 //! reply that was cut off never ends the one that replaced it, even when both
 //! carry the same id (a plan's replies, the preview).
 
+mod delivery;
 mod phonon;
 
+use crate::settings::voices::VoiceTuning;
 use crate::state::AppState;
+use delivery::MacDelivery;
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -74,24 +81,39 @@ pub struct SpeechState {
     pub voice_id: String,
 }
 
-/// The five stock voices (decision D70), calm to playful. Descriptions match lib/voices.ts.
-const PHONON_VOICES: &[(&str, &str, &str, &str)] = &[
-    ("phonon-hadley", "Hadley", "en-US", "Settled, even, and kind."),
-    ("phonon-preston", "Preston", "en-US", "Steady and focused, with a low, calm core."),
-    ("phonon-hugh", "Hugh", "en-GB", "Soft and close, with lively pitch."),
-    ("phonon-bryony", "Bryony", "en-GB", "Warm and brisk, with a light lift."),
-    ("phonon-zoey", "Zoey", "en-US", "Playful and upbeat."),
+/// The five voices (decision D70), calm to playful: id, name, locale, a line on
+/// its character, and its middle pitch in Hz (measured on this model, docs/voices.md),
+/// which the worker centres the melody on. Descriptions match lib/voices.ts.
+const PHONON_VOICES: &[(&str, &str, &str, &str, f64)] = &[
+    ("phonon-hadley", "Hadley", "en-US", "Settled and kind, bright and clear.", 180.0),
+    ("phonon-preston", "Preston", "en-US", "Low and steady, calm and focused.", 126.0),
+    ("phonon-hugh", "Hugh", "en-GB", "Soft and close, with a lively lilt.", 150.0),
+    ("phonon-bryony", "Bryony", "en-GB", "Warm and brisk, with a light lift.", 187.0),
+    ("phonon-zoey", "Zoey", "en-US", "Playful and upbeat, quick and high.", 197.0),
 ];
+
+/// Every voice id, the Mac voice last.
+pub fn voice_ids() -> Vec<&'static str> {
+    PHONON_VOICES.iter().map(|(id, ..)| *id).chain([APPLE_VOICE]).collect()
+}
+
+/// The middle pitch of a Phonon voice, in Hz.
+fn center_hz(voice_id: &str) -> Option<f64> {
+    PHONON_VOICES.iter().find(|(id, ..)| *id == voice_id).map(|(.., hz)| *hz)
+}
+
+/// The longest line the preview says, in characters.
+const MAX_PREVIEW: usize = 600;
 
 /// One spoken reply, already rewritten for listening.
 pub struct SpeakRequest {
     /// This utterance's id for the helper and its events.
     pub token: String,
     pub text: String,
-    /// 0.8 to 1.2.
-    pub pace: f64,
     /// Which Phonon voice; the Mac voice is picked by the helper.
     pub voice_id: String,
+    /// How the voice is set: pace, pitch, expressiveness and volume.
+    pub tuning: VoiceTuning,
 }
 
 /// A way to speak. Progress comes back as events the module turns into 'speech'.
@@ -128,7 +150,9 @@ impl Backend for AppleBackend {
     fn speak<'a>(&'a self, app: &'a AppHandle, request: &'a SpeakRequest) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let state = app.try_state::<AppState>().ok_or("The app is still starting.")?;
-            let params = json!({ "id": request.token, "text": request.text, "rate": request.pace });
+            // An older helper ignores `pitch` and `volume` and speaks at its own.
+            let mac = MacDelivery::of(&request.tuning);
+            let params = json!({ "id": request.token, "text": request.text, "rate": mac.rate, "pitch": mac.pitch, "volume": mac.volume });
             state.engine.request("voice.speak", params, Duration::from_secs(5)).await.map(|_| ()).map_err(|e| format!("The Mac voice could not speak: {e}"))
         })
     }
@@ -203,7 +227,7 @@ impl VoiceState {
 pub fn list(app: &AppHandle) -> Vec<VoiceInfo> {
     let mut out: Vec<VoiceInfo> = PHONON_VOICES
         .iter()
-        .map(|(id, name, locale, description)| VoiceInfo {
+        .map(|(id, name, locale, description, _)| VoiceInfo {
             id: id.to_string(),
             name: name.to_string(),
             description: description.to_string(),
@@ -216,7 +240,7 @@ pub fn list(app: &AppHandle) -> Vec<VoiceInfo> {
     out.push(VoiceInfo {
         id: APPLE_VOICE.into(),
         name: "Mac voice".into(),
-        description: "A natural Enhanced or Premium voice from System Settings, if one is installed. Flow never uses the basic compact voices.".into(),
+        description: "The stand-in, from System Settings.".into(),
         locale: "system".into(),
         engine: "apple",
         model_id: None,
@@ -293,7 +317,7 @@ pub fn stop(app: &AppHandle) {
 }
 
 /// Makes `text` the reply being spoken, as a new utterance, and says so.
-fn start(app: &AppHandle, id: &str, text: &str, voice_id: &str, pace: f64) -> SpeakRequest {
+fn start(app: &AppHandle, id: &str, text: &str, voice_id: &str, tuning: VoiceTuning) -> SpeakRequest {
     let token = crate::db::new_id();
     let state = SpeechState { id: id.to_string(), text: text.to_string(), state: SpeechStatus::Speaking, range: None, voice_id: voice_id.to_string() };
     if let Some(voice) = app.try_state::<VoiceState>() {
@@ -302,12 +326,14 @@ fn start(app: &AppHandle, id: &str, text: &str, voice_id: &str, pace: f64) -> Sp
     }
     emit(app, &state);
     crate::escape::set_speaking(true);
-    SpeakRequest { token, text: text.to_string(), pace, voice_id: voice_id.to_string() }
+    SpeakRequest { token, text: text.to_string(), voice_id: voice_id.to_string(), tuning }
 }
 
-/// Says `raw` (rewritten for listening) with the chosen voice or the given one.
-/// A new reply interrupts the last.
-pub async fn speak(app: &AppHandle, id: String, raw: &str, voice: Option<String>) -> Result<(), String> {
+/// Says `raw` (rewritten for listening) with the chosen voice or the given one,
+/// tuned as that voice is saved or as `tuning` says. A new reply interrupts the
+/// last. When the Mac voice stands in for a voice that is not ready, it follows
+/// that voice's pace, pitch and volume.
+pub async fn speak(app: &AppHandle, id: String, raw: &str, voice: Option<String>, tuning: Option<VoiceTuning>) -> Result<(), String> {
     let text = flowship_core::spoken::for_speech(raw);
     // The helper cuts off its own last utterance when the next one starts; here
     // the old reply just ends, and any Phonon generation stops.
@@ -318,16 +344,17 @@ pub async fn speak(app: &AppHandle, id: String, raw: &str, voice: Option<String>
     }
     let settings = app.try_state::<AppState>().ok_or("The app is still starting.")?.settings.get();
     let chosen = voice.unwrap_or(settings.agent_voice);
+    let tuning = tuning.map_or_else(|| settings.voices.tuning(&chosen), VoiceTuning::normalized);
     let apple_ready = AppleBackend.ready(app, APPLE_VOICE);
     let voice_id = effective_voice(&chosen, PhononBackend.ready(app, &chosen), apple_ready).ok_or("No voice can speak on this computer yet.")?;
     let backend: &dyn Backend = if voice_id == APPLE_VOICE { &AppleBackend } else { &PhononBackend };
-    let request = start(app, &id, &text, voice_id, settings.voice_pace);
+    let request = start(app, &id, &text, voice_id, tuning);
     match backend.speak(app, &request).await {
         Ok(()) => Ok(()),
         // Phonon could not start this reply (it played nothing): the Mac voice says it.
         Err(e) if voice_id != APPLE_VOICE && apple_ready && is_speaking(app, &request.token) => {
             log::info!("voice: {} did not speak ({e}); using the Mac voice", crate::brand::with_real(VOICE_MODEL_ID, "Phonon"));
-            let retry = start(app, &id, &text, APPLE_VOICE, settings.voice_pace);
+            let retry = start(app, &id, &text, APPLE_VOICE, tuning);
             AppleBackend.speak(app, &retry).await.inspect_err(|_| finish(app, Some(&retry.token), SpeechStatus::Stopped))
         }
         Err(e) => {
@@ -345,7 +372,7 @@ pub fn say_reply(app: &AppHandle, plan_id: &str, reply: &str) {
     }
     let (app, id, reply) = (app.clone(), plan_id.to_string(), reply.to_string());
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = speak(&app, id, &reply, None).await {
+        if let Err(e) = speak(&app, id, &reply, None, None).await {
             log::info!("voice: a reply was not spoken: {e}");
         }
     });
@@ -400,17 +427,27 @@ pub async fn voice_list(app: AppHandle) -> Result<Vec<VoiceInfo>, String> {
     Ok(list(&app))
 }
 
-/// Says the sample line in a voice. A voice that is not ready falls back to
-/// the Mac voice, like a reply would.
+/// What the preview says: the line the person typed, or the sample line when there is none.
+pub fn preview_line(text: Option<&str>) -> String {
+    match text.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(typed) => typed.chars().take(MAX_PREVIEW).collect(),
+        None => SAMPLE_LINE.into(),
+    }
+}
+
+/// Says a line in a voice: `text`, or the sample line when it is empty, with
+/// `tuning` when given (the sliders as they stand, saved or not), otherwise
+/// the voice's saved tuning. A voice that is not ready falls back to the Mac
+/// voice, like a reply would.
 #[tauri::command(rename_all = "camelCase")]
-pub async fn voice_preview(app: AppHandle, voice_id: String) -> Result<(), String> {
-    speak(&app, "preview".into(), SAMPLE_LINE, Some(voice_id)).await
+pub async fn voice_preview(app: AppHandle, voice_id: String, text: Option<String>, tuning: Option<VoiceTuning>) -> Result<(), String> {
+    speak(&app, "preview".into(), &preview_line(text.as_deref()), Some(voice_id), tuning).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn voice_speak(app: AppHandle, text: String, id: Option<String>, voice_id: Option<String>) -> Result<(), String> {
     let id = id.filter(|i| !i.trim().is_empty()).unwrap_or_else(crate::db::new_id);
-    speak(&app, id, &text, voice_id).await
+    speak(&app, id, &text, voice_id, None).await
 }
 
 #[tauri::command]
@@ -422,6 +459,14 @@ pub async fn voice_stop(app: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview_says_what_was_typed_or_the_sample_line() {
+        assert_eq!(preview_line(None), SAMPLE_LINE);
+        assert_eq!(preview_line(Some("  \n ")), SAMPLE_LINE);
+        assert_eq!(preview_line(Some("  Good morning.  ")), "Good morning.");
+        assert_eq!(preview_line(Some(&"a".repeat(5000))).chars().count(), MAX_PREVIEW);
+    }
 
     #[test]
     fn the_chosen_voice_falls_back_to_the_mac_voice() {
@@ -448,6 +493,14 @@ mod tests {
         let ids: Vec<&str> = PHONON_VOICES.iter().map(|(id, ..)| *id).collect();
         assert_eq!(ids, ["phonon-hadley", "phonon-preston", "phonon-hugh", "phonon-bryony", "phonon-zoey"]);
         assert!(ids.contains(&crate::settings::DEFAULT_VOICE));
+        assert_eq!(voice_ids(), [ids.as_slice(), &[APPLE_VOICE]].concat());
+        // Every voice has a name, a line on its character, and a middle pitch a voice can have.
+        for (id, name, _, description, hz) in PHONON_VOICES {
+            assert!(!name.is_empty() && description.ends_with('.') && description.len() > 30, "{id}");
+            assert_eq!(center_hz(id), Some(*hz));
+            assert!((70.0..=420.0).contains(hz), "{id}");
+        }
+        assert_eq!(center_hz(APPLE_VOICE), None);
         let info = VoiceInfo { id: "phonon-hugh".into(), name: "Hugh".into(), description: "d".into(), locale: "en-GB".into(), engine: "phonon", model_id: Some(VOICE_MODEL_ID), ready: false };
         assert_eq!(serde_json::to_value(&info).unwrap()["modelId"], VOICE_MODEL_ID);
     }

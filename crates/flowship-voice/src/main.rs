@@ -12,19 +12,34 @@
 //! |---|---|
 //! | `{"id":1,"method":"load","params":{"dir":"<model folder>"}}` | `{sampleRate, voices, loadMs}` |
 //! | `{"id":2,"method":"speak","params":{"text":"...","voice":"hadley"}}` | `{samples, stopped}`, after its `audio` events |
+//! | the same with any of `temperature`, `pitch`, `range`, `dynamics`, `gain`, `center` | the reply shaped (below) |
 //! | `{"id":3,"method":"stop","params":{"id":2}}` | `{}`; reply 2, if it is still being made, ends at its next piece (without `id`, whatever is being made) |
 //! | `{"id":4,"method":"shutdown"}` | `{}`, then the process exits; so does closing stdin |
 //!
 //! While a reply is made, `{"event":"audio","data":{"id":2,"pcm":"<base64>","samples":1920}}`
 //! carries each piece as 16-bit little-endian mono at `sampleRate`. A new
 //! `speak` ends the one before it. Errors are `{"id":..,"error":{code, message}}`.
+//!
+//! How a reply sounds (docs/voices.md). Every one is optional, and without
+//! them a reply is exactly what the model makes:
+//!
+//! | Param | Meaning |
+//! |---|---|
+//! | `temperature` | The model's sampling temperature, 0 to 1.2 (0.3 when missing): how much each moment may vary |
+//! | `pitch` | Semitones up or down. The audio gets shorter or longer by the same factor, so play it at pace / 2^(pitch/12) |
+//! | `range` | How far the melody moves: 1 as made, less flatter, more livelier |
+//! | `dynamics` | How far the loudness moves: 1 as made |
+//! | `gain` | Volume, 0 to 2: 1 as made |
+//! | `center` | The voice's middle pitch in Hz, so `range` is right from the first word |
 
+mod shape;
 mod unigram;
 
 use ptts::checkpoint::{Checkpoint, ResolveOptions};
 use ptts::preprocess::Lang;
 use ptts::synth::{DeviceKind, Quant, SpeechOptions, Synth};
 use serde_json::{Value, json};
+use shape::{Shape, Shaper};
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -84,19 +99,66 @@ pub fn load(dir: &Path) -> Result<Synth, String> {
     Ok(synth)
 }
 
+/// The model's own sampling temperature (ptts's default), and the most a request may ask for.
+pub const TEMPERATURE: f32 = 0.3;
+const MAX_TEMPERATURE: f32 = 1.2;
+
+/// How one reply should sound: the model's temperature and the shaping of its audio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Delivery {
+    pub temperature: f32,
+    pub shape: Shape,
+}
+
+impl Default for Delivery {
+    fn default() -> Self {
+        Delivery { temperature: TEMPERATURE, shape: Shape::default() }
+    }
+}
+
+impl Delivery {
+    /// From a `speak` request's params; anything missing stays as the model makes it.
+    pub fn from_params(params: &Value) -> Delivery {
+        let temperature = params.get("temperature").and_then(Value::as_f64).filter(|t| t.is_finite()).map_or(TEMPERATURE, |t| (t as f32).clamp(0.0, MAX_TEMPERATURE));
+        Delivery { temperature, shape: Shape::from_params(params) }
+    }
+}
+
 /// Makes speech for `text` in `voice` (a file name under voices/), handing each
 /// piece to `send` until it returns false. Returns false when it stopped early.
 /// Dropping the stream stops ptts's workers.
-pub fn generate(synth: &Synth, text: &str, voice: &str, mut send: impl FnMut(Vec<f32>) -> bool) -> Result<bool, String> {
-    let options = SpeechOptions::default().voice(voice);
+pub fn generate(synth: &Synth, text: &str, voice: &str, delivery: &Delivery, mut send: impl FnMut(Vec<f32>) -> bool) -> Result<bool, String> {
+    let options = SpeechOptions::default().voice(voice).temperature(delivery.temperature);
     let stream = synth.stream_with(text, &options).map_err(|e| format!("the voice could not start: {e}"))?;
+    let mut shaper = Shaper::new(delivery.shape, synth.sample_rate());
     for piece in stream {
         let pcm = piece.map_err(|e| format!("the voice stopped partway: {e}"))?;
-        if !send(pcm) {
+        let shaped = shaper.push(&pcm);
+        if !shaped.is_empty() && !send(shaped) {
             return Ok(false);
         }
     }
-    Ok(true)
+    let rest = shaper.finish();
+    Ok(rest.is_empty() || send(rest))
+}
+
+/// Holds back the one or two samples that would leave a piece's bytes short of
+/// a whole base64 group, so FlowShip can join pieces that are waiting together.
+#[derive(Default)]
+struct WholeGroups(Vec<f32>);
+
+impl WholeGroups {
+    /// `pcm` after whatever was held back, cut to a multiple of three samples.
+    fn take(&mut self, pcm: Vec<f32>) -> Vec<f32> {
+        let mut all = std::mem::take(&mut self.0);
+        all.extend(pcm);
+        self.0 = all.split_off(all.len() - all.len() % 3);
+        all
+    }
+
+    fn rest(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.0)
+    }
 }
 
 /// Mono samples as base64 16-bit little-endian PCM, the form the Swift helper plays.
@@ -187,6 +249,7 @@ impl Worker {
         self.current.store(id.as_u64().unwrap_or(0), Ordering::SeqCst);
         let text = params.get("text").and_then(Value::as_str).unwrap_or("").to_string();
         let voice = params.get("voice").and_then(Value::as_str).unwrap_or("").to_string();
+        let delivery = Delivery::from_params(params);
         let Some(synth) = self.model.lock().unwrap_or_else(|p| p.into_inner()).clone() else {
             return self.out.fail(&id, "not_loaded", "Load the model first.");
         };
@@ -199,14 +262,23 @@ impl Worker {
         let worker = self.clone();
         std::thread::spawn(move || {
             let mut samples = 0;
-            let made = generate(&synth, &text, &voice, |pcm| {
+            let mut groups = WholeGroups::default();
+            let mut audio = |pcm: Vec<f32>| {
+                if !pcm.is_empty() {
+                    samples += pcm.len();
+                    worker.out.event("audio", json!({ "id": id, "pcm": pcm16_base64(&pcm), "samples": pcm.len() }));
+                }
+            };
+            let made = generate(&synth, &text, &voice, &delivery, |pcm| {
                 if worker.generation.load(Ordering::SeqCst) != mine {
                     return false;
                 }
-                samples += pcm.len();
-                worker.out.event("audio", json!({ "id": id, "pcm": pcm16_base64(&pcm), "samples": pcm.len() }));
+                audio(groups.take(pcm));
                 true
             });
+            if matches!(made, Ok(true)) {
+                audio(groups.rest());
+            }
             match made {
                 Ok(finished) => worker.out.respond(&id, json!({ "samples": samples, "stopped": !finished })),
                 Err(message) => worker.out.fail(&id, "voice_error", &message),
@@ -247,6 +319,31 @@ mod tests {
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
         // 0, full scale up, full scale down (clamped), NaN as silence.
         assert_eq!(pcm16_base64(&[0.0, 1.0, -2.0, f32::NAN]), base64(&[0, 0, 0xFF, 0x7F, 0x01, 0x80, 0, 0]));
+    }
+
+    #[test]
+    fn a_request_without_delivery_params_is_what_the_model_makes() {
+        assert_eq!(Delivery::from_params(&json!({ "text": "hi", "voice": "hadley" })), Delivery::default());
+        assert_eq!(Delivery::default().temperature, TEMPERATURE);
+        let asked = Delivery::from_params(&json!({ "temperature": 0.7, "pitch": -2, "range": 1.8, "dynamics": 1.4, "gain": 0.5, "center": 126 }));
+        assert_eq!(asked, Delivery { temperature: 0.7, shape: Shape { pitch: -2.0, range: 1.8, dynamics: 1.4, gain: 0.5, center: Some(126.0) } });
+        // Out of range or not a number: kept in range, or left as made.
+        assert_eq!(Delivery::from_params(&json!({ "temperature": 9 })).temperature, MAX_TEMPERATURE);
+        assert_eq!(Delivery::from_params(&json!({ "temperature": -1 })).temperature, 0.0);
+        assert_eq!(Delivery::from_params(&json!({ "temperature": "warm" })).temperature, TEMPERATURE);
+    }
+
+    #[test]
+    fn pieces_go_out_in_whole_base64_groups() {
+        let mut groups = WholeGroups::default();
+        let first = groups.take(vec![0.1; 1000]);
+        assert_eq!(first.len(), 999);
+        let second = groups.take(vec![0.2; 1000]);
+        assert_eq!((second.len(), second[0], second[1]), (999, 0.1, 0.2));
+        assert!(groups.take(vec![0.3]).len() == 3);
+        assert!(groups.take(vec![0.4]).is_empty());
+        assert_eq!(groups.rest(), vec![0.4]);
+        assert!(groups.rest().is_empty());
     }
 
     fn worker() -> Arc<Worker> {
@@ -294,7 +391,7 @@ mod tests {
                 let started = Instant::now();
                 let mut first = None;
                 let mut samples: Vec<f32> = Vec::new();
-                generate(&synth, text, voice, |pcm| {
+                generate(&synth, text, voice, &Delivery::default(), |pcm| {
                     first.get_or_insert_with(|| started.elapsed().as_secs_f64() * 1000.0);
                     samples.extend(pcm);
                     true

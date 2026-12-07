@@ -5,6 +5,7 @@
  */
 import { useCallback, useContext, useEffect, useState } from 'react';
 import { bridge } from '@/bridge';
+import { voiceDefaults } from '@/bridge/areas/voices';
 import type { Settings, SpeechState } from '@/bridge/types';
 import { MainContext } from '../context';
 import { createStore, useStore } from './store';
@@ -29,11 +30,20 @@ export function splitAtRange(text: string, range: [number, number] | undefined):
   return [text.slice(0, a), text.slice(a, b), text.slice(b)];
 }
 
-type VoiceSettings = Pick<Settings, 'speakReplies' | 'agentVoice' | 'voicePace'>;
+type VoiceSettings = Pick<Settings, 'speakReplies' | 'agentVoice' | 'voices'>;
 
-const FALLBACK: VoiceSettings = { speakReplies: true, agentVoice: 'phonon-hadley', voicePace: 1.2 };
+const FALLBACK: VoiceSettings = { speakReplies: true, agentVoice: 'phonon-hadley', voices: voiceDefaults };
 
-/** speakReplies, agentVoice and voicePace. Inside the main window the shared settings copy is the source; elsewhere the bridge. */
+const pick = (s: Partial<Settings> | null | undefined): VoiceSettings => ({
+  speakReplies: s?.speakReplies ?? FALLBACK.speakReplies,
+  agentVoice: s?.agentVoice ?? FALLBACK.agentVoice,
+  voices: s?.voices ?? FALLBACK.voices,
+});
+
+/**
+ * speakReplies, agentVoice and each voice's tuning. Inside the main window the shared settings copy is the source;
+ * elsewhere the bridge. A patch with `voices` carries one voice's tuning (withTuning), which the app merges into the others.
+ */
 export function useVoiceSettings(): [VoiceSettings, (patch: Partial<VoiceSettings>) => void, boolean] {
   const main = useContext(MainContext);
   const [own, setOwn] = useState<VoiceSettings | null>(null);
@@ -42,7 +52,7 @@ export function useVoiceSettings(): [VoiceSettings, (patch: Partial<VoiceSetting
     let live = true;
     bridge.settings
       .get()
-      .then((s) => live && setOwn({ speakReplies: s.speakReplies ?? true, agentVoice: s.agentVoice ?? FALLBACK.agentVoice, voicePace: s.voicePace ?? 1.2 }))
+      .then((s) => live && setOwn(pick(s)))
       .catch(() => {});
     return () => {
       live = false;
@@ -58,9 +68,6 @@ export function useVoiceSettings(): [VoiceSettings, (patch: Partial<VoiceSetting
     },
     [main],
   );
-  const shared = main?.settings;
-  const value: VoiceSettings = main
-    ? { speakReplies: shared?.speakReplies ?? true, agentVoice: shared?.agentVoice ?? FALLBACK.agentVoice, voicePace: shared?.voicePace ?? 1.2 }
-    : (own ?? FALLBACK);
-  return [value, save, main ? Boolean(shared) : Boolean(own)];
+  const value = main ? pick(main.settings) : (own ?? FALLBACK);
+  return [value, save, main ? Boolean(main.settings) : Boolean(own)];
 }

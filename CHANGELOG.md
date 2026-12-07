@@ -8,6 +8,10 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+### Added
+
+- You can shape how Flow sounds. Settings, Agent, Voice now shows the five voices with a line on each one's character and a Preview, and four sliders for the chosen voice: Pace, Pitch, Expressiveness (from flat and calm to lively) and Volume, each with a reset. Type any line and press Play to hear it with the sliders as they stand. Every voice keeps its own settings, and the pace you had set carries over to all of them. The Mac voice, which stands in while the voices download, follows pace, pitch and volume. Replies start as fast as before. [Flow's voices](docs/voices.md).
+
 ## [0.2.1] - 2026-12-06
 
 A bug update, the first Windows installer, a Prompt Mode that fits each request and assistant, and names Flow keeps learning from your folders.
