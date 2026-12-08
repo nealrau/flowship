@@ -8,6 +8,11 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- Flow stopped part way through a long screen task, such as a 33-question formative, and offered to "keep going" instead of finishing. It now works until the whole task is done. A reply that stops early with work left is sent back to the model to carry on; Flow still stops for a step only you can take, such as a sign-in, a payment, or the final Submit.
+- A second FlowShip appeared in the Dock the first time Flow looked at the screen during a task. That was the speech engine, which lives inside the app and was shown as an app of its own once FlowShip got its Dock icon. It now always stays in the background.
+
 ## [0.2.3] - 2026-12-07
 
 Flow tells a request from dictation without the wake word, reads a browser's tabs while a video plays in full screen, and no longer opens an app that is already open.

@@ -495,6 +495,16 @@ pub fn microphone_state(status: &str) -> crate::platform::PermissionState {
 mod tests {
     use super::*;
 
+    /// The app has a Dock icon, so its bundle has no LSUIElement. The engine lives in the same bundle and
+    /// talks to the window server when Flow looks at the screen; without its own LSUIElement it checks in as
+    /// a second FlowShip in the Dock.
+    #[test]
+    fn the_engine_never_shows_in_the_dock() {
+        let plist = include_str!("../../engine/Support/Info.plist");
+        let at = plist.find("<key>LSUIElement</key>").expect("the engine's Info.plist sets LSUIElement");
+        assert!(plist[at..].trim_start_matches("<key>LSUIElement</key>").trim_start().starts_with("<true/>"));
+    }
+
     #[test]
     fn maps_microphone_states() {
         use crate::platform::PermissionState;
