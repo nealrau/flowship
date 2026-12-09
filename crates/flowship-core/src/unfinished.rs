@@ -59,19 +59,7 @@ const EARLY: &[&str] = &[
 ];
 
 /// Words that name a step only the user can take: a stop for them, never one to push past.
-const BLOCKED: &[&str] = &[
-    "sign in",
-    "signed in",
-    "sign-in",
-    "log in",
-    "logged in",
-    "password",
-    "captcha",
-    "verification code",
-    "two-factor",
-    "payment",
-    "credit card",
-];
+const BLOCKED: &[&str] = &["sign in", "signed in", "sign-in", "log in", "logged in", "password", "captcha", "verification code", "two-factor", "payment", "credit card"];
 
 /// Lowercased, with curly apostrophes and quotes made plain.
 fn plain(text: &str) -> String {
@@ -101,7 +89,9 @@ mod tests {
     #[test]
     fn the_formative_reply_is_stopping_early() {
         assert!(stopped_early("Tell me to keep going and I'll read the remaining questions and continue. Once everything is filled in, I'll stop and show you the answers before I press Submit."));
-        assert!(stopped_early("I've filled in 12 of the 33 questions, but I haven't finished the formative and haven't pressed Submit. I stopped here because the rest of the work is too long to do safely in one pass."));
+        assert!(stopped_early(
+            "I've filled in 12 of the 33 questions, but I haven't finished the formative and haven't pressed Submit. I stopped here because the rest of the work is too long to do safely in one pass."
+        ));
         assert!(stopped_early("Q17 to Q33 haven\u{2019}t been read yet."));
         assert!(stopped_early("Done with page 1. Want me to continue with page 2?"));
     }
