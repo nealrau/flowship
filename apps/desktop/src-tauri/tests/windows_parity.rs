@@ -98,6 +98,10 @@ const PLATFORM: &[Row] = &[
     done("hide_overlay", "src/platform/windows/overlay.rs", "hide_overlay"),
     not_needed("main_screen_notch", "PC displays have no camera notch; the indicator sits at the top centre of the work area instead (indicator_position)."),
     done("set_overlay_interactive", "src/platform/windows/overlay.rs", "set_overlay_interactive"),
+    not_yet(
+        "set_overlay_typing",
+        "Tell Flow's note box on the overlay needs the overlay to take the keyboard without becoming the foreground window; on Windows set_overlay_typing answers false for now, and Tell Flow brings up the Agent screen's note box instead. Waits for a no-activate overlay that can take key input (WS_EX_NOACTIVATE with a focused child), tested on Windows hardware.",
+    ),
     // The bubble's click-through: the same Windows call as set_overlay_interactive.
     done("set_bubble_interactive", "src/platform/windows/overlay.rs", "set_overlay_interactive"),
     not_needed(
