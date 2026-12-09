@@ -33,6 +33,7 @@ pub mod task;
 pub mod text;
 pub mod token;
 pub mod ui_risk;
+pub mod unfinished;
 pub mod update;
 pub mod updates;
 pub mod wake;
