@@ -148,6 +148,14 @@ const SEE_AND_ACT: &[Row] = &[
     done("raise_window_of", "src/uia/windows.rs", "raise_window_of"),
     done("parent", "src/uia/windows.rs", "parent"),
     not_yet(
+        "in_web",
+        "Choosing in a dropdown tells a web page's select and a page's own dropdown from an app's pop-up by it (choose_option). The default answers no, so on Windows every pop-up is chosen the way an app's is: opened, and its item pressed. It waits for an element's Chromium or WebView document ancestor to be looked for here.",
+    ),
+    not_yet(
+        "type_keys",
+        "Typing key by key with a person's rhythm, and math for an editor (type with math: true). The default says Flow cannot type key by key on this system yet, so math typing is refused on Windows with that message and other typing goes in as before; a web select is chosen by its opened list. It waits for SendInput of each character with its virtual key here.",
+    ),
+    not_yet(
         "menu_shortcut",
         "Ghost mode tells an editing menu command by its menu, its name and its shortcut (builder-ghost, decision L30). The default answers that there is none, so on Windows a command is told by its names only. It waits for the accelerator text of classic menu items (after the tab in the item's title) to be read here.",
     ),

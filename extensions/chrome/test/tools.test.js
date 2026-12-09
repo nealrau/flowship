@@ -300,3 +300,71 @@ test('read reports the whole address of every link it read, so FlowShip can tell
   assert.deepEqual(r.structuredContent.links, ['https://example.test/about', 'https://other.example/story?id=42', `https://example.test${long}`], 'whole, once each, web addresses only, and none the person cannot see');
   assert.ok(r.content[0].text.includes('…'), 'the text for the model still cuts a long address');
 });
+
+// Dropdowns pages build themselves: a button that opens a list on click, a combo box that opens on
+// mousedown (react-select and its kind), and a search box whose list shows only once it has words.
+function dropdownTab() {
+  const show = (el) => delete el.attrs.hidden;
+  const hide = (el) => (el.attrs.hidden = '');
+  const size = h('button', { id: 'size', 'aria-haspopup': 'listbox', 'aria-controls': 'sizes' }, 'Medium');
+  const sizes = h('ul', { id: 'sizes', role: 'listbox', hidden: '' },
+    h('li', { role: 'option', id: 'small' }, 'Small'), h('li', { role: 'option' }, 'Medium'), h('li', { role: 'option', id: 'large' }, 'Large'));
+  size.onclick = () => show(sizes);
+  for (const o of sizes.childNodes) o.onclick = (el) => { size.childNodes[0].nodeValue = el.childNodes[0].nodeValue; hide(sizes); };
+  const color = h('div', { id: 'color', role: 'combobox', 'aria-label': 'Color', 'aria-expanded': 'false', tabindex: '0' }, 'Red');
+  const colors = h('div', { role: 'listbox', hidden: '' }, h('div', { role: 'option' }, 'Red'), h('div', { role: 'option', id: 'green' }, 'Green'));
+  color.on('mousedown', () => show(colors));
+  for (const o of colors.childNodes) o.on('mousedown', (_e, el) => { color.childNodes[0].nodeValue = el.childNodes[0].nodeValue; hide(colors); });
+  const city = h('input', { id: 'city', role: 'combobox', 'aria-label': 'City', 'aria-controls': 'cities' });
+  const cities = h('ul', { id: 'cities', role: 'listbox', hidden: '' }, h('li', { role: 'option', id: 'paris' }, 'Paris, France'));
+  city.on('input', () => show(cities));
+  cities.childNodes[0].onclick = () => (city._value = 'Paris, France');
+  const tab = tabWith(1, { title: 'Shop', url: 'https://shop.test/', body: [h('h1', {}, 'Large print'), h('p', {}, 'Size: ', size), sizes, color, colors, city, cities] }, { active: true });
+  const chrome = fakeChrome({ tabs: [tab] });
+  const waits = [];
+  const tools = createTools({ chrome, wait: async (ms) => waits.push(ms) });
+  const run = (name, args = {}) => tools.find((t) => t.name === name).run(args);
+  const text = (r) => r.content.map((c) => c.text).join('\n');
+  return { tab, run, text, waits };
+}
+
+test('choose opens a page-built dropdown and presses its option, as a person clicks', async () => {
+  const { tab, run, text, waits } = dropdownTab();
+  const t = text(await run('read'));
+  const size = t.match(/\[(e1-\d+)\] button "Medium"/)[1];
+  const r = await run('choose', { element: size, value: 'large' });
+  assert.equal(r.isError, undefined, text(r));
+  assert.match(text(r), /Chose "Large" in "Medium"/);
+  const doc = tab.dom.document;
+  assert.equal(doc.getElementById('size').childNodes[0].nodeValue, 'Large');
+  assert.deepEqual(doc.getElementById('large').events.slice(0, 4), ['pointerdown', 'mousedown', 'pointerup', 'mouseup'], 'the option gets a whole press');
+  assert.ok(waits.includes(150), 'FlowShip waits for the page to draw its list');
+  assert.equal(doc.getElementById('small').clicks, 0, 'the heading and other options are left alone');
+});
+
+test('choose works on a dropdown that only listens for the mouse going down', async () => {
+  const { tab, run, text } = dropdownTab();
+  const t = text(await run('read'));
+  const color = t.match(/\[(e1-\d+)\] pop-up menu "Color"/)[1];
+  const r = await run('choose', { element: color, value: 'Green' });
+  assert.match(text(r), /Chose "Green" in "Color"/);
+  assert.equal(tab.dom.document.getElementById('color').childNodes[0].nodeValue, 'Green');
+});
+
+test('choose types into a combo box that filters, then presses the option that shows', async () => {
+  const { tab, run, text } = dropdownTab();
+  const t = text(await run('read'));
+  const city = t.match(/\[(e1-\d+)\] pop-up menu "City"/)[1];
+  const r = await run('choose', { element: city, value: 'Paris' });
+  assert.match(text(r), /Chose "Paris, France" in "City"/);
+  assert.equal(tab.dom.document.getElementById('city').value, 'Paris, France');
+});
+
+test('choose names the options there are when none fits, and never guesses', async () => {
+  const { run, text } = dropdownTab();
+  const t = text(await run('read'));
+  const size = t.match(/\[(e1-\d+)\] button "Medium"/)[1];
+  const r = await run('choose', { element: size, value: 'Huge' });
+  assert.equal(r.isError, true);
+  assert.match(text(r), /shows no option "Huge"\. It shows: Small \| Medium \| Large\./);
+});

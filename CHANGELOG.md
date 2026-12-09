@@ -8,6 +8,18 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+### Added
+
+- Flow chooses in dropdowns in one step, by the option's words: pop-up buttons and menu buttons in apps (System Settings, TextEdit's format bar), a web page's pop-up menu in Safari or Chrome, and dropdowns pages build themselves. It opens the dropdown, picks the option, and checks it took, in Watch and Ghost mode. When the option is not there, Flow hears which options are.
+- Flow types the way a person does, key by key with an uneven rhythm, so pages react to each key. Long or multi-line text still goes in at once, so a line break never sends a chat message.
+- Math answers: Flow types math into math editors (DeltaMath, Desmos, IXL and the like) from its written form, building fractions, exponents and roots the way the editor expects.
+
+### Fixed
+
+- An open menu or dropdown list now shows its options when Flow reads the screen. Before, Flow opened a menu and then could not see what was in it.
+- Flow no longer presses a web page's pop-up menu open in Safari. The menu Safari draws for it is out of Flow's reach and held Safari until it closed; Flow now chooses the option without opening it.
+- In Chrome, the FlowShip extension presses controls the way a mouse click arrives, so dropdowns that only react to the mouse going down open and choose.
+
 ## [0.2.4] - 2026-12-08
 
 Flow finishes long screen tasks instead of offering to keep going, and FlowShip no longer shows a second copy of itself in the Dock.

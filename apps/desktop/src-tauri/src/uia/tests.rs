@@ -58,11 +58,20 @@ struct World {
     menu_opens: Option<(u32, u32)>,
     /// Choosing this menu item opens nothing; within the same moment the person brings this window of TextEdit, which was already open, to its front: (item, window).
     menu_fronts: Option<(u32, u32)>,
+    /// Elements in a web page.
+    web: Vec<u32>,
+    /// A web page's own dropdown: pressing it puts its list into its window: (dropdown, window, list).
+    /// Pressing an option of the list shows the option in the dropdown and takes the list away.
+    dropdown_opens: Option<(u32, u32, u32)>,
 }
 
-/// TextEdit's elements are below 50, Finder's from 50.
+/// TextEdit's elements are below 50, Finder's from 50, and Safari's (`web_world`) from 70 to 79.
 fn pid_of(h: u32) -> i32 {
-    if h >= 50 { 20 } else { 10 }
+    match h {
+        70..80 => 30,
+        50.. => 20,
+        _ => 10,
+    }
 }
 
 impl World {
@@ -241,6 +250,24 @@ impl Platform for Fake {
         {
             w.windows.insert(10, window);
         }
+        if let Some((dropdown, window, list)) = w.dropdown_opens {
+            let options = w.nodes.get(&list).map(|(_, c)| c.clone()).unwrap_or_default();
+            if *h == dropdown {
+                if let Some((_, children)) = w.nodes.get_mut(&window)
+                    && !children.contains(&list)
+                {
+                    children.push(list);
+                }
+            } else if options.contains(h) {
+                let words = w.nodes.get(h).map(|(i, _)| i.title.clone()).unwrap_or_default();
+                if let Some((i, _)) = w.nodes.get_mut(&dropdown) {
+                    i.value = Some(words);
+                }
+                if let Some((_, children)) = w.nodes.get_mut(&window) {
+                    children.retain(|c| *c != list);
+                }
+            }
+        }
         Ok(())
     }
     fn set_value(&self, h: &u32, _info: &Info, value: &str) -> Result<(), UiaError> {
@@ -380,6 +407,28 @@ impl Platform for Fake {
     fn parent(&self, element: &u32) -> Option<u32> {
         let w = self.w();
         w.nodes.iter().find(|(_, (_, children))| children.contains(element)).map(|(id, _)| *id)
+    }
+    fn in_web(&self, element: &u32) -> bool {
+        self.w().web.contains(element)
+    }
+    fn type_keys(&self, pid: i32, text: &str, _stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
+        let mut w = self.w();
+        w.done.push(format!("keys {pid} {}", typing::shown(text)));
+        // Keys go to what has the focus. A web page's pop-up menu takes them as type-ahead:
+        // it shows the first option that starts with what was typed.
+        let Some(target) = w.focused.get(&pid).copied() else { return Ok(()) };
+        w.text_targets.push(target);
+        let options: Vec<String> = w.nodes.get(&target).map(|(i, _)| i.help.split('|').map(str::to_string).collect()).unwrap_or_default();
+        if let Some((i, _)) = w.nodes.get_mut(&target) {
+            if i.role == "AXPopUpButton" {
+                if let Some(found) = options.iter().find(|o| o.to_lowercase().starts_with(&text.to_lowercase())) {
+                    i.value = Some(found.clone());
+                }
+            } else {
+                i.value = Some(i.value.clone().unwrap_or_default() + text);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1150,6 +1199,81 @@ fn live_ghost_types_into_a_background_document() {
         let _ = u.act(&menu(&["TextEdit", "Quit TextEdit"]), &run, None);
     }
     assert_eq!(u.platform().front_app().map(|a| a.pid).ok(), Some(front.pid), "still the same front app");
+}
+
+/// Live, in a TextEdit document in the background, in Ghost mode: choosing in
+/// a pop-up of the format bar by the option's words, and typing math as keys.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn live_ghost_chooses_in_a_pop_up_and_types_math_keys() {
+    let u = Uia::new(Native::default(), Hooks::quiet(Mode::Ghost));
+    assert!(u.platform().trusted(), "this process needs Accessibility");
+    let front = u.platform().front_app().expect("a front app");
+    assert_ne!(front.bundle_id, "com.apple.TextEdit", "run this with another app in front");
+    let was_running = u.platform().find_app("com.apple.TextEdit").is_ok();
+    std::process::Command::new("open").args(["-g", "-b", "com.apple.TextEdit"]).status().unwrap();
+    let run = Permit::run("A live test of choosing and typing.");
+    let wait_for = |what: &str, test: &dyn Fn() -> bool| {
+        for _ in 0..60 {
+            if test() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        panic!("timed out waiting for {what}");
+    };
+    wait_for("TextEdit", &|| u.platform().find_app("com.apple.TextEdit").is_ok());
+    let menu = |path: &[&str]| Act::Menu { path: path.iter().map(|s| s.to_string()).collect(), app: Some("TextEdit".into()) };
+    let mut new_doc = Err(UiaError::Stopped);
+    for _ in 0..40 {
+        new_doc = u.act(&menu(&["File", "New"]), &run, None);
+        if new_doc.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    new_doc.unwrap();
+    wait_for("a document window", &|| u.find(None, Some("text area"), Some("TextEdit"), 1).is_ok_and(|f| !f.matches.is_empty()));
+    let o = u.outline(Some("TextEdit"), 300).unwrap();
+    let spacing = o.elements.iter().find(|e| e.role == "pop-up button" && e.label == "line spacing").expect("the line spacing pop-up").id.clone();
+    let chose = u.act(&Act::SetValue { element: spacing.clone(), value: "1.5".into() }, &run, None).unwrap();
+    println!("{}", chose.message);
+    let now = u.outline(Some("TextEdit"), 300).unwrap();
+    let shows = now.elements.iter().find(|e| e.label == "line spacing").and_then(|e| e.value.clone());
+    assert_eq!(shows.as_deref(), Some("1.5"), "the pop-up shows the option chosen");
+    let missing = u.act(&Act::SetValue { element: now.elements.iter().find(|e| e.label == "line spacing").unwrap().id.clone(), value: "7.5".into() }, &run, None).unwrap_err();
+    println!("{missing}");
+    assert!(missing.to_string().contains("1.5"), "a missing option names the ones there are");
+    let area = now.elements.iter().find(|e| e.role == "text area").expect("a text area").id.clone();
+    let keys = typing::math_keys("x^{2}+1").unwrap();
+    let typed = u.act(&Act::Type { text: keys, element: Some(area) }, &run, None).unwrap();
+    println!("{} (method {:?})", typed.message, typed.method);
+    std::thread::sleep(Duration::from_millis(400));
+    let check = u.outline(Some("TextEdit"), 300).unwrap();
+    let value = check.elements.iter().find(|e| e.role == "text area").and_then(|e| e.value.clone()).unwrap_or_default();
+    println!("the document now says {value:?}");
+    assert!(value.contains("x^2+1"), "the keys went in, Shift+6 as ^, the arrow typing nothing");
+    assert_eq!(u.platform().front_app().map(|a| a.pid).ok(), Some(front.pid), "the front app did not change");
+    for _ in 0..10 {
+        let Ok(doc) = u.outline(Some("TextEdit"), 80) else { break };
+        let Some(window) = doc.window.clone() else { break };
+        if let Some(button) = doc.elements.iter().find(|e| e.role == "button" && (e.label == "Delete" || e.label == "Don\u{2019}t Save" || e.label == "Don't Save")) {
+            u.act(&press(&button.id), &run, None).unwrap();
+            continue;
+        }
+        if !window.title.starts_with("Untitled") {
+            break;
+        }
+        match doc.elements.iter().find(|e| e.role == "close button") {
+            Some(close) => drop(u.act(&press(&close.id), &run, None)),
+            None => break,
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    if !was_running {
+        let _ = u.act(&menu(&["TextEdit", "Quit TextEdit"]), &run, None);
+    }
 }
 
 /* ---------------------------------------------------- the indicator (3.3) */
@@ -3722,4 +3846,144 @@ fn flow_does_not_open_its_own_app() {
     }
     let said = own_app_refusal();
     assert!(said.contains("already open") && said.contains("Do not try this again"), "{said}");
+}
+
+/* ------------------------------------------------------------ dropdowns */
+
+/// Safari with a page: a `<select>` (its options in its help text, for the fake's type-ahead),
+/// a button that opens a list of its own, and a heading that says "Large" too.
+fn web_world() -> Fake {
+    let fake = world();
+    {
+        let mut w = fake.w();
+        w.apps.push(AppRef { name: "Safari".into(), bundle_id: "com.apple.Safari".into(), pid: 30 });
+        w.front = 30;
+        w.windows.insert(30, 70);
+        let mut select = with_actions(info("AXPopUpButton", "Fruit"), &["AXPress", "AXShowMenu"]);
+        select.value = Some("Apple".into());
+        select.help = "Apple|Banana|Cherry".into();
+        let size = with_actions(info("AXPopUpButton", "Size"), &["AXPress", "AXShowMenu"]);
+        let option = |words: &str| with_actions(info("AXStaticText", words), &["AXPress", "AXShowMenu"]);
+        let heading = with_actions(info("AXButton", "Large"), &["AXPress"]);
+        for (id, i, children) in [
+            (70, info("AXWindow", "Shop"), vec![71, 72, 73, 74]),
+            (71, info("AXWebArea", "Shop"), vec![]),
+            (72, select, vec![]),
+            (73, size, vec![]),
+            (74, heading, vec![]),
+            (75, info("AXList", "Size"), vec![76, 77, 78]),
+            (76, option("Small"), vec![]),
+            (77, option("Medium"), vec![]),
+            (78, option("Large"), vec![]),
+        ] {
+            w.nodes.insert(id, (i, children));
+        }
+        w.web = vec![72, 73, 74, 75, 76, 77, 78];
+        w.dropdown_opens = Some((73, 70, 75));
+    }
+    fake
+}
+
+fn web_uia(mode: Mode) -> Arc<Uia<Fake>> {
+    let hooks = Hooks { say: Arc::new(|_| true), ..Hooks::quiet(mode) };
+    let u = Arc::new(Uia::new(web_world(), hooks));
+    u.platform().w().idle = Some(Duration::from_secs(60));
+    u
+}
+
+#[test]
+fn dropdowns_a_native_pop_up_is_chosen_from_its_menu() {
+    let (u, ..) = uia_watch();
+    let size = id_of(&u.outline(Some("TextEdit"), 100).unwrap(), "Size");
+    let done_now = u.act(&Act::SetValue { element: size, value: "Large".into() }, &Permit::run("ok"), None).unwrap();
+    assert_eq!(done(&u).last().map(String::as_str), Some("pick 9 Large"));
+    assert!(done_now.message.starts_with("Chose \"Large\" in \"Size\" in TextEdit."), "{}", done_now.message);
+}
+
+#[test]
+fn dropdowns_a_web_select_is_chosen_by_type_ahead_and_never_pressed_open() {
+    for mode in [Mode::Watch, Mode::Ghost] {
+        let u = web_uia(mode);
+        let fruit = id_of(&u.outline(Some("Safari"), 100).unwrap(), "Fruit");
+        let target = u.describe(&Act::SetValue { element: fruit.clone(), value: "Cherry".into() }).unwrap();
+        assert!(target.person.is_none(), "a dropdown's value is no one's words: nobody is asked about it");
+        let acted = u.act(&Act::SetValue { element: fruit, value: "cherry".into() }, &Permit::run("ok"), None).unwrap();
+        let did = done(&u);
+        assert!(!did.iter().any(|d| d.starts_with("AXPress 72") || d.starts_with("pick")), "pressing a select opens a menu out of reach: {did:?}");
+        assert!(did.contains(&"focus 72".to_string()) && did.contains(&"keys 30 cherry".to_string()), "{did:?}");
+        assert_eq!(u.platform().w().nodes[&72].0.value.as_deref(), Some("Cherry"));
+        assert!(acted.message.contains("Chose \"Cherry\""), "{}", acted.message);
+    }
+}
+
+#[test]
+fn dropdowns_a_web_select_that_shows_something_else_says_so() {
+    let u = web_uia(Mode::Watch);
+    let fruit = id_of(&u.outline(Some("Safari"), 100).unwrap(), "Fruit");
+    let err = u.act(&Act::SetValue { element: fruit, value: "Durian".into() }, &Permit::run("ok"), None).unwrap_err();
+    assert!(matches!(err, UiaError::NotFound(_)));
+    assert!(err.to_string().contains("shows \"Apple\""), "{err}");
+}
+
+#[test]
+fn dropdowns_a_page_built_dropdown_is_opened_and_its_option_pressed() {
+    for mode in [Mode::Watch, Mode::Ghost] {
+        let u = web_uia(mode);
+        let size = id_of(&u.outline(Some("Safari"), 100).unwrap(), "Size");
+        let acted = u.act(&Act::SetValue { element: size, value: "Large".into() }, &Permit::run("ok"), None).unwrap();
+        let did = done(&u);
+        // The option in the list, never the button elsewhere on the page that says the same words.
+        assert_eq!(did, vec!["AXPress 73", "AXPress 78"], "{mode:?}");
+        assert!(acted.message.contains("It now shows \"Large\""), "{}", acted.message);
+    }
+}
+
+#[test]
+fn dropdowns_a_missing_option_names_the_ones_there_are() {
+    let u = web_uia(Mode::Watch);
+    let size = id_of(&u.outline(Some("Safari"), 100).unwrap(), "Size");
+    let err = u.act(&Act::SetValue { element: size, value: "Huge".into() }, &Permit::run("ok"), None).unwrap_err();
+    assert!(matches!(err, UiaError::NotFound(_)));
+    let said = err.to_string();
+    assert!(said.contains("Small | Medium | Large"), "{said}");
+    assert!(!said.contains("Large |"), "the page's own button is not an option: {said}");
+}
+
+#[test]
+fn dropdowns_an_open_menu_shows_its_options_in_a_reading() {
+    let u = web_uia(Mode::Watch);
+    let size = id_of(&u.outline(Some("Safari"), 100).unwrap(), "Size");
+    u.act(&press(&size), &Permit::run("ok"), None).unwrap();
+    let seen = u.sight(Some("Safari"), sight::SightOptions::default()).unwrap();
+    let text = seen.render();
+    assert!(text.contains("option \"Large\""), "{text}");
+    assert!(text.lines().any(|l| l.contains("[") && l.contains("option \"Medium\"")), "options keep their ids: {text}");
+}
+
+#[test]
+fn dropdowns_kinds() {
+    let mut select = info("AXPopUpButton", "Fruit");
+    select.value = Some("Apple".into());
+    assert_eq!(dropdown_kind(&select, true), Some(Dropdown::WebSelect));
+    assert_eq!(dropdown_kind(&select, false), Some(Dropdown::Native));
+    assert_eq!(dropdown_kind(&info("AXPopUpButton", "Size"), true), Some(Dropdown::WebCustom));
+    assert_eq!(dropdown_kind(&info("AXMenuButton", "List"), false), Some(Dropdown::Native));
+    assert_eq!(dropdown_kind(&info("AXComboBox", "Color"), true), Some(Dropdown::WebCustom));
+    assert_eq!(dropdown_kind(&info("AXComboBox", "Font size"), false), None, "an app's combo box takes its value directly");
+    assert_eq!(dropdown_kind(&info("AXButton", "Save"), true), None);
+}
+
+#[test]
+fn dropdowns_options_are_pressable_words_and_a_list_marks_them() {
+    let list = info("AXList", "");
+    let small = with_actions(info("AXStaticText", "Small"), &["AXPress"]);
+    let words = info("AXStaticText", "Just words");
+    let mut hidden = with_actions(info("AXStaticText", "Hidden"), &["AXPress"]);
+    hidden.frame = Some([0.0, 0.0, 0.0, 0.0]);
+    let outside = with_actions(info("AXButton", "Large"), &["AXPress"]);
+    let me = with_actions(info("AXPopUpButton", "Size"), &["AXPress"]);
+    let inside_me = with_actions(info("AXStaticText", "Medium"), &["AXPress"]);
+    let nodes = vec![(0, &me), (1, &inside_me), (0, &list), (1, &small), (1, &words), (1, &hidden), (0, &outside)];
+    let found = option_candidates(&nodes, Some(0));
+    assert_eq!(found, vec![(3, "Small".to_string(), true), (6, "Large".to_string(), false)]);
 }

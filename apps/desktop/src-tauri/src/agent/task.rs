@@ -364,7 +364,8 @@ How you see:
 
 How you act:
 - Act on elements by id: click, type, set_value. Ids come from your latest reading and change when the page changes; if one is stale, read the screen again.
-- Answer boxes on math homework sites are usually math editors: type the answer as you would on a keyboard. \"/\" starts a fraction and \"^\" an exponent; press_keys \"right\" leaves a fraction or an exponent before you type what follows it. After typing, check what the box shows.
+- Answer boxes on math homework sites are usually math editors: type the answer with math true, written in LaTeX (\\frac{{3}}{{4}}, x^{{2}}+1, \\sqrt{{16}}, \\le, \\pi), and Flow presses the keys that build it. Write a mixed number as an improper fraction. After typing, check what the box shows.
+- For a dropdown (a pop-up button, a menu button, a web page's pop-up menu, a page's own dropdown list), use choose_option with the option's words: one step that opens it, picks, and checks. Do not click a dropdown open and then click its option. If it says there is no such option, it names the options there are; choose one of those.
 - When the next actions are clear (fill several fields, type and then press Return), call them together in one turn: they run in order, and the rest wait when one fails, needs the person's answer, or changes the screen a lot. Otherwise do one action at a time and check its result before the next. Use wait while a page loads or reacts.
 - If a step is hard, or two steps in a row have failed, call think_harder before you try again.
 
@@ -420,13 +421,23 @@ fn screen_tool_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "click",
-            "Press a button, link, tab, checkbox, or other control by id. Returns what changed.",
+            "Press a button, link, tab, checkbox, or other control by id. For a dropdown, use choose_option instead. Returns what changed.",
             json!({ "type": "object", "properties": { "id": id, "action": { "type": "string", "enum": ["press", "show_menu", "increment", "decrement", "confirm", "cancel", "pick", "focus"], "description": "Leave it out for a plain press. \"focus\" puts the keyboard focus in a text field, for keys or an editing menu command after it." } }, "required": ["id"] }),
         ),
         spec(
             "type",
-            "Type text into a field (by id, or the focused one), as keystrokes the page reacts to. Optionally press Return or Tab after. Returns what changed.",
-            json!({ "type": "object", "properties": { "text": { "type": "string" }, "id": id, "then": { "type": "string", "enum": ["return", "tab"] } }, "required": ["text"] }),
+            "Type text into a field (by id, or the focused one), key by key as a person types, so the page reacts to every key. Optionally press Return or Tab after. With math true, the text is math in LaTeX (\\frac{3}{4}, x^{2}, \\sqrt{16}, \\le, \\pi) and Flow types it the way a math editor takes it. Returns what changed.",
+            json!({ "type": "object", "properties": {
+                "text": { "type": "string" },
+                "id": id,
+                "then": { "type": "string", "enum": ["return", "tab"] },
+                "math": { "type": "boolean", "description": "The text is math in LaTeX, for a math answer box (DeltaMath, Desmos, IXL and the like): Flow presses the keys that build fractions, exponents and roots in it." }
+            }, "required": ["text"] }),
+        ),
+        spec(
+            "choose_option",
+            "Choose an option in a dropdown by its words, in one step: a pop-up button or menu button in an app, a web page's pop-up menu (select), or a dropdown a page builds itself. Flow opens it, picks the option, and checks it took; if there is no such option, it says which options there are. Returns what changed.",
+            json!({ "type": "object", "properties": { "id": id, "option": { "type": "string", "description": "The option's words, as the dropdown shows them." } }, "required": ["id", "option"] }),
         ),
         spec(
             "set_value",
@@ -1012,9 +1023,17 @@ impl Run {
                 (text(out), err)
             }
             "type" => {
-                let Some(typed) = input.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string) else { return (text("type needs text.".into()), true) };
+                let Some(mut typed) = input.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string) else { return (text("type needs text.".into()), true) };
                 let element = str_arg(&input, "id").map(str::to_string);
+                let math = input.get("math").and_then(Value::as_bool).unwrap_or(false);
                 let shown = if typed.chars().count() > 40 { format!("{}...", typed.chars().take(40).collect::<String>()) } else { typed.clone() };
+                if math {
+                    // LaTeX becomes the keys a math editor builds it from: "/" opens a fraction, Right leaves it.
+                    match crate::uia::typing::math_keys(&typed) {
+                        Ok(keys) => typed = keys,
+                        Err(why) => return (text(why), true),
+                    }
+                }
                 let then = str_arg(&input, "then").map(str::to_string);
                 // Typing and then Return or Tab read the screen once, at the end.
                 let (mut out, err) = self.act_then(Act::Type { text: typed, element }, format!("Typing \"{shown}\""), then.is_none()).await;
@@ -1024,6 +1043,15 @@ impl Run {
                     out.push('\n');
                     out.push_str(&more);
                 }
+                (text(out), err)
+            }
+            "choose_option" => {
+                let (Some(id), Some(option)) = (str_arg(&input, "id").map(str::to_string), str_arg(&input, "option").map(str::to_string)) else {
+                    return (text("choose_option needs an id and an option.".into()), true);
+                };
+                let shown = if option.chars().count() > 40 { format!("{}...", option.chars().take(40).collect::<String>()) } else { option.clone() };
+                // A dropdown's value is set by choosing: the same step, judged the same way, as set_value.
+                let (out, err) = self.act(Act::SetValue { element: id, value: option }, format!("Choosing \"{shown}\"")).await;
                 (text(out), err)
             }
             "set_value" => {

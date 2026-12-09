@@ -48,6 +48,7 @@
 mod keys;
 mod registry;
 pub mod sight;
+pub mod typing;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -254,6 +255,16 @@ pub trait Platform: Send + Sync + 'static {
     /// a container.
     fn parent(&self, _element: &Self::Handle) -> Option<Self::Handle> {
         None
+    }
+    /// The element is part of a web page (a browser's, or a web view's).
+    fn in_web(&self, _element: &Self::Handle) -> bool {
+        false
+    }
+    /// Types `text` to the app as key presses, one character at a time with a
+    /// person's rhythm (`typing::pauses`), into whatever has the keyboard focus
+    /// there; `typing::MOVE_RIGHT` presses the Right arrow. Stops when `stopped`.
+    fn type_keys(&self, _pid: i32, _text: &str, _stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
+        Err(UiaError::NotPossible("Flow cannot type key by key on this system yet.".into()))
     }
 }
 
@@ -992,6 +1003,10 @@ pub(crate) enum Typed {
 /// Compares a field before and after typing, by the whole text (a field that
 /// shows only its start, or only its end, is a part).
 pub(crate) fn typed_state(before: Option<&str>, after: Option<&str>, text: &str) -> Typed {
+    // Math typed into an editor reads back as the editor writes it, never as the keys typed.
+    if typing::has_moves(text) {
+        return Typed::Unknown;
+    }
     let Some(after) = after else { return Typed::Unknown };
     let before = before.unwrap_or_default();
     let wanted = text.trim();
@@ -1372,6 +1387,74 @@ pub(crate) fn capital(text: &str) -> String {
 }
 
 /// Menu titles match ignoring case and spacing, and three dots match the ellipsis.
+/// What kind of dropdown an element is, which decides how Flow chooses in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dropdown {
+    /// A pop-up button or a menu button of an app: its menu opens inside it.
+    Native,
+    /// A web page's `<select>`: a pop-up button that shows its value. Pressing
+    /// one opens a menu the browser draws itself, out of Accessibility's reach,
+    /// and holds the browser until it closes; it is chosen by type-ahead instead.
+    WebSelect,
+    /// A dropdown a web page builds itself (a button that opens a list, a
+    /// combo box): pressing it shows its options, and an option is pressed.
+    WebCustom,
+}
+
+/// The dropdown `info` is, or None for any other control.
+pub(crate) fn dropdown_kind(info: &Info, web: bool) -> Option<Dropdown> {
+    match info.role.as_str() {
+        "AXPopUpButton" | "AXMenuButton" if !web => Some(Dropdown::Native),
+        "AXPopUpButton" if info.value.as_deref().is_some_and(|v| !v.trim().is_empty()) => Some(Dropdown::WebSelect),
+        "AXPopUpButton" | "AXMenuButton" | "AXComboBox" if web => Some(Dropdown::WebCustom),
+        _ => None,
+    }
+}
+
+/// The options a dropdown shows: each element, its words, and whether a list or menu holds it.
+type Seen<H> = Vec<(H, String, bool)>;
+/// The option found: its element and its words.
+type Picked<H> = Option<(H, String)>;
+
+/// Roles a web page's dropdown options take.
+const OPTION_ROLES: &[&str] = &["AXStaticText", "AXMenuItem", "AXCell", "AXRow", "AXRadioButton", "AXButton", "AXCheckBox", "AXLink", "AXGroup", "AXMenuButton"];
+/// Containers of a dropdown's options.
+const OPTION_LISTS: &[&str] = &["AXList", "AXMenu", "AXOutline", "AXTable", "AXListBox"];
+
+/// The options a web page shows in a walked window: (node index, words, inside a list or menu).
+/// An option can be pressed and has words; `skip` is the dropdown itself, whose own words are not an option.
+pub(crate) fn option_candidates(nodes: &[(usize, &Info)], skip: Option<usize>) -> Vec<(usize, String, bool)> {
+    let mut lists: Vec<usize> = Vec::new(); // depths of the list containers around the current node
+    let mut out = Vec::new();
+    let mut skip_depth: Option<usize> = None;
+    for (i, (depth, info)) in nodes.iter().enumerate() {
+        lists.retain(|d| d < depth);
+        if skip_depth.is_some_and(|d| *depth <= d) {
+            skip_depth = None;
+        }
+        if Some(i) == skip {
+            skip_depth = Some(*depth);
+            continue;
+        }
+        if OPTION_LISTS.contains(&info.role.as_str()) {
+            lists.push(*depth);
+            continue;
+        }
+        if skip_depth.is_some() || !OPTION_ROLES.contains(&info.role.as_str()) || !info.enabled {
+            continue;
+        }
+        if !info.actions.iter().any(|a| a == "AXPress" || a == "AXPick") || info.frame.is_some_and(|f| f[2] < 1.0 || f[3] < 1.0) {
+            continue;
+        }
+        let words = [&info.title, &info.description].into_iter().chain(info.value.as_ref()).find(|t| !t.trim().is_empty()).cloned().unwrap_or_default();
+        if words.trim().is_empty() || words.chars().count() > 200 {
+            continue;
+        }
+        out.push((i, words.trim().to_string(), !lists.is_empty()));
+    }
+    out
+}
+
 pub fn menu_title_matches(want: &str, have: &str) -> bool {
     let norm = |s: &str| s.trim().replace("...", "\u{2026}").to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
     norm(want) == norm(have)
@@ -1582,8 +1665,9 @@ impl<P: Platform> Uia<P> {
         let typing = rest.as_deref().unwrap_or(text);
         let front = self.platform.is_front(app);
         let interrupted = || stopped() || watcher.user_came_back(self);
-        let method = self.platform.insert(app, handle, typing, front, &interrupted);
-        let count = typing.chars().count();
+        // Math for an editor goes out as keys, the arrows included, on every system that can.
+        let method = if typing::has_moves(typing) { self.platform.type_keys(app.pid, typing, &interrupted).map(|()| "keys") } else { self.platform.insert(app, handle, typing, front, &interrupted) };
+        let count = typing::typed_len(typing);
         let plural = if count == 1 { "" } else { "s" };
         let typed = match rest {
             Some(_) => format!("Typed the rest of the text ({count} character{plural}) into {field} in {}; the first part was already there.", app.name),
@@ -2402,7 +2486,9 @@ impl<P: Platform> Uia<P> {
             }
             Act::SetValue { element, value } => {
                 let (handle, info, app) = self.resolve(element)?;
-                let person = if password_like(&info) { None } else { self.persons_field(&app, &handle, &info, Would::Replace) };
+                // Choosing in a dropdown replaces no one's words: what it shows is the option chosen before.
+                let dropdown = dropdown_kind(&info, self.platform.in_web(&handle)).is_some();
+                let person = if password_like(&info) || dropdown { None } else { self.persons_field(&app, &handle, &info, Would::Replace) };
                 UiTarget { text: value.clone(), person, ..from(&handle, &info, &app) }
             }
             Act::Focus { element } => {
@@ -2608,6 +2694,10 @@ impl<P: Platform> Uia<P> {
             Act::SetValue { element, value } => {
                 let (handle, info, app) = self.resolve(element)?;
                 refuse_secret(&info, "set a value in")?;
+                if let Some(kind) = dropdown_kind(&info, self.platform.in_web(&handle)) {
+                    permit.check()?;
+                    return self.choose(&handle, &info, &app, kind, value, &stopped, client);
+                }
                 // Setting the value replaces what the field says: when it holds
                 // text Flow did not write, only with the person's Allow (L37).
                 self.person_first(&app, &handle, &info, Would::Replace)?;
@@ -2852,6 +2942,151 @@ impl<P: Platform> Uia<P> {
                     Direction::Right => "right",
                 };
                 Ok(Acted { message: format!("Scrolled {label} {way} in {}.", app.name), screen_changed: false, method: None })
+            }
+        }
+    }
+
+    /// Chooses the option `want` in a dropdown, in one step: Flow opens it,
+    /// finds the option by its words, picks it, and checks that it took.
+    /// - An app's pop-up or menu button: its menu opens inside it, and the item is pressed.
+    /// - A web `<select>`: it takes the keyboard focus and the option's words are
+    ///   typed to it (type-ahead), because pressing it opens a menu the browser
+    ///   draws itself, which Accessibility cannot reach and which holds the browser.
+    /// - A web page's own dropdown: pressed to open, then its option is pressed;
+    ///   a combo box that filters as you type gets the words when nothing shows.
+    ///
+    /// Opening a menu or typing to it takes the keyboard in that app, so in
+    /// Ghost mode it waits for the user like typing does (`ghost_gate`).
+    #[allow(clippy::too_many_arguments)]
+    fn choose(&self, handle: &P::Handle, info: &Info, app: &AppRef, kind: Dropdown, want: &str, stopped: &dyn Fn() -> bool, client: Option<&str>) -> Result<Acted, UiaError> {
+        let what = quoted(&label_of(info), &plain_role(&info.role, &info.subrole));
+        if want.trim().is_empty() {
+            return Err(UiaError::NotPossible(format!("Name the option to choose in {what}.")));
+        }
+        if !info.enabled {
+            return Err(UiaError::NotPossible(format!("{what} is turned off right now.")));
+        }
+        self.ghost_gate(app, stopped)?;
+        self.ghost_same_window(app, handle)?;
+        self.bring_forward(app);
+        self.point_at(info, &format!("Choosing \"{}\" in {what}", truncate(want, 60)), CursorAction::Click, client, app.pid);
+        if stopped() {
+            return Err(UiaError::Stopped);
+        }
+        let shows = |h: &P::Handle| self.platform.read(h).map(|i| i.value.clone().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| label_of(&i))).unwrap_or_default();
+        match kind {
+            Dropdown::Native => {
+                self.platform.pick(handle, want)?;
+                // A pop-up shows the item chosen; a menu button runs it and shows nothing new.
+                let now = self.platform.read(handle).and_then(|i| i.value).filter(|v| !v.trim().is_empty());
+                let tail = now.map(|now| format!(" It now shows \"{}\".", truncate(&now, 120))).unwrap_or_default();
+                Ok(self.done(format!("Chose \"{}\" in {what} in {}.{tail}", truncate(want, 120), app.name), None))
+            }
+            Dropdown::WebSelect => {
+                // Some browsers list a select's options inside it: press the one named.
+                let listed: Vec<(P::Handle, String)> = self
+                    .platform
+                    .walk(handle, 600)
+                    .into_iter()
+                    .filter(|n| n.info.role == "AXMenuItem" && n.info.actions.iter().any(|a| a == "AXPress"))
+                    .map(|n| {
+                        let words = if n.info.title.trim().is_empty() { n.info.value.clone().unwrap_or_default() } else { n.info.title.clone() };
+                        (n.handle, words)
+                    })
+                    .collect();
+                let names: Vec<&str> = listed.iter().map(|(_, w)| w.as_str()).collect();
+                if let Some(i) = typing::pick_option(&names, want) {
+                    self.platform.perform(&listed[i].0, "AXPress")?;
+                } else if !listed.is_empty() {
+                    return Err(UiaError::NotFound(format!("{what} has no option \"{want}\". Its options include: {}.", typing::some_options(&names, 20))));
+                } else {
+                    self.platform.focus(handle)?;
+                    std::thread::sleep(Duration::from_millis(80));
+                    self.platform.type_keys(app.pid, want.trim(), stopped)?;
+                }
+                // The page reacts as it does to a person's choice; read what it shows now.
+                let mut now = shows(handle);
+                for _ in 0..8 {
+                    if typing::pick_option(&[now.as_str()], want).is_some() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(80));
+                    now = shows(handle);
+                }
+                if typing::pick_option(&[now.as_str()], want).is_none() {
+                    return Err(UiaError::NotFound(format!(
+                        "Flow typed \"{}\" to {what} in {} to choose it, but it shows \"{}\". The option may be worded differently: read the screen, or click the pop-up to see its options.",
+                        truncate(want, 120),
+                        app.name,
+                        truncate(&now, 120)
+                    )));
+                }
+                Ok(self.done(format!("Chose \"{}\" in {what} in {}.", truncate(&now, 120), app.name), None))
+            }
+            Dropdown::WebCustom => {
+                let window = self.platform.window_of(handle).ok_or_else(|| UiaError::NotFound(format!("Flow could not find the window of {what}.")))?;
+                let options_now = || -> Seen<P::Handle> {
+                    let nodes = self.platform.walk(&window, WALK_NODES);
+                    let skip = nodes.iter().position(|n| self.platform.same(&n.handle, handle));
+                    let flat: Vec<(usize, &Info)> = nodes.iter().map(|n| (n.depth, &n.info)).collect();
+                    option_candidates(&flat, skip).into_iter().map(|(i, words, listed)| (nodes[i].handle.clone(), words, listed)).collect()
+                };
+                let before: Vec<u64> = options_now().iter().map(|(h, _, _)| self.platform.hash(h)).collect();
+                // The option among those a list holds, else among those that came with opening it.
+                let find = |seen: &[(P::Handle, String, bool)]| -> Picked<P::Handle> {
+                    let listed: Vec<&(P::Handle, String, bool)> = seen.iter().filter(|o| o.2).collect();
+                    let names: Vec<&str> = listed.iter().map(|o| o.1.as_str()).collect();
+                    if let Some(i) = typing::pick_option(&names, want) {
+                        return Some((listed[i].0.clone(), listed[i].1.clone()));
+                    }
+                    let fresh: Vec<&(P::Handle, String, bool)> = seen.iter().filter(|o| !before.contains(&self.platform.hash(&o.0))).collect();
+                    let names: Vec<&str> = fresh.iter().map(|o| o.1.as_str()).collect();
+                    typing::pick_option(&names, want).map(|i| (fresh[i].0.clone(), fresh[i].1.clone()))
+                };
+                let wait_for = |rounds: usize| -> (Picked<P::Handle>, Seen<P::Handle>) {
+                    let mut seen = Vec::new();
+                    for _ in 0..rounds {
+                        if stopped() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(120));
+                        seen = options_now();
+                        if let Some(found) = find(&seen) {
+                            return (Some(found), seen);
+                        }
+                    }
+                    (None, seen)
+                };
+                let opener = ["AXPress", "AXShowMenu"].into_iter().find(|a| info.actions.iter().any(|x| x == a));
+                if let Some(opener) = opener {
+                    self.platform.perform(handle, opener)?;
+                }
+                let (mut found, mut seen) = wait_for(12);
+                if found.is_none() && takes_text(info) && !stopped() {
+                    // A combo box that filters its list as you type.
+                    self.platform.focus(handle)?;
+                    std::thread::sleep(Duration::from_millis(60));
+                    self.platform.type_keys(app.pid, want.trim(), stopped)?;
+                    (found, seen) = wait_for(10);
+                }
+                if stopped() {
+                    return Err(UiaError::Stopped);
+                }
+                let Some((option, words)) = found else {
+                    let shown: Vec<&str> = seen.iter().filter(|o| o.2 || !before.contains(&self.platform.hash(&o.0))).map(|o| o.1.as_str()).collect();
+                    let said = if shown.is_empty() {
+                        format!("Flow opened {what} in {}, but no option named \"{want}\" showed up. Read the screen to see what it shows now.", app.name)
+                    } else {
+                        format!("{what} in {} shows no option \"{want}\". It shows: {}.", app.name, typing::some_options(&shown, 20))
+                    };
+                    return Err(UiaError::NotFound(said));
+                };
+                let press = self.platform.read(&option).and_then(|o| ["AXPress", "AXPick"].into_iter().find(|a| o.actions.iter().any(|x| x == a)));
+                self.platform.perform(&option, press.unwrap_or("AXPress"))?;
+                std::thread::sleep(Duration::from_millis(200));
+                let now = shows(handle);
+                let tail = if now.is_empty() { String::new() } else { format!(" It now shows \"{}\".", truncate(&now, 120)) };
+                Ok(self.done(format!("Chose \"{}\" in {what} in {}.{tail}", truncate(&words, 120), app.name), None))
             }
         }
     }
