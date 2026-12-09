@@ -131,6 +131,10 @@ impl Overlay {
             if working.as_ref().is_some_and(|w| w.plan_id.as_deref() == Some(plan_id)) { working.take() } else { None }
         };
         let Some(ended) = ended else { return };
+        // A note box still open on the overlay closes with the task.
+        if crate::escape::note_open() {
+            crate::agent::close_note(&self.app);
+        }
         let _ = self.app.emit("agent-working", &AgentWorking { active: false, since: 0, ..ended });
         if !self.acting.load(Ordering::SeqCst) {
             crate::escape::set_agent(false);

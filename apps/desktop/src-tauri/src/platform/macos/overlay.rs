@@ -52,7 +52,8 @@ mod panel_class {
     tauri_nspanel::tauri_panel! {
         panel!(FlowShipOverlayPanel {
             config: {
-                can_become_key_window: false,
+                // Only while the user types a note to Flow in the agent overlay's banner.
+                can_become_key_window: super::TYPING.load(std::sync::atomic::Ordering::SeqCst),
                 can_become_main_window: false,
                 is_floating_panel: true,
                 hides_on_deactivate: false
@@ -61,6 +62,11 @@ mod panel_class {
     }
 }
 use panel_class::FlowShipOverlayPanel;
+
+/// The agent overlay may become the key window: the user is typing a note in
+/// its banner. The panel stays non-activating, so FlowShip never becomes the
+/// front app and the app Flow works in keeps its place.
+static TYPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Panels created by this module, by window label.
 static PANELS: Mutex<Vec<(String, PanelHandle<tauri::Wry>)>> = Mutex::new(Vec::new());
@@ -101,6 +107,57 @@ pub(crate) fn set_overlay_interactive(window: &tauri::WebviewWindow, interactive
             panel.set_ignores_mouse_events(!interactive);
         }
     })
+}
+
+/// Gives the overlay the keyboard (`on`: the panel becomes key without
+/// activating FlowShip, and its page gets the keystrokes) or gives it back to
+/// the app in front (the panel leaves the screen for an instant and comes
+/// back, which hands key status back to that app's window).
+pub(crate) fn set_overlay_typing(window: &tauri::WebviewWindow, on: bool) -> Result<(), PlatformError> {
+    let target = window.clone();
+    run_on_main_and_wait(window, move || {
+        let panel = existing_panel(&target).ok_or_else(|| PlatformError::Other("the overlay is not a panel".into()))?;
+        if on {
+            TYPING.store(true, std::sync::atomic::Ordering::SeqCst);
+            panel.set_ignores_mouse_events(false);
+            panel.order_front_regardless();
+            panel.make_key_window();
+            focus_webview(&target);
+            return Ok(());
+        }
+        let was_typing = TYPING.swap(false, std::sync::atomic::Ordering::SeqCst);
+        if was_typing && panel.as_panel().isKeyWindow() {
+            // resignKeyWindow alone leaves the keyboard nowhere; ordering out
+            // hands it back to the front app's window, and the ring comes back
+            // in the same pass of the run loop, so nothing flickers.
+            panel.hide();
+            panel.order_front_regardless();
+        }
+        Ok(())
+    })
+}
+
+/// Makes the page's web view the first responder, so a field it focuses gets the keys.
+fn focus_webview(window: &tauri::WebviewWindow) {
+    let _ = window.with_webview(|webview| {
+        let view = webview.inner();
+        let Ok(ns_window) = webview_ns_window(view) else { return };
+        // SAFETY: both are live AppKit objects owned by Tauri, used on the main thread.
+        unsafe {
+            let ns_window: &AnyObject = &*ns_window.cast::<AnyObject>();
+            let view: &AnyObject = &*view.cast::<AnyObject>();
+            let _: bool = msg_send![ns_window, makeFirstResponder: view];
+        }
+    });
+}
+
+fn webview_ns_window(view: *mut std::ffi::c_void) -> Result<*mut std::ffi::c_void, ()> {
+    if view.is_null() {
+        return Err(());
+    }
+    // SAFETY: `view` is the live WKWebView; `window` exists on every NSView.
+    let window: *mut AnyObject = unsafe { msg_send![&*view.cast::<AnyObject>(), window] };
+    if window.is_null() { Err(()) } else { Ok(window.cast()) }
 }
 
 /// Where the pointer is, in points from the top-left of the main display.

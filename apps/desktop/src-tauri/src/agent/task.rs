@@ -179,6 +179,9 @@ struct NotesInner {
     /// Tasks whose note box the user opened with Tell Flow: Flow holds its
     /// next action until the note comes (D89).
     writing: std::collections::HashSet<String>,
+    /// Of those, the ones whose note box is the overlay's own (no FlowShip
+    /// window comes forward, so the front app says nothing about it).
+    inline: std::collections::HashSet<String>,
     /// Tasks waiting out Premium's pacing, and until when.
     pacing: HashMap<String, std::time::Instant>,
 }
@@ -203,6 +206,7 @@ impl TaskNotes {
         inner.running.retain(|p| p != plan_id);
         inner.waiting.remove(plan_id);
         inner.writing.remove(plan_id);
+        inner.inline.remove(plan_id);
         inner.pacing.remove(plan_id);
     }
 
@@ -227,12 +231,39 @@ impl TaskNotes {
         Some(id)
     }
 
+    /// Tell Flow on the overlay: the user types a note in the overlay's own
+    /// box, and the app Flow works in stays in front. Returns its plan.
+    pub fn start_writing_inline(&self) -> Option<String> {
+        let mut inner = self.lock();
+        let id = inner.running.last().cloned()?;
+        inner.writing.insert(id.clone());
+        inner.inline.insert(id.clone());
+        Some(id)
+    }
+
+    /// The user closed the overlay's note box without sending a note.
+    pub fn cancel_inline(&self) {
+        let mut inner = self.lock();
+        let ids: Vec<String> = inner.inline.drain().collect();
+        for id in ids {
+            inner.writing.remove(&id);
+        }
+        drop(inner);
+        self.arrived.notify_waiters();
+    }
+
     fn writing(&self, plan_id: &str) -> bool {
         self.lock().writing.contains(plan_id)
     }
 
+    fn writing_inline(&self, plan_id: &str) -> bool {
+        self.lock().inline.contains(plan_id)
+    }
+
     fn stop_writing(&self, plan_id: &str) {
-        self.lock().writing.remove(plan_id);
+        let mut inner = self.lock();
+        inner.writing.remove(plan_id);
+        inner.inline.remove(plan_id);
     }
 
     /// Leaves a note for the task `plan_id`, or for the task running now.
@@ -251,6 +282,7 @@ impl TaskNotes {
         };
         inner.waiting.entry(id.clone()).or_default().push(text);
         inner.writing.remove(&id);
+        inner.inline.remove(&id);
         drop(inner);
         self.arrived.notify_waiters();
         Ok(id)
@@ -642,7 +674,13 @@ impl Run {
         let started = std::time::Instant::now();
         let mut seen_front = false;
         let _timed = Timed::new(&self.timing, Wait::Person);
+        let inline = notes.writing_inline(&self.plan_id);
         while !self.stopped() && !notes.pending(&self.plan_id) && notes.writing(&self.plan_id) && started.elapsed() < NOTE_HOLD {
+            // The overlay's own box: the app Flow works in stays in front the whole time.
+            if inline {
+                let _ = tokio::time::timeout(Duration::from_millis(300), notes.arrived.notified()).await;
+                continue;
+            }
             let front = flowship_in_front(&app);
             seen_front |= front;
             // The note box never came up, or the user went back to their work.
@@ -650,6 +688,10 @@ impl Run {
                 break;
             }
             let _ = tokio::time::timeout(Duration::from_millis(300), notes.arrived.notified()).await;
+        }
+        // The overlay's box closes when Flow goes on: Flow's own keys must not land in it.
+        if inline && notes.writing_inline(&self.plan_id) {
+            crate::agent::close_note(&app);
         }
         notes.stop_writing(&self.plan_id);
         let detail = (!notes.pending(&self.plan_id)).then(|| "No note came, so Flow carried on.".to_string());

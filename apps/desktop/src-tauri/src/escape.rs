@@ -14,6 +14,8 @@ static AGENT: AtomicBool = AtomicBool::new(false);
 /// An action through the `uia` layer is on screen.
 static UI: AtomicBool = AtomicBool::new(false);
 static SPEAKING: AtomicBool = AtomicBool::new(false);
+/// The user is typing a note to Flow in the overlay's banner: Esc closes the box.
+static NOTE: AtomicBool = AtomicBool::new(false);
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
 /// Who an Escape press belongs to.
@@ -23,6 +25,8 @@ pub enum Route {
     Dictation,
     /// Stop the Agent run on screen and anything Flow is saying.
     StopAgent,
+    /// Close the note box on the overlay; Flow goes on.
+    CloseNote,
     /// Nobody wants it (it was not captured).
     Ignore,
 }
@@ -112,7 +116,30 @@ pub fn set_speaking(on: bool) {
 }
 
 pub fn route() -> Route {
-    route_for(DICTATION.load(Ordering::SeqCst), acting(), SPEAKING.load(Ordering::SeqCst))
+    let route = route_for(DICTATION.load(Ordering::SeqCst), acting(), SPEAKING.load(Ordering::SeqCst));
+    note_route(route, NOTE.load(Ordering::SeqCst))
+}
+
+/// While the note box on the overlay is open, Esc closes it instead of stopping Flow.
+pub fn note_route(route: Route, note: bool) -> Route {
+    if note && route == Route::StopAgent { Route::CloseNote } else { route }
+}
+
+/// The note box on the overlay is open or closed.
+pub fn set_note(on: bool) {
+    NOTE.store(on, Ordering::SeqCst);
+}
+
+/// The note box on the overlay is open.
+pub fn note_open() -> bool {
+    NOTE.load(Ordering::SeqCst)
+}
+
+/// Esc while the note box is open: close it.
+pub fn close_note() {
+    if let Some(app) = APP.get() {
+        crate::agent::close_note(app);
+    }
 }
 
 /// Esc while Agent or speech has it: stop the run on screen and the speech.
@@ -154,6 +181,15 @@ mod tests {
         assert_eq!(route_for(false, true, false), Route::StopAgent);
         assert_eq!(route_for(false, false, true), Route::StopAgent);
         assert_eq!(route_for(false, false, false), Route::Ignore);
+    }
+
+    #[test]
+    fn escape_closes_an_open_note_box_instead_of_stopping_flow() {
+        assert_eq!(note_route(Route::StopAgent, true), Route::CloseNote);
+        assert_eq!(note_route(Route::StopAgent, false), Route::StopAgent);
+        // Dictation still gets its Esc while the box is open.
+        assert_eq!(note_route(Route::Dictation, true), Route::Dictation);
+        assert_eq!(note_route(Route::Ignore, true), Route::Ignore);
     }
 
     #[test]

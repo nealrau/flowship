@@ -334,6 +334,23 @@ pub fn main_screen_notch() -> Option<Notch> {
     imp::main_screen_notch()
 }
 
+/// Lets the agent overlay take the keyboard (the user is typing a note to
+/// Flow in its banner) or gives the keyboard back to the app in front. FlowShip
+/// never becomes the front app: the app Flow works in stays in front, so the
+/// task is not interrupted. Returns false where the overlay cannot take typing
+/// (the caller brings up the Agent screen instead).
+pub fn set_overlay_typing(window: &tauri::WebviewWindow, on: bool) -> Result<bool, PlatformError> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::set_overlay_typing(window, on).map(|()| true)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, on);
+        Ok(false)
+    }
+}
+
 static OVERLAY_TAKES_CLICKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Lets the overlay take clicks (over its buttons) or pass them all through.

@@ -148,6 +148,8 @@ pub fn run() {
             agent::agent_overlay_hits,
             agent::agent_overlay_notch,
             agent::agent_open_note,
+            agent::agent_note_begin,
+            agent::agent_note_end,
             agent::agent_log,
             agent::agent_undo,
             approvals::approvals_list,

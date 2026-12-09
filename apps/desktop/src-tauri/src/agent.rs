@@ -734,6 +734,54 @@ pub fn agent_open_note(app: AppHandle) {
     let _ = app.emit("agent-note-open", serde_json::json!({}));
 }
 
+/// Tell Flow on the overlay: opens a note box in the overlay's banner and
+/// gives it the keyboard, without bringing FlowShip forward, so the app Flow
+/// works in stays in front and the task is not interrupted. Flow holds its
+/// next action until the note comes or the box closes. Returns false where
+/// the overlay cannot take typing; the page then uses `agent_open_note`.
+#[tauri::command]
+pub fn agent_note_begin(app: AppHandle) -> Result<bool, String> {
+    let Some(window) = app.get_webview_window(overlay::LABEL) else { return Ok(false) };
+    let notes = app.state::<TaskNotes>();
+    let Some(plan) = notes.start_writing_inline() else { return Err("Flow is not working on a task right now.".into()) };
+    match crate::platform::set_overlay_typing(&window, true) {
+        Ok(true) => {
+            crate::escape::set_note(true);
+            log::info!("agent: Tell Flow on the overlay; holding {plan} for a note");
+            Ok(true)
+        }
+        Ok(false) => {
+            notes.cancel_inline();
+            Ok(false)
+        }
+        Err(e) => {
+            notes.cancel_inline();
+            log::warn!("agent: the overlay could not take typing: {e}");
+            Ok(false)
+        }
+    }
+}
+
+/// The overlay's note box closed (sent, cancelled, or Esc).
+#[tauri::command]
+pub fn agent_note_end(app: AppHandle) {
+    close_note(&app);
+}
+
+/// Closes the overlay's note box: the keyboard goes back to the app in front
+/// and Flow goes on. Also for Esc while the box is open, and when Flow stops
+/// waiting for the note.
+pub fn close_note(app: &AppHandle) {
+    crate::escape::set_note(false);
+    app.state::<TaskNotes>().cancel_inline();
+    if let Some(window) = app.get_webview_window(overlay::LABEL)
+        && let Err(e) = crate::platform::set_overlay_typing(&window, false)
+    {
+        log::warn!("agent: could not give the keyboard back: {e}");
+    }
+    let _ = app.emit("agent-note-close", serde_json::json!({}));
+}
+
 /// Stops a plan after its current step; the rest are skipped and logged.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn agent_stop(app: AppHandle, state: State<'_, AppState>, agent: State<'_, AgentState>, plan_id: String) -> Result<(), String> {

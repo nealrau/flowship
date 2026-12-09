@@ -279,6 +279,10 @@ impl Runtime {
                     crate::escape::stop_agent_and_speech();
                     return;
                 }
+                crate::escape::Route::CloseNote => {
+                    crate::escape::close_note();
+                    return;
+                }
                 crate::escape::Route::Ignore => return,
             },
             KeyEvent::ListenerLost => {

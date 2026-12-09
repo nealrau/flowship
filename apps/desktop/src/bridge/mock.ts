@@ -935,6 +935,13 @@ export const mockBridge: Bridge = {
       emit('navigate', { route: '/agent' });
       emit('agent-note-open', {});
     },
+    async noteBegin() {
+      if (!runningTask) throw new Error('Flow is not working on a task right now.');
+      return true;
+    },
+    async noteEnd() {
+      // The preview's page always has the keyboard.
+    },
     async log() {
       return actionLog;
     },

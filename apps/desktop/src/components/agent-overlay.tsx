@@ -24,8 +24,13 @@
  *
  * Nothing takes clicks except the banner (pointer-events none everywhere else;
  * the native window takes clicks only while the pointer is over the banner,
- * whose box it is sent). Tell Flow brings up the Agent screen with its note
- * box ready; the task keeps going.
+ * whose box it is sent). Tell Flow opens a note box right in the banner (user
+ * request: Tell Flow should have a text input instead of going back to the app
+ * window, which interrupted Flow): the overlay takes the keyboard without
+ * bringing FlowShip forward, so the app Flow works in stays in front. Flow
+ * holds its next action until the note is sent (Return) or the box closes
+ * (Esc or Cancel), then reads the note and carries on. Where the overlay cannot
+ * take typing, Tell Flow brings up the Agent screen with its note box ready.
  * Reduced motion: the ring is still, the cursor jumps, the outline does not march.
  *
  * Native: a full-screen click-through window loads #/overlay, which renders
@@ -38,6 +43,7 @@ import { bridge, isNative } from '@/bridge';
 import type { AgentVisual, AgentWorking, ScreenNotch, SpeechState } from '@/bridge/types';
 import { currentRoute } from '@/lib/router';
 import { Button } from '@ui/components/button';
+import { Input } from '@ui/components/input';
 import { cn } from '@ui/components/cn';
 import { useReducedMotion, useStepClock } from '@ui/components/hooks';
 import { FrameLayer, PixelSpinner } from '@ui/components/pixel';
@@ -599,6 +605,73 @@ function Caption({ speech, style, watch }: { speech: SpeechState; style: CSSProp
   );
 }
 
+/* ------------------------------------------------------- the note box */
+
+/**
+ * Tell Flow, typed on the overlay: one line, Return sends, Esc or Cancel
+ * closes. The task holds while the box is open and reads the note at once.
+ */
+function NoteBox({ planId, onClose }: { planId: string | null; onClose: () => void }) {
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    // The panel becomes key a moment after the click; focus once it has.
+    inputRef.current?.focus();
+    const id = window.setTimeout(() => inputRef.current?.focus(), 60);
+    return () => window.clearTimeout(id);
+  }, []);
+  const send = async () => {
+    const text = draft.trim();
+    if (!text || sending) return;
+    setSending(true);
+    setError(null);
+    try {
+      await bridge.agent.taskNote(planId, text);
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setSending(false);
+    }
+  };
+  return (
+    <form
+      className="flex w-full min-w-0 items-center gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send();
+      }}
+    >
+      <Input
+        ref={inputRef}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+        placeholder={`Tell ${FLOW} what to do, like "pick Large from the size menu"`}
+        aria-label={`Note for ${FLOW}`}
+        aria-invalid={error ? true : undefined}
+        title={error ?? undefined}
+        maxLength={2000}
+        disabled={sending}
+        wrapperClassName="flex-1"
+        className="text-[14px]"
+      />
+      <Button type="submit" size="sm" variant="primary" icon={<PixelIcon name="return-key" />} className="shrink-0" disabled={!draft.trim() || sending}>
+        Send
+      </Button>
+      <Button type="button" size="sm" variant="secondary" className="shrink-0" onClick={onClose}>
+        Cancel
+      </Button>
+    </form>
+  );
+}
+
 /* --------------------------------------------------------- the overlay */
 
 function useViewport() {
@@ -662,6 +735,27 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   // The banner is on the main overlay only (Windows has one overlay per monitor). In Ghost mode it is the indicator.
   const bannerUp = shown && (parts.indicator || watch || ownWork) && OWN_SCREEN === null;
   const bannerRef = useRef<HTMLDivElement | null>(null);
+  // Tell Flow's note box in the banner, while it is open.
+  const [noteOpen, setNoteOpen] = useState(false);
+  const closeNote = useRef(() => {});
+  closeNote.current = () => {
+    setNoteOpen(false);
+    void bridge.agent.noteEnd().catch(() => {});
+  };
+  // Esc on the native side, or Flow going on without a note, closes the box here too.
+  useEffect(() => bridge.on('agent-note-close', () => setNoteOpen(false)), []);
+  // The box goes with the task.
+  useEffect(() => {
+    if (!ownWork && noteOpen) closeNote.current();
+  }, [ownWork, noteOpen]);
+  const tellFlow = async () => {
+    try {
+      if (await bridge.agent.noteBegin()) setNoteOpen(true);
+      else await bridge.agent.openNote();
+    } catch {
+      // Flow finished meanwhile: nothing to tell it.
+    }
+  };
 
   // The native window takes clicks only over the banner; tell it where the banner is.
   useLayoutEffect(() => {
@@ -684,7 +778,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
       observer.disconnect();
       clear();
     };
-  }, [bannerUp, onOverlayPage, notch?.height, parts.indicator, waiting]);
+  }, [bannerUp, onOverlayPage, notch?.height, parts.indicator, waiting, noteOpen]);
 
   // As its own page (the native overlay window), the page itself must be see-through.
   useEffect(() => {
@@ -849,11 +943,15 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
 
       {bannerUp && parts.banner && (
         <div className="fixed inset-x-0 top-0 flex justify-center px-4" style={{ paddingTop: notch ? Math.round(notch.height) + 10 : 14 }}>
-          <div ref={bannerRef} className="pointer-events-auto relative isolate flex max-w-[min(680px,100%)] items-center gap-3 py-1.5 pr-1.5 pl-3" data-overlay-banner>
+          <div
+            ref={bannerRef}
+            className={cn('pointer-events-auto relative isolate flex flex-wrap items-center gap-x-3 gap-y-1.5 py-1.5 pr-1.5 pl-3', noteOpen ? 'w-[min(680px,100%)]' : 'max-w-[min(680px,100%)]')}
+            data-overlay-banner
+          >
             <FrameLayer lg shadow />
             <PixelIcon name="agent" className="shrink-0 text-moss" />
             {/* A long step name gives way; the way out never does. */}
-            <p className="flex min-w-0 gap-1 text-[14px] leading-5 text-ink" role={onOverlayPage ? 'status' : undefined}>
+            <p className={cn('flex min-w-0 gap-1 text-[14px] leading-5 text-ink', noteOpen && 'flex-1')} role={onOverlayPage ? 'status' : undefined}>
               <span className="min-w-0 truncate">
                 {client
                   ? label
@@ -867,14 +965,14 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
               </span>
               {watch && <span className="shrink-0">Press Esc to stop</span>}
             </p>
-            {ownWork && (
+            {ownWork && !noteOpen && (
               <Button
                 size="sm"
                 variant="secondary"
                 icon={<PixelIcon name="bubble" />}
                 className="shrink-0"
                 aria-label={`Tell ${FLOW} something without stopping it`}
-                onClick={() => void bridge.agent.openNote().catch(() => {})}
+                onClick={() => void tellFlow()}
               >
                 Tell {FLOW}
               </Button>
@@ -890,6 +988,11 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
             >
               Stop
             </Button>
+            {ownWork && noteOpen && (
+              <div className="basis-full pb-0.5">
+                <NoteBox planId={work.planId ?? null} onClose={() => closeNote.current()} />
+              </div>
+            )}
           </div>
         </div>
       )}

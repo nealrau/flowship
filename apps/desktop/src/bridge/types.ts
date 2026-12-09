@@ -596,6 +596,8 @@ export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents
   'agent-working': AgentWorking;
   /** "Tell Flow" was pressed on the screen overlay: the Agent screen readies its note box. */
   'agent-note-open': Record<string, never>;
+  /** The note box on the screen overlay closed (Esc, or Flow went on without a note). */
+  'agent-note-close': Record<string, never>;
   /** What Flow knows changed: a scan started or ended, or names were removed. */
   'context-status': ContextStatus;
   /** The wake word started an Agent plan (D85); `running` while it runs. */
@@ -696,8 +698,16 @@ export interface Bridge {
     overlayHits(rects: { x: number; y: number; width: number; height: number }[]): Promise<void>;
     /** The main display's notch, if it has one. */
     overlayNotch(): Promise<ScreenNotch | null>;
-    /** Brings up the Agent screen with its note box ready (Tell Flow on the overlay). */
+    /** Brings up the Agent screen with its note box ready (Tell Flow on the overlay, where the overlay cannot take typing). */
     openNote(): Promise<void>;
+    /**
+     * Tell Flow on the overlay: the overlay takes the keyboard for its own note box without bringing
+     * FlowShip forward, and Flow holds its next action until the note comes. False where the overlay
+     * cannot take typing (use openNote then).
+     */
+    noteBegin(): Promise<boolean>;
+    /** The overlay's note box closed: the keyboard goes back to the app in front and Flow goes on. */
+    noteEnd(): Promise<void>;
     log(): Promise<ActionLogEntry[]>;
     undo(entryId: string): Promise<ActionLogEntry>;
   };
