@@ -8,6 +8,14 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-09
+
+Tell Flow takes your note right on the overlay, so you can steer Flow without leaving the app it is working in.
+
+### Fixed
+
+- Tell Flow on the screen overlay brought up FlowShip's window, which took the focus from the app Flow was working in and interrupted the task. It now opens a text box in the overlay's banner: type your note there (for example, which option to pick from a menu) and press Return. The app Flow works in stays in front, Flow waits while you type and then acts on the note, and Esc or Cancel closes the box without stopping Flow.
+
 ## [0.2.4] - 2026-12-08
 
 Flow finishes long screen tasks instead of offering to keep going, and FlowShip no longer shows a second copy of itself in the Dock.
@@ -176,7 +184,8 @@ The first preview, for Apple silicon Macs on macOS 26 or later.
 - Not notarized by Apple yet, so the first launch needs Open Anyway in System Settings, Privacy & Security.
 - No Windows build yet.
 
-[Unreleased]: https://github.com/nealrau/flowship/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/nealrau/flowship/compare/v0.2.5...HEAD
+[0.2.5]: https://github.com/nealrau/flowship/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/nealrau/flowship/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/nealrau/flowship/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/nealrau/flowship/compare/v0.2.0...v0.2.2
