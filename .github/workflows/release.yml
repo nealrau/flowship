@@ -147,7 +147,7 @@ jobs:
           fi
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
           cache: pnpm
@@ -231,7 +231,7 @@ jobs:
           if [ "$state" != "true" ]; then echo "::error::$TAG is not a draft. Nothing is uploaded into a published release."; exit 1; fi
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
           cache: pnpm
