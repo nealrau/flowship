@@ -27,15 +27,16 @@ export function ReadyStep() {
   const words = pushKeyWords(pushKey);
   const key = <PushKeycaps pushKey={pushKey} size="sm" />;
   const handsFree = settings?.handsFree ?? { doubleTap: true, withSpace: true };
-  const command = settings?.commandModifier ?? 'control';
-  const commandKey = windows ? (
+  const command = settings?.commandModifier ?? (windows ? 'control' : 'option');
+  const altKey = (
     <Keycap size="sm">
       <span aria-hidden>Alt</span>
       <span className="sr-only">Alt</span>
     </Keycap>
-  ) : (
-    <Keycap k={command === 'option' ? 'option' : 'control'} size="sm" />
   );
+  const commandKey = windows ? altKey : <Keycap k={command === 'control' ? 'control' : 'option'} size="sm" />;
+  // fn + Control is Agent mode, unless voice edits use Control (Step 1).
+  const agentKey = command === 'control' ? null : windows ? altKey : <Keycap k="control" size="sm" />;
 
   const shortcuts: { keys: ReactNode; text: string }[] = [
     { keys: key, text: 'Hold to talk. Let go and I type it where your cursor is.' },
@@ -60,6 +61,17 @@ export function ReadyStep() {
         </span>
       ),
       text: 'Add Space while holding to go hands-free.',
+    });
+  if (agentKey)
+    shortcuts.push({
+      keys: (
+        <span className="flex items-center gap-1">
+          {key}
+          <Plus />
+          {agentKey}
+        </span>
+      ),
+      text: `Agent mode: say what Flow should do. Or say "${settings?.wakeWord || 'Hey Flow'}" while you dictate.`,
     });
   if (command !== 'off')
     shortcuts.push({

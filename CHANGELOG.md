@@ -8,6 +8,11 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+### Changed
+
+- Two modes, two keys. Hold fn to dictate. Hold fn and Control for Agent mode: what you say goes to Flow. Pressing Control while you already dictate switches that dictation to Agent mode. Voice edits of selected text move to fn and Option, and fn and A no longer asks Flow, so it is the Mac's shortcut again. Settings you saved move once; a key you chose yourself stays. Windows keeps its keys for now.
+- Saying "Hey Flow" while you dictate now switches to Agent mode as you speak: the popup says Flow is listening as soon as it hears the wake word and the start of a request. What you said before it is typed, "Hey Flow" is not, and the rest goes to Flow.
+
 ### Added
 
 - Flow chooses in dropdowns in one step, by the option's words: pop-up buttons and menu buttons in apps (System Settings, TextEdit's format bar), a web page's pop-up menu in Safari or Chrome, and dropdowns pages build themselves. It opens the dropdown, picks the option, and checks it took, in Watch and Ghost mode. When the option is not there, Flow hears which options are.
@@ -16,6 +21,7 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ### Fixed
 
+- Voice edits set to fn and Option now start with Option. Before, the Mac listened only for Control, so that setting did nothing.
 - An open menu or dropdown list now shows its options when Flow reads the screen. Before, Flow opened a menu and then could not see what was in it.
 - Flow no longer presses a web page's pop-up menu open in Safari. The menu Safari draws for it is out of Flow's reach and held Safari until it closed; Flow now chooses the option without opening it.
 - In Chrome, the FlowShip extension presses controls the way a mouse click arrives, so dropdowns that only react to the mouse going down open and choose.

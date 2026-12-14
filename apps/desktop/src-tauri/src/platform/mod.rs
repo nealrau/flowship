@@ -41,8 +41,15 @@ pub enum KeyEvent {
     TriggerUp,
     /// Space pressed while the trigger is held (hands-free latch).
     SpaceWithTrigger,
-    /// The command-mode modifier (Control on macOS, Alt on Windows) pressed while the trigger is held.
+    /// The primary modifier (Control on macOS, Alt on Windows) pressed while
+    /// the trigger is held, or already held when it went down. Agent mode by
+    /// default (`flowship_core::bindings::modifier_function`). Passes through.
     CommandWithTrigger,
+    /// The secondary modifier (Option on macOS; Windows reports none yet)
+    /// pressed while the trigger is held, or already held when it went down.
+    /// Voice edits by default. Passes through. Not reported while Right
+    /// Option is the trigger.
+    OptionWithTrigger,
     /// Esc, delivered only while `set_capture_escape(true)` (it is swallowed then).
     Escape,
     /// Any other key while the trigger is held: an accidental chord, usually a cancel.

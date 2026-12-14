@@ -57,12 +57,34 @@ impl Default for HandsFree {
     }
 }
 
+/// The modifier held with the trigger for a voice edit of the selection.
+/// Control is Agent mode unless voice edits are set to it (Step 1:
+/// `flowship_core::bindings::modifier_function`). On Windows, Control
+/// stands for Alt, and Option is not offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CommandModifier {
     Control,
     Option,
     Off,
+}
+
+impl CommandModifier {
+    pub fn voice_edit_key(self) -> flowship_core::bindings::VoiceEditKey {
+        use flowship_core::bindings::VoiceEditKey;
+        match self {
+            CommandModifier::Control => VoiceEditKey::Primary,
+            CommandModifier::Option => VoiceEditKey::Secondary,
+            CommandModifier::Off => VoiceEditKey::Off,
+        }
+    }
+}
+
+/// The voice edit key of a fresh install: fn + Option on a Mac, so fn +
+/// Control is Agent mode. Windows keeps Alt for voice edits until its own
+/// keys are set (Step 10).
+fn default_command_modifier() -> CommandModifier {
+    if cfg!(target_os = "windows") { CommandModifier::Control } else { CommandModifier::Option }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -418,6 +440,11 @@ pub struct Settings {
     /// own model fixing grammar and punctuation); Light from earlier builds moves up once.
     #[serde(default)]
     pub cleanup_v2: bool,
+    /// The keys were looked at since Agent mode became fn + Control (Step 1).
+    /// Settings saved by earlier builds move once: voice edits from Control
+    /// to Option (a Mac), and the old default fn + A for Flow goes.
+    #[serde(default)]
+    pub agent_keys_v1: bool,
     /// What Flow may learn from this Mac (D83).
     pub context: ContextSettings,
     /// Saying the wake word while dictating hands what follows to Flow (D85).
@@ -547,7 +574,7 @@ impl Default for Settings {
         Settings {
             push_key: if windows { PushKey::CtrlWin } else { PushKey::Fn },
             hands_free: HandsFree::default(),
-            command_modifier: CommandModifier::Control,
+            command_modifier: default_command_modifier(),
             sounds: true,
             sound_volume: 0.6,
             bubble: BubbleMode::WhileDictating,
@@ -584,6 +611,7 @@ impl Default for Settings {
             voice_pace: 1.2,
             voice_pace_v2: true,
             cleanup_v2: true,
+            agent_keys_v1: true,
             context: ContextSettings::default(),
             wake_enabled: true,
             wake_word: default_wake_word(),
@@ -633,6 +661,14 @@ impl Settings {
                 self.cleanup = CleanupLevel::Medium;
             }
             self.cleanup_v2 = true;
+        }
+        if !self.agent_keys_v1 {
+            // Control was the voice edit key by default; it is Agent mode now (Step 1).
+            if self.command_modifier == CommandModifier::Control && !cfg!(target_os = "windows") {
+                self.command_modifier = CommandModifier::Option;
+            }
+            self.triggers.bindings = triggers::to_settings(&flowship_core::bindings::without_old_agent_default(&self.triggers.list()));
+            self.agent_keys_v1 = true;
         }
         if self.agent_voice.trim().is_empty() {
             self.agent_voice = DEFAULT_VOICE.into();
@@ -829,7 +865,8 @@ mod tests {
         assert_eq!(v["updateChannel"], json!("stable"));
         assert_eq!(v["cleanup"], json!("medium"));
         assert_eq!(v["handsFree"], json!({ "doubleTap": true, "withSpace": true }));
-        assert_eq!(v["commandModifier"], json!("control"));
+        // fn + Control is Agent mode (Step 1); voice edits are fn + Option on a Mac, Alt on Windows.
+        assert_eq!(v["commandModifier"], if cfg!(target_os = "windows") { json!("control") } else { json!("option") });
         assert_eq!(v["soundVolume"], json!(0.6));
         assert_eq!(v["bubble"], json!("while-dictating"));
         assert_eq!(v["styles"], json!({ "personal": "casual", "work": "formal", "email": "formal", "other": "formal" }));
@@ -910,6 +947,7 @@ mod tests {
             "voicePace",
             "voicePaceV2",
             "cleanupV2",
+            "agentKeysV1",
             "context",
             "wakeEnabled",
             "wakeWord",

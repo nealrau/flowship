@@ -80,7 +80,7 @@ let snippets: Snippet[] = [
 let settings: Settings = {
   pushKey: 'fn',
   handsFree: { doubleTap: true, withSpace: true },
-  commandModifier: 'control',
+  commandModifier: 'option',
   sounds: true,
   soundVolume: 0.6,
   bubble: 'while-dictating',
@@ -112,6 +112,7 @@ let settings: Settings = {
   voicePace: 1.2,
   voicePaceV2: true,
   cleanupV2: true,
+  agentKeysV1: true,
   context: mockContextSettings(),
   wakeEnabled: true,
   smartRequests: true,

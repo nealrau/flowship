@@ -16,6 +16,7 @@ import { useDictationLive, useHistory } from '@/lib/use-bridge';
 import { brand } from './brand';
 import { useMain } from './context';
 import {
+  agentModifierCap,
   appKindLabel,
   commandModifierCap,
   describeMinutes,
@@ -207,12 +208,31 @@ function GetSetUp({ issues }: { issues: Issue[] }) {
 
 /* ------------------------------------------------------------ how to */
 
-function Tips({ talk, talkWords, space, modifier, doubleTap, withSpace }: { talk: KeySpec[]; talkWords: string; space: KeySpec; modifier: KeySpec | null; doubleTap: boolean; withSpace: boolean }) {
+function Tips({
+  talk,
+  talkWords,
+  space,
+  modifier,
+  agent,
+  wakeWord,
+  doubleTap,
+  withSpace,
+}: {
+  talk: KeySpec[];
+  talkWords: string;
+  space: KeySpec;
+  modifier: KeySpec | null;
+  agent: KeySpec | null;
+  wakeWord: string;
+  doubleTap: boolean;
+  withSpace: boolean;
+}) {
   const rows: { keys: KeySpec[]; text: string }[] = [{ keys: talk, text: 'Hold to talk. Let go, and your words appear where the cursor is.' }];
   if (doubleTap || withSpace) {
     const how = doubleTap && withSpace ? `Press both together, or double-tap ${talkWords}.` : withSpace ? 'Press both together.' : `Double-tap ${talkWords}.`;
     rows.push({ keys: withSpace ? [...talk, space] : [...talk, ...talk], text: `Hands-free, for longer thoughts. ${how} Tap ${talkWords} again when you are done.` });
   }
+  if (agent) rows.push({ keys: [...talk, agent], text: `Agent mode. Hold both and say what Flow should do. While you dictate, saying “${wakeWord}” switches to it too.` });
   rows.push({ keys: [key('esc')], text: 'Cancel while you talk. Nothing gets typed.' });
   if (modifier) rows.push({ keys: [...talk, modifier], text: 'Edit selected text by voice. Select it, hold both, and say something like “make this shorter”.' });
   return (
@@ -579,6 +599,8 @@ export function HomeScreen({ page }: { page?: string } = {}) {
               talkWords={talkWords}
               space={key('space')}
               modifier={commandModifierCap(settings?.commandModifier, platform)}
+              agent={agentModifierCap(settings?.commandModifier, platform)}
+              wakeWord={settings?.wakeWord || 'Hey Flow'}
               doubleTap={settings?.handsFree.doubleTap ?? true}
               withSpace={settings?.handsFree.withSpace ?? true}
             />

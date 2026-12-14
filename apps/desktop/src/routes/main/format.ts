@@ -235,7 +235,17 @@ export function pushKeyWords(pushKey: PushKey | undefined, platform: Platform | 
 export function commandModifierCap(modifier: 'control' | 'option' | 'off' | undefined, platform: Platform | undefined): KeySpec | null {
   if (modifier === 'off') return null;
   if (platform === 'windows') return key('alt');
-  return modifier === 'option' ? key('option') : key('control');
+  return modifier === 'control' ? key('control') : key('option');
+}
+
+/**
+ * The modifier that starts Agent mode with the trigger: Control on a Mac, Alt on Windows (fn + Control,
+ * flowship_core::bindings::modifier_function). None while voice edits use that same key.
+ */
+export function agentModifierCap(modifier: 'control' | 'option' | 'off' | undefined, platform: Platform | undefined): KeySpec | null {
+  const voiceEdit = modifier ?? (platform === 'windows' ? 'control' : 'option');
+  if (voiceEdit === 'control') return null;
+  return platform === 'windows' ? key('alt') : key('control');
 }
 
 /* ------------------------------------------------------------ styles */

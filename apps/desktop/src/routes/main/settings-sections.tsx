@@ -20,7 +20,7 @@ import { useDevice } from '@/lib/use-device';
 import { localModel } from '@/lib/model-names';
 import { brand, repoUrl } from './brand';
 import { useMain } from './context';
-import { commandModifierCap, deviceWord, languageName, pushKeyCaps, pushKeyWords } from './format';
+import { agentModifierCap, commandModifierCap, deviceWord, languageName, pushKeyCaps, pushKeyWords } from './format';
 import { Keys, LinkButton, MarkNote, Note, Panel, RadioCards, Rule, Section, SettingRow } from './kit';
 import { sectionDomId, type SettingsSection } from './routes';
 import { useAgentRemoteModel } from './agent-remote';
@@ -81,6 +81,9 @@ export function KeyboardSection() {
   const pushKey: PushKey = windows ? 'ctrl-win' : settings?.pushKey ?? 'fn';
   const globe = permissions ? GLOBE_DOES[permissions.globeKeyAction] : undefined;
   const modifier = commandModifierCap(settings?.commandModifier, platform);
+  const agentKey = agentModifierCap(settings?.commandModifier, platform);
+  const primary = windows ? 'Alt' : 'Control';
+  const wakeWord = settings?.wakeWord || 'Hey Flow';
   const [fixing, setFixing] = useState(false);
   const [fixFailed, setFixFailed] = useState(false);
 
@@ -168,8 +171,24 @@ export function KeyboardSection() {
         </SettingRow>
         <Rule />
         <SettingRow
+          label="Agent mode"
+          labelAs="span"
+          description={
+            agentKey
+              ? `Hold ${talk} and ${agentKey.name}, and say what Flow should do. Pressing ${agentKey.name} while you dictate switches to Agent mode, and so does saying “${wakeWord}”.`
+              : `Voice edits use ${primary} now, so ${talk} and ${primary} edit text. ${windows ? 'Turn voice edits off' : 'Set voice edits to Option'} to start Agent mode with ${primary}.`
+          }
+        >
+          {() => (agentKey ? <Keys keys={[...pushKeyCaps(pushKey, platform), agentKey]} /> : <span className="text-[13px] text-ink-muted">Off</span>)}
+        </SettingRow>
+        <Rule />
+        <SettingRow
           label="Edit selected text by voice"
-          description={modifier ? `Select text, hold ${talk} and ${modifier.name}, and say an edit like “make this friendlier”.` : undefined}
+          description={
+            modifier
+              ? `Select text, hold ${talk} and ${modifier.name}, and say an edit like “make this friendlier”.${settings?.commandModifier === 'control' ? ` ${talk} and ${primary} then no longer start Agent mode.` : ''}`
+              : undefined
+          }
         >
           {(ids) =>
             windows ? (
@@ -185,11 +204,11 @@ export function KeyboardSection() {
                 aria-labelledby={ids.labelId}
                 aria-describedby={ids.descriptionId}
                 options={[
-                  { value: 'control', label: `${talk} + Control` },
                   { value: 'option', label: `${talk} + Option` },
+                  { value: 'control', label: `${talk} + Control` },
                   { value: 'off', label: 'Off' },
                 ]}
-                value={settings?.commandModifier ?? 'control'}
+                value={settings?.commandModifier ?? 'option'}
                 disabled={!settings}
                 onValueChange={(value) => void updateSettings({ commandModifier: value })}
                 className="w-52"

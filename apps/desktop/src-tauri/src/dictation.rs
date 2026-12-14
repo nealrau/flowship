@@ -16,10 +16,9 @@ use crate::bubble::{ActionKind, BubbleAction, BubbleState, TranscriptStage};
 use crate::db::{AppRef, HistoryEntry};
 use crate::platform::{self, FieldContext, InsertMethod, KeyEvent, PlatformError};
 use crate::scribe;
-use crate::settings::CommandModifier;
 use crate::speech::{Backend, LiveOptions, Recording, SpeechError, StartOptions, Transcript};
 use crate::state::AppState;
-use flowship_core::bindings::Function;
+use flowship_core::bindings::{self, Function, Modifier};
 use flowship_core::dictation::{Action, DEFAULT_MAX_MS, Dictation, Event, Mode, UNDO_WINDOW_MS};
 use flowship_core::{DictEntry, Snippet, Stage};
 use serde_json::{Value, json};
@@ -33,6 +32,10 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 /// The recording in Assistant mode is a coding task for Code (a chord bound to Code), not a request for Agent.
 static CODE_TASK: AtomicBool = AtomicBool::new(false);
+/// The recording switched to Agent mode on the wake word heard in its live
+/// words: at the end, what came before the wake word is typed and the rest
+/// goes to Flow (`flowship_core::wake::after_switch`).
+static WOKE: AtomicBool = AtomicBool::new(false);
 
 /// Characters read before and after the cursor.
 pub const CONTEXT_CHARS: usize = 800;
@@ -65,6 +68,8 @@ enum Input {
     Finished,
     Reset,
     SettingsChanged,
+    /// The live words of the recording under way (the same words the popup shows).
+    LiveWords(String),
 }
 
 /// Sends work to the dictation thread. Cheap to clone.
@@ -91,6 +96,11 @@ impl DictationHandle {
 
     pub fn mic_live(&self) {
         let _ = self.tx.send(Input::MicLive(Instant::now()));
+    }
+
+    /// New live words of the recording under way, checked for the wake word.
+    pub fn live_words(&self, text: String) {
+        let _ = self.tx.send(Input::LiveWords(text));
     }
 
     fn finished(&self) {
@@ -238,6 +248,33 @@ impl Runtime {
             Input::Finished => self.feed(Event::Finished, Instant::now()),
             Input::Reset => self.reset(),
             Input::SettingsChanged => self.apply_settings(),
+            Input::LiveWords(text) => self.on_live_words(&text),
+        }
+    }
+
+    /// "Hey Flow" said during a dictation switches it to Agent mode as soon as
+    /// the live words hold the wake word and a request (Step 1, c). Only with
+    /// the wake word on, and never for a voice edit. Without live words (they
+    /// are off, or this Mac shows words at the end), the final words do the
+    /// same split when the key is let go.
+    fn on_live_words(&mut self, text: &str) {
+        if WOKE.load(Ordering::SeqCst) || !matches!(self.machine.mode(), Some(Mode::Hold | Mode::HandsFree)) {
+            return;
+        }
+        let Some(settings) = self.app.try_state::<AppState>().map(|s| s.settings.get()) else { return };
+        if !settings.wake_enabled || !flowship_core::wake::heard_live(text, &settings.wake_word) {
+            return;
+        }
+        WOKE.store(true, Ordering::SeqCst);
+        CODE_TASK.store(false, Ordering::SeqCst);
+        log::info!("the wake word switched the dictation to Agent mode");
+        let hands_free = self.machine.mode() == Some(Mode::HandsFree);
+        self.feed(Event::WakeWord, Instant::now());
+        if hands_free {
+            // Hands-free stays hands-free (a tap ends it); the popup says Flow is listening.
+            if let Some(state) = self.app.try_state::<AppState>() {
+                state.bubble.set_message(format!("{} is listening", crate::brand::assistant_name()));
+            }
         }
     }
 
@@ -269,9 +306,16 @@ impl Runtime {
                 self.ui_hold = false;
                 Event::TriggerUp
             }
+            // fn + Control is Agent mode, fn + Option a voice edit, unless the user moved voice edits (Step 1).
+            KeyEvent::CommandWithTrigger | KeyEvent::OptionWithTrigger => {
+                let held = if key == KeyEvent::CommandWithTrigger { Modifier::Primary } else { Modifier::Secondary };
+                if let Some(function) = bindings::modifier_function(held, modifier.voice_edit_key()) {
+                    self.chord(function, at);
+                }
+                return;
+            }
             KeyEvent::SpaceWithTrigger if with_space => Event::SpaceWithTrigger,
-            KeyEvent::CommandWithTrigger if modifier != CommandModifier::Off => Event::CommandWithTrigger,
-            KeyEvent::SpaceWithTrigger | KeyEvent::CommandWithTrigger | KeyEvent::OtherWithTrigger => Event::OtherWithTrigger,
+            KeyEvent::SpaceWithTrigger | KeyEvent::OtherWithTrigger => Event::OtherWithTrigger,
             // One Esc, routed: dictation while it records, else Agent and speech (escape.rs).
             KeyEvent::Escape => match crate::escape::route() {
                 crate::escape::Route::Dictation => Event::Escape,
@@ -307,21 +351,17 @@ impl Runtime {
         }
     }
 
-    /// A bound second key pressed while the trigger is held.
+    /// A bound second key, or a modifier, pressed while the trigger is held.
     fn chord(&mut self, function: Function, at: Instant) {
-        match function {
-            Function::Dictation => {}
-            Function::HandsFree => self.feed(Event::SpaceWithTrigger, at),
-            Function::VoiceEdit => self.feed(Event::CommandWithTrigger, at),
-            Function::Assistant | Function::Code => {
-                CODE_TASK.store(function == Function::Code, Ordering::SeqCst);
-                self.feed(Event::AssistantWithTrigger, at);
-            }
-            Function::PasteLast => {
-                // The recording the trigger started is not speech: drop it, then paste.
-                self.feed(Event::OtherWithTrigger, at);
-                paste_last(self.app.clone());
-            }
+        if matches!(function, Function::Assistant | Function::Code) && !matches!(self.machine.mode(), Some(Mode::Assistant)) {
+            CODE_TASK.store(function == Function::Code, Ordering::SeqCst);
+        }
+        if let Some(event) = flowship_core::dictation::chord_event(function) {
+            self.feed(event, at);
+        }
+        if function == Function::PasteLast {
+            // The recording the trigger started is not speech: it was dropped; now paste.
+            paste_last(self.app.clone());
         }
     }
 
@@ -380,6 +420,8 @@ impl Runtime {
         let Some(state) = app.try_state::<AppState>() else { return };
         match action {
             Action::StartRecording => {
+                // A new recording: no wake word heard in it yet.
+                WOKE.store(false, Ordering::SeqCst);
                 // The user started talking: Flow stops speaking at once.
                 crate::escape::barge_in();
                 self.recording = true;
@@ -414,6 +456,8 @@ impl Runtime {
                 let _ = self.ops.send(Op::Stop(mode));
             }
             Action::Cancel { undoable } => {
+                // An undo runs the recording again as a plain dictation (the final words still find the wake word).
+                WOKE.store(false, Ordering::SeqCst);
                 self.recording = false;
                 self.ui_hold = false;
                 crate::listen::set_dictation_mic(&app, false);
@@ -790,6 +834,11 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
         return;
     }
 
+    // Switched to Agent mode by the wake word in the live words (Step 1, c): the words before
+    // it are typed, the wake word is not, and the rest goes to Flow, as with the wake word below.
+    let woke = WOKE.swap(false, Ordering::SeqCst) && mode != Mode::Command;
+    let mode = if woke && mode == Mode::Assistant { Mode::Hold } else { mode };
+
     // A chord bound to the assistant (idea 1): everything said is the request.
     if mode == Mode::Assistant {
         discard_audio();
@@ -803,7 +852,13 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
     }
 
     // The wake word (D85): what follows "Hey Flow" goes to Flow; what came before is typed as usual.
-    let wake = if mode != Mode::Command && settings.wake_enabled { flowship_core::wake::find_wake(&transcript.text, &settings.wake_word) } else { None };
+    let wake = if woke {
+        Some(flowship_core::wake::after_switch(&transcript.text, &settings.wake_word)).filter(|w| !w.request.trim().is_empty())
+    } else if mode != Mode::Command && settings.wake_enabled {
+        flowship_core::wake::find_wake(&transcript.text, &settings.wake_word)
+    } else {
+        None
+    };
     if let Some(w) = &wake
         && w.before.trim().is_empty()
     {

@@ -313,7 +313,11 @@ fn speech_sink(app: AppHandle, bubble: Arc<Bubble>, dictation: DictationHandle) 
             drop(last);
             let _ = app.emit("level", level);
         }
-        SpeechEvent::Partial(text) => bubble.set_partial(text),
+        SpeechEvent::Partial(text) => {
+            // The wake word in the live words switches a dictation to Agent mode (Step 1).
+            dictation.live_words(text.clone());
+            bubble.set_partial(text);
+        }
         SpeechEvent::Problem(message) => bubble.set_message(message),
     })
 }

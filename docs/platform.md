@@ -70,7 +70,8 @@ Every function can be called from any thread and never panics. Failures come bac
 While the trigger is held:
 
 - Space reports `SpaceWithTrigger`; it is swallowed together with its key-up.
-- The command modifier reports `CommandWithTrigger` and passes through. It is Control on macOS (also when Control was already held at trigger-down) and Alt on Windows.
+- The primary modifier reports `CommandWithTrigger` and passes through. It is Control on macOS (also when Control was already held at trigger-down) and Alt on Windows. The app starts Agent mode with it, or a voice edit when voice edits are set to it (`flowship_core::bindings::modifier_function`, platform-neutral, so another system maps its own keys to the same two modes).
+- The secondary modifier reports `OptionWithTrigger` and passes through: Option on macOS, left or right (also when already held at trigger-down), not watched while Right Option is the trigger. Voice edits by default. Windows reports none yet.
 - Any other non-modifier key down reports `OtherWithTrigger` once and passes through. Auto-repeat never reports.
 
 Esc is swallowed and reported only while capture is on; its key-up is swallowed too. On Windows, when a trigger involving Win or Alt goes down, an unassigned key (0xE8) is injected so that releasing it opens neither Start nor the menu bar.
@@ -123,6 +124,8 @@ Note: Space is always swallowed while the trigger is held, as the contract says,
 ## Not tested yet
 
 macOS, needs a signed build with Accessibility and a person at the keyboard:
+
+- fn and Control held on a real keyboard, in both orders and with Control added during a hold, starting Agent mode; fn and Option starting a voice edit. The key machine and the routing are unit tested; the hardware events are not.
 
 - Swallowing the fn flags change (and keycode 179) to stop the Globe action. This is unproven on every macOS version, which is why onboarding also asks for "Do Nothing".
 - Paste timing in Electron, JetBrains, Office, terminals and remote desktop apps. Remote desktop clients may need a real Command key down/up; FlowShip sends flags only.

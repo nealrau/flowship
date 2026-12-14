@@ -1736,6 +1736,97 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Step 1, c, through the real path: a `say` clip of a dictation that says "Hey Flow" halfway
+    /// is recorded by the engine's test feed with live words on (Parakeet v2, the default open
+    /// model), the live words go through the same check the dictation thread runs on each pass
+    /// (`wake::heard_live`), and the dictation machine switches to Agent mode while the clip still
+    /// plays. At release the final words split as `deliver` splits them (`wake::after_switch`):
+    /// the dictation before is typed, "Hey Flow" is not, the rest is Flow's request.
+    ///   cargo test -p flowship --offline hey_flow_switches_a_live_dictation_to_agent_mode -- --ignored --nocapture
+    #[cfg(all(target_os = "macos", feature = "open-asr"))]
+    #[test]
+    #[ignore]
+    fn hey_flow_switches_a_live_dictation_to_agent_mode() {
+        use flowship_core::dictation::{Action, DEFAULT_MAX_MS, Dictation, Event, Mode};
+        // SAFETY: set before any thread of this test starts the engine.
+        unsafe { std::env::set_var("FLOWSHIP_ENGINE_TEST_INPUT", "1") };
+        let models_dir =
+            std::env::var_os("FLOWSHIP_MODELS_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join("Library/Application Support/FlowShip/models"));
+        let model = settings::PARAKEET_V2;
+        // A file not hashed yet in this process is checked first (a few seconds), as at launch.
+        let waited = Instant::now();
+        while crate::models::ready_path(&models_dir, model).is_none() && crate::models::checking(&models_dir, model) && waited.elapsed() < Duration::from_secs(120) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert!(crate::models::ready_path(&models_dir, model).is_some(), "download {model} first");
+        let dir = std::env::temp_dir().join(format!("flowship-hey-flow-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let aiff = dir.join("clip.aiff");
+        let wav = dir.join("clip.wav");
+        let said = "Please send the notes to Marcus before lunch. Hey Flow, open Safari and check the weather in Paris.";
+        assert!(std::process::Command::new("say").args(["-v", "Samantha", "-o"]).arg(&aiff).arg(said).status().unwrap().success());
+        assert!(std::process::Command::new("afconvert").args(["--no-filler", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]).arg(&aiff).arg(&wav).status().unwrap().success());
+        let secs = crate::audio::read_wav(&wav).unwrap().len() as f64 / 16_000.0;
+        let partials: Arc<std::sync::Mutex<Vec<(u128, String)>>> = Arc::default();
+        let started = Instant::now();
+        let seen = partials.clone();
+        let sink: SpeechSink = Arc::new(move |event| {
+            if let SpeechEvent::Partial(text) = event {
+                seen.lock().unwrap().push((started.elapsed().as_millis(), text));
+            }
+        });
+        let work = dir.clone();
+        let final_text = tauri::async_runtime::block_on(async move {
+            let dir = work;
+            let engine = Engine::start(dir.clone());
+            let speech = Speech::new(engine.clone(), models_dir.clone(), dir.clone(), sink);
+            speech.reload(model).await.expect("the model loads");
+            speech.set_test_input(Some(wav.clone()));
+            let live = Some(LiveOptions { every: Duration::from_millis(flowship_core::live::LIVE_EVERY_MS), secure: Arc::new(std::sync::atomic::AtomicBool::new(false)) });
+            let rec = speech
+                .start(Backend::Open(model), StartOptions { locale: "auto".into(), contextual_strings: vec!["Marcus".into()], partials: true, sounds: false, live })
+                .await
+                .expect("recording starts");
+            tokio::time::sleep(Duration::from_secs_f64(secs) + Duration::from_millis(120)).await;
+            let stop_at = started.elapsed().as_millis();
+            let out = speech.stop(&rec).await.expect("text");
+            if let Some(p) = out.audio_path {
+                let _ = std::fs::remove_file(p);
+            }
+            engine.shutdown();
+            speech.shutdown();
+            (out.text, stop_at)
+        });
+        let (final_text, stop_at) = final_text;
+        let passes = partials.lock().unwrap().clone();
+        // The dictation thread: fn down, then each live pass checked for the wake word.
+        let mut machine = Dictation::new(DEFAULT_MAX_MS, true);
+        machine.handle(Event::TriggerDown, 0);
+        machine.handle(Event::MicLive, 50);
+        machine.handle(Event::Tick, 600);
+        let mut switched_at = None;
+        for (at, text) in &passes {
+            println!("live pass at {at} ms: {} words", text.split_whitespace().count());
+            if switched_at.is_none() && flowship_core::wake::heard_live(text, "Hey Flow") {
+                assert_eq!(machine.handle(Event::WakeWord, *at as u64), vec![Action::SetMode(Mode::Assistant)]);
+                switched_at = Some(*at);
+            }
+        }
+        let switched_at = switched_at.expect("the live words switched to Agent mode");
+        // The recording started a clip's length (plus the 120 ms before the release) ahead of the stop.
+        let rec_at = stop_at.saturating_sub((secs * 1000.0) as u128 + 120);
+        println!("clip {secs:.1} s; switched to Agent mode {} ms into the recording; key let go at {} ms", switched_at.saturating_sub(rec_at), stop_at - rec_at);
+        assert!(switched_at < stop_at, "the switch came while the person was still talking");
+        assert!(machine.handle(Event::TriggerUp, stop_at as u64).contains(&Action::StopAndProcess(Mode::Assistant)));
+        let wake = flowship_core::wake::after_switch(&final_text, "Hey Flow");
+        println!("typed: {:?}\nFlow gets: {:?}", wake.before, wake.request);
+        assert!(wake.before.contains("Marcus"), "the dictation before the wake word is typed: {:?}", wake.before);
+        assert!(!wake.before.to_lowercase().contains("flow"), "the wake word is not typed");
+        assert!(wake.request.to_lowercase().starts_with("open safari"), "the rest is the request: {:?}", wake.request);
+        assert!(!wake.request.to_lowercase().contains("hey flow"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[cfg(all(target_os = "macos", feature = "open-asr"))]
     #[test]
     #[ignore]

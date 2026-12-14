@@ -164,6 +164,7 @@ export type CleanupLevel = 'none' | 'light' | 'medium';
 export interface Settings {
   pushKey: PushKey;
   handsFree: { doubleTap: boolean; withSpace: boolean };
+  /** The voice edit key with the trigger. fn + Control is Agent mode unless this is 'control'. Windows: 'control' is Alt. */
   commandModifier: 'control' | 'option' | 'off';
   sounds: boolean;
   soundVolume: number; // 0..1
@@ -211,6 +212,8 @@ export interface Settings {
   voicePaceV2?: boolean;
   /** Medium cleanup became the default (D80); set once settings have moved. */
   cleanupV2?: boolean;
+  /** The keys moved once when Agent mode became fn + Control (settings.rs). */
+  agentKeysV1?: boolean;
   /** What Flow may learn from this Mac (D83). Nothing is read until `allowed`. */
   context: ContextSettings;
   /** Saying the wake word while dictating hands what follows to Flow (D85). */

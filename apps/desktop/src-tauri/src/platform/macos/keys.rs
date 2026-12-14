@@ -5,7 +5,7 @@
 //! KeyUp and FlagsChanged. It runs on a dedicated thread ("flowship-key-tap")
 //! with its own CFRunLoop. The callback reads three event fields, updates a
 //! small state machine ([`KeyMachine`], pure and unit tested) and sends at most
-//! three [`KeyEvent`]s on the channel. It never allocates beyond the channel
+//! four [`KeyEvent`]s on the channel. It never allocates beyond the channel
 //! send and never blocks.
 //!
 //! Robustness:
@@ -65,6 +65,7 @@ pub(crate) mod keycode {
     pub const ESCAPE: u16 = 0x35;
     pub const RIGHT_COMMAND: u16 = 0x36;
     pub const CONTROL: u16 = 0x3B;
+    pub const OPTION: u16 = 0x3A;
     pub const RIGHT_OPTION: u16 = 0x3D;
     pub const RIGHT_CONTROL: u16 = 0x3E;
     pub const FUNCTION: u16 = 0x3F;
@@ -350,7 +351,7 @@ pub(crate) enum RawKey {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Outcome {
     pub swallow: bool,
-    pub events: [Option<KeyEvent>; 3],
+    pub events: [Option<KeyEvent>; 4],
 }
 
 impl Outcome {
@@ -372,6 +373,8 @@ pub(crate) struct KeyMachine {
     /// The (effective) trigger currently held, if any.
     held: Option<Trigger>,
     control_down: bool,
+    /// Option, for voice edits on fn + Option. Not watched while Right Option is the trigger.
+    option_down: bool,
     swallow_space_up: bool,
     swallow_escape_up: bool,
     swallow_f19_up: bool,
@@ -418,6 +421,17 @@ impl KeyMachine {
             return;
         }
         self.control_down = control_now;
+        // Option is watched like Control (it passes through), except when Right Option is the trigger.
+        let watch_option = trigger != Trigger::RightOption;
+        let option_now = watch_option && flags & ffi::kCGEventFlagMaskAlternate != 0;
+        if watch_option && (code == keycode::OPTION || code == keycode::RIGHT_OPTION) {
+            if option_now && !self.option_down && self.held.is_some() {
+                out.push(KeyEvent::OptionWithTrigger);
+            }
+            self.option_down = option_now;
+            return;
+        }
+        self.option_down = option_now;
         if code != trigger_keycode(trigger) {
             return;
         }
@@ -429,6 +443,9 @@ impl KeyMachine {
             out.push(KeyEvent::TriggerDown);
             if self.control_down {
                 out.push(KeyEvent::CommandWithTrigger);
+            }
+            if self.option_down {
+                out.push(KeyEvent::OptionWithTrigger);
             }
         } else if !down && self.held.is_some() {
             self.held = None;
@@ -450,6 +467,9 @@ impl KeyMachine {
                 out.push(KeyEvent::TriggerDown);
                 if self.control_down {
                     out.push(KeyEvent::CommandWithTrigger);
+                }
+                if self.option_down {
+                    out.push(KeyEvent::OptionWithTrigger);
                 }
             }
             return;
@@ -528,6 +548,7 @@ impl KeyMachine {
     pub(crate) fn reconcile(&mut self, trigger: Trigger, flags_now: u64, f19_down: bool) -> Option<KeyEvent> {
         let trigger = effective_trigger(trigger);
         self.control_down = flags_now & ffi::kCGEventFlagMaskControl != 0;
+        self.option_down = trigger != Trigger::RightOption && flags_now & ffi::kCGEventFlagMaskAlternate != 0;
         self.swallow_space_up = false;
         self.swallow_escape_up = false;
         let held = self.held?;
@@ -902,9 +923,9 @@ mod tests {
         let mut m = KeyMachine::default();
         m.handle_with(Trigger::RightOption, false, bound, flags(keycode::RIGHT_OPTION, ffi::kCGEventFlagMaskAlternate | ffi::NX_DEVICERALTKEYMASK));
         assert!(!m.handle_with(Trigger::RightOption, false, bound, down(0x00)).swallow);
-        // fn and F19 have the default fn + A.
-        assert_ne!(default_mask(TriggerKind::Globe), 0);
-        assert_ne!(default_mask(TriggerKind::F19), 0);
+        // fn and F19 take no letter by default either: Agent mode is fn + Control (Step 1).
+        assert_eq!(default_mask(TriggerKind::Globe), 0);
+        assert_eq!(default_mask(TriggerKind::F19), 0);
     }
 
     #[test]
@@ -1042,6 +1063,40 @@ mod tests {
         assert_eq!(m.handle(Trigger::Fn, false, flags(keycode::CONTROL, CTRL)).reported(), vec![]);
         let o = m.handle(Trigger::Fn, false, flags(keycode::FUNCTION, FN | CTRL));
         assert_eq!(o.reported(), vec![KeyEvent::TriggerDown, KeyEvent::CommandWithTrigger]);
+    }
+
+    const ALT: u64 = ffi::kCGEventFlagMaskAlternate;
+
+    #[test]
+    fn option_while_held_is_reported_and_passes_through() {
+        let mut m = KeyMachine::default();
+        // Option alone, without the trigger: nothing.
+        assert_eq!(m.handle(Trigger::Fn, false, flags(keycode::OPTION, ALT)).reported(), vec![]);
+        assert_eq!(m.handle(Trigger::Fn, false, flags(keycode::OPTION, 0)).reported(), vec![]);
+        m.handle(Trigger::Fn, false, flags(keycode::FUNCTION, FN));
+        let o = m.handle(Trigger::Fn, false, flags(keycode::OPTION, FN | ALT));
+        assert!(!o.swallow);
+        assert_eq!(o.reported(), vec![KeyEvent::OptionWithTrigger]);
+        assert_eq!(m.handle(Trigger::Fn, false, flags(keycode::OPTION, FN)).reported(), vec![]);
+        // The right Option key too, and held before the trigger.
+        let mut m = KeyMachine::default();
+        m.handle(Trigger::Fn, false, flags(keycode::RIGHT_OPTION, ALT));
+        assert_eq!(m.handle(Trigger::Fn, false, flags(keycode::FUNCTION, FN | ALT)).reported(), vec![KeyEvent::TriggerDown, KeyEvent::OptionWithTrigger]);
+        // Control and Option both held at trigger-down: both reported, in that order.
+        let mut m = KeyMachine::default();
+        m.handle(Trigger::Fn, false, flags(keycode::CONTROL, CTRL));
+        m.handle(Trigger::Fn, false, flags(keycode::OPTION, CTRL | ALT));
+        assert_eq!(m.handle(Trigger::Fn, false, flags(keycode::FUNCTION, FN | CTRL | ALT)).reported(), vec![KeyEvent::TriggerDown, KeyEvent::CommandWithTrigger, KeyEvent::OptionWithTrigger]);
+    }
+
+    #[test]
+    fn option_is_the_trigger_itself_with_right_option() {
+        let mut m = KeyMachine::default();
+        let o = m.handle(Trigger::RightOption, false, flags(keycode::RIGHT_OPTION, ALT | ffi::NX_DEVICERALTKEYMASK));
+        assert_eq!(o.reported(), vec![KeyEvent::TriggerDown]);
+        // The left Option key with it is not a voice edit chord.
+        let o = m.handle(Trigger::RightOption, false, flags(keycode::OPTION, ALT | ffi::NX_DEVICERALTKEYMASK | ffi::NX_DEVICELALTKEYMASK));
+        assert!(!o.reported().contains(&KeyEvent::OptionWithTrigger));
     }
 
     #[test]
