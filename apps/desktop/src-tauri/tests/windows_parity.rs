@@ -99,6 +99,18 @@ const PLATFORM: &[Row] = &[
     not_needed("main_screen_notch", "PC displays have no camera notch; the indicator sits at the top centre of the work area instead (indicator_position)."),
     done("set_overlay_interactive", "src/platform/windows/overlay.rs", "set_overlay_interactive"),
     not_yet(
+        "window_list",
+        "The window list for `flowship --layers`, a check that every overlay is above other apps. It reads the macOS window server; waits for Step 10 (Windows), which can walk the z-order with EnumWindows and read WS_EX_TOPMOST.",
+    ),
+    not_yet(
+        "front_app",
+        "The app in front, with its pid, for `flowship --layers`; frontmost_app already covers Flow's own use. Waits for Step 10 (Windows), which can use GetForegroundWindow and GetWindowThreadProcessId.",
+    ),
+    not_yet(
+        "main_display",
+        "The main display's bounds, so `flowship --layers` can name each FlowShip surface by where it sits. Waits for Step 10 (Windows), which can use the primary monitor's rectangle (MonitorFromPoint at 0,0).",
+    ),
+    not_yet(
         "notch_screen",
         "The notch surface (notch.rs) is made on macOS only; on Windows the overlay keeps its banner and Ghost mode's indicator at the top centre. Waits for Step 10 (Windows): the work area's top centre as the surface's screen (indicator_position).",
     ),

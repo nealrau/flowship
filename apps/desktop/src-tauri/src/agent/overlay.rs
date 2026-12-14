@@ -294,6 +294,20 @@ impl Overlay {
         if let Err(e) = crate::platform::make_overlay(&window, false) {
             log::warn!("agent: could not make the overlay click-through: {e}");
         }
+        // A display added, removed or rearranged while the overlay is up: it covers the main display again.
+        let refit = self.app.clone();
+        crate::platform::on_screens_changed(Box::new(move || {
+            let app = refit.clone();
+            tauri::async_runtime::spawn(async move {
+                let Some(window) = app.get_webview_window(LABEL) else { return };
+                if !window.is_visible().unwrap_or(false) {
+                    return;
+                }
+                let screen = main_screen(&app);
+                let _ = window.set_position(LogicalPosition::new(screen.x, screen.y));
+                let _ = window.set_size(LogicalSize::new(screen.width, screen.height));
+            });
+        }));
         // The page cannot hear the first update; send the latest one again once it has loaded.
         let app = self.app.clone();
         let last = self.last.clone();

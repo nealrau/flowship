@@ -327,6 +327,68 @@ pub fn hide_overlay(window: &tauri::WebviewWindow) -> Result<(), PlatformError> 
     imp::hide_overlay(window)
 }
 
+/// The window level every overlay sits at on a Mac (kCGOverlayWindowLevel):
+/// above full-screen apps, the Dock, the menu bar and other apps' pop-up
+/// panels, below the screen saver and the lock screen. See
+/// platform/macos/overlay.rs.
+#[cfg(target_os = "macos")]
+pub const OVERLAY_LEVEL: i64 = imp::OVERLAY_LEVEL;
+
+/// One window in the window server's list (`flowship --layers`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WindowRow {
+    pub number: u32,
+    pub owner: String,
+    pub pid: i32,
+    /// The window level.
+    pub layer: i64,
+    pub alpha: f64,
+    pub on_screen: bool,
+    /// Points from the main display's top-left.
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// The window server's windows, front to back: on screen in the current
+/// Spaces only, or every window (hidden ones too). Empty off a Mac.
+pub fn window_list(on_screen_only: bool) -> Vec<WindowRow> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::window_list(on_screen_only)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = on_screen_only;
+        Vec::new()
+    }
+}
+
+/// The app in front: its name and pid.
+pub fn front_app() -> Option<(String, i32)> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::front_app()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// The main display's bounds (x, y, width, height), in points.
+pub fn main_display() -> Option<(f64, f64, f64, f64)> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(imp::main_display())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 /// The camera housing at the top of a built-in display, in points from the
 /// main display's top-left: where it starts, how wide, and how tall.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]

@@ -21,6 +21,7 @@ mod escape;
 mod interview;
 mod keys;
 mod knowledge;
+mod layers;
 mod listen;
 mod llm;
 mod logging;
@@ -54,6 +55,10 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent};
 const MAINTENANCE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub fn run() {
+    // `--layers`: print what the window server shows and exit, before anything starts or touches the running app.
+    if let Some(code) = layers::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let paths = paths::Paths::detect();
     if let Err(e) = paths.ensure() {
         eprintln!("FlowShip could not create its folders: {e}");
