@@ -35,7 +35,7 @@ echo "== Watching from before the zoom into full screen (the zoom itself is draw
 sed -n '1,/^$/p' "$WORK/watch.txt"
 echo "== In full screen =="
 cat "$WORK/full.txt"
-while pgrep -qf "$APP/Contents/MacOS/FSProbe"; do sleep 0.5; done
+while pgrep -qf "FSProbe.app/Contents/MacOS/FSProbe"; do sleep 0.5; done
 sleep 1
 "$FLOWSHIP" --notch off
 "$FLOWSHIP" --companion hide
