@@ -195,7 +195,7 @@ pub fn summarize(samples: &[(u128, Vec<WindowRow>)], app: &str, level: i64) -> (
         let judgement = judge(rows, app, level);
         if *count < expected || !judgement.covered.is_empty() || !judgement.wrong_level.is_empty() {
             let above: Vec<String> = judgement.covered.iter().map(|&(i, _)| format!("{} at level {}", rows[i].owner, rows[i].layer)).collect();
-            bad.push(format!("  at {at} ms: {count} of {expected} overlays on screen{}", if above.is_empty() { String::new() } else { format!("; above them: {}", above.join(", ")) }));
+            bad.push(format!("  at {at} ms: {count} overlays on screen (first sample: {expected}){}", if above.is_empty() { String::new() } else { format!("; above them: {}", above.join(", ")) }));
         }
     }
     let span = samples.last().map(|(at, _)| *at).unwrap_or(0);
@@ -295,7 +295,7 @@ mod tests {
         let (text, good) = summarize(&[(0, up.clone()), (40, behind), (80, gone), (120, up)], "FlowShip", 102);
         assert!(!good);
         assert!(text.contains("ordered above one: 2."), "{text}");
-        assert!(text.contains("at 40 ms: 1 of 1 overlays on screen; above them: Probe at level 0"), "{text}");
-        assert!(text.contains("at 80 ms: 0 of 1 overlays on screen"), "{text}");
+        assert!(text.contains("at 40 ms: 1 overlays on screen (first sample: 1); above them: Probe at level 0"), "{text}");
+        assert!(text.contains("at 80 ms: 0 overlays on screen (first sample: 1)"), "{text}");
     }
 }
