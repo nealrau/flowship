@@ -9,6 +9,8 @@
 //! with a notch it bends around the notch. Clicks pass through to the apps
 //! below everywhere except over the banner's buttons: the page reports where
 //! those are, and a pointer watcher lets the window take clicks only there.
+//! On a Mac the banner and Ghost mode's indicator are drawn by the notch
+//! surface instead (notch.rs), so nothing here takes clicks there.
 
 use super::types::{AgentVisual, Mode, Rect};
 use serde::Serialize;
@@ -233,7 +235,9 @@ impl Overlay {
     }
 
     fn create(&self, screen: Rect) -> tauri::Result<WebviewWindow> {
-        let window = WebviewWindowBuilder::new(&self.app, LABEL, WebviewUrl::App("index.html#/overlay".into()))
+        // On a Mac the banner and Ghost mode's indicator live in the notch (notch.rs); the page is told so.
+        let page = if self.app.get_webview_window(crate::notch::LABEL).is_some() { "index.html#/overlay?surface=notch" } else { "index.html#/overlay" };
+        let window = WebviewWindowBuilder::new(&self.app, LABEL, WebviewUrl::App(page.into()))
             .title(self.app.package_info().name.clone())
             .position(screen.x, screen.y)
             .inner_size(screen.width, screen.height)

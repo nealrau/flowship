@@ -25,6 +25,7 @@ mod llm;
 mod logging;
 mod mcp;
 mod models;
+mod notch;
 mod paths;
 mod platform;
 mod scribe;
@@ -63,7 +64,12 @@ pub fn run() {
 
     let builder = tauri::Builder::default()
         // Must be first: a second launch focuses the running app instead.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| ui::reopen(app)))
+        // `--notch <state>` on a second launch puts the notch in that state (notch.rs); any other launch opens the window.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !notch::demo_from_args(app, &args) {
+                ui::reopen(app);
+            }
+        }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -156,6 +162,10 @@ pub fn run() {
             approvals::approvals_answer,
             approvals::approvals_fit,
             agent::ghost_use_app_now,
+            notch::notch_surface,
+            notch::notch_place,
+            notch::notch_typing,
+            notch::notch_ask,
             stats::stats_get,
             stats::stats_reset,
             voice::voice_list,
@@ -254,6 +264,7 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     app.manage(agent::TaskAnswers::default());
     app.manage(agent::TaskNotes::default());
     app.manage(voice::VoiceState::default());
+    app.manage(notch::NotchState::default());
     app.manage(uia::UiaState::new(handle.clone()));
     let mcp = mcp::McpState::new(handle.clone());
     mcp.sync(current.mcp_enabled);
@@ -272,6 +283,16 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
 
     if let Err(e) = ui::create_bubble(&handle) {
         log::warn!("the bubble window could not be created: {e}");
+    }
+    // The notch surface at the top of the main display (macOS); `--notch <state>` on this launch is shown once it is up.
+    notch::start(&handle);
+    let first_args: Vec<String> = std::env::args().collect();
+    if notch::parse_demo(&first_args).is_some() {
+        let demo = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            notch::demo_from_args(&demo, &first_args);
+        });
     }
     if let Err(e) = tray::create(&handle) {
         log::warn!("the menu bar icon could not be created: {e}");

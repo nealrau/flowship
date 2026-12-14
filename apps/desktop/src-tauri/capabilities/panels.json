@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "panels",
-  "description": "The panels that never take the keyboard: the dictation bubble, the Agent overlay (one per extra monitor on Windows) and the approval queue. Their pages listen to events and call FlowShip's own commands. They hold no window permission: a page that could show or focus its window could take the keyboard from the app the person is in.",
-  "windows": ["bubble", "agent-overlay", "agent-overlay-m*", "approval-queue"],
+  "description": "The panels that never take the keyboard on their own: the dictation bubble, the Agent overlay (one per extra monitor on Windows), the approval queue, and the notch (it takes the keyboard only while the person types in its chat field, from Rust). Their pages listen to events and call FlowShip's own commands. They hold no window permission: a page that could show or focus its window could take the keyboard from the app the person is in.",
+  "windows": ["bubble", "agent-overlay", "agent-overlay-m*", "approval-queue", "notch"],
   "permissions": ["core:event:default"]
 }

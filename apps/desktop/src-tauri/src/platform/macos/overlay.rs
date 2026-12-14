@@ -202,22 +202,35 @@ fn appkit_notch() -> Option<super::super::Notch> {
     autoreleasepool(|_| {
         let screens = NSScreen::screens(mtm);
         let screen = screens.firstObject()?;
-        let has = |name: &std::ffi::CStr| -> bool {
-            let selector = objc2::runtime::Sel::register(name);
-            // SAFETY: respondsToSelector: exists on every NSObject.
-            unsafe { msg_send![&*screen, respondsToSelector: selector] }
-        };
-        if !has(c"safeAreaInsets") || !has(c"auxiliaryTopLeftArea") || !has(c"auxiliaryTopRightArea") {
-            return None;
-        }
-        // SAFETY: the selectors exist (checked above) and return these types.
-        let (insets, left, right): (EdgeInsets, objc2_foundation::NSRect, objc2_foundation::NSRect) =
-            unsafe { (msg_send![&*screen, safeAreaInsets], msg_send![&*screen, auxiliaryTopLeftArea], msg_send![&*screen, auxiliaryTopRightArea]) };
-        let frame = screen.frame();
-        let start = left.origin.x + left.size.width;
-        let width = right.origin.x - start;
-        (insets.top > 0.0 && width > 0.0 && left.size.width > 0.0).then(|| super::super::Notch { x: start - frame.origin.x, width, height: insets.top })
+        notch_of(&screen)
     })
+}
+
+/// The camera housing of one screen, measured from its safe area and the
+/// two auxiliary areas beside the camera. Main thread only.
+pub(super) fn notch_of(screen: &NSScreen) -> Option<super::super::Notch> {
+    let has = |name: &std::ffi::CStr| -> bool {
+        let selector = objc2::runtime::Sel::register(name);
+        // SAFETY: respondsToSelector: exists on every NSObject.
+        unsafe { msg_send![screen, respondsToSelector: selector] }
+    };
+    if !has(c"safeAreaInsets") || !has(c"auxiliaryTopLeftArea") || !has(c"auxiliaryTopRightArea") {
+        return None;
+    }
+    // SAFETY: the selectors exist (checked above) and return these types.
+    let (insets, left, right): (EdgeInsets, objc2_foundation::NSRect, objc2_foundation::NSRect) =
+        unsafe { (msg_send![screen, safeAreaInsets], msg_send![screen, auxiliaryTopLeftArea], msg_send![screen, auxiliaryTopRightArea]) };
+    let frame = screen.frame();
+    notch_from(frame.origin.x, insets.top, (left.origin.x, left.size.width), right.origin.x)
+}
+
+/// The notch from a screen's left edge, its safe-area top inset, the area left
+/// of the camera (x, width) and where the area right of it starts. None when
+/// any part says there is no camera housing.
+pub(crate) fn notch_from(frame_x: f64, safe_top: f64, left: (f64, f64), right_x: f64) -> Option<super::super::Notch> {
+    let start = left.0 + left.1;
+    let width = right_x - start;
+    (safe_top > 0.0 && width > 0.0 && left.1 > 0.0).then(|| super::super::Notch { x: start - frame_x, width, height: safe_top })
 }
 
 pub(crate) fn bubble_position(width: f64, height: f64) -> (f64, f64) {
@@ -296,7 +309,7 @@ fn order_native_window(window: &tauri::WebviewWindow, show: bool) {
 
 /* -------------------------------------------------- main-thread plumbing */
 
-fn run_on_main_and_wait<F>(window: &tauri::WebviewWindow, f: F) -> Result<(), PlatformError>
+pub(super) fn run_on_main_and_wait<F>(window: &tauri::WebviewWindow, f: F) -> Result<(), PlatformError>
 where
     F: FnOnce() -> Result<(), PlatformError> + Send + 'static,
 {
@@ -457,6 +470,20 @@ mod tests {
         assert_eq!(y, 800.0 - 50.0 - DOCK_ALLOWANCE - BUBBLE_GAP);
         let (_, y) = fallback_top_left(bounds, 200.0, 5000.0);
         assert_eq!(y, 0.0);
+    }
+
+    #[test]
+    fn the_notch_is_measured_from_the_areas_beside_the_camera() {
+        // 14-inch MacBook Pro: the area left of the camera ends at 663.5, the right one starts at 848.5, the safe area is 32.
+        let n = notch_from(0.0, 32.0, (0.0, 663.5), 848.5).unwrap();
+        assert_eq!((n.x, n.width, n.height), (663.5, 185.0, 32.0));
+        // On a screen to the right of the main one, x is from that screen's own left edge.
+        let n = notch_from(1920.0, 32.0, (1920.0, 663.5), 2768.5).unwrap();
+        assert_eq!(n.x, 663.5);
+        // No safe area, or no gap between the areas: no notch.
+        assert!(notch_from(0.0, 0.0, (0.0, 663.5), 848.5).is_none());
+        assert!(notch_from(0.0, 32.0, (0.0, 0.0), 0.0).is_none());
+        assert!(notch_from(0.0, 32.0, (0.0, 756.0), 756.0).is_none());
     }
 
     #[test]

@@ -1,0 +1,211 @@
+/*
+ * What the notch knows, from the app's own events and nothing else: the
+ * dictation popup's state, Flow speaking, Flow working (and in which app, and
+ * on what), Ghost mode waiting, another agent driving Flow, and the chat: what
+ * the person asked, what Flow said back, and the steps of the task. The chat
+ * is the existing Agent conversation (the plan's reply and the task's events),
+ * shown here; the notch sends nothing of its own except the person's request
+ * and notes, through the same paths as the Agent screen and Tell Flow.
+ *
+ * `reduce` is pure, for the tests; the page keeps the result in a store.
+ */
+import type { AgentPlan, AgentTaskEvent, AgentVisual, AgentWorking, BubbleState, SpeechState } from '@/bridge/types';
+import type { GhostApp, GhostWait } from '@/bridge/areas/ghost';
+import { indicatorText } from '@/components/ghost-indicator';
+import { FLOW } from '@/routes/main/agent/flow';
+import type { NotchSignals } from './machine';
+
+/** How many lines the chat keeps. */
+export const CHAT_KEEP = 40;
+
+export type ChatEntry =
+  | { kind: 'you'; key: string; text: string }
+  | { kind: 'flow'; key: string; text: string }
+  | { kind: 'step'; key: string; text: string; status: 'running' | 'done' | 'failed' | 'denied' }
+  | { kind: 'ask'; key: string; text: string }
+  | { kind: 'done'; key: string; text: string; ok: boolean };
+
+export interface NotchFeed {
+  bubble: BubbleState;
+  speaking: boolean;
+  work: AgentWorking & { rogue?: boolean };
+  /** The latest picture of Flow (or another agent) acting. */
+  visual: { active: boolean; label?: string; client?: string };
+  /** The last thing Flow said it was doing during this task, kept between actions. */
+  label?: string;
+  /** Another agent driving Flow right now. */
+  client?: string;
+  app: GhostApp;
+  wait: GhostWait;
+  /** The plan the chat follows: the one asked last, or running now. */
+  planId: string | null;
+  chat: ChatEntry[];
+  /** A request typed here and not yet seen as a plan: its words, so the plan's own request is not shown twice. */
+  echo: string | null;
+  seq: number;
+}
+
+export const emptyFeed: NotchFeed = {
+  bubble: 'hidden',
+  speaking: false,
+  work: { active: false, mode: 'watch', since: 0 },
+  visual: { active: false },
+  app: {},
+  wait: { active: false },
+  planId: null,
+  chat: [],
+  echo: null,
+  seq: 0,
+};
+
+export type FeedEvent =
+  | { type: 'bubble'; state: BubbleState }
+  | { type: 'speech'; speech: SpeechState }
+  | { type: 'working'; work: AgentWorking & { rogue?: boolean } }
+  | { type: 'visual'; visual: AgentVisual & GhostApp }
+  | { type: 'wait'; wait: GhostWait }
+  | { type: 'wake'; plan: AgentPlan }
+  | { type: 'plan'; plan: AgentPlan }
+  | { type: 'task'; event: AgentTaskEvent }
+  /** The person typed a request or a note here. */
+  | { type: 'asked'; text: string; note: boolean };
+
+const trim = (chat: ChatEntry[]) => (chat.length > CHAT_KEEP ? chat.slice(chat.length - CHAT_KEEP) : chat);
+
+/** Puts an entry in by its key: a newer version of a line replaces it in place. */
+function put(chat: ChatEntry[], entry: ChatEntry): ChatEntry[] {
+  const at = chat.findIndex((e) => e.key === entry.key);
+  if (at < 0) return trim([...chat, entry]);
+  const next = chat.slice();
+  next[at] = entry;
+  return next;
+}
+
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * What Flow says about a plan changes as it goes (the plan, a question, the
+ * outcome). Each new thing it says is a new line, after what came before; the
+ * same words again are the same line.
+ */
+function said(chat: ChatEntry[], planId: string, text: string): ChatEntry[] {
+  const words = text.trim();
+  if (!words) return chat;
+  const mine = chat.filter((e) => e.kind === 'flow' && e.key.startsWith(`reply-${planId}-`));
+  if (mine.some((e) => same(e.text, words))) return chat;
+  return put(chat, { kind: 'flow', key: `reply-${planId}-${words.length}-${words.slice(0, 32)}`, text: words });
+}
+
+export function reduce(feed: NotchFeed, event: FeedEvent): NotchFeed {
+  const seq = feed.seq + 1;
+  switch (event.type) {
+    case 'bubble':
+      return feed.bubble === event.state ? feed : { ...feed, bubble: event.state, seq };
+    case 'speech': {
+      const speaking = event.speech.state === 'speaking';
+      return feed.speaking === speaking ? feed : { ...feed, speaking, seq };
+    }
+    case 'working': {
+      const work = event.work;
+      if (work.active) return { ...feed, work, planId: work.planId ?? feed.planId, seq };
+      // The task ended: what it was doing and waiting for goes with it.
+      return { ...feed, work, label: undefined, app: {}, wait: { active: false }, seq };
+    }
+    case 'visual': {
+      const v = event.visual;
+      const client = v.client?.trim() || undefined;
+      const label = v.active && v.label?.trim() ? v.label.trim() : feed.label;
+      const app = v.active && v.app ? { app: v.app, appId: v.appId } : feed.app;
+      // Another agent's picture ends when it stops acting; Flow's own label lasts the task.
+      return { ...feed, visual: { active: v.active, label: v.label, client }, client: v.active ? client : undefined, label: v.active || feed.work.active ? label : undefined, app, seq };
+    }
+    case 'wait':
+      return { ...feed, wait: event.wait, seq };
+    case 'wake': {
+      const plan = event.plan;
+      let chat = feed.chat;
+      // A request said aloud shows as the person's line; one typed here is already there.
+      const typed = feed.echo !== null;
+      const last = [...chat].reverse().find((e) => e.kind === 'you');
+      if (!typed && plan.request.trim() && !(last && same(last.text, plan.request))) chat = put(chat, { kind: 'you', key: `you-${plan.id}`, text: plan.request.trim() });
+      if (plan.reply) chat = said(chat, plan.id, plan.reply);
+      return { ...feed, planId: plan.id, chat, echo: null, seq };
+    }
+    case 'plan': {
+      const plan = event.plan;
+      // Another agent's questions ("mcp-" plans) are answered in the approval queue, not here.
+      if (plan.id.startsWith('mcp-') || plan.id !== feed.planId) return feed;
+      let chat = plan.reply ? said(feed.chat, plan.id, plan.reply) : feed.chat;
+      for (const step of plan.steps) {
+        // A screen task's own steps come as task events; a plan's steps show as they run.
+        if (step.tool === 'screen.task' || step.status === 'pending') continue;
+        const status = step.status === 'running' || step.status === 'waiting-approval' ? 'running' : step.status === 'done' ? 'done' : step.status === 'skipped' ? 'denied' : 'failed';
+        chat = put(chat, { kind: 'step', key: `pstep-${plan.id}-${step.id}`, text: step.title, status });
+      }
+      return chat === feed.chat ? feed : { ...feed, chat, seq };
+    }
+    case 'task': {
+      const e = event.event;
+      let chat = feed.chat;
+      switch (e.kind) {
+        case 'say':
+          chat = put(chat, { kind: 'flow', key: `say-${e.planId}-${seq}`, text: e.text });
+          break;
+        case 'step':
+          chat = put(chat, { kind: 'step', key: `step-${e.planId}-${e.id}`, text: e.title, status: e.status });
+          break;
+        case 'ask':
+          chat = put(chat, { kind: 'ask', key: `ask-${e.requestId}`, text: `Waiting for your OK: ${e.title}` });
+          break;
+        case 'note': {
+          const last = chat[chat.length - 1];
+          if (!(last && last.kind === 'you' && same(last.text, e.text))) chat = put(chat, { kind: 'you', key: `note-${e.planId}-${seq}`, text: e.text });
+          break;
+        }
+        case 'done':
+          chat = put(chat, { kind: 'done', key: `done-${e.planId}`, text: e.text, ok: e.ok });
+          break;
+      }
+      return { ...feed, chat, planId: feed.planId ?? e.planId, seq };
+    }
+    case 'asked': {
+      const text = event.text.trim();
+      if (!text) return feed;
+      return { ...feed, chat: put(feed.chat, { kind: 'you', key: `asked-${seq}`, text }), echo: event.note ? feed.echo : text, seq };
+    }
+  }
+}
+
+/** The three signals the activity is read from. */
+export function signalsOf(feed: NotchFeed): NotchSignals {
+  return { bubble: feed.bubble, speaking: feed.speaking, working: feed.work.active || Boolean(feed.client) || feed.wait.active };
+}
+
+/** Flow's own task (not another agent's): Tell Flow and Stop act on it. */
+export function ownWork(feed: NotchFeed): boolean {
+  return feed.work.active && !feed.client;
+}
+
+/** The short line on what Flow is doing, under the camera. */
+export function workLine(feed: NotchFeed): string {
+  if (feed.wait.active && feed.wait.app) return `Waiting for you to leave ${feed.wait.app}`;
+  if (feed.client) return feed.visual.label?.trim() ? `${feed.client}: ${stripClient(feed.client, feed.visual.label)}` : `${feed.client} is using ${FLOW}`;
+  if (feed.label) return feed.label;
+  if (feed.work.mode === 'ghost') return feed.app.app ? `Working in ${feed.app.app}` : `${FLOW} is working`;
+  return `${FLOW} is working`;
+}
+
+/** The longer sentence in the open panel. */
+export function workSentence(feed: NotchFeed): string {
+  if (feed.wait.active) return indicatorText({ app: feed.app.app, waitingFor: feed.wait.app ?? null });
+  if (feed.client) return feed.visual.label?.trim() ? `${feed.client} is using ${FLOW}: ${stripClient(feed.client, feed.visual.label)}.` : `${feed.client} is using ${FLOW}.`;
+  if (feed.work.mode === 'ghost') return indicatorText({ app: feed.app.app });
+  return feed.label ? `${FLOW} is working: ${feed.label}.` : `${FLOW} is working.`;
+}
+
+/** A client's label arrives as "Claude Code is using Flow: Pressing Export"; the line shows what it is doing. */
+function stripClient(client: string, label: string): string {
+  const prefix = `${client} is using ${FLOW}:`;
+  const text = label.trim();
+  return text.toLowerCase().startsWith(prefix.toLowerCase()) ? text.slice(prefix.length).trim() || text : text;
+}

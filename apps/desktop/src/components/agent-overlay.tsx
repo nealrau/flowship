@@ -10,6 +10,11 @@
  * one task it turns rainbow, the hues stepping around the screen. On a display
  * with a notch the band bends down around the notch, with stepped corners.
  *
+ * On a Mac the banner and Ghost mode's indicator are part of the notch surface
+ * (components/notch, route #/notch) instead: the overlay is told so by its
+ * route (?surface=notch) and draws only the ring, the cursor, the outline and
+ * the caption. Elsewhere (Windows until Step 10):
+ *
  * Watch mode: a framed banner under the top edge (under the notch, when there
  * is one) says what Flow is doing and offers Tell Flow and Stop (Esc stops
  * too); Flow's pixel cursor moves like a hand on a mouse (user request:
@@ -71,12 +76,19 @@ export function overlayScreen(route: string): string | null {
   return query ? new URLSearchParams(query).get('screen') : null;
 }
 
+/** "?surface=notch": the notch surface shows the banner and Ghost mode's indicator (src-tauri agent/overlay.rs). */
+export function overlaySurface(route: string): 'notch' | null {
+  const query = route.split('?')[1];
+  return query && new URLSearchParams(query).get('surface') === 'notch' ? 'notch' : null;
+}
+
 /** The picture is meant for the overlay of `screen` (null: the main one). */
 export function meantFor(visual: AgentVisual, screen: string | null): boolean {
   return ((visual as AgentVisual & { screen?: string }).screen ?? null) === screen;
 }
 
 const OWN_SCREEN = typeof window === 'undefined' ? null : overlayScreen(currentRoute());
+const SURFACE = typeof window === 'undefined' ? null : overlaySurface(currentRoute());
 
 // Kept outside React, so a screen that mounts mid-run (or the overlay window
 // after a reload) starts from the latest picture instead of a blank one.
@@ -727,7 +739,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   const mode = visual.active ? visual.mode : work.active ? work.mode : waiting ? 'ghost' : visual.mode;
   const watch = mode === 'watch';
   // Ghost mode: the indicator and nothing else (idea 3).
-  const parts = overlayParts(mode);
+  const parts = overlayParts(mode, SURFACE);
   // Ghost and Rogue for this run (a request may ask for Ghost): the warning shows on the indicator as the run starts.
   const ghostWarning = useStartWarning(work);
   const scale = watch ? 2 : 1;

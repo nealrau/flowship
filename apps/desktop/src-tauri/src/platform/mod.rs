@@ -341,6 +341,74 @@ pub fn main_screen_notch() -> Option<Notch> {
     imp::main_screen_notch()
 }
 
+/* ------------------------------------------------------- the notch surface */
+
+/// The screen the notch surface sits on: the main display (the one with the
+/// menu bar), its frame in points from the main display's top-left, its
+/// camera housing when it has one, and how tall its menu bar is.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotchScreen {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// The camera housing, measured from the screen (NSScreen's safe area and auxiliary top areas).
+    pub notch: Option<Notch>,
+    /// The menu bar's height in points (the frame's top minus the visible frame's top).
+    pub menu_bar: f64,
+}
+
+/// The screen the notch surface sits on. None where there is no notch surface yet (Windows: Step 10).
+pub fn notch_screen() -> Option<NotchScreen> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::notch_screen()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Calls `on_change(true)` when the pointer comes onto the window and
+/// `on_change(false)` when it leaves, whichever app is in front. No polling:
+/// the system reports the two crossings, nothing else. The window must take
+/// mouse events (`make_overlay(window, true)`).
+pub fn track_pointer(window: &tauri::WebviewWindow, on_change: Box<dyn Fn(bool) + Send + Sync>) -> Result<(), PlatformError> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::track_pointer(window, on_change)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, on_change);
+        Err(PlatformError::Unsupported("pointer tracking on an overlay"))
+    }
+}
+
+/// Calls `callback` after a display is added, removed, or changes size or arrangement.
+pub fn on_screens_changed(callback: Box<dyn Fn() + Send + Sync>) {
+    #[cfg(target_os = "macos")]
+    imp::on_screens_changed(callback);
+    #[cfg(not(target_os = "macos"))]
+    let _ = callback;
+}
+
+/// Moves and sizes an overlay window in one step (points from the main
+/// display's top-left), so its page never sees the new size at the old place.
+pub fn place_overlay(window: &tauri::WebviewWindow, x: f64, y: f64, width: f64, height: f64) -> Result<(), PlatformError> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::place_overlay(window, x, y, width, height)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+        window.set_size(tauri::LogicalSize::new(width, height)).map_err(|e| PlatformError::Other(format!("could not size the overlay: {e}")))
+    }
+}
+
 /// Lets the agent overlay take the keyboard (the user is typing a note to
 /// Flow in its banner) or gives the keyboard back to the app in front. FlowShip
 /// never becomes the front app: the app Flow works in stays in front, so the

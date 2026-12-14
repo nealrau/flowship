@@ -1,5 +1,5 @@
 /*
- * The bridge for Ghost mode, its indicator and the approval queue (ideas 3 and 4). Owner: builder-ghost.
+ * The bridge for Ghost mode, its indicator (the notch surface) and the approval queue (ideas 3 and 4). Owner: builder-ghost.
  * One file per area (docs/flow-upgrade/contracts.md): its settings (mirroring
  * src-tauri/src/settings/ghost.rs, camelCase JSON, same defaults), the events
  * it sends to the webviews, its commands, and both implementations of them.
@@ -66,12 +66,65 @@ export interface GhostWait {
   until?: number;
 }
 
+/* ------------------------------------------------------- the notch surface */
+
+/** The camera housing of a built-in display, in points from the screen's left (`Notch` in src-tauri platform/mod.rs). */
+export interface NotchBox {
+  x: number;
+  width: number;
+  height: number;
+}
+
+/** The screen the notch surface sits on: the main display (`NotchScreen` in src-tauri platform/mod.rs). */
+export interface NotchScreen {
+  /** Its frame, in points from the main display's top-left. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** The camera housing, measured from the screen; null on a display without one. */
+  notch: NotchBox | null;
+  /** The menu bar's height in points. */
+  menuBar: number;
+}
+
+/** The states `flowship --notch <state>` puts on the notch, for screenshots (src-tauri notch.rs DEMO_STATES). */
+export type NotchDemoState = 'idle' | 'listening' | 'speaking' | 'working' | 'open';
+
+/** A state asked for from the command line. No state: the live one. `bubble`: the box drawn without a notch. */
+export interface NotchDemo {
+  state?: NotchDemoState;
+  bubble: boolean;
+}
+
+/** What the notch page reads when it loads (`Surface` in src-tauri notch.rs). */
+export interface NotchSurface {
+  screen: NotchScreen;
+  demo?: NotchDemo;
+}
+
+/** The window's frame the notch page asks for, in points from its screen's top-left. */
+export interface NotchFrame {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /** Events this area sends to the webviews: name to payload. */
 export interface GhostEvents {
   /** What waits in the approval queue changed. An empty list: nothing waits. */
   approvals: ApprovalCard[];
   /** Ghost mode waits for the app the user is in, or stopped waiting. */
   'ghost-wait': GhostWait;
+  /** The pointer came onto the notch (true) or left it (false). Reported by the system, never polled. */
+  'notch-hover': boolean;
+  /** The notch's screen changed (a display was added, removed or rearranged), or its page has just loaded. */
+  'notch-screen': NotchSurface;
+  /** `flowship --notch <state>`: show this state until `--notch off`. */
+  'notch-demo': NotchDemo;
+  /** Flow's voice level while it speaks, 0 to 1: the one input the voice drives (src-tauri notch.rs voice_level). */
+  'notch-voice': number;
 }
 
 /** Commands of this area, as `bridge.ghost`. */
@@ -84,6 +137,14 @@ export interface GhostBridge {
   fit(height: number): Promise<void>;
   /** "Use it now" on the indicator: Flow may use the app the user is in, for this run only. True when that run was waiting. */
   useAppNow(planId: string): Promise<boolean>;
+  /** The notch surface's screen and demo state; null where there is no notch window (Windows until Step 10). */
+  notchSurface(): Promise<NotchSurface | null>;
+  /** Moves and sizes the notch window to the shape the page is about to draw. */
+  notchPlace(frame: NotchFrame): Promise<void>;
+  /** The person clicked into the notch's chat field (true) or is done with it: the panel takes the keyboard without bringing FlowShip forward, or gives it back. */
+  notchTyping(on: boolean): Promise<boolean>;
+  /** A request typed in the notch's chat field: the same path as a request said in Agent mode. */
+  notchAsk(text: string): Promise<void>;
 }
 
 /** Native: each method calls a Tauri command (snake_case) in src-tauri. */
@@ -93,7 +154,17 @@ export const ghostTauri: GhostBridge = {
   answer: (id, choice) => call('approvals_answer', { id, choice }),
   fit: (height) => call('approvals_fit', { height }),
   useAppNow: (planId) => call('ghost_use_app_now', { planId }),
+  notchSurface: () => call('notch_surface'),
+  notchPlace: (frame) => call('notch_place', { frame }),
+  notchTyping: (on) => call('notch_typing', { on }),
+  notchAsk: (text) => call('notch_ask', { text }),
 };
+
+/** The owner's 14-inch MacBook Pro, measured: 1512 by 982 points, a notch 185 wide and 32 tall. The preview's screen. */
+export const SAMPLE_NOTCH_SCREEN: NotchScreen = { x: 0, y: 0, width: 1512, height: 982, notch: { x: 663.5, width: 185, height: 32 }, menuBar: 32 };
+
+/** The same size without a notch (an external display, or a Mac without one): menu bar 24. */
+export const SAMPLE_PLAIN_SCREEN: NotchScreen = { x: 0, y: 0, width: 1512, height: 982, notch: null, menuBar: 24 };
 
 /** The preview's sample requests, so the queue page shows something in a plain browser. */
 export function sampleApprovals(now = Date.now()): ApprovalCard[] {
@@ -148,7 +219,8 @@ export interface GhostEmit {
   (event: 'ghost-wait', payload: GhostWait): void;
 }
 
-export function ghostMock(emit: GhostEmit): GhostBridge {
+/** `ask`: what the preview does with a request typed in the notch (the mock's own plan and run). */
+export function ghostMock(emit: GhostEmit, ask: (text: string) => Promise<void> = async () => {}): GhostBridge {
   let cards = sampleApprovals();
   return {
     approvals: async () => cards,
@@ -163,6 +235,14 @@ export function ghostMock(emit: GhostEmit): GhostBridge {
     useAppNow: async (planId) => {
       emit('ghost-wait', { active: false, planId });
       return true;
+    },
+    // "?notch=plain" in the address previews the box drawn on a display without a notch.
+    notchSurface: async () => ({ screen: typeof location !== 'undefined' && new URLSearchParams(location.search).get('notch') === 'plain' ? SAMPLE_PLAIN_SCREEN : SAMPLE_NOTCH_SCREEN }),
+    notchPlace: async () => {},
+    notchTyping: async () => true,
+    notchAsk: async (text) => {
+      if (!text.trim()) throw new Error('Type what Flow should do.');
+      await ask(text.trim());
     },
   };
 }

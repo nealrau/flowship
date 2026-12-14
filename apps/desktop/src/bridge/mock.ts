@@ -1066,7 +1066,12 @@ export const mockBridge: Bridge = {
     },
   },
   triggers: triggerMock(emit),
-  ghost: ghostMock(emit),
+  // A request typed in the notch: planned and run like one said in Agent mode (wake.rs hand_request).
+  ghost: ghostMock(emit, async (text) => {
+    const plan = await mockBridge.agent.plan(text);
+    emit('agent-wake', { plan, running: plan.steps.length > 0 });
+    if (plan.steps.length > 0) void mockBridge.agent.run(plan.id).catch(() => undefined);
+  }),
   providers: providerMock(emit),
   buddies: buddyMock(emit),
   plan: planMock(emit),

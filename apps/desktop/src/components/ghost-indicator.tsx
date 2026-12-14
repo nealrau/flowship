@@ -6,7 +6,9 @@
  * is in, it says so and offers "Use it now". No ring, no banner, no cursor.
  *
  * It lives on the overlay page (agent-overlay.tsx), a window that never takes
- * focus: only the indicator's box takes clicks (the page reports it).
+ * focus: only the indicator's box takes clicks (the page reports it). On a Mac
+ * the notch surface (components/notch) shows the same words and buttons
+ * instead, and the overlay does not draw this.
  */
 import { forwardRef } from 'react';
 import type { AgentExecution, ScreenNotch } from '@/bridge/types';
@@ -32,9 +34,14 @@ export interface OverlayParts {
   indicator: boolean;
 }
 
-export function overlayParts(mode: AgentExecution): OverlayParts {
-  if (mode === 'ghost') return { ring: false, banner: false, cursor: false, outline: false, caption: false, indicator: true };
-  return { ring: true, banner: true, cursor: true, outline: true, caption: true, indicator: false };
+/**
+ * `surface` 'notch': the notch surface (components/notch, a Mac) shows the
+ * banner's words and buttons and this indicator, so the overlay draws neither
+ * and nothing of it sits at the top of the screen beside the notch.
+ */
+export function overlayParts(mode: AgentExecution, surface: 'notch' | null = null): OverlayParts {
+  const parts = mode === 'ghost' ? { ring: false, banner: false, cursor: false, outline: false, caption: false, indicator: true } : { ring: true, banner: true, cursor: true, outline: true, caption: true, indicator: false };
+  return surface === 'notch' ? { ...parts, banner: false, indicator: false } : parts;
 }
 
 /** Where the indicator's top edge sits: right under the notch, else near the top. */

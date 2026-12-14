@@ -734,14 +734,15 @@ pub fn agent_open_note(app: AppHandle) {
     let _ = app.emit("agent-note-open", serde_json::json!({}));
 }
 
-/// Tell Flow on the overlay: opens a note box in the overlay's banner and
-/// gives it the keyboard, without bringing FlowShip forward, so the app Flow
-/// works in stays in front and the task is not interrupted. Flow holds its
-/// next action until the note comes or the box closes. Returns false where
-/// the overlay cannot take typing; the page then uses `agent_open_note`.
+/// Tell Flow on screen: opens a note box (in the notch's panel on a Mac,
+/// `notch.rs`; in the overlay's banner elsewhere) and gives it the keyboard,
+/// without bringing FlowShip forward, so the app Flow works in stays in front
+/// and the task is not interrupted. Flow holds its next action until the note
+/// comes or the box closes. Returns false where that window cannot take
+/// typing; the page then uses `agent_open_note`.
 #[tauri::command]
 pub fn agent_note_begin(app: AppHandle) -> Result<bool, String> {
-    let Some(window) = app.get_webview_window(overlay::LABEL) else { return Ok(false) };
+    let Some(window) = crate::notch::typing_window(&app) else { return Ok(false) };
     let notes = app.state::<TaskNotes>();
     let Some(plan) = notes.start_writing_inline() else { return Err("Flow is not working on a task right now.".into()) };
     match crate::platform::set_overlay_typing(&window, true) {
@@ -774,7 +775,7 @@ pub fn agent_note_end(app: AppHandle) {
 pub fn close_note(app: &AppHandle) {
     crate::escape::set_note(false);
     app.state::<TaskNotes>().cancel_inline();
-    if let Some(window) = app.get_webview_window(overlay::LABEL)
+    if let Some(window) = crate::notch::typing_window(&app)
         && let Err(e) = crate::platform::set_overlay_typing(&window, false)
     {
         log::warn!("agent: could not give the keyboard back: {e}");

@@ -99,6 +99,17 @@ const PLATFORM: &[Row] = &[
     not_needed("main_screen_notch", "PC displays have no camera notch; the indicator sits at the top centre of the work area instead (indicator_position)."),
     done("set_overlay_interactive", "src/platform/windows/overlay.rs", "set_overlay_interactive"),
     not_yet(
+        "notch_screen",
+        "The notch surface (notch.rs) is made on macOS only; on Windows the overlay keeps its banner and Ghost mode's indicator at the top centre. Waits for Step 10 (Windows): the work area's top centre as the surface's screen (indicator_position).",
+    ),
+    not_yet(
+        "track_pointer",
+        "Reports the pointer coming onto the notch surface and leaving it. The surface is macOS only; waits for Step 10 (Windows), which can use TrackMouseEvent with TME_HOVER | TME_LEAVE on the surface's window.",
+    ),
+    not_yet("on_screens_changed", "Display changes for the notch surface, which is macOS only; waits for Step 10 (Windows), which can listen for WM_DISPLAYCHANGE."),
+    // Moves and sizes in one step on macOS; elsewhere set_position and set_size, the calls every other window uses.
+    done("place_overlay", "src/platform/mod.rs", "place_overlay"),
+    not_yet(
         "set_overlay_typing",
         "Tell Flow's note box on the overlay needs the overlay to take the keyboard without becoming the foreground window; on Windows set_overlay_typing answers false for now, and Tell Flow brings up the Agent screen's note box instead. Waits for a no-activate overlay that can take key input (WS_EX_NOACTIVATE with a focused child), tested on Windows hardware.",
     ),

@@ -259,6 +259,7 @@ mod tests {
                 "bubble" => vec!["routes/bubble.tsx"],
                 "agent-overlay" | "agent-overlay-m*" => vec!["components/agent-overlay.tsx"],
                 "approval-queue" => vec!["routes/approvals.tsx"],
+                "notch" => vec!["routes/notch.tsx", "components/notch"],
                 other => panic!("the window \"{other}\" has no page listed in this test"),
             }
         };
@@ -304,14 +305,14 @@ mod tests {
                 }
             }
             // The panels that must never take the keyboard hold no window permission at all.
-            if windows.iter().any(|w| w == "approval-queue" || w.starts_with("agent-overlay") || w == "bubble") {
-                assert_eq!(permissions, &vec!["core:event:default".to_string()], "{file}: the queue, the overlays and the bubble hear events and nothing else");
+            if windows.iter().any(|w| w == "approval-queue" || w.starts_with("agent-overlay") || w == "bubble" || w == "notch") {
+                assert_eq!(permissions, &vec!["core:event:default".to_string()], "{file}: the queue, the overlays, the bubble and the notch hear events and nothing else");
             }
             for never in ["core:window:allow-show", "core:window:allow-set-focus"] {
                 assert!(!permissions.iter().any(|p| p == never), "{file}: no page calls {never}; a page that could would take the keyboard from the person's app");
             }
         }
-        for window in ["main", "onboarding", "bubble", "agent-overlay", "approval-queue"] {
+        for window in ["main", "onboarding", "bubble", "agent-overlay", "approval-queue", "notch"] {
             assert!(seen.iter().any(|w| w == window), "\"{window}\" has no capability, so its page could not hear events");
         }
     }
