@@ -11,6 +11,7 @@ import { SAMPLE_NOTCH_SCREEN, SAMPLE_PLAIN_SCREEN, type NotchScreen } from '@/br
 import { emptyFeed, type NotchFeed } from '@/components/notch/feed';
 import { layoutFor, outlineOf, outlinePath, type NotchActivity, type NotchLayout } from '@/components/notch/geometry';
 import { displayOf } from '@/components/notch/machine';
+import { COMPANION_OFFSET, CompanionMark } from '@/components/notch/companion';
 import { NotchView } from '@/components/notch/notch-view';
 import { ghostRogueWarning } from '@/routes/main/agent/execution';
 import { BrowserScreen } from './notch';
@@ -222,6 +223,32 @@ export function NotchPreview() {
         <h1 className="font-display text-[28px] text-ink">The notch</h1>
         <p className="text-[14px] text-ink-muted">Each state at full size on a 1512 point wide screen. The live page, on the mock bridge, is at /notch (add ?notch=plain for a screen without a notch).</p>
       </header>
+      <Group title="Flow beside the pointer">
+        <p className="px-4 text-[14px] text-ink-muted">Drawn on the overlay, which never takes a click. At rest beside the pointer, with a line in its bubble, and pointing at a place with a label. The grey arrow stands for the pointer.</p>
+        <div className="relative mx-4 h-[180px] overflow-hidden bg-[#c9c4bb]" style={{ width: 1480 }} data-preview-companion>
+          {[
+            { x: 120, label: 'Beside the pointer', bubble: null, pointing: false },
+            { x: 520, label: 'With a line', bubble: 'Found 12 creators who post about pixel art.', pointing: false },
+            { x: 1000, label: 'Pointing at the Search box', bubble: 'Search box', pointing: true },
+          ].map((c) => (
+            <div key={c.label}>
+              <span className="absolute top-3 font-pixel text-[12px] text-[#1d1a16]" style={{ left: c.x }}>
+                {c.label}
+              </span>
+              {c.pointing ? (
+                <span className="absolute border border-dashed border-[#5b5246] px-2 py-1 text-[12px] text-[#1d1a16]" style={{ left: c.x - 20, top: 70, width: 140 }}>
+                  Search
+                </span>
+              ) : (
+                <svg className="absolute" style={{ left: c.x, top: 60 }} width="14" height="20" viewBox="0 0 14 20" aria-hidden>
+                  <path d="M1 1 L1 16 L5 12 L8 19 L10 18 L7 11 L12 11 Z" fill="#fff" stroke="#1d1a16" />
+                </svg>
+              )}
+              <CompanionMark at={c.pointing ? { x: c.x + 50 - 11, y: 70 + 13 - 11 } : { x: c.x + COMPANION_OFFSET.x, y: 60 + COMPANION_OFFSET.y }} bubble={c.bubble} pointing={c.pointing} flying={false} reduced fixed={false} />
+            </div>
+          ))}
+        </div>
+      </Group>
       <Group title="The corners, up close">
         <Corners screen={SAMPLE_NOTCH_SCREEN} layout={layoutFor(SAMPLE_NOTCH_SCREEN, { activity: 'idle', open: false })} />
         <Corners screen={SAMPLE_NOTCH_SCREEN} layout={layoutFor(SAMPLE_NOTCH_SCREEN, { activity: 'listening', open: false })} />

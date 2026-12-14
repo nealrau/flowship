@@ -22,7 +22,11 @@ Point at it and it opens. You see what Flow is doing, with Stop, and in Ghost mo
 
 Pointing at the notch never takes the keyboard from the app you are in. Only a click into its field does, and the keyboard goes back when you send, press Esc, or click somewhere else. Questions that need your OK still wait in the approval queue at the right edge.
 
-On Windows, the banner and the indicator stay as they were for now.
+## Flow beside the pointer
+
+While Flow listens, works or speaks, its ghost mark sits just below and to the right of your pointer and moves with it. Flow's short answers and how a task ended show in a small bubble next to it, then fade. When Flow shows you a place on screen, the mark flies there, rests with a short label, and comes back. It never takes a click or the keyboard. Turn it off in Settings, Agent, Permissions: "Flow beside the pointer". For now it shows on the main display only.
+
+On Windows, the banner and the indicator stay as they were for now, and there is no notch or companion yet.
 
 You can also say "in ghost mode" or "in watch mode" when you ask Flow by voice, to choose for that one task.
 

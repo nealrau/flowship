@@ -109,6 +109,11 @@ impl AgentState {
         self.overlay.apply(visual);
     }
 
+    /// Flow's pointer companion is on screen (companion.rs): the overlay stays up for it between tasks.
+    pub fn set_companion(&self, on: bool) {
+        self.overlay.set_companion(on);
+    }
+
     /// The overlay's page was loaded again: it gets the picture and the task it shows again.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn overlay_page_loaded(&self) {

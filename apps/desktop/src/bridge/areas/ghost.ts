@@ -6,10 +6,12 @@
  */
 import { invoke } from '@tauri-apps/api/core';
 
-// eslint-disable-next-line @typescript-eslint/no-empty-object-type
-export interface GhostSettings {}
+export interface GhostSettings {
+  /** Flow's mark beside the pointer while Flow listens, works or speaks, with its short lines. On by default. */
+  companion: boolean;
+}
 
-export const ghostDefaults: GhostSettings = {};
+export const ghostDefaults: GhostSettings = { companion: true };
 
 /* ------------------------------------------------------ approval queue */
 
@@ -127,6 +129,14 @@ export interface GhostEvents {
   'notch-demo': NotchDemo;
   /** Flow's voice level while it speaks, 0 to 1: the one input the voice drives (src-tauri notch.rs voice_level). */
   'notch-voice': number;
+  /** The pointer companion is on screen or not, and the bubble's line (src-tauri companion.rs). */
+  companion: { shown: boolean; line?: string };
+  /** The pointer moved, in points from the main display's top-left (only while the companion shows). */
+  'companion-pointer': { x: number; y: number };
+  /** Flow points at a place on the main display, with a short label: the companion flies there, rests, and comes back. */
+  'companion-point': { x: number; y: number; width: number; height: number; label: string };
+  /** A short line for the companion's bubble; it fades by itself. */
+  'companion-say': { text: string };
 }
 
 /** Commands of this area, as `bridge.ghost`. */
@@ -155,6 +165,10 @@ export interface GhostBridge {
   notchTrace(line: string): Promise<void>;
   /** The panel's Settings: FlowShip's settings window, pressed by the person. */
   notchSettings(): Promise<void>;
+  /** What the notch shows, for the pointer companion: on screen or not, and the line for its bubble. */
+  companionState(shown: boolean, line?: string | null): Promise<void>;
+  /** What the companion shows now, for an overlay page that has just loaded. */
+  companionNow(): Promise<{ shown: boolean; line?: string } | null>;
 }
 
 /** Native: each method calls a Tauri command (snake_case) in src-tauri. */
@@ -172,6 +186,8 @@ export const ghostTauri: GhostBridge = {
   notchReady: () => call('notch_ready'),
   notchTrace: (line) => call('notch_trace', { line }),
   notchSettings: () => call('notch_settings'),
+  companionState: (shown, line) => call('companion_state', { shown, line: line ?? null }),
+  companionNow: () => call('companion_now'),
 };
 
 /** The owner's 14-inch MacBook Pro, measured: 1512 by 982 points, a notch 185 wide and 32 tall. The preview's screen. */
@@ -258,6 +274,8 @@ export function ghostMock(emit: GhostEmit, ask: (text: string) => Promise<void> 
     notchReady: async () => {},
     notchTrace: async () => {},
     notchSettings: async () => {},
+    companionState: async () => {},
+    companionNow: async () => null,
     notchAsk: async (text) => {
       if (!text.trim()) throw new Error('Type what Flow should do.');
       await ask(text.trim());

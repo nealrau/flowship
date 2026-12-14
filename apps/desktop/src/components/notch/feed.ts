@@ -54,6 +54,8 @@ export const TASKS_KEEP = 4;
 export interface NotchFeed {
   bubble: BubbleState;
   speaking: boolean;
+  /** What Flow is saying, while it says it. */
+  spoken?: string;
   work: AgentWorking & { rogue?: boolean };
   /** The latest picture of Flow (or another agent) acting. */
   visual: { active: boolean; label?: string; client?: string };
@@ -225,7 +227,8 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
       return feed.bubble === event.state ? feed : { ...feed, bubble: event.state, seq };
     case 'speech': {
       const speaking = event.speech.state === 'speaking';
-      return feed.speaking === speaking ? feed : { ...feed, speaking, seq };
+      const spoken = speaking ? event.speech.text : undefined;
+      return feed.speaking === speaking && feed.spoken === spoken ? feed : { ...feed, speaking, spoken, seq };
     }
     case 'working': {
       const work = event.work;
@@ -330,4 +333,16 @@ function stripClient(client: string, label: string): string {
   const prefix = `${client} is using ${FLOW}:`;
   const text = label.trim();
   return text.toLowerCase().startsWith(prefix.toLowerCase()) ? text.slice(prefix.length).trim() || text : text;
+}
+
+/**
+ * The pointer companion follows the notch (src-tauri companion.rs): on screen
+ * while Flow listens, works or speaks, or shows a result; its bubble carries
+ * the result, else what Flow is saying. Pointing at the notch alone does not
+ * bring it.
+ */
+export function companionOf(activity: 'idle' | 'listening' | 'speaking' | 'working', feed: NotchFeed, result: NotchResult | null): { shown: boolean; line: string | null } {
+  const shown = activity !== 'idle' || result !== null;
+  const line = result ? result.text : feed.speaking && feed.spoken ? feed.spoken : null;
+  return { shown, line: shown ? line : null };
 }

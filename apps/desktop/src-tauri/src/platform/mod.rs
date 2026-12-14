@@ -395,6 +395,17 @@ pub fn on_screens_changed(callback: Box<dyn Fn() + Send + Sync>) {
     let _ = callback;
 }
 
+/// Calls `on_move(x, y)` with the pointer's position, in points from the
+/// main display's top-left, each time it moves (over any app), until called
+/// again with None. Nothing runs between moves or after it stops. Used by
+/// Flow's pointer companion, only while it is on screen.
+pub fn watch_pointer_moves(on_move: Option<Box<dyn Fn(f64, f64) + Send + Sync>>) {
+    #[cfg(target_os = "macos")]
+    imp::watch_moves(on_move);
+    #[cfg(not(target_os = "macos"))]
+    let _ = on_move;
+}
+
 /// Calls `callback` with a reason when the person has gone elsewhere: another
 /// app came forward, another Space or desktop is showing, the screen slept, or
 /// the session locked or was switched away.

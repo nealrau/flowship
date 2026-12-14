@@ -58,6 +58,7 @@ import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from '@/routes/main/agent/flow';
 import type { GhostApp, GhostWait } from '@/bridge/areas/ghost';
 import { GhostIndicator, WARNING_MS, indicatorPlace, overlayParts } from './ghost-indicator';
+import { Companion } from './notch/companion';
 import { ghostRogueWarning } from '@/routes/main/agent/execution';
 import { splitAtRange, stopSpeaking, useSpeech } from '@/routes/main/agent/speech';
 
@@ -889,7 +890,9 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   }, [speech]);
   const captioned = parts.caption && Boolean(speech && ours && captionAt && (speech.state === 'speaking' || lingering));
 
-  if (!shown && !captioned) return null;
+  // Flow's pointer companion (components/notch/companion.tsx) is drawn here on a Mac; it stands aside while Flow's own cursor is on screen.
+  const companion = SURFACE === 'notch' && onOverlayPage ? <Companion hidden={Boolean(shown && parts.cursor && pos)} reduced={reduced} /> : null;
+  if (!shown && !captioned) return companion ? createPortal(companion, document.body) : null;
 
   const action: CursorAction = cursor?.action ?? (parked ? 'think' : 'move');
   const thinking = action === 'think';
@@ -953,6 +956,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
         />
       )}
 
+      {companion}
       {bannerUp && parts.banner && (
         <div className="fixed inset-x-0 top-0 flex justify-center px-4" style={{ paddingTop: notch ? Math.round(notch.height) + 10 : 14 }}>
           <div

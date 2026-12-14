@@ -107,6 +107,10 @@ const PLATFORM: &[Row] = &[
         "Reports the pointer coming onto the notch surface and leaving it. The surface is macOS only; waits for Step 10 (Windows), which can use TrackMouseEvent with TME_HOVER | TME_LEAVE on the surface's window.",
     ),
     not_yet(
+        "watch_pointer_moves",
+        "Moves the pointer companion with the pointer; the companion is macOS only for now, so this waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL) while the companion shows.",
+    ),
+    not_yet(
         "on_person_away",
         "Closes the notch's panel when another app comes forward, the desktop changes or the session locks; the surface is macOS only, so this waits for Step 10 (Windows), which can use SetWinEventHook(EVENT_SYSTEM_FOREGROUND) and WTSRegisterSessionNotification.",
     ),

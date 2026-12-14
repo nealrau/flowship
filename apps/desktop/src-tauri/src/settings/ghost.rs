@@ -3,13 +3,37 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct GhostSettings {}
+pub struct GhostSettings {
+    /// Flow's mark beside the pointer while Flow listens, works or speaks, with its short lines (companion.rs). On by default.
+    pub companion: bool,
+}
+
+impl Default for GhostSettings {
+    fn default() -> Self {
+        GhostSettings { companion: true }
+    }
+}
 
 impl GhostSettings {
     /// Clamps values the UI could send out of range.
     pub fn normalized(self) -> Self {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_companion_is_on_unless_turned_off() {
+        assert!(GhostSettings::default().companion);
+        let old: GhostSettings = serde_json::from_str("{}").unwrap();
+        assert!(old.companion, "settings saved before the companion keep it on");
+        let off: GhostSettings = serde_json::from_str(r#"{ "companion": false }"#).unwrap();
+        assert!(!off.companion);
+        assert_eq!(serde_json::to_value(GhostSettings::default()).unwrap()["companion"], true);
     }
 }

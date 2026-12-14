@@ -20,7 +20,7 @@ import { bridge, isNative } from '@/bridge';
 import { SAMPLE_NOTCH_SCREEN, type NotchDemo, type NotchScreen, type NotchSurface } from '@/bridge/areas/ghost';
 import { useReducedMotion } from '@ui/components/hooks';
 import { NotchController, type WorkNow } from '@/components/notch/controller';
-import { emptyFeed, ownWork, reduce, signalsOf, type FeedEvent, type NotchFeed } from '@/components/notch/feed';
+import { companionOf, emptyFeed, ownWork, reduce, signalsOf, type FeedEvent, type NotchFeed } from '@/components/notch/feed';
 import { GROW_MS, SHRINK_MS, holds, layoutFor, unionFrame, type NotchActivity, type NotchLayout } from '@/components/notch/geometry';
 import { RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from '@/components/notch/machine';
 import { NotchView, type NotchMotion } from '@/components/notch/notch-view';
@@ -203,13 +203,12 @@ export function NotchRoute() {
     document.documentElement.style.background = 'transparent';
     document.body.style.background = 'transparent';
   }, []);
-  // The app shows the window only once the page has painted, so it never flashes empty or square.
+  // The app shows the window only once the page has rendered its shape, so it never flashes empty or square.
+  // A timer, not animation frames: a window that is not on screen yet gets no frames.
   useEffect(() => {
     if (!surface) return;
-    let id = requestAnimationFrame(() => {
-      id = requestAnimationFrame(() => void bridge.ghost.notchReady().catch(() => undefined));
-    });
-    return () => cancelAnimationFrame(id);
+    const id = window.setTimeout(() => void bridge.ghost.notchReady().catch(() => undefined), 30);
+    return () => window.clearTimeout(id);
   }, [surface]);
   if (!surface) return null;
   return <NotchSurfacePage surface={surface} />;
@@ -277,6 +276,11 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
   const target = layoutFor(screen, { activity: shapeActivity, open: display === 'open', bubble });
   const compact = layoutFor(screen, { activity: display === 'card' ? 'working' : activity === 'speaking' ? 'speaking' : 'listening', open: false, bubble });
   const panel = layoutFor(screen, { activity, open: true, bubble });
+  // The pointer companion shows the same state (src-tauri companion.rs), so the two never disagree.
+  const companion = companionOf(activity, feed, result);
+  useEffect(() => {
+    void bridge.ghost.companionState(companion.shown, companion.line).catch(() => undefined);
+  }, [companion.shown, companion.line]);
   // Every change of what the notch shows goes to the log once, with its time (src-tauri notch.rs notch_trace).
   useEffect(() => {
     void bridge.ghost.notchTrace(`${display}${display === 'wings' ? ` (${activity})` : ''}${result ? ' (result)' : ''}`).catch(() => undefined);

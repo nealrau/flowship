@@ -188,6 +188,67 @@ pub(crate) fn on_screens_changed(callback: Box<dyn Fn() + Send + Sync>) {
     });
 }
 
+/* ------------------------------------------------- the pointer's moves */
+
+/// NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged.
+const MOVE_MASK: u64 = (1 << 5) | (1 << 6) | (1 << 7) | (1 << 27);
+
+/// The two monitors while they are installed (raw pointers, owned by AppKit until removed).
+static MOVE_MONITORS: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+
+type Moves = Box<dyn Fn(f64, f64) + Send + Sync>;
+
+/// Calls `on_move` with the pointer's position (points from the main
+/// display's top-left) each time the pointer moves anywhere, or stops when
+/// None. A global monitor hears moves over other apps and a local one over
+/// FlowShip's own windows; mouse moves need no permission. Between moves
+/// nothing runs, and nothing at all once stopped.
+pub(crate) fn watch_moves(on_move: Option<Moves>) {
+    main_thread::spawn_on_main(move || {
+        let Some(class) = AnyClass::get(c"NSEvent") else { return };
+        let mut installed = lock(&MOVE_MONITORS);
+        // SAFETY: +addGlobalMonitorForEventsMatchingMask:handler:,
+        // +addLocalMonitorForEventsMatchingMask:handler: and +removeMonitor:
+        // on the main thread; AppKit copies each block and keeps each monitor
+        // until it is removed. The local block hands the event on unchanged.
+        unsafe {
+            match on_move {
+                None => {
+                    if let Some((global, local)) = installed.take() {
+                        let _: () = msg_send![class, removeMonitor: global as *mut AnyObject];
+                        let _: () = msg_send![class, removeMonitor: local as *mut AnyObject];
+                    }
+                }
+                Some(on_move) => {
+                    if installed.is_some() {
+                        return;
+                    }
+                    let on_move = std::sync::Arc::new(on_move);
+                    let here = move || {
+                        let Some(mtm) = MainThreadMarker::new() else { return };
+                        let at = NSEvent::mouseLocation();
+                        let Some(primary) = NSScreen::screens(mtm).firstObject().map(|s| s.frame().size.height) else { return };
+                        (on_move)(at.x, primary - at.y);
+                    };
+                    let here = std::sync::Arc::new(here);
+                    let global_here = here.clone();
+                    let global_block = RcBlock::new(move |_event: *mut AnyObject| global_here());
+                    let local_here = here.clone();
+                    let local_block = RcBlock::new(move |event: *mut AnyObject| -> *mut AnyObject {
+                        local_here();
+                        event
+                    });
+                    let global: *mut AnyObject = msg_send![class, addGlobalMonitorForEventsMatchingMask: MOVE_MASK, handler: &*global_block];
+                    let local: *mut AnyObject = msg_send![class, addLocalMonitorForEventsMatchingMask: MOVE_MASK, handler: &*local_block];
+                    if !global.is_null() && !local.is_null() {
+                        *installed = Some((global as usize, local as usize));
+                    }
+                }
+            }
+        }
+    });
+}
+
 /* ------------------------------------------------- the person went elsewhere */
 
 /// What each notification means, for the log.

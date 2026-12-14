@@ -158,6 +158,8 @@ const APPROVAL_PATHS = [
 const NOTCH_QUIET = [
   { file: 'notch.rs', fns: ['start', 'create', 'show_once', 'notch_ready', 'notch_trace', 'screens_changed', 'surface', 'fit', 'place', 'idle_frame', 'parse_demo', 'demo_from_args', 'voice_level', 'notch_surface', 'notch_place', 'notch_region', 'hover_step', 'contains', 'tell', 'watch_pointer', 'dismiss'] },
   { file: 'platform/macos/notch.rs', fns: null },
+  // Flow's pointer companion: it follows the notch and never takes the keyboard or a click.
+  { file: 'companion.rs', fns: null },
 ];
 
 /** The notch page: the only code that may ask for the keyboard, and the function it must be in. */

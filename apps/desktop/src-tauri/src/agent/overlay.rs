@@ -60,6 +60,8 @@ pub struct Overlay {
     hits: Arc<Mutex<Vec<Rect>>>,
     /// The pointer watcher runs while the overlay is shown.
     watching: Arc<AtomicBool>,
+    /// Flow's pointer companion is drawn on this overlay (companion.rs): it stays up for it.
+    companion: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -85,7 +87,16 @@ pub fn main_screen(app: &AppHandle) -> Rect {
 
 impl Overlay {
     pub fn new(app: AppHandle) -> Overlay {
-        Overlay { app, shown: AtomicBool::new(false), last: Arc::default(), acting: AtomicBool::new(false), working: Arc::default(), hits: Arc::default(), watching: Arc::default() }
+        Overlay {
+            app,
+            shown: AtomicBool::new(false),
+            last: Arc::default(),
+            acting: AtomicBool::new(false),
+            working: Arc::default(),
+            hits: Arc::default(),
+            watching: Arc::default(),
+            companion: AtomicBool::new(false),
+        }
     }
 
     /// Sends the visual to the overlay page and shows or hides the window.
@@ -159,7 +170,26 @@ impl Overlay {
         *lock(&self.hits) = rects.into_iter().filter(|r| r.width > 0.0 && r.height > 0.0).take(8).collect();
     }
 
+    /// The pointer companion came on screen or went: the overlay shows for it,
+    /// and hides after it unless Flow is working or acting.
+    pub fn set_companion(&self, on: bool) {
+        if self.companion.swap(on, Ordering::SeqCst) == on {
+            return;
+        }
+        if on {
+            if !self.shown.swap(true, Ordering::SeqCst) {
+                self.show();
+            }
+        } else if !self.is_working() && !self.acting.load(Ordering::SeqCst) {
+            self.hide();
+        }
+    }
+
     fn hide(&self) {
+        // The companion still draws here.
+        if self.companion.load(Ordering::SeqCst) {
+            return;
+        }
         if !self.shown.swap(false, Ordering::SeqCst) {
             return;
         }
@@ -175,6 +205,10 @@ impl Overlay {
 
     /// While the overlay is up, lets it take clicks only while the pointer is over a button.
     fn watch_pointer(&self) {
+        // With the notch surface nothing on the overlay takes clicks: no need to watch.
+        if self.app.get_webview_window(crate::notch::LABEL).is_some() {
+            return;
+        }
         if self.watching.swap(true, Ordering::SeqCst) {
             return;
         }

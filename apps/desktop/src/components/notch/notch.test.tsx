@@ -10,6 +10,10 @@ import { emptyFeed, reduce, signalsOf, workLine, workSentence, type FeedEvent, t
 import { BUBBLE_TOP, EDGE, IDLE_GROW, IDLE_LIP, OPEN_WIDTH, RADII, WING, holds, inside, layoutFor, mixOutline, outlineOf, outlinePath, outlinePolygon, springAt, unionFrame, variantOf, type NotchLayout } from './geometry';
 import { CLOSE_DELAY_MS, HoverMachine, OPEN_DELAY_MS, RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from './machine';
 import { NotchView, statusWord } from './notch-view';
+import { COMPANION_OFFSET, FLIGHT_MS, markAt, onOverlay } from './companion';
+import { companionOf } from './feed';
+import companionSource from './companion.tsx?raw';
+import overlaySource from '../agent-overlay.tsx?raw';
 import controllerSource from './controller.ts?raw';
 import viewSource from './notch-view.tsx?raw';
 import routeSource from '../../routes/notch.tsx?raw';
@@ -751,5 +755,58 @@ describe('the demo and the voice level', () => {
     const later = voiceLevel(1500, { voice: 0, voiceAt: 0, word: 1000 });
     expect(atWord).toBeGreaterThan(later);
     expect(later).toBeGreaterThan(0);
+  });
+});
+
+describe('the pointer companion', () => {
+  // The main display (the overlay covers it) and a second one to its right at another scale: AppKit's points either way.
+  const MAIN = { x: 0, y: 0, width: 1512, height: 982 };
+
+  it('shows when the notch shows something, with the same line, and goes quiet with it', () => {
+    const result = { planId: 'p1', title: 'Find creators', text: 'Found 12 creators.', ok: true, at: 0 };
+    expect(companionOf('idle', emptyFeed, null)).toEqual({ shown: false, line: null });
+    expect(companionOf('listening', emptyFeed, null)).toEqual({ shown: true, line: null });
+    expect(companionOf('working', emptyFeed, null).shown).toBe(true);
+    expect(companionOf('speaking', { ...emptyFeed, speaking: true, spoken: 'Opening Safari.' }, null)).toEqual({ shown: true, line: 'Opening Safari.' });
+    // The result shows as the notch card and the companion's bubble, then both go quiet.
+    expect(companionOf('idle', emptyFeed, result)).toEqual({ shown: true, line: 'Found 12 creators.' });
+    // The same reading as the notch's own: any display but idle, or a result, shows it.
+    for (const activity of ['idle', 'listening', 'speaking', 'working'] as const) {
+      for (const r of [null, result]) expect(companionOf(activity, emptyFeed, r).shown).toBe(displayOf(activity, false, r !== null) !== 'idle');
+    }
+  });
+
+  it('sits beside the pointer, down and right, never under the point that clicks', () => {
+    const at = markAt({ x: 700, y: 400 }, null, MAIN)!;
+    expect(at).toEqual({ x: 700 + COMPANION_OFFSET.x, y: 400 + COMPANION_OFFSET.y });
+    expect(at.x > 700 && at.y > 400).toBe(true);
+    // Kept on the display at its edges.
+    const corner = markAt({ x: 1510, y: 980 }, null, MAIN)!;
+    expect(corner.x + 22).toBeLessThanOrEqual(1512);
+    expect(corner.y + 22).toBeLessThanOrEqual(982);
+  });
+
+  it('flies to the middle of what Flow points at, in points, on any scale, and draws nothing for a display it does not cover', () => {
+    expect(markAt({ x: 10, y: 10 }, { x: 600, y: 300, width: 100, height: 40 }, MAIN)).toEqual({ x: 639, y: 309 });
+    // A second display at another scale, to the right: points there are past this overlay's width, so not drawn here.
+    expect(onOverlay({ x: 1600, y: 200 }, MAIN)).toBeNull();
+    expect(markAt({ x: 1600, y: 200 }, null, MAIN)).toBeNull();
+    // An overlay whose window starts elsewhere (a main display arranged right of another): its own origin is taken off.
+    const right = { x: 1920, y: -100, width: 1512, height: 982 };
+    expect(onOverlay({ x: 1920 + 30, y: -100 + 40 }, right)).toEqual({ x: 30, y: 40 });
+    expect(onOverlay({ x: 100, y: 100 }, right)).toBeNull();
+    // A point that cannot be drawn here falls back to the pointer.
+    expect(markAt({ x: 100, y: 100 }, { x: 3000, y: 100, width: 10, height: 10 }, MAIN)).toEqual({ x: 114, y: 118 });
+    expect(FLIGHT_MS).toBeGreaterThanOrEqual(250);
+    expect(FLIGHT_MS).toBeLessThanOrEqual(450);
+  });
+
+  it('never takes a click, the keyboard or the cursor, and moves by transform only', () => {
+    expect(companionSource).toMatch(/pointer-events-none fixed top-0 left-0/);
+    expect(companionSource).toMatch(/translate3d\(/);
+    expect(companionSource).not.toMatch(/\b(left|top):\s*at\./);
+    expect(companionSource).not.toMatch(/@tauri-apps\/api\/(window|webviewWindow)|focus\(/);
+    // It is drawn on the overlay, which is made click-through and never focusable (agent/overlay.rs, checked by check-no-focus-steal).
+    expect(overlaySource).toMatch(/<Companion hidden=/);
   });
 });

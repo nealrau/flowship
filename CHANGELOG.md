@@ -11,6 +11,7 @@ FlowShip is a preview, so expect rough edges before 1.0.
 ### Added
 
 - The notch. On a Mac, Flow shows what it is doing at the top of the screen: a black shape that grows out of the notch, or a small box at the top centre on a display without one. It listens while you talk, shows Flow's voice while it speaks, and shows the app and what Flow is doing while it works. Point at it to open it: Stop, Use it now, and a field to type to Flow, with Flow's answers and steps under it. Pointing at it never takes the keyboard from your app. When Flow starts a task, a small card grows out of the notch by itself with the task, its status, what Flow is doing and its progress; when the task ends the card shows how it went for a few seconds, then the notch goes quiet. The open panel also lists your recent tasks and has a Settings button.
+- Flow beside the pointer. While Flow listens, works or speaks, its ghost mark sits beside your pointer, with its short answers in a small bubble, and it can fly to a place on screen to show where it acts. It never takes a click. Turn it off in Settings, Agent.
 
 ### Changed
 

@@ -10,6 +10,7 @@ mod brand;
 mod bubble;
 mod code;
 mod commands;
+mod companion;
 mod context;
 mod db;
 mod device;
@@ -64,9 +65,9 @@ pub fn run() {
 
     let builder = tauri::Builder::default()
         // Must be first: a second launch focuses the running app instead.
-        // `--notch <state>` on a second launch puts the notch in that state (notch.rs); any other launch opens the window.
+        // `--notch <state>` or `--companion <what>` on a second launch shows that state (notch.rs, companion.rs); any other launch opens the window.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if !notch::demo_from_args(app, &args) {
+            if !notch::demo_from_args(app, &args) && !companion::demo_from_args(app, &args) {
                 ui::reopen(app);
             }
         }))
@@ -168,6 +169,8 @@ pub fn run() {
             notch::notch_ready,
             notch::notch_trace,
             notch::notch_settings,
+            companion::companion_state,
+            companion::companion_now,
             notch::notch_typing,
             notch::notch_ask,
             stats::stats_get,
@@ -269,6 +272,7 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     app.manage(agent::TaskNotes::default());
     app.manage(voice::VoiceState::default());
     app.manage(notch::NotchState::default());
+    app.manage(companion::CompanionState::default());
     app.manage(uia::UiaState::new(handle.clone()));
     let mcp = mcp::McpState::new(handle.clone());
     mcp.sync(current.mcp_enabled);

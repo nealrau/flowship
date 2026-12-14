@@ -65,6 +65,14 @@ function PermissionsPage() {
           </p>
         </div>
         <Rule />
+        <Switch
+          checked={settings?.ghost?.companion ?? true}
+          disabled={!settings}
+          onCheckedChange={(companion) => void updateSettings({ ghost: { ...(settings?.ghost ?? { companion: true }), companion } })}
+          label={`${FLOW} beside the pointer`}
+          description={`While ${FLOW} listens, works or speaks, its mark sits beside your pointer with its short answers, and shows where it acts. It never takes a click.`}
+        />
+        <Rule />
         <div className="flex flex-col gap-2">
           <PermissionPicker
             permission={permission}
