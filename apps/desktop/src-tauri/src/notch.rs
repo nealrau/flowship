@@ -190,28 +190,41 @@ fn tell(app: &AppHandle, on: bool) {
     let _ = app.emit("notch-hover", on);
 }
 
-/// Lets the window take clicks or pass them through. Only on a change, so a still pointer costs nothing.
-fn set_clicks(app: &AppHandle, take: bool) {
-    let Some(window) = app.get_webview_window(LABEL) else { return };
-    if let Err(e) = crate::platform::set_notch_interactive(&window, take) {
-        log::warn!("notch: could not {} clicks: {e}", if take { "take" } else { "pass on" });
+/// Brings the window's click-through in line with the latest decision
+/// (`Hover::clicks`), on the main thread. It reads the decision when it runs,
+/// not when it was asked, so however the two lookers' requests interleave the
+/// window ends as the last decision says.
+fn sync_clicks(app: &AppHandle) {
+    let handle = app.clone();
+    let posted = app.run_on_main_thread(move || {
+        let Some(state) = handle.try_state::<NotchState>() else { return };
+        let take = lock(&state.hover).clicks;
+        let Some(window) = handle.get_webview_window(LABEL) else { return };
+        if let Err(e) = crate::platform::set_notch_interactive(&window, take) {
+            log::warn!("notch: could not {} clicks: {e}", if take { "take" } else { "pass on" });
+        }
+    });
+    if let Err(e) = posted {
+        log::warn!("notch: could not reach the main thread for clicks: {e}");
     }
 }
 
 /// One look at the pointer: the hover and click decisions, applied. True
-/// while the pointer is near enough to keep looking.
+/// while the pointer is near enough to keep looking. Two lookers may run at
+/// once (the move monitor on the main thread, the watcher on its own), so the
+/// page is told while the decision is still held: its word can never arrive
+/// out of order and leave the panel open with the pointer gone.
 fn pointer_at(app: &AppHandle, at: Option<(f64, f64)>) -> bool {
     let Some(state) = app.try_state::<NotchState>() else { return false };
-    let (hover, clicks, keep) = {
-        let mut h = lock(&state.hover);
-        let (hover, keep) = hover_step(&mut h, at);
-        (hover, clicks_step(&mut h, at), keep)
-    };
-    if let Some(take) = clicks {
-        set_clicks(app, take);
-    }
+    let mut h = lock(&state.hover);
+    let (hover, keep) = hover_step(&mut h, at);
+    let clicks = clicks_step(&mut h, at);
     if let Some(on) = hover {
         tell(app, on);
+    }
+    drop(h);
+    if clicks.is_some() {
+        sync_clicks(app);
     }
     keep
 }
@@ -257,14 +270,13 @@ fn watch_pointer(app: &AppHandle) {
 /// opens again only once the pointer has left and come back.
 fn dismiss(app: &AppHandle, why: &str) {
     let Some(state) = app.try_state::<NotchState>() else { return };
-    {
-        let mut h = lock(&state.hover);
-        if !h.reported && !h.suppressed {
-            return;
-        }
-        h.reported = false;
-        h.suppressed = true;
+    let mut h = lock(&state.hover);
+    if !h.reported && !h.suppressed {
+        return;
     }
+    h.reported = false;
+    h.suppressed = true;
+    // Under the lock, like the lookers' word, so the order is kept.
     log::info!("notch: closed ({why})");
     let _ = app.emit("notch-hover", false);
     let _ = app.emit("notch-dismiss", why);
@@ -952,6 +964,10 @@ mod tests {
         assert!(!create.contains("notch-hover"), "making the window decides nothing");
         let at = code.split("fn pointer_at(").nth(1).unwrap().split("\n}\n").next().unwrap();
         assert!(at.contains("hover_step(") && at.contains("clicks_step("));
+        // The page is told before the decision is let go; the window reads the latest decision when it applies it.
+        assert!(at.find("tell(app, on)").unwrap() < at.find("drop(h)").unwrap());
+        let sync = code.split("fn sync_clicks(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(sync.contains("let take = lock(&state.hover).clicks;"));
         let watch = code.split("fn watch_pointer(").nth(1).unwrap().split("\n}\n").next().unwrap();
         assert!(watch.contains("pointer_at(&app, crate::platform::pointer_location())"));
         // Only `tell` and `dismiss` send notch-hover.
