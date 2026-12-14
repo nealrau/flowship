@@ -25,6 +25,7 @@ import { GROW_MS, SHRINK_MS, holds, layoutFor, unionFrame, type NotchActivity, t
 import { RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from '@/components/notch/machine';
 import { NotchView, type NotchMotion } from '@/components/notch/notch-view';
 import { WARNING_MS } from '@/components/ghost-indicator';
+import { listenFadeTest, useFadeTest } from '@/components/fade-test';
 import { ghostRogueWarning } from '@/routes/main/agent/execution';
 import { createStore, useStore } from '@/routes/main/agent/store';
 import { FLOW } from '@/routes/main/agent/flow';
@@ -199,6 +200,7 @@ export function NotchRoute() {
   const surface = useSurface();
   useEffect(() => {
     subscribe();
+    listenFadeTest('notch');
     // The window is see-through: only the shape is drawn (main.tsx sets this before the first paint too).
     document.documentElement.style.background = 'transparent';
     document.body.style.background = 'transparent';
@@ -219,7 +221,10 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
   const reduced = useReducedMotion();
   const [demo, setDemo] = useState<NotchDemo | undefined>(surface.demo);
   useEffect(() => bridge.on('notch-demo', (d) => setDemo(d.state || d.bubble ? d : undefined)), []);
-  const feed = demo?.state ? demoFeed(live, demo.state) : live;
+  // `flowship --fade-test N` (Step 4): Agent mode on and off as the listening wings, the real entrance and exit.
+  const test = useFadeTest();
+  const demoState = test.active ? (test.on ? 'listening' : 'idle') : demo?.state;
+  const feed = demoState ? demoFeed(live, demoState) : live;
   const now = useClockUntil(feed.result ? feed.result.at + RESULT_MS : null);
   // A quick hand-over (you stop talking, Flow answers) keeps the shape instead of collapsing between the two.
   const activity: NotchActivity = useSettled(activityOf(signalsOf(feed)));
@@ -329,7 +334,7 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
       feed={feed}
       activity={activity}
       open={open}
-      micLevel={demo?.state === 'listening' ? demoLevel : () => levels.mic}
+      micLevel={demoState === 'listening' ? demoLevel : () => levels.mic}
       voiceLevel={demo?.state === 'speaking' ? demoLevel : () => voiceLevel(performance.now(), levels)}
       warning={warning}
       display={display}

@@ -59,6 +59,8 @@ import { FLOW } from '@/routes/main/agent/flow';
 import type { GhostApp, GhostWait } from '@/bridge/areas/ghost';
 import { GhostIndicator, WARNING_MS, indicatorPlace, overlayParts } from './ghost-indicator';
 import { Companion } from './notch/companion';
+import { FadeBox, useFade } from './fade';
+import { listenFadeTest, useFadeTest } from './fade-test';
 import { ghostRogueWarning } from '@/routes/main/agent/execution';
 import { splitAtRange, stopSpeaking, useSpeech } from '@/routes/main/agent/speech';
 
@@ -481,10 +483,14 @@ function RainbowWedges({ w, h, turn }: { w: number; h: number; turn: number }) {
 }
 
 // Memoized, like TargetOutline: the cursor re-renders the overlay every frame while it moves.
-const Ring = memo(function Ring({ w, h, reduced, notch: rawNotch, rainbow, calm }: { w: number; h: number; reduced: boolean; notch: ScreenNotch | null; rainbow: boolean; calm: boolean }) {
-  const frame = useStepClock(1000 / 600, !reduced && !calm);
-  const turn = useStepClock(RAINBOW_FPS, rainbow && !reduced);
-  const s = reduced || calm ? 3 : (BREATH[frame % BREATH.length] ?? 4);
+// The ring stays on the overlay page at opacity 0 between runs (Step 4), so it never changes while it fades:
+// it breathes only once the entrance is over, and holds its last band (`hold`) while it fades out and while it is off.
+export const Ring = memo(function Ring({ w, h, reduced, notch: rawNotch, rainbow, calm, breathe = !calm, hold = false }: { w: number; h: number; reduced: boolean; notch: ScreenNotch | null; rainbow: boolean; calm: boolean; breathe?: boolean; hold?: boolean }) {
+  const frame = useStepClock(1000 / 600, !reduced && breathe && !hold);
+  const turn = useStepClock(RAINBOW_FPS, rainbow && !reduced && !hold);
+  const last = useRef(3);
+  const s = hold ? last.current : reduced || calm || !breathe ? (reduced || calm ? 3 : last.current) : (BREATH[frame % BREATH.length] ?? 4);
+  last.current = s;
   const notch = wholeNotch(rawNotch);
   const id = useId();
   const half = `${id}half`;
@@ -890,9 +896,30 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   }, [speech]);
   const captioned = parts.caption && Boolean(speech && ours && captionAt && (speech.state === 'speaking' || lingering));
 
+  // The Agent-mode fade (Step 4, components/agent-fade.ts): the ring, Flow's cursor and the companion fade in
+  // staggered and out quicker. On the overlay page the ring stays mounted at opacity 0 between runs, painted.
+  const test = useFadeTest();
+  useEffect(() => {
+    if (onOverlayPage) listenFadeTest('overlay');
+  }, [onOverlayPage]);
+  const testOn = onOverlayPage && test.active && test.on;
+  const ringOn = (shown && parts.ring && (watch || ownWork)) || testOn;
+  const ringFade = useFade('ring', ringOn, reduced);
+  const lastRainbow = useRef(false);
+  if (ringOn) lastRainbow.current = rainbow;
+  const ringHeld = !ringOn && ringFade.present;
+  const ringLayer =
+    ringFade.present || onOverlayPage ? (
+      <div ref={ringFade.ref} aria-hidden className="pointer-events-none fixed inset-0" style={{ willChange: 'opacity' }} data-fade="ring" data-fade-on={ringOn ? 'true' : 'false'}>
+        <Ring w={w} h={h} reduced={reduced} notch={notch} rainbow={ringOn ? rainbow : ringHeld ? lastRainbow.current : false} calm={!watch || !ringOn} breathe={ringFade.entered} hold={ringHeld} />
+      </div>
+    ) : null;
+
   // Flow's pointer companion (components/notch/companion.tsx) is drawn here on a Mac; it stands aside while Flow's own cursor is on screen.
   const companion = SURFACE === 'notch' && onOverlayPage ? <Companion hidden={Boolean(shown && parts.cursor && pos)} reduced={reduced} /> : null;
-  if (!shown && !captioned) return companion ? createPortal(companion, document.body) : null;
+  const cursorOn = Boolean(shown && parts.cursor && pos);
+  // One tree whatever shows, so the fading layers keep their place (and their fade) between runs.
+  if (!shown && !captioned && !ringLayer && !companion) return null;
 
   const action: CursorAction = cursor?.action ?? (parked ? 'think' : 'move');
   const thinking = action === 'think';
@@ -914,34 +941,36 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   }
 
   const overlay = (
-    <div className="pointer-events-none fixed inset-0 z-[1200]" data-agent-overlay={shown ? visual.mode : 'caption'}>
-      {shown && parts.ring && (watch || ownWork) && <Ring w={w} h={h} reduced={reduced} notch={notch} rainbow={rainbow} calm={!watch} />}
+    <div className="pointer-events-none fixed inset-0 z-[1200]" data-agent-overlay={shown ? visual.mode : captioned ? 'caption' : 'idle'}>
+      {ringLayer}
       {shown && parts.outline && watch && visual.target && <TargetOutline target={visual.target} reduced={reduced} />}
       {captioned && speech && captionStyle && <Caption speech={speech} style={captionStyle} watch={watch} />}
 
-      {shown && parts.cursor && pos && (
-        <>
-          <div aria-hidden className="fixed" style={{ left: pos.x - hotspot.x, top: pos.y - hotspot.y }}>
-            <CursorSprite action={action === 'click' && !arrived ? 'move' : action} seq={seq} scale={scale} calm={!watch} reduced={reduced} />
-          </div>
-          {(label || thinking) && (
-            <div ref={tagRef} aria-hidden className="fixed" style={tagStyle}>
-              <div
-                className={cn(
-                  'relative isolate flex items-center gap-1.5 text-ink',
-                  watch ? 'max-w-[260px] px-2 py-1 text-[13px] leading-5' : 'max-w-[180px] px-1.5 py-0.5 text-[13px] leading-4',
-                )}
-              >
-                <FrameLayer shadow={watch} className={watch ? undefined : '[--frame-color:var(--ink-muted)]'} />
-                {thinking ? <PixelSpinner className="shrink-0" /> : <PixelIcon name="agent" className="shrink-0 text-moss" />}
-                <span className="min-w-0 truncate">{label ?? 'Thinking'}</span>
-              </div>
+      <FadeBox part="cursor" on={cursorOn} reduced={reduced}>
+        {pos && (
+          <>
+            <div aria-hidden className="fixed" style={{ left: pos.x - hotspot.x, top: pos.y - hotspot.y }}>
+              <CursorSprite action={action === 'click' && !arrived ? 'move' : action} seq={seq} scale={scale} calm={!watch} reduced={reduced} />
             </div>
-          )}
-        </>
-      )}
+            {(label || thinking) && (
+              <div ref={tagRef} aria-hidden className="fixed" style={tagStyle}>
+                <div
+                  className={cn(
+                    'relative isolate flex items-center gap-1.5 text-ink',
+                    watch ? 'max-w-[260px] px-2 py-1 text-[13px] leading-5' : 'max-w-[180px] px-1.5 py-0.5 text-[13px] leading-4',
+                  )}
+                >
+                  <FrameLayer shadow={watch} className={watch ? undefined : '[--frame-color:var(--ink-muted)]'} />
+                  {thinking ? <PixelSpinner className="shrink-0" /> : <PixelIcon name="agent" className="shrink-0 text-moss" />}
+                  <span className="min-w-0 truncate">{label ?? 'Thinking'}</span>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </FadeBox>
 
- {bannerUp && parts.indicator && (
+      {bannerUp && parts.indicator && (
         <GhostIndicator
           ref={bannerRef}
           app={ghostState.app.app}

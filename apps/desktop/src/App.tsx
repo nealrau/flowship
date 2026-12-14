@@ -10,6 +10,7 @@ import { AgentOverlay } from '@/components/agent-overlay';
 import { ApprovalsRoute } from '@/routes/approvals';
 import { NotchRoute } from '@/routes/notch';
 import { NotchPreview } from '@/routes/notch-preview';
+import { FadePreview } from '@/routes/fade-preview';
 import { lazy, Suspense } from 'react';
 import { useDeviceMotion } from '@/lib/use-device';
 
@@ -21,7 +22,8 @@ const SiteApp = import.meta.env.DEV ? lazy(() => import('@site/App').then((m) =>
  * One dev server, every surface. In the native app, windows load hash routes
  * (#/, #/bubble, #/notch, #/onboarding). In the browser preview (pnpm dev), the
  * marketing site is at /, the app at /app, the gallery at /gallery, and the
- * notch surface at /notch (live, on the mock bridge) and /notch-preview (every state).
+ * notch surface at /notch (live, on the mock bridge) and /notch-preview (every state), and the Agent-mode
+ * entrance at /fade-preview (frozen at ?t= ms).
  */
 export function App() {
   const route = useRoute();
@@ -32,6 +34,8 @@ export function App() {
   if (route.startsWith('/approvals')) return <ApprovalsRoute />;
   // Every state of the notch surface side by side, for screenshots and measuring (browser preview).
   if (route.startsWith('/notch-preview')) return <NotchPreview />;
+  // The Agent-mode entrance frozen at ?t= ms, with a strip of 8 frames (browser preview).
+  if (route.startsWith('/fade-preview')) return <FadePreview />;
   if (route.startsWith('/notch')) return <NotchRoute />;
 
   let page;

@@ -1,7 +1,13 @@
 //! The Agent overlay: a transparent window over the main screen (route
-//! /overlay) that draws Flow's own pixel cursor and the screen ring. It is
-//! created the first time a run shows it, shown while Flow works, and hidden
-//! after. It never takes focus and never moves the user's real cursor.
+//! /overlay) that draws Flow's own pixel cursor and the screen ring. It
+//! never takes focus and never moves the user's real cursor.
+//!
+//! On a Mac with the notch surface it is made and put on screen at launch
+//! (`prewarm`), see-through, and never taken down: Agent mode fades its
+//! elements in and out on the page (Step 4, components/agent-fade.ts), so
+//! the first frame of an entrance is never a window being ordered in or a
+//! page loading. Elsewhere (Windows until Step 10) it is created the first
+//! time a run shows it, shown while Flow works, and hidden after.
 //!
 //! While Flow works on a task the ring stays up from start to finish (user
 //! request: "ALL while Flow is working, the borders should be there"), in
@@ -62,6 +68,8 @@ pub struct Overlay {
     watching: Arc<AtomicBool>,
     /// Flow's pointer companion is drawn on this overlay (companion.rs): it stays up for it.
     companion: AtomicBool,
+    /// Made and shown at launch, and never hidden (`prewarm`): the page fades what it draws.
+    keep_up: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -96,6 +104,7 @@ impl Overlay {
             hits: Arc::default(),
             watching: Arc::default(),
             companion: AtomicBool::new(false),
+            keep_up: AtomicBool::new(false),
         }
     }
 
@@ -185,9 +194,27 @@ impl Overlay {
         }
     }
 
+    /// On a Mac with the notch surface: makes the overlay and puts it on screen now, see-through and
+    /// click-through, and keeps it there. Agent mode then only fades what its page draws (Step 4).
+    /// The cost: one transparent window and its page, idle between runs.
+    pub fn prewarm(&self) {
+        if !cfg!(target_os = "macos") || self.app.get_webview_window(crate::notch::LABEL).is_none() {
+            return;
+        }
+        self.keep_up.store(true, Ordering::SeqCst);
+        if !self.shown.swap(true, Ordering::SeqCst) {
+            self.show();
+        }
+        log::info!("agent: the overlay is up and see-through, ready for Agent mode");
+    }
+
     fn hide(&self) {
         // The companion still draws here.
         if self.companion.load(Ordering::SeqCst) {
+            return;
+        }
+        // Kept up (`prewarm`): the page fades its elements out; the window stays.
+        if self.keep_up.load(Ordering::SeqCst) {
             return;
         }
         if !self.shown.swap(false, Ordering::SeqCst) {

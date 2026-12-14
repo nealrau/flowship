@@ -113,8 +113,28 @@ export interface NotchFrame {
   height: number;
 }
 
+/** One step of `flowship --fade-test` (src-tauri fade_test.rs): begin, enter or leave Agent mode for run `run`, end. */
+export interface FadeTestPhase {
+  phase: 'begin' | 'enter' | 'exit' | 'end';
+  run?: number;
+}
+
+/** One fade's frame timing, from a page, for the fade test's table. `dir` 'rest': the page's frame interval before the runs. */
+export interface FadeTestReport {
+  window: string;
+  run: number;
+  dir: 'enter' | 'exit' | 'rest';
+  durationMs: number;
+  frames: number;
+  intervalMs: number;
+  worstMs: number;
+  dropped: number;
+}
+
 /** Events this area sends to the webviews: name to payload. */
 export interface GhostEvents {
+  /** `flowship --fade-test N`: the Agent-mode fade, entered and left on the real overlays, its frames timed. */
+  'fade-test': FadeTestPhase;
   /** What waits in the approval queue changed. An empty list: nothing waits. */
   approvals: ApprovalCard[];
   /** Ghost mode waits for the app the user is in, or stopped waiting. */
@@ -169,6 +189,8 @@ export interface GhostBridge {
   companionState(shown: boolean, line?: string | null): Promise<void>;
   /** What the companion shows now, for an overlay page that has just loaded. */
   companionNow(): Promise<{ shown: boolean; line?: string } | null>;
+  /** One fade's frame timing during `flowship --fade-test`. */
+  fadeTestReport(report: FadeTestReport): Promise<void>;
 }
 
 /** Native: each method calls a Tauri command (snake_case) in src-tauri. */
@@ -188,6 +210,7 @@ export const ghostTauri: GhostBridge = {
   notchSettings: () => call('notch_settings'),
   companionState: (shown, line) => call('companion_state', { shown, line: line ?? null }),
   companionNow: () => call('companion_now'),
+  fadeTestReport: (report) => call('fade_test_report', { report }),
 };
 
 /** The owner's 14-inch MacBook Pro, measured: 1512 by 982 points, a notch 185 wide and 32 tall. The preview's screen. */
@@ -276,6 +299,7 @@ export function ghostMock(emit: GhostEmit, ask: (text: string) => Promise<void> 
     notchSettings: async () => {},
     companionState: async () => {},
     companionNow: async () => null,
+    fadeTestReport: async () => {},
     notchAsk: async (text) => {
       if (!text.trim()) throw new Error('Type what Flow should do.');
       await ask(text.trim());

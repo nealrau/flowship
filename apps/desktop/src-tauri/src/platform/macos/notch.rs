@@ -90,6 +90,15 @@ fn appkit_screen() -> Option<NotchScreen> {
     })
 }
 
+/// The main display's highest refresh rate in frames a second (120 on a ProMotion display), for the fade test.
+pub(crate) fn main_screen_hz() -> Option<i64> {
+    main_thread::run_on_main(SCREEN_TIMEOUT, || {
+        let mtm = MainThreadMarker::new()?;
+        autoreleasepool(|_| NSScreen::screens(mtm).firstObject().map(|s| s.maximumFramesPerSecond() as i64))
+    })
+    .flatten()
+}
+
 /// A screen in top-left points from AppKit's bottom-left frame: `frame` is
 /// (x, y, width, height), `visible` the visible frame's (y, height), and
 /// `primary` the main display's height, which the flip is measured from.

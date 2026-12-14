@@ -18,6 +18,7 @@ mod dictation;
 mod disclosure;
 mod engine;
 mod escape;
+mod fade_test;
 mod interview;
 mod keys;
 mod knowledge;
@@ -59,6 +60,10 @@ pub fn run() {
     if let Some(code) = layers::from_args(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
     }
+    // `--fade-test N`: hand the Agent-mode fade test to the running app, print its frame timing, and exit.
+    if let Some(code) = fade_test::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let paths = paths::Paths::detect();
     if let Err(e) = paths.ensure() {
         eprintln!("FlowShip could not create its folders: {e}");
@@ -70,9 +75,10 @@ pub fn run() {
 
     let builder = tauri::Builder::default()
         // Must be first: a second launch focuses the running app instead.
-        // `--notch <state>` or `--companion <what>` on a second launch shows that state (notch.rs, companion.rs); any other launch opens the window.
+        // `--notch <state>` or `--companion <what>` on a second launch shows that state (notch.rs, companion.rs), and
+        // `--fade-test-run` runs the fade test (fade_test.rs); any other launch opens the window.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if !notch::demo_from_args(app, &args) && !companion::demo_from_args(app, &args) {
+            if !notch::demo_from_args(app, &args) && !companion::demo_from_args(app, &args) && !fade_test::start_from_args(app, &args, false) {
                 ui::reopen(app);
             }
         }))
@@ -176,6 +182,7 @@ pub fn run() {
             notch::notch_settings,
             companion::companion_state,
             companion::companion_now,
+            fade_test::fade_test_report,
             notch::notch_typing,
             notch::notch_ask,
             stats::stats_get,
@@ -278,6 +285,7 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     app.manage(voice::VoiceState::default());
     app.manage(notch::NotchState::default());
     app.manage(companion::CompanionState::default());
+    app.manage(fade_test::FadeTestState::default());
     app.manage(uia::UiaState::new(handle.clone()));
     let mcp = mcp::McpState::new(handle.clone());
     mcp.sync(current.mcp_enabled);
@@ -300,6 +308,8 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     // The notch surface at the top of the main display (macOS); `--notch <state>` on this launch is shown once it is up.
     notch::start(&handle);
     let first_args: Vec<String> = std::env::args().collect();
+    // `--fade-test-run` on the launch that started FlowShip: the test runs once the windows are up.
+    fade_test::start_from_args(&handle, &first_args, true);
     if notch::parse_demo(&first_args).is_some() {
         let demo = handle.clone();
         tauri::async_runtime::spawn(async move {

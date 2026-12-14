@@ -11,11 +11,12 @@
  * app while it shows; nothing watches the pointer while it is hidden.
  * Movement is transform only.
  */
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { bridge } from '@/bridge';
 import { cn } from '@ui/components/cn';
 import { FrameLayer } from '@ui/components/pixel';
 import { PixelIcon } from '@ui/icons/PixelIcon';
+import { FadeBox } from '../fade';
 
 /** The mark sits this far right of and below the pointer's tip, in points. */
 export const COMPANION_OFFSET = { x: 14, y: 18 } as const;
@@ -121,9 +122,25 @@ export function Companion({ hidden, reduced }: { hidden: boolean; reduced: boole
     return () => window.clearTimeout(id);
   }, [said]);
 
+  // Agent-mode fade (Step 4): the mark stays on the overlay at opacity 0 when it is off, where it last was, so
+  // its entrance starts on a painted layer; it comes in last, after the ring and the notch, and goes first.
   const at = shown && !hidden ? markAt(pointer, pointing, overlayOrigin()) : null;
-  if (!at) return null;
-  return <CompanionMark at={at} bubble={pointing?.label || said || line} pointing={Boolean(pointing)} flying={flying} reduced={reduced} />;
+  const on = at !== null;
+  const bubble = pointing?.label || said || line;
+  const last = useRef<{ at: { x: number; y: number }; bubble: string | null; pointing: boolean }>({ at: { x: -64, y: -64 }, bubble: null, pointing: false });
+  // The first frame back on: the mark jumps to the pointer (it is still see-through) instead of gliding from where it went off.
+  const wasOn = useRef(false);
+  const jump = on && !wasOn.current;
+  useEffect(() => {
+    wasOn.current = on;
+  }, [on]);
+  if (at) last.current = { at, bubble, pointing: Boolean(pointing) };
+  const shownNow = on ? { at, bubble, pointing: Boolean(pointing) } : last.current;
+  return (
+    <FadeBox part="companion" on={on} reduced={reduced} keep>
+      <CompanionMark at={shownNow.at} bubble={shownNow.bubble} pointing={shownNow.pointing} flying={flying} reduced={reduced || jump || !on} />
+    </FadeBox>
+  );
 }
 
 /** The mark and its bubble at a place on the overlay (also drawn by the preview route). */

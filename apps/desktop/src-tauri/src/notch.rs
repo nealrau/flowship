@@ -277,6 +277,10 @@ pub fn start(app: &AppHandle) {
         match create(&app, &screen) {
             // The page shows it once it has painted (`notch_ready`); this is only in case it never says so.
             Ok(window) => {
+                // The agent overlay too, now that it knows the notch draws the banner: up and see-through before Agent mode first starts (Step 4).
+                if let Some(agent) = app.try_state::<crate::agent::AgentState>() {
+                    agent.prewarm_overlay();
+                }
                 tokio::time::sleep(READY_FALLBACK).await;
                 if !app.state::<NotchState>().shown.load(Ordering::SeqCst) {
                     log::warn!("notch: the page did not say it was ready; showing the window anyway");

@@ -449,6 +449,18 @@ pub fn track_pointer(window: &tauri::WebviewWindow, on_change: Box<dyn Fn(bool) 
     }
 }
 
+/// The main display's highest refresh rate, in frames a second (macOS; None elsewhere or when it cannot be read).
+pub fn main_display_hz() -> Option<i64> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::main_screen_hz()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 /// Calls `callback` after a display is added, removed, or changes size or arrangement.
 pub fn on_screens_changed(callback: Box<dyn Fn() + Send + Sync>) {
     #[cfg(target_os = "macos")]

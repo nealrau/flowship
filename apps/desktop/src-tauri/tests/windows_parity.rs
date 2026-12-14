@@ -111,6 +111,10 @@ const PLATFORM: &[Row] = &[
         "The main display's bounds, so `flowship --layers` can name each FlowShip surface by where it sits. Waits for Step 10 (Windows), which can use the primary monitor's rectangle (MonitorFromPoint at 0,0).",
     ),
     not_yet(
+        "main_display_hz",
+        "The main display's refresh rate, printed by `flowship --fade-test` beside the frame timing of the Agent-mode fade, which is timed on the notch surface (macOS only). Waits for Step 10 (Windows), which can read dmDisplayFrequency from EnumDisplaySettings.",
+    ),
+    not_yet(
         "notch_screen",
         "The notch surface (notch.rs) is made on macOS only; on Windows the overlay keeps its banner and Ghost mode's indicator at the top centre. Waits for Step 10 (Windows): the work area's top centre as the surface's screen (indicator_position).",
     ),

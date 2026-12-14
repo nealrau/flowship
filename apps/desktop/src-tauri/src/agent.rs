@@ -114,6 +114,11 @@ impl AgentState {
         self.overlay.set_companion(on);
     }
 
+    /// Makes the overlay and keeps it up, see-through, so Agent mode only fades its elements (Step 4).
+    pub fn prewarm_overlay(&self) {
+        self.overlay.prewarm();
+    }
+
     /// The overlay's page was loaded again: it gets the picture and the task it shows again.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn overlay_page_loaded(&self) {

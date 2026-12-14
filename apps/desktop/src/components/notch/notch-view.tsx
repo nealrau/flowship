@@ -22,6 +22,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { cn } from '@ui/components/cn';
+import { useFade } from '../fade';
 import { PixelSpinner } from '@ui/components/pixel';
 import { Waveform } from '@ui/components/waveform';
 import { appIconFor } from '@ui/icons/apps';
@@ -76,6 +77,8 @@ export interface NotchViewProps {
   onUseNow: () => void;
   onQuiet: () => void;
   reduced?: boolean;
+  /** The preview's frozen frame (/fade-preview): the wings' opacity there, from the shared timing (agent-fade.ts). */
+  frozenOpacity?: number;
 }
 
 /** The notch's own greys, on black. */
@@ -150,6 +153,9 @@ export function NotchView(props: NotchViewProps) {
   const { shape, variant } = layout;
   const outline = useOutline(outlineOf(shape), box.width, variant, motion, reduced);
   const showCompact = props.display === 'wings' || props.display === 'card';
+  // Step 4: the wings and the card fade with the Agent-mode timing (agent-fade.ts), and what they showed stays while they fade out.
+  const held = useRef(props);
+  if (showCompact) held.current = props;
   return (
     <div className="pointer-events-none absolute inset-0 select-none text-white" style={NOTCH_VARS} data-notch={variant} data-notch-activity={props.activity} data-notch-display={props.display} data-notch-open={props.open ? 'true' : 'false'}>
       {/* Centred in the window, not pinned to its left: when the app resizes the window around the same centre, the drawing stays put until the page catches up. */}
@@ -177,7 +183,7 @@ export function NotchView(props: NotchViewProps) {
         data-shape-radius={shape.radius}
       >
         <div className="absolute left-0 w-full" style={{ top: shape.top, height: Math.max(0, box.height - shape.top) }}>
-          <Compact {...props} shown={showCompact} />
+          <Compact {...(showCompact ? props : held.current)} shown={showCompact} reduced={reduced} />
           <Panel {...props} />
         </div>
       </div>
@@ -216,18 +222,24 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
   const title = result?.title ?? (feed.client ? `${feed.client} is using ${FLOW}` : (task?.title ?? `${FLOW} is working`));
   const words = result ? result.text : (task?.words?.trim() || workLine(feed));
   const progress = !result && task && task.total > 0 ? Math.min(1, task.done / task.total) : null;
+  const fade = useFade('notch', shown, Boolean(reduced));
+  const frozen = props.frozenOpacity;
+  const drawn = shown || fade.present || frozen !== undefined;
   return (
     <div
+      ref={frozen === undefined ? fade.ref : undefined}
       className="absolute top-0 left-1/2"
-      style={{ width: shape.width, height: shape.height, marginLeft: -shape.width / 2, opacity: shown ? 1 : 0, transition: reduced ? 'none' : `opacity ${shown ? 180 : 90}ms linear ${shown ? 60 : 0}ms` }}
+      style={{ width: shape.width, height: shape.height, marginLeft: -shape.width / 2, willChange: 'opacity', ...(frozen === undefined ? {} : { opacity: frozen }) }}
       aria-hidden={!shown}
       data-notch-compact={display}
+      data-fade="notch"
+      data-fade-on={shown ? 'true' : 'false'}
     >
       <div className="absolute top-0 left-0 flex items-center justify-center" style={{ width: WING, height: band }}>
-        {shown && left}
+        {drawn && left}
       </div>
       <div className="absolute top-0 right-0 flex items-center justify-center" style={{ width: WING, height: band }}>
-        {shown && right}
+        {drawn && right}
       </div>
       {card && (
         <div className="absolute inset-x-3 flex flex-col gap-1" style={{ top: band + 4 }} data-notch-card>
@@ -242,7 +254,7 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
           <p role="status" className="truncate text-[12px] leading-4 text-white/70" data-notch-line>
             {words}
           </p>
-          <ProgressBar value={progress} running={!result && shown} reduced={reduced} />
+          <ProgressBar value={progress} running={!result && drawn} reduced={reduced} />
         </div>
       )}
     </div>
