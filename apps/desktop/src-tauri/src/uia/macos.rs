@@ -727,7 +727,9 @@ fn read_info(element: &Ax) -> Result<Option<Info>, ()> {
         (Some(p), Some(s)) => Some([p.x, p.y, s.width, s.height]),
         _ => None,
     };
-    let actions = if may_act(&role) { element.action_names() } else { Vec::new() };
+    // Plain text is not pressed, so its actions are not asked for; a web page's list option is text
+    // with a title of its own (WebKit names options so), and it is pressed to choose it.
+    let actions = if may_act(&role) || (role == "AXStaticText" && !text(2).trim().is_empty()) { element.action_names() } else { Vec::new() };
     let value_settable = may_take_value(&role) && !secure && element.settable("AXValue");
     Ok(Some(Info {
         subrole,
@@ -1028,20 +1030,39 @@ impl Platform for Mac {
     }
 
     fn pick(&self, h: &Ax, title: &str) -> Result<(), UiaError> {
-        self.perform(h, "AXPress")?;
-        std::thread::sleep(Duration::from_millis(200));
-        let menu = h.elements("AXChildren", 8).into_iter().find(|c| c.string("AXRole").as_deref() == Some("AXMenu"));
-        let Some(menu) = menu else {
-            return Err(UiaError::NotPossible("That pop-up button did not open a menu.".into()));
+        let open_menu = || h.elements("AXChildren", 8).into_iter().find(|c| c.string("AXRole").as_deref() == Some("AXMenu"));
+        // The menu opens inside the pop-up (or menu button), in an app in the background too.
+        let menu = match open_menu() {
+            Some(menu) => menu,
+            None => {
+                let opener = if h.action_names().iter().any(|a| a == "AXPress") { "AXPress" } else { "AXShowMenu" };
+                self.perform(h, opener)?;
+                let started = Instant::now();
+                loop {
+                    if let Some(menu) = open_menu() {
+                        break menu;
+                    }
+                    if started.elapsed() >= Duration::from_millis(1_500) {
+                        return Err(UiaError::NotPossible("That pop-up did not open a menu Flow can read. Read the screen to see what it shows.".into()));
+                    }
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+            }
         };
         let items = menu.elements("AXChildren", 500);
-        let titles: Vec<String> = items.iter().filter_map(|i| i.string("AXTitle")).filter(|t| !t.is_empty()).collect();
-        if let Some(item) = items.iter().find(|i| i.string("AXTitle").is_some_and(|t| menu_title_matches(title, &t))) {
-            return self.perform(item, "AXPress");
+        // Separators have no title: they keep their place, and nothing matches them.
+        let titles: Vec<String> = items.iter().map(|i| i.string("AXTitle").unwrap_or_default()).collect();
+        if let Some(i) = super::typing::pick_option(&titles, title) {
+            self.perform(&items[i], "AXPress")?;
+            // Wait for the menu to close, so a reading right after shows the choice.
+            let started = Instant::now();
+            while open_menu().is_some() && started.elapsed() < Duration::from_millis(600) {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            return Ok(());
         }
         menu.perform("AXCancel");
-        let shown: Vec<String> = titles.into_iter().take(12).collect();
-        Err(UiaError::NotFound(format!("That pop-up has no item \"{title}\". Its items include: {}.", shown.join(", "))))
+        Err(UiaError::NotFound(format!("That pop-up has no item \"{title}\". Its items include: {}.", super::typing::some_options(&titles, 20))))
     }
 
     fn focus(&self, h: &Ax) -> Result<(), UiaError> {
@@ -1092,6 +1113,11 @@ impl Platform for Mac {
             if ctx.secure {
                 return Err(UiaError::Refused("That field is a password field, so Flow will not type into it.".into()));
             }
+            if ctx.editable && typed_by_hand(text) {
+                // Typed as a person types it, key by key, where the user watches.
+                type_keys(app.pid, text, stopped)?;
+                return Ok("keys");
+            }
             if ctx.editable {
                 // Flow's own typing: the user's clipboard always comes back, and
                 // the text is never left on it when the paste cannot be done.
@@ -1110,17 +1136,27 @@ impl Platform for Mac {
         // reaches their scripts, so math editors and checked answer boxes stay
         // empty), so text in a web page is typed first.
         let web = in_web_page(target);
+        if super::typing::has_moves(text) {
+            // Math for an editor: only real keys build it, and its text never reads back as typed.
+            type_keys(app.pid, text, stopped)?;
+            return Ok("keys");
+        }
         if !web && target.set("AXSelectedText", &CFString::new(text).as_CFType()) == kAXErrorSuccess {
             return Ok("accessibility");
         }
         let before = target.string("AXValue");
-        let units: Vec<u16> = text.encode_utf16().collect();
-        for chunk in units.chunks(KEYSTROKE_UNITS) {
-            if stopped() {
-                return Err(UiaError::Stopped);
+        if typed_by_hand(text) {
+            // One key per character, as a page expects from a person.
+            type_keys(app.pid, text, stopped)?;
+        } else {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            for chunk in units.chunks(KEYSTROKE_UNITS) {
+                if stopped() {
+                    return Err(UiaError::Stopped);
+                }
+                post_unicode(app.pid, chunk)?;
+                std::thread::sleep(Duration::from_millis(8));
             }
-            post_unicode(app.pid, chunk)?;
-            std::thread::sleep(Duration::from_millis(8));
         }
         if !web || front {
             return Ok("keys");
@@ -1217,6 +1253,14 @@ impl Platform for Mac {
             keys.insert(0, "cmd");
         }
         Some(format!("{}+{}", keys.join("+"), key.trim().to_lowercase()).trim_start_matches('+').to_string())
+    }
+
+    fn in_web(&self, element: &Ax) -> bool {
+        in_web_page(element)
+    }
+
+    fn type_keys(&self, pid: i32, text: &str, stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
+        type_keys(pid, text, stopped)
     }
 
     fn parent(&self, element: &Ax) -> Option<Ax> {
@@ -1401,6 +1445,65 @@ fn post_key(pid: i32, code: u16, flags: u64) -> Result<(), UiaError> {
                 return Err(UiaError::Failed("Flow could not make a key event.".into()));
             }
             CGEventSetFlags(event, flags);
+            CGEventSetIntegerValueField(event, FIELD_SOURCE_USER_DATA, SYNTHETIC_EVENT_TAG);
+            CGEventPostToPid(pid, event);
+            CFRelease(event as CFTypeRef);
+        }
+        if !source.is_null() {
+            CFRelease(source as CFTypeRef);
+        }
+    }
+    Ok(())
+}
+
+/// Text Flow types key by key like a person: math for an editor always; other
+/// text when it is short and on one line. A line break typed as a key would be
+/// the Return key, which sends a message in a chat app, so such text is
+/// inserted whole instead, as is text too long to sit through.
+fn typed_by_hand(text: &str) -> bool {
+    super::typing::has_moves(text) || (super::typing::typed_len(text) <= super::typing::HUMAN_LIMIT && !text.contains(['\n', '\r', '\t']))
+}
+
+/// Types `text` one key at a time, as a person does: each character is the key
+/// a person presses for it (with Shift where they hold it) carrying the
+/// character itself, at a person's uneven rhythm (`typing::pauses`). Pages see
+/// real keys, so a math editor turns "/" into a fraction and "^" into an
+/// exponent. `typing::MOVE_RIGHT` presses the Right arrow.
+fn type_keys(pid: i32, text: &str, stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
+    let pauses = super::typing::pauses(text);
+    for (c, pause) in text.chars().zip(pauses) {
+        if stopped() {
+            return Err(UiaError::Stopped);
+        }
+        if c == super::typing::MOVE_RIGHT {
+            post_key(pid, 124, 0)?;
+        } else {
+            post_char(pid, c)?;
+        }
+        std::thread::sleep(Duration::from_millis(u64::from(pause)));
+    }
+    Ok(())
+}
+
+/// One character as one key press: the key a person presses for it, carrying the character.
+fn post_char(pid: i32, c: char) -> Result<(), UiaError> {
+    let chord = super::keys::typed_key(c);
+    let mut units = [0u16; 2];
+    let units = c.encode_utf16(&mut units);
+    // SAFETY: each created object is checked for null, used, and released once;
+    // `units` outlives the call that copies it.
+    unsafe {
+        let source = CGEventSourceCreate(0);
+        for down in [true, false] {
+            let event = CGEventCreateKeyboardEvent(source, chord.map_or(0, |k| k.code), down);
+            if event.is_null() {
+                if !source.is_null() {
+                    CFRelease(source as CFTypeRef);
+                }
+                return Err(UiaError::Failed("Flow could not make a key event.".into()));
+            }
+            CGEventSetFlags(event, chord.map_or(0, |k| k.flags));
+            CGEventKeyboardSetUnicodeString(event, units.len() as c_ulong, units.as_ptr());
             CGEventSetIntegerValueField(event, FIELD_SOURCE_USER_DATA, SYNTHETIC_EVENT_TAG);
             CGEventPostToPid(pid, event);
             CFRelease(event as CFTypeRef);

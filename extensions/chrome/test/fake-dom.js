@@ -160,7 +160,16 @@ export class FakeElement {
 
   dispatchEvent(event) {
     this.events.push(event.type);
+    const handler = this.handlers && this.handlers[event.type];
+    if (handler) handler(event, this);
     return true;
+  }
+
+  /** Listens for one event type, as a page script does: el.on('mousedown', fn). */
+  on(type, fn) {
+    this.handlers = this.handlers || {};
+    this.handlers[type] = fn;
+    return this;
   }
 
   requestSubmit() {

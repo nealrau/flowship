@@ -606,7 +606,16 @@ export function flowPage(op, args) {
         return new Event(name, fallbackInit);
       }
     };
-    const type = name === 'input' ? (typeof InputEvent === 'function' ? InputEvent : Event) : name.startsWith('key') ? (typeof KeyboardEvent === 'function' ? KeyboardEvent : Event) : Event;
+    const of = (Type) => (typeof Type === 'function' ? Type : Event);
+    const type = name === 'input'
+      ? of(typeof InputEvent === 'undefined' ? undefined : InputEvent)
+      : name.startsWith('key')
+        ? of(typeof KeyboardEvent === 'undefined' ? undefined : KeyboardEvent)
+        : name.startsWith('pointer')
+          ? of(typeof PointerEvent === 'undefined' ? (typeof MouseEvent === 'undefined' ? undefined : MouseEvent) : PointerEvent)
+          : name.startsWith('mouse')
+            ? of(typeof MouseEvent === 'undefined' ? undefined : MouseEvent)
+            : Event;
     el.dispatchEvent(make(type, Object.assign({ bubbles: true, cancelable: true }, init || {})));
   }
 
@@ -617,12 +626,105 @@ export function flowPage(op, args) {
     else el.value = value;
   }
 
+  // A press the way a person's click arrives: pointer and mouse down, then up, then the click. Many
+  // dropdowns (react-select, Material, Radix) open or choose on the press down and never see a bare click.
+  function press(el) {
+    if (el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const at = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    const where = at ? { clientX: at.left + at.width / 2, clientY: at.top + at.height / 2 } : {};
+    const mouse = Object.assign({ button: 0, buttons: 1, view: window, detail: 1 }, where);
+    const pointer = Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true }, mouse);
+    note(el, 'pointerdown', pointer);
+    note(el, 'mousedown', mouse);
+    if (el.focus && el.isConnected !== false) el.focus();
+    note(el, 'pointerup', Object.assign({}, pointer, { buttons: 0 }));
+    note(el, 'mouseup', Object.assign({}, mouse, { buttons: 0 }));
+    el.click();
+  }
+
   function click(id) {
     const el = resolve(id);
     if (isDisabled(el)) fail('unsupported', 'That control is disabled.');
-    if (el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'nearest' });
-    el.click();
+    press(el);
     return { message: `Pressed ${role(el) || 'element'} "${labelOf(el)}".` };
+  }
+
+  // The option `want` names among `options`: the same words, else the only one starting with them, else the
+  // only one holding them. Two that fit equally well name none: Flow never guesses between them.
+  function pickOption(options, want, words) {
+    const w = tidy(want).toLowerCase();
+    const names = options.map((o) => tidy(words(o)).toLowerCase());
+    const exact = names.findIndex((n) => n === w);
+    if (exact >= 0) return options[exact];
+    for (const fits of [(n) => n.startsWith(w), (n) => n.includes(w)]) {
+      const found = options.filter((o, i) => names[i] && fits(names[i]));
+      if (found.length === 1) return found[0];
+    }
+    return null;
+  }
+
+  // A dropdown a page builds itself: a combo box, or a button that says it opens a list or a menu.
+  function isDropdown(el) {
+    const r = explicitRole(el);
+    const popup = (attr(el, 'aria-haspopup') || '').toLowerCase();
+    return r === 'combobox' || ['true', 'listbox', 'menu', 'tree', 'grid', 'dialog'].includes(popup) || (attr(el, 'aria-expanded') !== null && (tag(el) === 'button' || r === 'button'));
+  }
+
+  // The options a dropdown shows now: those in the lists it names (aria-controls, aria-owns), else every
+  // option, menu item, and list item of a list or menu on the page that the person can see.
+  function shownOptions(el) {
+    const ids = [attr(el, 'aria-controls'), attr(el, 'aria-owns')].filter(Boolean).join(' ').split(/\s+/).filter(Boolean);
+    const roots = ids.map((i) => document.getElementById(i)).filter(Boolean);
+    const out = [];
+    const seen = new Set();
+    const isOption = (n) => {
+      const r = explicitRole(n);
+      if (['option', 'menuitem', 'menuitemradio', 'menuitemcheckbox', 'treeitem'].includes(r)) return true;
+      const list = n.parentElement && explicitRole(n.parentElement);
+      return tag(n) === 'li' && ['listbox', 'menu'].includes(list);
+    };
+    const visit = (n, inside) => {
+      if (!n || n.nodeType !== 1 || seen.has(n) || n === el || hidden(n)) return;
+      seen.add(n);
+      if (isOption(n) && (inside || !roots.length)) {
+        if (!isDisabled(n) && tidy(textOf(n, true) || labelOf(n))) out.push(n);
+        return;
+      }
+      for (const c of n.childNodes || []) visit(c, inside);
+    };
+    if (roots.length) roots.forEach((r) => visit(r, true));
+    if (!out.length) visit(document.body, false);
+    return out;
+  }
+
+  // Choosing in a page's own dropdown, a step at a time (FlowShip waits between steps for the page to draw):
+  // open it, then press the option; a combo box that filters as you type gets the words first.
+  function chooseCustom(el, value, step) {
+    const words = (o) => textOf(o, true) || labelOf(o);
+    const found = pickOption(shownOptions(el), value, words);
+    if (found) {
+      // Named before the press: a button that shows its choice is named by it afterwards.
+      const chosen = tidy(words(found));
+      const name = labelOf(el);
+      press(found);
+      return { message: `Chose "${chosen}" in "${name}".` };
+    }
+    if (!step) {
+      press(el);
+      return { pending: true, next: 'pick', message: `Opened "${labelOf(el)}".` };
+    }
+    if (step === 'pick' && textual(el) && !isSecret(el)) {
+      if (el.focus) el.focus();
+      setValue(el, value);
+      note(el, 'input', { data: value, inputType: 'insertText' });
+      return { pending: true, next: 'filtered', message: `Typed "${value}" into "${labelOf(el)}".` };
+    }
+    if (step === 'pick' || step === 'filtered') {
+      const shown = shownOptions(el).map((o) => tidy(words(o))).filter(Boolean);
+      if (step === 'pick' && !shown.length) return { pending: true, next: 'last', message: `Opened "${labelOf(el)}".` };
+      fail('not_found', shown.length ? `"${labelOf(el)}" shows no option "${value}". It shows: ${shown.slice(0, 20).join(' | ')}.` : `"${labelOf(el)}" opened no list Flow can see. Read the page to see what it shows.`);
+    }
+    fail('not_found', `"${labelOf(el)}" opened no list with "${value}" in it. Read the page to see what it shows.`);
   }
 
   function type(id, text, then, append, expect) {
@@ -678,7 +780,7 @@ export function flowPage(op, args) {
     return { message, field: fieldKey(el), heldMark: markOf(fieldText(el)) };
   }
 
-  function choose(id, value) {
+  function choose(id, value, step) {
     const el = resolve(id);
     if (isDisabled(el)) fail('unsupported', 'That control is disabled.');
     const t = tag(el);
@@ -703,9 +805,10 @@ export function flowPage(op, args) {
       return { message: `${target ? 'Checked' : 'Cleared'} "${labelOf(el)}".` };
     }
     if (role(el) === 'option' || role(el) === 'menu item' || role(el) === 'tab' || role(el) === 'row') {
-      el.click();
+      press(el);
       return { message: `Chose "${labelOf(el)}".` };
     }
+    if (isDropdown(el)) return chooseCustom(el, value, step);
     fail('unsupported', 'That control does not have choices. Use click or type.');
   }
 
@@ -735,7 +838,7 @@ export function flowPage(op, args) {
       case 'type':
         return { ok: true, ...type(args.element, String(args.text == null ? '' : args.text), args.then, args.append === true, args.expect) };
       case 'choose':
-        return { ok: true, ...choose(args.element, args.value) };
+        return { ok: true, ...choose(args.element, args.value, args.step) };
       case 'scroll':
         return { ok: true, ...scroll(args.direction, args.amount, args.element) };
       default:

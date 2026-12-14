@@ -188,9 +188,70 @@ fn char_code(c: char) -> Option<(u16, u64)> {
     Some((code, 0))
 }
 
+/// The key a person presses to type one character on a US keyboard, with
+/// Shift where they would hold it: "a" is the A key, "A" and "?" add Shift.
+/// Typing posts this key with the character itself attached, so a page sees
+/// the key a person would press (a math editor reads "/" and "^" from it) and
+/// the character lands whatever the layout. None for characters with no key
+/// of their own (accents, symbols): those go out as the character alone.
+pub fn typed_key(c: char) -> Option<Chord> {
+    let shifted = match c {
+        'A'..='Z' => Some(c.to_ascii_lowercase()),
+        '!' => Some('1'),
+        '@' => Some('2'),
+        '#' => Some('3'),
+        '$' => Some('4'),
+        '%' => Some('5'),
+        '^' => Some('6'),
+        '&' => Some('7'),
+        '*' => Some('8'),
+        '(' => Some('9'),
+        ')' => Some('0'),
+        '_' => Some('-'),
+        '+' => Some('='),
+        '{' => Some('['),
+        '}' => Some(']'),
+        '|' => Some('\\'),
+        ':' => Some(';'),
+        '"' => Some('\''),
+        '<' => Some(','),
+        '>' => Some('.'),
+        '?' => Some('/'),
+        '~' => Some('`'),
+        _ => None,
+    };
+    if let Some(base) = shifted {
+        let (code, _) = char_code(base)?;
+        return Some(Chord { code, flags: SHIFT });
+    }
+    let code = match c {
+        ' ' => 49,
+        '\n' | '\r' => 36,
+        '\t' => TAB,
+        _ => char_code(c)?.0,
+    };
+    Some(Chord { code, flags: 0 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_uses_the_key_a_person_presses() {
+        assert_eq!(typed_key('a'), Some(Chord { code: 0, flags: 0 }));
+        assert_eq!(typed_key('A'), Some(Chord { code: 0, flags: SHIFT }));
+        assert_eq!(typed_key('/'), Some(Chord { code: 44, flags: 0 }));
+        assert_eq!(typed_key('^'), Some(Chord { code: 22, flags: SHIFT }), "the 6 key with Shift");
+        assert_eq!(typed_key('('), Some(Chord { code: 25, flags: SHIFT }));
+        assert_eq!(typed_key('+'), Some(Chord { code: 24, flags: SHIFT }));
+        assert_eq!(typed_key('_'), Some(Chord { code: 27, flags: SHIFT }));
+        assert_eq!(typed_key(' '), Some(Chord { code: 49, flags: 0 }));
+        assert_eq!(typed_key('\n'), Some(Chord { code: 36, flags: 0 }));
+        assert_eq!(typed_key('7'), Some(Chord { code: 26, flags: 0 }));
+        assert_eq!(typed_key('é'), None);
+        assert_eq!(typed_key('π'), None);
+    }
 
     #[test]
     fn shortcuts_parse_to_codes_and_flags() {
