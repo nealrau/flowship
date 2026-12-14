@@ -164,6 +164,7 @@ pub fn run() {
             agent::ghost_use_app_now,
             notch::notch_surface,
             notch::notch_place,
+            notch::notch_region,
             notch::notch_typing,
             notch::notch_ask,
             stats::stats_get,

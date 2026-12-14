@@ -106,6 +106,10 @@ const PLATFORM: &[Row] = &[
         "track_pointer",
         "Reports the pointer coming onto the notch surface and leaving it. The surface is macOS only; waits for Step 10 (Windows), which can use TrackMouseEvent with TME_HOVER | TME_LEAVE on the surface's window.",
     ),
+    not_yet(
+        "on_person_away",
+        "Closes the notch's panel when another app comes forward, the desktop changes or the session locks; the surface is macOS only, so this waits for Step 10 (Windows), which can use SetWinEventHook(EVENT_SYSTEM_FOREGROUND) and WTSRegisterSessionNotification.",
+    ),
     not_yet("on_screens_changed", "Display changes for the notch surface, which is macOS only; waits for Step 10 (Windows), which can listen for WM_DISPLAYCHANGE."),
     // Moves and sizes in one step on macOS; elsewhere set_position and set_size, the calls every other window uses.
     done("place_overlay", "src/platform/mod.rs", "place_overlay"),

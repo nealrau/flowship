@@ -395,6 +395,16 @@ pub fn on_screens_changed(callback: Box<dyn Fn() + Send + Sync>) {
     let _ = callback;
 }
 
+/// Calls `callback` with a reason when the person has gone elsewhere: another
+/// app came forward, another Space or desktop is showing, the screen slept, or
+/// the session locked or was switched away.
+pub fn on_person_away(callback: Box<dyn Fn(&'static str) + Send + Sync>) {
+    #[cfg(target_os = "macos")]
+    imp::on_person_away(callback);
+    #[cfg(not(target_os = "macos"))]
+    let _ = callback;
+}
+
 /// Moves and sizes an overlay window in one step (points from the main
 /// display's top-left), so its page never sees the new size at the old place.
 pub fn place_overlay(window: &tauri::WebviewWindow, x: f64, y: f64, width: f64, height: f64) -> Result<(), PlatformError> {

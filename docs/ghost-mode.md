@@ -18,7 +18,7 @@ On a Mac, Flow shows what it is doing at the top of the screen. On a Mac with a 
 - **Speaking.** While Flow talks, its voice as a moving line.
 - **Working.** While Flow works, a spinner, the app it uses, and a short line on what it is doing.
 
-Point at it and it opens. You see what Flow is doing, with Stop, and in Ghost mode Use it now when Flow waits for the app you are in. You can also type to Flow there: what you type goes to Flow as if you said it in Agent mode, and Flow's answers and its steps show under it. While Flow works, what you type is a note for the task, as Tell Flow. Move the pointer away and it closes after a moment.
+Point at it and it opens. You see what Flow is doing, with Stop, and in Ghost mode Use it now when Flow waits for the app you are in. You can also type to Flow there: what you type goes to Flow as if you said it in Agent mode, and Flow's answers and its steps show under it. While Flow works, what you type is a note for the task, as Tell Flow. Move the pointer away and it closes after a moment. It also closes when you switch to another app or Space, or the screen sleeps or locks.
 
 Pointing at the notch never takes the keyboard from the app you are in. Only a click into its field does, and the keyboard goes back when you send, press Esc, or click somewhere else. Questions that need your OK still wait in the approval queue at the right edge.
 

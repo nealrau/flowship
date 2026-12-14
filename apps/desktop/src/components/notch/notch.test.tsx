@@ -213,6 +213,55 @@ describe('hovering never takes the keyboard', () => {
     expect(calls).toEqual([]);
   });
 
+  it('closes after each way out: off the shape, Esc in the field, a click elsewhere, another app or Space or a lock', async () => {
+    const { p, calls } = ports();
+    const opened = () => {
+      const c = new NotchController(p, () => {});
+      c.pointer(true);
+      vi.advanceTimersByTime(OPEN_DELAY_MS);
+      expect(c.hover.open).toBe(true);
+      return c;
+    };
+    // Off the shape (any direction: the app reads the position, so a fast or upward exit is the same report).
+    let c = opened();
+    c.pointer(false);
+    vi.advanceTimersByTime(CLOSE_DELAY_MS);
+    expect(c.hover.open).toBe(false);
+    // Typing keeps it open with the pointer away; Esc (or a click elsewhere: the field's blur) gives the keyboard back and it closes.
+    c = opened();
+    await c.fieldDown(idle);
+    c.pointer(false);
+    vi.advanceTimersByTime(CLOSE_DELAY_MS * 4);
+    expect(c.hover.open).toBe(true);
+    await c.fieldDone();
+    vi.advanceTimersByTime(CLOSE_DELAY_MS);
+    expect(c.hover.open).toBe(false);
+    // Another app, another Space, the screen asleep or locked: at once, typing or not, and the keyboard goes back.
+    c = opened();
+    await c.fieldDown(idle);
+    calls.length = 0;
+    c.dismiss();
+    expect(c.hover.open).toBe(false);
+    await vi.runAllTimersAsync();
+    expect(calls).toEqual(['typing:false']);
+    expect(c.field).toBe('none');
+    // A state change in between (Flow starts speaking, a re-render) does not cancel the close: only the pointer, the field or a pin can.
+    c = opened();
+    c.pointer(false);
+    c.hover.setPinned(false);
+    c.hover.setTyping(false);
+    vi.advanceTimersByTime(CLOSE_DELAY_MS);
+    expect(c.hover.open).toBe(false);
+  });
+
+  it('opens and closes on the app\'s word about the pointer, never on page pointer events', () => {
+    // Natively, the only way in is the notch-hover event, decided from the pointer's position (src-tauri notch.rs hover_step).
+    expect(routeSource).toMatch(/bridge\.on\('notch-hover', \(inside\) => controller\.pointer\(inside\)\)/);
+    expect(routeSource).toMatch(/if \(isNative\) return <div className="fixed inset-0 overflow-hidden">\{view\}<\/div>;/);
+    expect(viewSource).not.toMatch(/onPointer(Enter|Leave|Over|Out)|onMouse(Enter|Leave|Over|Out)/);
+    expect(routeSource.match(/controller\.pointer\(/g)).toHaveLength(2);
+  });
+
   it('asks for the keyboard in one place only', () => {
     // Only fieldDown asks; the pointer and the panel's opening never do (also checked by scripts/check-no-focus-steal.mjs).
     expect(controllerSource.match(/this\.ports\.typing\(true\)/g)).toHaveLength(1);

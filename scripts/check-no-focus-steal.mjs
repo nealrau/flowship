@@ -154,7 +154,7 @@ const APPROVAL_PATHS = [
  * commands (notch_typing, notch_ask) are left out on purpose.
  */
 const NOTCH_QUIET = [
-  { file: 'notch.rs', fns: ['start', 'create', 'show', 'screens_changed', 'surface', 'fit', 'place', 'idle_frame', 'parse_demo', 'demo_from_args', 'voice_level', 'notch_surface', 'notch_place'] },
+  { file: 'notch.rs', fns: ['start', 'create', 'show', 'screens_changed', 'surface', 'fit', 'place', 'idle_frame', 'parse_demo', 'demo_from_args', 'voice_level', 'notch_surface', 'notch_place', 'notch_region', 'hover_step', 'contains', 'tell', 'watch_pointer', 'dismiss'] },
   { file: 'platform/macos/notch.rs', fns: null },
 ];
 
@@ -685,7 +685,7 @@ function selfTest({ rust, page }) {
     ['a call hidden behind a comment marker in a string', seeded(rust, 'approvals.rs', null, 'fn with_a_string(app: &tauri::AppHandle) {\n    let _note = "see https://example.test/ }";\n    crate::ui::show_main(app);\n}'), page, ['approvals.rs with_a_string calls show_main']],
     // The notch surface.
     ['the notch opening the main window when shown', seeded(rust, 'notch.rs', 'Ok(window) => show(&window),', 'Ok(window) => { show(&window); crate::ui::show_main(&app) }'), page, ['notch.rs fn start (the notch\'s show and hover path) calls ui.rs show_main']],
-    ['the notch taking the keyboard on hover', seeded(rust, 'notch.rs', 'let _ = hover.emit("notch-hover", inside);', 'let _ = hover.emit("notch-hover", inside);\n            let _ = notch_typing(hover.clone(), inside);'), page, ['notch.rs fn create (the notch\'s show and hover path) calls notch.rs notch_typing']],
+    ['the notch taking the keyboard on hover', seeded(rust, 'notch.rs', 'let _ = app.emit("notch-hover", on);', 'let _ = app.emit("notch-hover", on);\n    let _ = notch_typing(app.clone(), on);'), page, ['notch.rs fn tell (the notch\'s show and hover path) calls notch.rs notch_typing']],
     ['the notch window made focusable', seeded(rust, 'notch.rs', 'focused: false, focusable: false', 'focused: false, focusable: true'), page, ['notch.rs: the notch window is missing focused: false, focusable: false']],
     ['an approval path giving a panel the keyboard', seeded(rust, 'approvals.rs', null, 'fn typing_helper(window: &tauri::WebviewWindow) {\n    let _ = crate::platform::set_overlay_typing(window, true);\n}'), page, ['approvals.rs fn typing_helper (an approval path) calls platform/mod.rs set_overlay_typing']],
     ['the panel made key elsewhere', seeded(rust, 'platform/macos/overlay.rs', 'Some(panel) => panel.order_front_regardless(),', 'Some(panel) => { panel.order_front_regardless(); panel.make_key_window() }'), page, ['platform/macos/overlay.rs show_overlay calls make_key_window']],

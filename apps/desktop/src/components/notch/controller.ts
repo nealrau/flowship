@@ -56,7 +56,7 @@ export class NotchController {
     return this.mode;
   }
 
-  /** The system says the pointer came onto the notch (true) or left it. Takes nothing. */
+  /** The app says the pointer is on the notch's shape (true) or off it, from its position. Takes nothing. */
   pointer(inside: boolean): void {
     if (inside) this.hover.enter();
     else this.hover.leave();
@@ -93,6 +93,15 @@ export class NotchController {
     } catch {
       // The window is gone or the task ended; nothing holds the keyboard.
     }
+  }
+
+  /**
+   * The person went elsewhere (another app came forward, another Space, the
+   * screen slept or locked): the panel closes now, the field included.
+   */
+  dismiss(): void {
+    if (this.mode !== 'none') void this.fieldDone();
+    this.hover.close();
   }
 
   /** The note box was closed from elsewhere (Esc caught by the app, or Flow went on): only forget it here. */

@@ -117,8 +117,10 @@ export interface GhostEvents {
   approvals: ApprovalCard[];
   /** Ghost mode waits for the app the user is in, or stopped waiting. */
   'ghost-wait': GhostWait;
-  /** The pointer came onto the notch (true) or left it (false). Reported by the system, never polled. */
+  /** The pointer is on the notch's visible shape (true) or off it (false): decided by the app from the pointer's position, never by page events. */
   'notch-hover': boolean;
+  /** The person went elsewhere (another app, another Space, the screen slept or locked): close the panel, the field too. The reason, for the log. */
+  'notch-dismiss': string;
   /** The notch's screen changed (a display was added, removed or rearranged), or its page has just loaded. */
   'notch-screen': NotchSurface;
   /** `flowship --notch <state>`: show this state until `--notch off`. */
@@ -141,6 +143,8 @@ export interface GhostBridge {
   notchSurface(): Promise<NotchSurface | null>;
   /** Moves and sizes the notch window to the shape the page is about to draw. */
   notchPlace(frame: NotchFrame): Promise<void>;
+  /** The visible shape the page draws, in points from its screen's top-left: where the pointer counts as on the notch. */
+  notchRegion(shape: NotchFrame): Promise<void>;
   /** The person clicked into the notch's chat field (true) or is done with it: the panel takes the keyboard without bringing FlowShip forward, or gives it back. */
   notchTyping(on: boolean): Promise<boolean>;
   /** A request typed in the notch's chat field: the same path as a request said in Agent mode. */
@@ -156,6 +160,7 @@ export const ghostTauri: GhostBridge = {
   useAppNow: (planId) => call('ghost_use_app_now', { planId }),
   notchSurface: () => call('notch_surface'),
   notchPlace: (frame) => call('notch_place', { frame }),
+  notchRegion: (shape) => call('notch_region', { shape }),
   notchTyping: (on) => call('notch_typing', { on }),
   notchAsk: (text) => call('notch_ask', { text }),
 };
@@ -239,6 +244,7 @@ export function ghostMock(emit: GhostEmit, ask: (text: string) => Promise<void> 
     // "?notch=plain" in the address previews the box drawn on a display without a notch.
     notchSurface: async () => ({ screen: typeof location !== 'undefined' && new URLSearchParams(location.search).get('notch') === 'plain' ? SAMPLE_PLAIN_SCREEN : SAMPLE_NOTCH_SCREEN }),
     notchPlace: async () => {},
+    notchRegion: async () => {},
     notchTyping: async () => true,
     notchAsk: async (text) => {
       if (!text.trim()) throw new Error('Type what Flow should do.');

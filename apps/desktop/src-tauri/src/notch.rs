@@ -16,13 +16,22 @@
 //! sizes it (`place`), so the window level above full-screen apps (Step 3)
 //! and the Agent-mode fade (Step 4) change here and nowhere else.
 //!
-//! Idle cost: nothing runs here between events. The pointer is reported by
-//! AppKit when it crosses the window's edge (no polling), and the page sleeps
-//! until an event arrives.
+//! The panel opens and closes on the pointer's real position, not on page
+//! events: AppKit reports the pointer crossing the window's edge (an
+//! NSTrackingArea), which starts a watcher that reads the position every
+//! 50 ms against the visible shape (`notch_region`, plus a few points) and
+//! tells the page `notch-hover` on each change. The watcher stops once the
+//! pointer is off the shape and out of the window. Another app coming
+//! forward, another Space, the screen sleeping or locking close it too
+//! (`notch-dismiss`).
+//!
+//! Idle cost: nothing runs here between events. The watcher runs only while
+//! the pointer is near the notch, and the page sleeps until an event arrives.
 
 use crate::agent::Rect;
 use crate::platform::NotchScreen;
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -60,11 +69,122 @@ pub struct Demo {
     pub bubble: bool,
 }
 
-/// Managed state: the screen the surface is on and the demo, if any.
+/// Managed state: the screen the surface is on, the demo, and the pointer.
 #[derive(Default)]
 pub struct NotchState {
     screen: Mutex<Option<NotchScreen>>,
     demo: Mutex<Option<Demo>>,
+    hover: Mutex<Hover>,
+    /// The pointer watcher runs (only while the pointer is near the notch).
+    watching: AtomicBool,
+}
+
+/* ------------------------------------------------------------ the pointer */
+
+/// How far around the visible shape the pointer still counts as on it, in points.
+pub const HOVER_MARGIN: f64 = 4.0;
+/// How often the pointer's position is read while it is near the notch. Never while it is away.
+pub const HOVER_POLL: Duration = Duration::from_millis(50);
+
+/// What is known about the pointer and the notch, in points from the main display's top-left.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hover {
+    /// The visible shape, as the page last drew it (`notch_region`).
+    pub region: Option<Rect>,
+    /// The window, as last placed.
+    pub window: Option<Rect>,
+    /// What the page was last told: the pointer is on the shape.
+    pub reported: bool,
+    /// The panel was dismissed (another app, another Space, the screen locked) while the pointer was on it:
+    /// it does not count as on it again until it has left.
+    pub suppressed: bool,
+}
+
+fn contains(r: &Rect, x: f64, y: f64, margin: f64) -> bool {
+    x >= r.x - margin && x <= r.x + r.width + margin && y >= r.y - margin && y <= r.y + r.height + margin
+}
+
+/// One look at the pointer (`at`, None when it cannot be read): the change to
+/// tell the page, if any, and whether to keep looking. The decision is the
+/// pointer's position against the visible shape, never a page event: the
+/// system's crossing reports only start the looking, and it stops once the
+/// pointer is off the shape and out of the window.
+pub fn hover_step(h: &mut Hover, at: Option<(f64, f64)>) -> (Option<bool>, bool) {
+    let (on_shape, in_window) = match at {
+        Some((x, y)) => (h.region.is_some_and(|r| contains(&r, x, y, HOVER_MARGIN)), h.window.is_some_and(|w| contains(&w, x, y, 0.0))),
+        None => (false, false),
+    };
+    if h.suppressed && !on_shape {
+        h.suppressed = false;
+    }
+    let on = on_shape && !h.suppressed;
+    let change = (on != h.reported).then(|| {
+        h.reported = on;
+        on
+    });
+    (change, on || on_shape || in_window)
+}
+
+/// Tells the page what the pointer is doing. One log line per change, so a hover can be checked in the log.
+fn tell(app: &AppHandle, on: bool) {
+    log::info!("notch: pointer {}", if on { "on" } else { "off" });
+    let _ = app.emit("notch-hover", on);
+}
+
+/// Starts reading the pointer's position until it is away from the notch.
+/// The system's report that the pointer came onto the window starts it.
+fn watch_pointer(app: &AppHandle) {
+    let Some(state) = app.try_state::<NotchState>() else { return };
+    if state.watching.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let handle = app.clone();
+    let spawned = std::thread::Builder::new().name("notch-pointer".into()).spawn(move || {
+        let app = handle;
+        let Some(state) = app.try_state::<NotchState>() else { return };
+        loop {
+            let at = crate::platform::pointer_location();
+            let (change, keep) = hover_step(&mut lock(&state.hover), at);
+            if let Some(on) = change {
+                tell(&app, on);
+            }
+            if !keep {
+                break;
+            }
+            std::thread::sleep(HOVER_POLL);
+        }
+        state.watching.store(false, Ordering::SeqCst);
+        // The pointer may have come back in the moment between the last look and now.
+        let (change, keep) = hover_step(&mut lock(&state.hover), crate::platform::pointer_location());
+        if let Some(on) = change {
+            tell(&app, on);
+        }
+        if keep {
+            watch_pointer(&app);
+        }
+    });
+    if let Err(e) = spawned {
+        state.watching.store(false, Ordering::SeqCst);
+        log::warn!("notch: could not watch the pointer: {e}");
+    }
+}
+
+/// The person went elsewhere (another app came forward, another Space, the
+/// screen slept or locked): the panel closes whatever the pointer is on, and
+/// opens again only once the pointer has left and come back.
+fn dismiss(app: &AppHandle, why: &str) {
+    let Some(state) = app.try_state::<NotchState>() else { return };
+    {
+        let mut h = lock(&state.hover);
+        if !h.reported && !h.suppressed {
+            return;
+        }
+        h.reported = false;
+        h.suppressed = true;
+    }
+    log::info!("notch: closed ({why})");
+    let _ = app.emit("notch-hover", false);
+    let _ = app.emit("notch-dismiss", why);
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -165,19 +285,21 @@ fn create(app: &AppHandle, screen: &NotchScreen) -> tauri::Result<WebviewWindow>
     if let Err(e) = crate::platform::make_overlay(&window, spec.interactive) {
         log::warn!("notch: could not make the window a panel: {e}");
     }
+    // The system says when the pointer crosses the window's edge; that only starts the watcher, which decides from the pointer's position.
     let hover = app.clone();
     if let Err(e) = crate::platform::track_pointer(
         &window,
-        Box::new(move |inside| {
-            // One line per crossing (never more often than the pointer crosses the edge), so a hover can be checked in the log.
-            log::info!("notch: pointer {}", if inside { "on" } else { "off" });
-            let _ = hover.emit("notch-hover", inside);
+        Box::new(move |_| {
+            watch_pointer(&hover);
         }),
     ) {
         log::warn!("notch: could not watch the pointer: {e}");
     }
     let changed = app.clone();
     crate::platform::on_screens_changed(Box::new(move || screens_changed(&changed)));
+    let away = app.clone();
+    crate::platform::on_person_away(Box::new(move |why| dismiss(&away, why)));
+    lock(&app.state::<NotchState>().hover).window = Some(spec.frame);
     // The page cannot hear events until it has loaded; it reads the surface itself then.
     let loaded = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -235,6 +357,10 @@ pub fn fit(screen: &NotchScreen, asked: Rect) -> Option<Rect> {
 fn place(window: &WebviewWindow, frame: Rect) {
     if let Err(e) = crate::platform::place_overlay(window, frame.x, frame.y, frame.width, frame.height) {
         log::warn!("notch: could not place the window: {e}");
+        return;
+    }
+    if let Some(state) = window.app_handle().try_state::<NotchState>() {
+        lock(&state.hover).window = Some(frame);
     }
 }
 
@@ -316,6 +442,21 @@ pub fn notch_place(app: AppHandle, state: tauri::State<'_, NotchState>, frame: R
     let fitted = fit(&screen, frame).ok_or("That is not a size the notch can take.")?;
     let window = app.get_webview_window(LABEL).ok_or("The notch is not on screen.")?;
     place(&window, fitted);
+    Ok(())
+}
+
+/// The visible shape the page is drawing, in points from the screen's
+/// top-left: the pointer counts as on the notch only there (and a few points
+/// around it), not over the transparent rest of the window.
+#[tauri::command]
+pub fn notch_region(app: AppHandle, state: tauri::State<'_, NotchState>, shape: Rect) -> Result<(), String> {
+    let screen = (*lock(&state.screen)).ok_or("The notch is not on screen.")?;
+    if ![shape.x, shape.y, shape.width, shape.height].iter().all(|v| v.is_finite()) || shape.width <= 0.0 || shape.height <= 0.0 {
+        return Err("That is not a shape the notch can take.".into());
+    }
+    lock(&state.hover).region = Some(Rect { x: screen.x + shape.x, y: screen.y + shape.y, width: shape.width, height: shape.height });
+    // A shape that grew under a still pointer: look again.
+    watch_pointer(&app);
     Ok(())
 }
 
@@ -415,6 +556,77 @@ mod tests {
         assert_eq!(parse_demo(&args("flowship --notch")), None);
         assert_eq!(parse_demo(&args("flowship --notch dancing")), None);
         assert_eq!(parse_demo(&args("flowship --notchy working")), None);
+    }
+
+    /// The open panel on the owner's Mac: its shape, and its window with the ears beside it.
+    fn open_hover() -> Hover {
+        Hover { region: Some(Rect { x: 516.0, y: 0.0, width: 480.0, height: 228.0 }), window: Some(Rect { x: 502.0, y: 0.0, width: 508.0, height: 228.0 }), reported: false, suppressed: false }
+    }
+
+    #[test]
+    fn the_pointer_on_the_shape_opens_and_off_it_closes_by_position_alone() {
+        let mut h = open_hover();
+        assert_eq!(hover_step(&mut h, Some((756.0, 10.0))), (Some(true), true), "on the shape");
+        assert_eq!(hover_step(&mut h, Some((756.0, 120.0))), (None, true), "still on it: nothing new");
+        // Down and out below the panel.
+        assert_eq!(hover_step(&mut h, Some((756.0, 400.0))), (Some(false), false), "off it and out of the window: stop watching");
+    }
+
+    #[test]
+    fn every_way_out_closes() {
+        // Fast, far to the side in one jump (no crossing reported in between).
+        let mut h = open_hover();
+        hover_step(&mut h, Some((600.0, 100.0)));
+        assert_eq!(hover_step(&mut h, Some((1400.0, 600.0))).0, Some(false));
+        // Up off the top edge, onto a display above.
+        let mut h = open_hover();
+        hover_step(&mut h, Some((756.0, 2.0)));
+        assert_eq!(hover_step(&mut h, Some((756.0, -40.0))).0, Some(false));
+        // Onto the transparent part of the window beside the shape: off the shape, still watched.
+        let mut h = open_hover();
+        hover_step(&mut h, Some((520.0, 100.0)));
+        assert_eq!(hover_step(&mut h, Some((505.0, 200.0))), (Some(false), true));
+        // The pointer cannot be read: off.
+        let mut h = open_hover();
+        hover_step(&mut h, Some((756.0, 100.0)));
+        assert_eq!(hover_step(&mut h, None), (Some(false), false));
+    }
+
+    #[test]
+    fn a_few_points_around_the_shape_still_count_so_a_slip_does_not_close_it() {
+        let mut h = open_hover();
+        hover_step(&mut h, Some((756.0, 100.0)));
+        assert_eq!(hover_step(&mut h, Some((516.0 - HOVER_MARGIN + 1.0, 100.0))).0, None);
+        assert_eq!(hover_step(&mut h, Some((756.0, 228.0 + HOVER_MARGIN - 1.0))).0, None);
+        assert_eq!(hover_step(&mut h, Some((756.0, 228.0 + HOVER_MARGIN + 1.0))).0, Some(false));
+    }
+
+    #[test]
+    fn after_another_app_or_space_or_a_lock_it_stays_closed_until_the_pointer_leaves_and_returns() {
+        let mut h = open_hover();
+        hover_step(&mut h, Some((756.0, 100.0)));
+        // What `dismiss` does.
+        h.reported = false;
+        h.suppressed = true;
+        assert_eq!(hover_step(&mut h, Some((756.0, 100.0))), (None, true), "still on it, but dismissed: stays closed");
+        assert_eq!(hover_step(&mut h, Some((756.0, 400.0))), (None, false), "it left");
+        assert!(!h.suppressed);
+        assert_eq!(hover_step(&mut h, Some((756.0, 100.0))).0, Some(true), "and came back: opens again");
+    }
+
+    #[test]
+    fn the_hover_decision_comes_from_the_pointer_position_not_page_events() {
+        let src = include_str!("notch.rs");
+        let code = src.split("#[cfg(test)]").next().unwrap();
+        // The system's crossing report only starts the watcher; it never tells the page by itself.
+        let create = code.split("fn create(").nth(1).unwrap().split("\nfn ").next().unwrap();
+        assert!(create.contains("Box::new(move |_| {\n            watch_pointer(&hover);"), "the crossing report starts the watcher");
+        assert!(!create.contains("notch-hover"), "the crossing report does not decide");
+        // The watcher reads the position and decides with hover_step.
+        let watch = code.split("fn watch_pointer(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(watch.contains("crate::platform::pointer_location()") && watch.contains("hover_step("));
+        // Only `tell` and `dismiss` send notch-hover.
+        assert_eq!(code.matches("\"notch-hover\"").count(), 2);
     }
 
     #[test]

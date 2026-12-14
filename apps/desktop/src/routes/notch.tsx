@@ -231,7 +231,7 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
     [],
   );
   useEffect(() => () => controller.dispose(), [controller]);
-  // The system reports the pointer crossing the window's edge; the browser preview uses the pointer over it.
+  // The app decides from the pointer's real position (src-tauri notch.rs hover_step); the browser preview uses the pointer over the window.
   useEffect(() => bridge.on('notch-hover', (inside) => controller.pointer(inside)), [controller]);
   // Esc in the app, or Flow going on without a note, closes Tell Flow here too.
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -240,6 +240,15 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
       bridge.on('agent-note-close', () => {
         controller.noteClosed();
         inputRef.current?.blur();
+      }),
+    [controller],
+  );
+  // Another app, another Space, the screen asleep or locked: the panel closes, the field too.
+  useEffect(
+    () =>
+      bridge.on('notch-dismiss', () => {
+        inputRef.current?.blur();
+        controller.dismiss();
       }),
     [controller],
   );
@@ -256,6 +265,13 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
   const panel = layoutFor(screen, { activity, open: true, bubble });
   const place = useCallback((frame: NotchLayout['frame']) => bridge.ghost.notchPlace(frame), []);
   const morph = useMorph(screen, target, place);
+  // Where the pointer counts as on the notch: the visible shape, not the transparent rest of the window.
+  const region = { x: target.frame.x + target.shape.ear, y: target.shape.top, width: target.shape.width, height: target.shape.height };
+  const regionKey = `${region.x} ${region.y} ${region.width} ${region.height}`;
+  useEffect(() => {
+    void bridge.ghost.notchRegion(region).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [regionKey]);
 
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);

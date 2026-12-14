@@ -188,6 +188,49 @@ pub(crate) fn on_screens_changed(callback: Box<dyn Fn() + Send + Sync>) {
     });
 }
 
+/* ------------------------------------------------- the person went elsewhere */
+
+/// What each notification means, for the log.
+const AWAY: [(&str, &str, bool); 5] = [
+    ("NSWorkspaceDidActivateApplicationNotification", "another app came forward", false),
+    ("NSWorkspaceActiveSpaceDidChangeNotification", "another Space", false),
+    ("NSWorkspaceScreensDidSleepNotification", "the screen slept", false),
+    ("NSWorkspaceSessionDidResignActiveNotification", "the session was switched away", false),
+    // Posted to every app when the screen locks.
+    ("com.apple.screenIsLocked", "the screen locked", true),
+];
+
+pub(crate) fn on_person_away(callback: Box<dyn Fn(&'static str) + Send + Sync>) {
+    let callback = std::sync::Arc::new(callback);
+    main_thread::spawn_on_main(move || {
+        // SAFETY: the shared workspace's notification center, the distributed
+        // center, and -addObserverForName:object:queue:usingBlock: with a nil
+        // sender and a nil queue (the block runs where it is posted); each
+        // center copies its block and keeps the observer for the life of the app.
+        unsafe {
+            let workspace: *mut AnyObject = match AnyClass::get(c"NSWorkspace") {
+                Some(class) => msg_send![class, sharedWorkspace],
+                None => ptr::null_mut(),
+            };
+            let local: *mut AnyObject = if workspace.is_null() { ptr::null_mut() } else { msg_send![&*workspace, notificationCenter] };
+            let distributed: *mut AnyObject = match AnyClass::get(c"NSDistributedNotificationCenter") {
+                Some(class) => msg_send![class, defaultCenter],
+                None => ptr::null_mut(),
+            };
+            for (name, why, global) in AWAY {
+                let center = if global { distributed } else { local };
+                if center.is_null() {
+                    continue;
+                }
+                let heard = callback.clone();
+                let block = RcBlock::new(move |_note: *mut AnyObject| heard(why));
+                let name = NSString::from_str(name);
+                let _observer: *mut AnyObject = msg_send![&*center, addObserverForName: &*name, object: ptr::null::<AnyObject>(), queue: ptr::null::<AnyObject>(), usingBlock: &*block];
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
