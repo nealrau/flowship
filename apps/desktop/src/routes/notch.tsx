@@ -282,9 +282,10 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
     void bridge.ghost.companionState(companion.shown, companion.line).catch(() => undefined);
   }, [companion.shown, companion.line]);
   // Every change of what the notch shows goes to the log once, with its time (src-tauri notch.rs notch_trace).
+  const trace = `${display}${display === 'wings' ? ` (${activity})` : ''}${result ? ' (result)' : ''}`;
   useEffect(() => {
-    void bridge.ghost.notchTrace(`${display}${display === 'wings' ? ` (${activity})` : ''}${result ? ' (result)' : ''}`).catch(() => undefined);
-  }, [display, activity, result]);
+    void bridge.ghost.notchTrace(trace).catch(() => undefined);
+  }, [trace]);
   const place = useCallback((frame: NotchLayout['frame']) => bridge.ghost.notchPlace(frame), []);
   const morph = useMorph(screen, target, place);
   // Where the pointer counts as on the notch: the visible shape, not the transparent rest of the window.
