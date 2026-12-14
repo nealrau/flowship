@@ -24,6 +24,12 @@ The notch, Flow's ring and cursor, Flow beside the pointer, the dictation popup 
 
 Pointing at the notch never takes the keyboard from the app you are in. Only a click into its field does, and the keyboard goes back when you send, press Esc, or click somewhere else. Questions that need your OK still wait in the approval queue at the right edge.
 
+## How Agent mode comes in
+
+When Agent mode starts (fn and Control, "Hey Flow", a request typed in the notch, or a task starting), what Flow shows comes in one part after another: Flow's ring first (it shows while Flow works on a task), then what the notch shows, then Flow beside the pointer, 420 ms in all, each part in about a quarter of a second. A part that comes later, such as the ring when a task starts after you spoke, fades in by itself. When Agent mode ends they leave the other way round, in 220 ms. Starting or ending again mid-fade carries on from what is on screen, so quick presses never flash. With Reduce Motion on (System Settings, Accessibility, Display) it is one short plain cross-fade. The fade is only what you see: Flow listens and works from the first moment.
+
+To time it on your Mac, run `flowship --fade-test 20` (inside FlowShip.app, Contents/MacOS) while FlowShip runs. It enters and leaves Agent mode 20 times on the real ring, notch and companion, without starting a task or the microphone, and prints each fade's frames, the longest frame, and how many frames dropped, ending with PASS when none did. The ring flashes on the screen while it runs. In the browser preview, /fade-preview freezes the entrance at a time (`?t=210`) with 8 frames side by side.
+
 ## Flow beside the pointer
 
 While Flow listens, works or speaks, its ghost mark sits just below and to the right of your pointer and moves with it. Flow's short answers and how a task ended show in a small bubble next to it, then fade. When Flow shows you a place on screen, the mark flies there, rests with a short label, and comes back. It never takes a click or the keyboard. Turn it off in Settings, Agent, Permissions: "Flow beside the pointer". For now it shows on the main display only.
