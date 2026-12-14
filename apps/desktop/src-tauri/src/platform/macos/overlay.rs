@@ -230,7 +230,7 @@ pub(super) fn notch_of(screen: &NSScreen) -> Option<super::super::Notch> {
 pub(crate) fn notch_from(frame_x: f64, safe_top: f64, left: (f64, f64), right_x: f64) -> Option<super::super::Notch> {
     let start = left.0 + left.1;
     let width = right_x - start;
-    (safe_top > 0.0 && width > 0.0 && left.1 > 0.0).then(|| super::super::Notch { x: start - frame_x, width, height: safe_top })
+    (safe_top > 0.0 && width > 0.0 && left.1 > 0.0).then_some(super::super::Notch { x: start - frame_x, width, height: safe_top })
 }
 
 pub(crate) fn bubble_position(width: f64, height: f64) -> (f64, f64) {

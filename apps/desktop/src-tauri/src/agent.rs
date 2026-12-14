@@ -775,7 +775,7 @@ pub fn agent_note_end(app: AppHandle) {
 pub fn close_note(app: &AppHandle) {
     crate::escape::set_note(false);
     app.state::<TaskNotes>().cancel_inline();
-    if let Some(window) = crate::notch::typing_window(&app)
+    if let Some(window) = crate::notch::typing_window(app)
         && let Err(e) = crate::platform::set_overlay_typing(&window, false)
     {
         log::warn!("agent: could not give the keyboard back: {e}");
