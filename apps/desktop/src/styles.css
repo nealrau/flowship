@@ -4,3 +4,15 @@
 @source "../../../packages/art/src";
 @source "../../site/src";
 @import "../../site/src/site.css";
+
+/* The notch card's progress for a task with no list of steps: a short segment travels while it runs (transform only). */
+@keyframes notch-travel {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(400%); }
+}
+.notch-travel {
+  animation: notch-travel 1.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .notch-travel { animation: none; }
+}

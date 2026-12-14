@@ -8,8 +8,8 @@
  * Two variants:
  * - notch: a black shape that continues the camera housing. Idle it is the
  *   housing itself (so it cannot be seen); with something to show it grows
- *   wings left and right of the camera, a line under it while Flow works, and
- *   the panel when the pointer is on it. Lower corners rounded, upper corners
+ *   wings left and right of the camera, a card under it while Flow works (and
+ *   for a moment after, with the result), and the panel when the pointer is on it. Lower corners rounded, upper corners
  *   flare into the screen's top edge.
  * - bubble: the same states in a box at the top centre, every corner rounded.
  *   Idle it is a small lip just under the screen's top edge.
@@ -25,13 +25,13 @@ export type NotchActivity = 'idle' | 'listening' | 'speaking' | 'working';
 
 /** A wing beside the camera: room for one 16 px icon or a short meter. */
 export const WING = 40;
-/** The line under the camera while Flow works. */
-export const LINE = 22;
+/** The card under the camera while Flow works or shows a result: a title row with its status, Flow's words, and progress. */
+export const CARD_BODY = 64;
 /** The open panel. */
 export const OPEN_WIDTH = 480;
 export const OPEN_BODY = 196;
-/** Narrowest the working shape gets, so its line has room. */
-export const MIN_WORKING = 240;
+/** The card's width, so a short title, its status and a line of Flow's words fit. */
+export const CARD_WIDTH = 340;
 /** The bubble: its gap under the screen's top edge, its row, and the room between its wings. */
 export const BUBBLE_TOP = 4;
 export const BUBBLE_ROW = 28;
@@ -122,8 +122,8 @@ export function layoutFor(screen: NotchScreen, { activity, open, bubble = false 
     width = notch ? gap + IDLE_GROW * 2 : IDLE_LIP.width;
     height = notch ? band + IDLE_GROW : IDLE_LIP.height;
   } else if (activity === 'working') {
-    width = Math.max(gap + WING * 2, MIN_WORKING);
-    height = band + LINE;
+    width = Math.max(gap + WING * 2, CARD_WIDTH);
+    height = band + CARD_BODY;
   } else {
     width = gap + WING * 2;
     height = band;

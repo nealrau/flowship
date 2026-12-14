@@ -25,6 +25,32 @@ export type ChatEntry =
   | { kind: 'ask'; key: string; text: string }
   | { kind: 'done'; key: string; text: string; ok: boolean };
 
+/** One of Flow's tasks, as the notch lists it. */
+export interface NotchTask {
+  planId: string;
+  /** What the person asked, short. */
+  title: string;
+  status: 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
+  /** Steps done and in all, when the plan has a list of steps (a screen task does not). */
+  done: number;
+  total: number;
+  /** What Flow last said it is doing, in its own words. */
+  words?: string;
+}
+
+/** How a task ended, shown on the card for a moment (machine.ts RESULT_MS). */
+export interface NotchResult {
+  planId: string;
+  title: string;
+  text: string;
+  ok: boolean;
+  /** When it ended, in milliseconds since 1970. */
+  at: number;
+}
+
+/** How many recent tasks the panel lists. */
+export const TASKS_KEEP = 4;
+
 export interface NotchFeed {
   bubble: BubbleState;
   speaking: boolean;
@@ -42,6 +68,10 @@ export interface NotchFeed {
   chat: ChatEntry[];
   /** A request typed here and not yet seen as a plan: its words, so the plan's own request is not shown twice. */
   echo: string | null;
+  /** Running and recent tasks, newest first. */
+  tasks: NotchTask[];
+  /** The last task's end, while it shows. */
+  result: NotchResult | null;
   seq: number;
 }
 
@@ -55,10 +85,13 @@ export const emptyFeed: NotchFeed = {
   planId: null,
   chat: [],
   echo: null,
+  tasks: [],
+  result: null,
   seq: 0,
 };
 
-export type FeedEvent =
+/** `at`: when the app sent it, in milliseconds since 1970 (the page stamps it). */
+export type FeedEvent = (
   | { type: 'bubble'; state: BubbleState }
   | { type: 'speech'; speech: SpeechState }
   | { type: 'working'; work: AgentWorking & { rogue?: boolean } }
@@ -68,7 +101,8 @@ export type FeedEvent =
   | { type: 'plan'; plan: AgentPlan }
   | { type: 'task'; event: AgentTaskEvent }
   /** The person typed a request or a note here. */
-  | { type: 'asked'; text: string; note: boolean };
+  | { type: 'asked'; text: string; note: boolean }
+) & { at?: number };
 
 const trim = (chat: ChatEntry[]) => (chat.length > CHAT_KEEP ? chat.slice(chat.length - CHAT_KEEP) : chat);
 
@@ -96,7 +130,95 @@ function said(chat: ChatEntry[], planId: string, text: string): ChatEntry[] {
   return put(chat, { kind: 'flow', key: `reply-${planId}-${words.length}-${words.slice(0, 32)}`, text: words });
 }
 
+/** A task title from the person's words: one line, at most 48 characters, a capital first. */
+export function taskTitle(request: string): string {
+  const one = request.replace(/\s+/g, ' ').trim();
+  const cut = one.length > 48 ? `${one.slice(0, 47).replace(/\s+\S*$/, '')}...` : one;
+  return cut ? cut[0]!.toUpperCase() + cut.slice(1) : `${FLOW}'s task`;
+}
+
+/** Updates one task in the list (adding it first when new), newest first, keeping the last few. */
+function withTask(tasks: NotchTask[], planId: string, change: (t: NotchTask) => NotchTask, title?: string): NotchTask[] {
+  const at = tasks.findIndex((t) => t.planId === planId);
+  const base: NotchTask = at >= 0 ? tasks[at]! : { planId, title: title ?? `${FLOW}'s task`, status: 'running', done: 0, total: 0 };
+  const next = change(title && at < 0 ? { ...base, title } : base);
+  const rest = tasks.filter((t) => t.planId !== planId);
+  return (at >= 0 ? [...tasks.slice(0, at), next, ...tasks.slice(at + 1)] : [next, ...rest]).slice(0, TASKS_KEEP);
+}
+
+const ended = (t: NotchTask) => t.status === 'done' || t.status === 'failed' || t.status === 'stopped';
+
+/** The task's end: its own words when it said them, else a plain line. */
+function resultOf(task: NotchTask | undefined, planId: string, text: string | undefined, ok: boolean, at: number): NotchResult {
+  const words = text?.trim() || (ok ? 'Done.' : 'Stopped.');
+  return { planId, title: task?.title ?? `${FLOW}'s task`, text: words, ok, at };
+}
+
 export function reduce(feed: NotchFeed, event: FeedEvent): NotchFeed {
+  const next = reduceChat(feed, event);
+  return next === feed ? feed : reduceTasks(feed, next, event);
+}
+
+/** The tasks and the result, from the same events. */
+function reduceTasks(before: NotchFeed, feed: NotchFeed, event: FeedEvent): NotchFeed {
+  const at = event.at ?? Date.now();
+  switch (event.type) {
+    case 'wake': {
+      const plan = event.plan;
+      if (!plan.steps.length) return feed;
+      return { ...feed, tasks: withTask(feed.tasks, plan.id, (t) => ({ ...t, status: 'running', total: plan.steps.filter((s) => s.tool !== 'screen.task').length }), taskTitle(plan.request)), result: null };
+    }
+    case 'working': {
+      const id = event.work.planId;
+      if (!id) return feed;
+      if (event.work.active) return { ...feed, tasks: withTask(feed.tasks, id, (t) => (ended(t) ? { ...t, status: 'running' } : t)), result: null };
+      // The task ended. A 'done' event may already have said how; else it stopped.
+      const task = feed.tasks.find((t) => t.planId === id);
+      if (task && ended(task)) return feed;
+      const tasks = withTask(feed.tasks, id, (t) => ({ ...t, status: 'stopped' }));
+      return { ...feed, tasks, result: before.work.active ? resultOf(tasks.find((t) => t.planId === id), id, undefined, false, at) : feed.result };
+    }
+    case 'plan': {
+      const plan = event.plan;
+      if (plan.id.startsWith('mcp-') || !feed.tasks.some((t) => t.planId === plan.id)) return feed;
+      const steps = plan.steps.filter((s) => s.tool !== 'screen.task');
+      const done = steps.filter((s) => s.status === 'done' || s.status === 'skipped' || s.status === 'failed').length;
+      const waiting = plan.steps.some((s) => s.status === 'waiting-approval');
+      let tasks = withTask(feed.tasks, plan.id, (t) => ({ ...t, done, total: steps.length, status: ended(t) ? t.status : waiting ? 'waiting' : 'running', words: plan.reply?.trim() || t.words }));
+      // A plan whose steps are all over, with no screen task to say so: it ended.
+      if (steps.length && done === steps.length && !plan.steps.some((s) => s.tool === 'screen.task')) {
+        const failed = steps.some((s) => s.status === 'failed');
+        const task = tasks.find((t) => t.planId === plan.id);
+        if (task && !ended(task)) {
+          tasks = withTask(tasks, plan.id, (t) => ({ ...t, status: failed ? 'failed' : 'done' }));
+          return { ...feed, tasks, result: resultOf(task, plan.id, plan.reply, !failed, at) };
+        }
+      }
+      return { ...feed, tasks };
+    }
+    case 'task': {
+      const e = event.event;
+      switch (e.kind) {
+        case 'say':
+          return { ...feed, tasks: withTask(feed.tasks, e.planId, (t) => ({ ...t, words: e.text })) };
+        case 'step':
+          return { ...feed, tasks: withTask(feed.tasks, e.planId, (t) => ({ ...t, words: e.status === 'running' ? e.title : t.words })) };
+        case 'ask':
+          return { ...feed, tasks: withTask(feed.tasks, e.planId, (t) => ({ ...t, status: 'waiting', words: `Waiting for your OK: ${e.title}` })) };
+        case 'done': {
+          const tasks = withTask(feed.tasks, e.planId, (t) => ({ ...t, status: e.ok ? 'done' : 'failed' }));
+          return { ...feed, tasks, result: resultOf(tasks.find((t) => t.planId === e.planId), e.planId, e.text, e.ok, at) };
+        }
+        default:
+          return feed;
+      }
+    }
+    default:
+      return feed;
+  }
+}
+
+function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
   const seq = feed.seq + 1;
   switch (event.type) {
     case 'bubble':

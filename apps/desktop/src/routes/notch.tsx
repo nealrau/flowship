@@ -22,7 +22,7 @@ import { useReducedMotion } from '@ui/components/hooks';
 import { NotchController, type WorkNow } from '@/components/notch/controller';
 import { emptyFeed, ownWork, reduce, signalsOf, type FeedEvent, type NotchFeed } from '@/components/notch/feed';
 import { GROW_MS, SHRINK_MS, holds, layoutFor, unionFrame, type NotchActivity, type NotchLayout } from '@/components/notch/geometry';
-import { activityOf } from '@/components/notch/machine';
+import { RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from '@/components/notch/machine';
 import { NotchView, type NotchMotion } from '@/components/notch/notch-view';
 import { WARNING_MS } from '@/components/ghost-indicator';
 import { ghostRogueWarning } from '@/routes/main/agent/execution';
@@ -32,7 +32,7 @@ import { FLOW } from '@/routes/main/agent/flow';
 /* ------------------------------------------------------------ the feed */
 
 const feedStore = createStore<NotchFeed>(emptyFeed);
-const dispatch = (event: FeedEvent) => feedStore.set((feed) => reduce(feed, event));
+const dispatch = (event: FeedEvent) => feedStore.set((feed) => reduce(feed, { ...event, at: event.at ?? Date.now() }));
 
 /** Levels change about 30 times a second: kept outside React, read by the meters as they draw. */
 const levels = { mic: 0, voice: 0, voiceAt: 0, word: 0 };
@@ -199,10 +199,18 @@ export function NotchRoute() {
   const surface = useSurface();
   useEffect(() => {
     subscribe();
-    // The window is see-through: only the shape is drawn.
+    // The window is see-through: only the shape is drawn (main.tsx sets this before the first paint too).
     document.documentElement.style.background = 'transparent';
     document.body.style.background = 'transparent';
   }, []);
+  // The app shows the window only once the page has painted, so it never flashes empty or square.
+  useEffect(() => {
+    if (!surface) return;
+    let id = requestAnimationFrame(() => {
+      id = requestAnimationFrame(() => void bridge.ghost.notchReady().catch(() => undefined));
+    });
+    return () => cancelAnimationFrame(id);
+  }, [surface]);
   if (!surface) return null;
   return <NotchSurfacePage surface={surface} />;
 }
@@ -213,7 +221,10 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
   const [demo, setDemo] = useState<NotchDemo | undefined>(surface.demo);
   useEffect(() => bridge.on('notch-demo', (d) => setDemo(d.state || d.bubble ? d : undefined)), []);
   const feed = demo?.state ? demoFeed(live, demo.state) : live;
-  const activity: NotchActivity = activityOf(signalsOf(feed));
+  const now = useClockUntil(feed.result ? feed.result.at + RESULT_MS : null);
+  // A quick hand-over (you stop talking, Flow answers) keeps the shape instead of collapsing between the two.
+  const activity: NotchActivity = useSettled(activityOf(signalsOf(feed)));
+  const result = resultShows(feed.result, now) && activity !== 'working' ? feed.result : null;
 
   const [open, setOpen] = useState(false);
   const controller = useMemo(
@@ -260,9 +271,16 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
 
   const bubble = demo?.bubble ?? false;
   const screen = surface.screen;
-  const target = layoutFor(screen, { activity, open, bubble });
-  const compact = layoutFor(screen, { activity: activity === 'idle' ? 'listening' : activity, open: false, bubble });
+  const display = displayOf(activity, open, result !== null);
+  // The card is the working shape; a result shows on it too.
+  const shapeActivity: NotchActivity = display === 'card' ? 'working' : display === 'idle' ? 'idle' : activity;
+  const target = layoutFor(screen, { activity: shapeActivity, open: display === 'open', bubble });
+  const compact = layoutFor(screen, { activity: display === 'card' ? 'working' : activity === 'speaking' ? 'speaking' : 'listening', open: false, bubble });
   const panel = layoutFor(screen, { activity, open: true, bubble });
+  // Every change of what the notch shows goes to the log once, with its time (src-tauri notch.rs notch_trace).
+  useEffect(() => {
+    void bridge.ghost.notchTrace(`${display}${display === 'wings' ? ` (${activity})` : ''}${result ? ' (result)' : ''}`).catch(() => undefined);
+  }, [display, activity, result]);
   const place = useCallback((frame: NotchLayout['frame']) => bridge.ghost.notchPlace(frame), []);
   const morph = useMorph(screen, target, place);
   // Where the pointer counts as on the notch: the visible shape, not the transparent rest of the window.
@@ -309,6 +327,9 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
       micLevel={demo?.state === 'listening' ? demoLevel : () => levels.mic}
       voiceLevel={demo?.state === 'speaking' ? demoLevel : () => voiceLevel(performance.now(), levels)}
       warning={warning}
+      display={display}
+      result={result}
+      onSettings={() => void bridge.ghost.notchSettings().catch(() => undefined)}
       reduced={reduced}
       onStop={() => {
         if (feed.speaking) void bridge.voice.stop().catch(() => undefined);
@@ -350,6 +371,34 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
 
   if (isNative) return <div className="fixed inset-0 overflow-hidden">{view}</div>;
   return <BrowserScreen screen={screen} frame={morph.frame} onPointer={(inside) => controller.pointer(inside)}>{view}</BrowserScreen>;
+}
+
+/** Now, kept fresh until `until` (one timer to that moment, none otherwise): what makes a result go away by itself. */
+function useClockUntil(until: number | null): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    if (until === null) return;
+    const left = until - Date.now();
+    if (left <= 0) return;
+    const id = window.setTimeout(() => setNow(Date.now()), left + 20);
+    return () => window.clearTimeout(id);
+  }, [until]);
+  return now;
+}
+
+/** The activity, with a change to idle held for SETTLE_MS (a change to anything else is at once). */
+function useSettled(activity: NotchActivity): NotchActivity {
+  const [shown, setShown] = useState(activity);
+  useEffect(() => {
+    if (activity !== 'idle') {
+      setShown(activity);
+      return;
+    }
+    const id = window.setTimeout(() => setShown('idle'), SETTLE_MS);
+    return () => window.clearTimeout(id);
+  }, [activity]);
+  return activity === 'idle' ? shown : activity;
 }
 
 /** The Ghost and Rogue warning while a run that has both is in its first moments (as the overlay's indicator showed it). */

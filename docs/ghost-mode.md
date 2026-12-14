@@ -16,7 +16,7 @@ On a Mac, Flow shows what it is doing at the top of the screen. On a Mac with a 
 - **Idle.** Nothing to see: the notch itself, or a thin line at the top.
 - **Listening.** While you dictate or talk to Flow, a microphone and its level.
 - **Speaking.** While Flow talks, its voice as a moving line.
-- **Working.** While Flow works, a spinner, the app it uses, and a short line on what it is doing.
+- **Working.** While Flow works, a small card grows out of the notch by itself: what you asked, whether it is running or waiting, what Flow is doing now, and how far along it is. When the task ends, the card says how it went for a few seconds, then goes away.
 
 Point at it and it opens. You see what Flow is doing, with Stop, and in Ghost mode Use it now when Flow waits for the app you are in. You can also type to Flow there: what you type goes to Flow as if you said it in Agent mode, and Flow's answers and its steps show under it. While Flow works, what you type is a note for the task, as Tell Flow. Move the pointer away and it closes after a moment. It also closes when you switch to another app or Space, or the screen sleeps or locks.
 

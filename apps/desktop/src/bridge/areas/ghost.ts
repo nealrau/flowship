@@ -149,6 +149,12 @@ export interface GhostBridge {
   notchTyping(on: boolean): Promise<boolean>;
   /** A request typed in the notch's chat field: the same path as a request said in Agent mode. */
   notchAsk(text: string): Promise<void>;
+  /** The notch page has painted: the app shows its window now. */
+  notchReady(): Promise<void>;
+  /** One line for the log: what the notch shows changed (open, card, wings, idle), so each change can be counted. */
+  notchTrace(line: string): Promise<void>;
+  /** The panel's Settings: FlowShip's settings window, pressed by the person. */
+  notchSettings(): Promise<void>;
 }
 
 /** Native: each method calls a Tauri command (snake_case) in src-tauri. */
@@ -163,6 +169,9 @@ export const ghostTauri: GhostBridge = {
   notchRegion: (shape) => call('notch_region', { shape }),
   notchTyping: (on) => call('notch_typing', { on }),
   notchAsk: (text) => call('notch_ask', { text }),
+  notchReady: () => call('notch_ready'),
+  notchTrace: (line) => call('notch_trace', { line }),
+  notchSettings: () => call('notch_settings'),
 };
 
 /** The owner's 14-inch MacBook Pro, measured: 1512 by 982 points, a notch 185 wide and 32 tall. The preview's screen. */
@@ -246,6 +255,9 @@ export function ghostMock(emit: GhostEmit, ask: (text: string) => Promise<void> 
     notchPlace: async () => {},
     notchRegion: async () => {},
     notchTyping: async () => true,
+    notchReady: async () => {},
+    notchTrace: async () => {},
+    notchSettings: async () => {},
     notchAsk: async (text) => {
       if (!text.trim()) throw new Error('Type what Flow should do.');
       await ask(text.trim());

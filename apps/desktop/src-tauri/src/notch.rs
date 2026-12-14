@@ -43,6 +43,10 @@ pub const MAX_HEIGHT: f64 = 420.0;
 pub const MAX_WIDTH: f64 = 720.0;
 /// A new page needs a moment before it hears events.
 const PAGE_LOAD: Duration = Duration::from_millis(700);
+/// How long the window waits for the page's first paint before it shows anyway.
+const READY_FALLBACK: Duration = Duration::from_secs(4);
+/// The longest line the page may write to the log.
+const TRACE_CHARS: usize = 80;
 /// The longest request the chat field sends, as the overlay's note box allows.
 pub const MAX_ASK: usize = 2000;
 
@@ -77,6 +81,8 @@ pub struct NotchState {
     hover: Mutex<Hover>,
     /// The pointer watcher runs (only while the pointer is near the notch).
     watching: AtomicBool,
+    /// The window is on screen (after the page's first paint).
+    shown: AtomicBool,
 }
 
 /* ------------------------------------------------------------ the pointer */
@@ -269,7 +275,14 @@ pub fn start(app: &AppHandle) {
         };
         *lock(&app.state::<NotchState>().screen) = Some(screen);
         match create(&app, &screen) {
-            Ok(window) => show(&window),
+            // The page shows it once it has painted (`notch_ready`); this is only in case it never says so.
+            Ok(window) => {
+                tokio::time::sleep(READY_FALLBACK).await;
+                if !app.state::<NotchState>().shown.load(Ordering::SeqCst) {
+                    log::warn!("notch: the page did not say it was ready; showing the window anyway");
+                    show_once(&app, &window);
+                }
+            }
             Err(e) => log::warn!("notch: could not make the window: {e}"),
         }
     });
@@ -311,9 +324,16 @@ fn create(app: &AppHandle, screen: &NotchScreen) -> tauri::Result<WebviewWindow>
     Ok(window)
 }
 
-/// Shows the notch without activating FlowShip or taking the keyboard.
-fn show(window: &WebviewWindow) {
+/// Shows the notch without activating FlowShip or taking the keyboard. Once:
+/// after that the window stays on screen and only its drawing changes, never
+/// ordered out and in on a state change.
+fn show_once(app: &AppHandle, window: &WebviewWindow) {
+    let Some(state) = app.try_state::<NotchState>() else { return };
+    if state.shown.swap(true, Ordering::SeqCst) {
+        return;
+    }
     if let Err(e) = crate::platform::show_overlay(window) {
+        state.shown.store(false, Ordering::SeqCst);
         log::warn!("notch: could not show the window: {e}");
     }
 }
@@ -443,6 +463,32 @@ pub fn notch_place(app: AppHandle, state: tauri::State<'_, NotchState>, frame: R
     let window = app.get_webview_window(LABEL).ok_or("The notch is not on screen.")?;
     place(&window, fitted);
     Ok(())
+}
+
+/// The page has painted: the window may show now, with nothing but the shape on it.
+#[tauri::command]
+pub fn notch_ready(app: AppHandle) {
+    if let Some(window) = app.get_webview_window(LABEL) {
+        show_once(&app, &window);
+    }
+}
+
+/// One line from the page for the log: what the notch shows changed. With
+/// the pointer's own lines, every open and close can be counted.
+#[tauri::command]
+pub fn notch_trace(line: String) {
+    let line: String = line.chars().filter(|c| !c.is_control()).take(TRACE_CHARS).collect();
+    log::info!("notch: shows {line}");
+}
+
+/// The panel's Settings, pressed by the person: FlowShip's settings.
+#[tauri::command]
+pub fn notch_settings(app: AppHandle) {
+    if let Some(state) = app.try_state::<NotchState>() {
+        lock(&state.hover).suppressed = true;
+    }
+    crate::ui::show_main(&app);
+    let _ = app.emit("navigate", serde_json::json!({ "route": "/settings" }));
 }
 
 /// The visible shape the page is drawing, in points from the screen's

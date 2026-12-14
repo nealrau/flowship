@@ -8,7 +8,7 @@ import { demoFeed, voiceLevel } from '@/routes/notch';
 import { NotchController, type NotchPorts } from './controller';
 import { emptyFeed, reduce, signalsOf, workLine, workSentence, type FeedEvent, type NotchFeed } from './feed';
 import { BUBBLE_TOP, EDGE, IDLE_GROW, IDLE_LIP, OPEN_WIDTH, RADII, WING, holds, inside, layoutFor, mixOutline, outlineOf, outlinePath, outlinePolygon, springAt, unionFrame, variantOf, type NotchLayout } from './geometry';
-import { CLOSE_DELAY_MS, HoverMachine, OPEN_DELAY_MS, activityOf } from './machine';
+import { CLOSE_DELAY_MS, HoverMachine, OPEN_DELAY_MS, RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from './machine';
 import { NotchView, statusWord } from './notch-view';
 import controllerSource from './controller.ts?raw';
 import viewSource from './notch-view.tsx?raw';
@@ -115,6 +115,94 @@ describe('the panel on hover', () => {
     m.setPinned(false);
     vi.advanceTimersByTime(CLOSE_DELAY_MS);
     expect(m.open).toBe(false);
+  });
+});
+
+describe('the notch by itself: quiet at rest, a card while Flow works, the result, then quiet again', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+  const plan = (over: Partial<AgentPlan> = {}): AgentPlan => ({ id: 'p1', request: 'find creators who post about pixel art', summary: '', steps: [{ id: 's1', title: 'Find them', tool: 'screen.task', risk: 'read', needsApproval: false, status: 'pending' }], model: 'm', createdAt: '', ...over });
+  const shown = (f: NotchFeed, open: boolean, now: number) => displayOf(activityOf(signalsOf(f)), open, resultShows(f.result, now) && !signalsOf(f).working);
+
+  it('is nothing but the notch at rest', () => {
+    expect(displayOf('idle', false, false)).toBe('idle');
+  });
+
+  it('opens the card by itself when a task starts, with no hover, and keeps it current in place', () => {
+    let f = run([{ type: 'wake', plan: plan(), at: 1000 }, { type: 'working', work: { active: true, mode: 'watch', since: 1000, planId: 'p1' }, at: 1000 }]);
+    expect(shown(f, false, 1000)).toBe('card');
+    expect(f.tasks[0]).toMatchObject({ title: 'Find creators who post about pixel art', status: 'running' });
+    f = run([{ type: 'task', event: { kind: 'say', planId: 'p1', text: 'Looking through the search results.' }, at: 1200 }], f);
+    expect(f.tasks[0]?.words).toBe('Looking through the search results.');
+    expect(f.tasks).toHaveLength(1);
+  });
+
+  it('shows the result when the task ends, then goes quiet after RESULT_MS', () => {
+    let f = run([{ type: 'wake', plan: plan(), at: 0 }, { type: 'working', work: { active: true, mode: 'watch', since: 0, planId: 'p1' }, at: 0 }]);
+    f = run([{ type: 'task', event: { kind: 'done', planId: 'p1', ok: true, text: 'Found 12 creators.' }, at: 5000 }, { type: 'working', work: { active: false, mode: 'watch', since: 0, planId: 'p1' }, at: 5000 }], f);
+    expect(f.result).toMatchObject({ text: 'Found 12 creators.', ok: true, at: 5000 });
+    expect(f.tasks[0]?.status).toBe('done');
+    expect(shown(f, false, 5000)).toBe('card');
+    expect(shown(f, false, 5000 + RESULT_MS - 1)).toBe('card');
+    expect(shown(f, false, 5000 + RESULT_MS)).toBe('idle');
+    // Stopped without a word from the task: it says so, then goes quiet the same way.
+    let g = run([{ type: 'wake', plan: plan({ id: 'p2' }), at: 0 }, { type: 'working', work: { active: true, mode: 'watch', since: 0, planId: 'p2' }, at: 0 }]);
+    g = run([{ type: 'working', work: { active: false, mode: 'watch', since: 0, planId: 'p2' }, at: 100 }], g);
+    expect(g.result).toMatchObject({ text: 'Stopped.', ok: false });
+    expect(shown(g, false, 100 + RESULT_MS)).toBe('idle');
+    // A new task takes the place of an old result at once.
+    g = run([{ type: 'wake', plan: plan({ id: 'p3' }), at: 200 }], g);
+    expect(g.result).toBeNull();
+  });
+
+  it('opens the full panel on hover during a task and returns to the card when the pointer leaves, not stuck open', () => {
+    const f = run([{ type: 'working', work: { active: true, mode: 'watch', since: 0, planId: 'p1' }, at: 0 }]);
+    const m = new HoverMachine(() => {});
+    expect(shown(f, m.open, 0)).toBe('card');
+    m.enter();
+    vi.advanceTimersByTime(OPEN_DELAY_MS);
+    expect(shown(f, m.open, 0)).toBe('open');
+    m.leave();
+    vi.advanceTimersByTime(CLOSE_DELAY_MS);
+    expect(shown(f, m.open, 0)).toBe('card');
+  });
+
+  it('does not open for a pointer passing along the menu bar (the dwell), and does not open and close in a loop', () => {
+    const seen: boolean[] = [];
+    const m = new HoverMachine((open) => seen.push(open));
+    // Passing: on the shape for less than the dwell, several times.
+    for (let i = 0; i < 5; i++) {
+      m.enter();
+      vi.advanceTimersByTime(OPEN_DELAY_MS / 3);
+      m.leave();
+      vi.advanceTimersByTime(20);
+    }
+    vi.advanceTimersByTime(2000);
+    expect(seen).toEqual([]);
+    // The panel grows under a still pointer: the app keeps reporting 'on' (the open shape holds the pointer), never a loop.
+    m.enter();
+    vi.advanceTimersByTime(OPEN_DELAY_MS);
+    for (let i = 0; i < 10; i++) m.enter();
+    vi.advanceTimersByTime(5000);
+    m.leave();
+    vi.advanceTimersByTime(CLOSE_DELAY_MS);
+    // Slow hover in and out five times: exactly one open and one close each.
+    for (let i = 0; i < 5; i++) {
+      m.enter();
+      vi.advanceTimersByTime(OPEN_DELAY_MS + 200);
+      m.leave();
+      vi.advanceTimersByTime(CLOSE_DELAY_MS + 200);
+    }
+    expect(seen).toEqual(Array.from({ length: 6 }, () => [true, false]).flat());
+  });
+
+  it('holds the shape a moment when talking hands over, and names its timings', () => {
+    expect(RESULT_MS).toBe(4000);
+    expect(SETTLE_MS).toBe(700);
+    expect(CLOSE_DELAY_MS).toBeGreaterThanOrEqual(300);
+    expect(CLOSE_DELAY_MS).toBeLessThanOrEqual(500);
+    expect(OPEN_DELAY_MS).toBeGreaterThanOrEqual(80);
+    expect(OPEN_DELAY_MS).toBeLessThanOrEqual(120);
   });
 });
 
@@ -472,6 +560,8 @@ describe('the notch outline: rounded, never square', () => {
         panel={layoutFor(MBP, { activity: 'working', open: true })}
         feed={{ ...emptyFeed, work: { active: true, mode: 'watch', since: 1, planId: 'p1' }, label: 'Opening Safari' }}
         activity="working"
+        display="card"
+        onSettings={() => {}}
         open={false}
         micLevel={() => 0}
         voiceLevel={() => 0}
@@ -597,6 +687,8 @@ describe('the notch view', () => {
         onStop={() => {}}
         onUseNow={() => {}}
         onQuiet={() => {}}
+        onSettings={() => {}}
+        display={open ? 'open' : activity === 'idle' ? 'idle' : activity === 'working' ? 'card' : 'wings'}
         field={{ mode: 'ask', draft: '', onDraft: () => {}, onDown: () => {}, onSubmit: () => {}, onKeyDown: () => {}, onBlur: () => {} }}
       />,
     );

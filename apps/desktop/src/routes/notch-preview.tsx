@@ -10,6 +10,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { SAMPLE_NOTCH_SCREEN, SAMPLE_PLAIN_SCREEN, type NotchScreen } from '@/bridge/areas/ghost';
 import { emptyFeed, type NotchFeed } from '@/components/notch/feed';
 import { layoutFor, outlineOf, outlinePath, type NotchActivity, type NotchLayout } from '@/components/notch/geometry';
+import { displayOf } from '@/components/notch/machine';
 import { NotchView } from '@/components/notch/notch-view';
 import { ghostRogueWarning } from '@/routes/main/agent/execution';
 import { BrowserScreen } from './notch';
@@ -20,11 +21,17 @@ interface Case {
   open: boolean;
   feed: NotchFeed;
   warning?: string | null;
+  /** The card shows how a task ended. */
+  result?: boolean;
 }
 
 const working: NotchFeed = {
   ...emptyFeed,
   work: { active: true, mode: 'watch', since: 0, planId: 'preview' },
+  tasks: [
+    { planId: 'preview', title: 'Put my screenshots in a folder', status: 'running', done: 1, total: 3, words: 'Opening the Downloads folder' },
+    { planId: 'earlier', title: 'Play some Christmas music', status: 'done', done: 1, total: 1 },
+  ],
   label: 'Opening the Downloads folder',
   app: { app: 'Finder', appId: 'com.apple.finder' },
   planId: 'preview',
@@ -44,6 +51,13 @@ const ghost: NotchFeed = {
   planId: 'preview',
 };
 
+const finished: NotchFeed = {
+  ...emptyFeed,
+  planId: 'preview',
+  tasks: [{ planId: 'preview', title: 'Put my screenshots in a folder', status: 'done', done: 3, total: 3 }],
+  result: { planId: 'preview', title: 'Put my screenshots in a folder', text: 'Moved your four screenshots into Downloads, Screenshots.', ok: true, at: 0 },
+};
+
 const chat: NotchFeed = {
   ...emptyFeed,
   planId: 'done',
@@ -60,6 +74,7 @@ const CASES: Case[] = [
   { name: 'Speaking', activity: 'speaking', open: false, feed: { ...emptyFeed, speaking: true } },
   { name: 'Working', activity: 'working', open: false, feed: working },
   { name: 'Working, Ghost mode waits for an app', activity: 'working', open: false, feed: ghost },
+  { name: 'A task just ended: the result, then quiet', activity: 'idle', open: false, feed: finished, result: true },
   { name: 'Open, idle (the chat)', activity: 'idle', open: true, feed: chat },
   { name: 'Open, working', activity: 'working', open: true, feed: working },
   { name: 'Open, Ghost and Rogue', activity: 'working', open: true, feed: ghost, warning: ghostRogueWarning('ghost', 'rogue') },
@@ -151,8 +166,9 @@ function Corners({ screen, layout }: { screen: NotchScreen; layout: NotchLayout 
 
 function Shot({ screen, c, variant }: { screen: NotchScreen; c: Case; variant: string }) {
   const ref = useRef<HTMLDivElement | null>(null);
-  const layout = layoutFor(screen, { activity: c.activity, open: c.open });
-  const compact = layoutFor(screen, { activity: c.activity === 'idle' ? 'listening' : c.activity, open: false });
+  const display = displayOf(c.activity, c.open, Boolean(c.result));
+  const layout = layoutFor(screen, { activity: display === 'card' ? 'working' : c.activity, open: c.open });
+  const compact = layoutFor(screen, { activity: display === 'card' ? 'working' : c.activity === 'speaking' ? 'speaking' : 'listening', open: false });
   const panel = layoutFor(screen, { activity: c.activity, open: true });
   const noop = () => {};
   return (
@@ -177,6 +193,9 @@ function Shot({ screen, c, variant }: { screen: NotchScreen; c: Case; variant: s
           micLevel={level}
           voiceLevel={level}
           warning={c.warning}
+          display={display}
+          result={c.result ? c.feed.result : null}
+          onSettings={noop}
           onStop={noop}
           onUseNow={noop}
           onQuiet={noop}

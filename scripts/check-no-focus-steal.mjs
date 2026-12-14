@@ -121,6 +121,8 @@ const CALLS = [
   ['platform/macos/overlay.rs set_overlay_typing', 'make_key_window', 1, 'typing', 'Tell Flow, or the notch chat field: the panel takes the keyboard after the person clicked into its field; it stays non-activating, so FlowShip never comes forward'],
   ['platform/macos/overlay.rs set_overlay_typing', 'order_front_regardless', 2, 'quiet', 'keeps the panel in front while it takes the keyboard, and again after handing it back'],
   ['notch.rs create', 'WebviewWindowBuilder::from_config', 1, 'quiet', 'the notch window: focus false and focusable false (checked below), made hidden, shown by show_overlay'],
+  ['notch.rs notch_settings', 'show_main', 1, 'activates', "the notch panel's Settings, a button the person pressed; never the show or hover path (checked below)"],
+  ['notch.rs notch_settings', '"navigate"', 1, 'activates', 'the same'],
   ['platform/windows/overlay.rs show_overlay', 'ShowWindow(SW_SHOWNOACTIVATE)', 1, 'quiet', 'shows without activating'],
   ['platform/windows/overlay.rs show_overlay', 'SetWindowPos(SWP_SHOWWINDOW|SWP_NOACTIVATE)', 1, 'quiet', 'keeps it on top without activating'],
   ['platform/windows/overlay.rs make_overlay', '.set_focusable(', 1, 'quiet', 'set to false: the overlay can never take the keyboard'],
@@ -154,7 +156,7 @@ const APPROVAL_PATHS = [
  * commands (notch_typing, notch_ask) are left out on purpose.
  */
 const NOTCH_QUIET = [
-  { file: 'notch.rs', fns: ['start', 'create', 'show', 'screens_changed', 'surface', 'fit', 'place', 'idle_frame', 'parse_demo', 'demo_from_args', 'voice_level', 'notch_surface', 'notch_place', 'notch_region', 'hover_step', 'contains', 'tell', 'watch_pointer', 'dismiss'] },
+  { file: 'notch.rs', fns: ['start', 'create', 'show_once', 'notch_ready', 'notch_trace', 'screens_changed', 'surface', 'fit', 'place', 'idle_frame', 'parse_demo', 'demo_from_args', 'voice_level', 'notch_surface', 'notch_place', 'notch_region', 'hover_step', 'contains', 'tell', 'watch_pointer', 'dismiss'] },
   { file: 'platform/macos/notch.rs', fns: null },
 ];
 
@@ -684,7 +686,8 @@ function selfTest({ rust, page }) {
     ['a page that focuses its own window', rust, seeded(page, 'apps/desktop/src/routes/approvals.tsx', "import { bridge }", "import { getCurrentWindow } from '@tauri-apps/api/window';\nimport { bridge }"), ['apps/desktop/src/routes/approvals.tsx uses the window API']],
     ['a call hidden behind a comment marker in a string', seeded(rust, 'approvals.rs', null, 'fn with_a_string(app: &tauri::AppHandle) {\n    let _note = "see https://example.test/ }";\n    crate::ui::show_main(app);\n}'), page, ['approvals.rs with_a_string calls show_main']],
     // The notch surface.
-    ['the notch opening the main window when shown', seeded(rust, 'notch.rs', 'Ok(window) => show(&window),', 'Ok(window) => { show(&window); crate::ui::show_main(&app) }'), page, ['notch.rs fn start (the notch\'s show and hover path) calls ui.rs show_main']],
+    ['the notch opening the main window when shown', seeded(rust, 'notch.rs', '                    show_once(&app, &window);', '                    show_once(&app, &window);\n                    crate::ui::show_main(&app);'), page, ['notch.rs fn start (the notch\'s show and hover path) calls ui.rs show_main']],
+    ['the notch opening the main window when its page is ready', seeded(rust, 'notch.rs', '        show_once(&app, &window);\n    }\n}', '        show_once(&app, &window);\n        crate::ui::show_main(&app);\n    }\n}'), page, ['notch.rs notch_ready calls show_main']],
     ['the notch taking the keyboard on hover', seeded(rust, 'notch.rs', 'let _ = app.emit("notch-hover", on);', 'let _ = app.emit("notch-hover", on);\n    let _ = notch_typing(app.clone(), on);'), page, ['notch.rs fn tell (the notch\'s show and hover path) calls notch.rs notch_typing']],
     ['the notch window made focusable', seeded(rust, 'notch.rs', 'focused: false, focusable: false', 'focused: false, focusable: true'), page, ['notch.rs: the notch window is missing focused: false, focusable: false']],
     ['an approval path giving a panel the keyboard', seeded(rust, 'approvals.rs', null, 'fn typing_helper(window: &tauri::WebviewWindow) {\n    let _ = crate::platform::set_overlay_typing(window, true);\n}'), page, ['approvals.rs fn typing_helper (an approval path) calls platform/mod.rs set_overlay_typing']],

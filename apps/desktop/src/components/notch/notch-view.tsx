@@ -28,7 +28,8 @@ import { appIconFor } from '@ui/icons/apps';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from '@/routes/main/agent/flow';
 import { GROW_MS, SHRINK_MS, WING, mixOutline, outlineOf, outlinePath, springAt, type NotchActivity, type NotchLayout, type NotchVariant, type Outline } from './geometry';
-import { ownWork, workLine, workSentence, type ChatEntry, type NotchFeed } from './feed';
+import { ownWork, workLine, workSentence, type ChatEntry, type NotchFeed, type NotchResult, type NotchTask } from './feed';
+import type { NotchDisplay } from './machine';
 
 export type NotchMotion = 'grow' | 'shrink' | 'none';
 
@@ -64,6 +65,12 @@ export interface NotchViewProps {
   voiceLevel: () => number;
   /** The Ghost and Rogue warning as a run starts. */
   warning?: string | null;
+  /** What the closed notch shows (machine.ts `displayOf`): nothing, wings, or the task card. */
+  display: NotchDisplay;
+  /** The last task's end, while the card shows it. */
+  result?: NotchResult | null;
+  /** Opens FlowShip's settings (the panel's Settings). */
+  onSettings: () => void;
   field: NotchFieldProps;
   onStop: () => void;
   onUseNow: () => void;
@@ -142,10 +149,11 @@ export function NotchView(props: NotchViewProps) {
   const { layout, box, motion, reduced } = props;
   const { shape, variant } = layout;
   const outline = useOutline(outlineOf(shape), box.width, variant, motion, reduced);
-  const showCompact = !props.open && props.activity !== 'idle';
+  const showCompact = props.display === 'wings' || props.display === 'card';
   return (
-    <div className="pointer-events-none absolute inset-0 select-none text-white" style={NOTCH_VARS} data-notch={variant} data-notch-activity={props.activity} data-notch-open={props.open ? 'true' : 'false'}>
-      <svg aria-hidden className="absolute top-0 left-0 block overflow-visible" width={box.width} height={box.height} viewBox={`0 0 ${box.width} ${box.height}`} data-notch-outline>
+    <div className="pointer-events-none absolute inset-0 select-none text-white" style={NOTCH_VARS} data-notch={variant} data-notch-activity={props.activity} data-notch-display={props.display} data-notch-open={props.open ? 'true' : 'false'}>
+      {/* Centred in the window, not pinned to its left: when the app resizes the window around the same centre, the drawing stays put until the page catches up. */}
+      <svg aria-hidden className="absolute top-0 left-1/2 block overflow-visible" style={{ marginLeft: -box.width / 2 }} width={box.width} height={box.height} viewBox={`0 0 ${box.width} ${box.height}`} data-notch-outline>
         <path
           ref={outline.path}
           d={outline.d}
@@ -159,8 +167,8 @@ export function NotchView(props: NotchViewProps) {
       </svg>
       <div
         ref={outline.clip}
-        className="pointer-events-auto absolute top-0 left-0"
-        style={{ width: box.width, height: box.height, clipPath: clipOf(outline.d), WebkitClipPath: clipOf(outline.d) }}
+        className="pointer-events-auto absolute top-0 left-1/2"
+        style={{ width: box.width, height: box.height, marginLeft: -box.width / 2, clipPath: clipOf(outline.d), WebkitClipPath: clipOf(outline.d) }}
         data-notch-shape
         data-notch-clip
         data-shape-width={shape.width}
@@ -179,28 +187,41 @@ export function NotchView(props: NotchViewProps) {
 
 /* ------------------------------------------------------------ closed */
 
-function Compact({ compact, feed, activity, micLevel, voiceLevel, shown, reduced }: NotchViewProps & { shown: boolean }) {
+/** The status chip on the card. */
+export function chipOf(task: NotchTask | undefined, result: NotchResult | null | undefined, feed: NotchFeed): string {
+  if (result) return result.ok ? 'Done' : 'Stopped';
+  if (feed.wait.active || task?.status === 'waiting') return 'Waiting';
+  return 'Running';
+}
+
+function Compact(props: NotchViewProps & { shown: boolean }) {
+  const { compact, feed, activity, micLevel, voiceLevel, shown, reduced, display, result } = props;
   const { shape, band } = compact;
   const app = feed.wait.active ? feed.wait.app : feed.app.app;
   const appId = (feed.wait.active ? feed.wait.appId : feed.app.appId) ?? '';
+  const card = display === 'card';
   let left: ReactNode = null;
   let right: ReactNode = null;
-  if (activity === 'listening') {
+  if (display === 'wings' && activity === 'listening') {
     left = <PixelIcon name="mic" />;
     right = feed.bubble === 'processing' ? <PixelSpinner label="Writing what you said" /> : <Waveform level={micLevel} className="h-4 w-[26px]" label="Microphone level" reducedMotion={reduced} />;
-  } else if (activity === 'speaking') {
+  } else if (display === 'wings' && activity === 'speaking') {
     left = <PixelIcon name="sound-on" />;
     right = <Waveform level={voiceLevel} className="h-4 w-[26px]" label={`${FLOW} is speaking`} reducedMotion={reduced} />;
-  } else if (activity === 'working') {
-    left = <PixelSpinner label={`${FLOW} is working`} />;
+  } else if (card) {
+    left = result ? <PixelIcon name={result.ok ? 'check' : 'stop'} title={result.ok ? 'Done' : 'Stopped'} /> : <PixelSpinner label={`${FLOW} is working`} />;
     right = app ? <PixelIcon name={appIconFor(appId, app)} title={app} /> : <PixelIcon name={feed.work.mode === 'ghost' ? 'mode-ghost' : 'agent'} />;
   }
+  const task = result ? feed.tasks.find((t) => t.planId === result.planId) : (feed.tasks.find((t) => t.planId === feed.work.planId) ?? feed.tasks.find((t) => t.status === 'running' || t.status === 'waiting'));
+  const title = result?.title ?? (feed.client ? `${feed.client} is using ${FLOW}` : (task?.title ?? `${FLOW} is working`));
+  const words = result ? result.text : (task?.words?.trim() || workLine(feed));
+  const progress = !result && task && task.total > 0 ? Math.min(1, task.done / task.total) : null;
   return (
     <div
       className="absolute top-0 left-1/2"
       style={{ width: shape.width, height: shape.height, marginLeft: -shape.width / 2, opacity: shown ? 1 : 0, transition: reduced ? 'none' : `opacity ${shown ? 180 : 90}ms linear ${shown ? 60 : 0}ms` }}
       aria-hidden={!shown}
-      data-notch-compact
+      data-notch-compact={display}
     >
       <div className="absolute top-0 left-0 flex items-center justify-center" style={{ width: WING, height: band }}>
         {shown && left}
@@ -208,12 +229,40 @@ function Compact({ compact, feed, activity, micLevel, voiceLevel, shown, reduced
       <div className="absolute top-0 right-0 flex items-center justify-center" style={{ width: WING, height: band }}>
         {shown && right}
       </div>
-      {activity === 'working' && (
-        <p role="status" className="absolute inset-x-3 truncate text-center text-[12px] leading-4 text-white/80" style={{ top: band + 1 }} data-notch-line>
-          {workLine(feed)}
-        </p>
+      {card && (
+        <div className="absolute inset-x-3 flex flex-col gap-1" style={{ top: band + 4 }} data-notch-card>
+          <p className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-white" data-notch-title>
+              {title}
+            </span>
+            <span className="shrink-0 border border-white/35 px-1.5 font-pixel text-[11px] leading-4 text-white/85" data-notch-chip>
+              {chipOf(task, result, feed)}
+            </span>
+          </p>
+          <p role="status" className="truncate text-[12px] leading-4 text-white/70" data-notch-line>
+            {words}
+          </p>
+          <ProgressBar value={progress} running={!result && shown} reduced={reduced} />
+        </div>
       )}
     </div>
+  );
+}
+
+/**
+ * A 2 px line: how many of the plan's steps are done, or, for a task with no
+ * list of steps, a short segment that travels while it runs (transform only;
+ * still under reduced motion). Full when the task is over.
+ */
+function ProgressBar({ value, running, reduced }: { value: number | null; running: boolean; reduced?: boolean }) {
+  return (
+    <span className="relative mt-1 block h-[2px] w-full overflow-hidden bg-white/15" data-notch-progress={value === null ? (running ? 'running' : 'full') : Math.round(value * 100)}>
+      {value !== null || !running ? (
+        <span className="absolute inset-y-0 left-0 w-full origin-left bg-white/80" style={{ transform: `scaleX(${value ?? 1})`, transition: reduced ? 'none' : 'transform 240ms ease-out' }} />
+      ) : (
+        <span className={cn('absolute inset-y-0 left-0 w-1/4 bg-white/80', !reduced && 'notch-travel')} />
+      )}
+    </span>
   );
 }
 
@@ -247,6 +296,11 @@ function Panel(props: NotchViewProps) {
         <span className="truncate text-[12px] leading-4 text-white/60">{statusWord(activity, feed)}</span>
       </div>
       <div className="absolute top-0 right-0 flex items-center justify-end gap-1.5 pr-3" style={{ width: variant === 'notch' ? side : shape.width / 2, height: band }}>
+        {open && !working && !speaking && (
+          <NotchButton icon="settings" label={`Open ${FLOW}'s settings`} onClick={props.onSettings}>
+            Settings
+          </NotchButton>
+        )}
         {speaking && open && (
           <NotchButton icon="sound-off" label={`Stop ${FLOW} talking`} onClick={props.onQuiet}>
             Quiet
@@ -281,10 +335,29 @@ function Panel(props: NotchViewProps) {
             )}
           </div>
         )}
-        <Chat entries={feed.chat} open={open} hint={!working} />
+        <Tasks tasks={feed.tasks} current={feed.work.active ? (feed.work.planId ?? null) : null} />
+        <Chat entries={feed.chat} open={open} hint={!working && feed.tasks.length === 0} />
         <Field {...field} open={open} />
       </div>
     </div>
+  );
+}
+
+const TASK_WORD: Record<NotchTask['status'], string> = { running: 'Running', waiting: 'Waiting', done: 'Done', failed: 'Did not finish', stopped: 'Stopped' };
+
+/** Running and recent tasks, newest first, each with its status (the one running now is in the line above). */
+function Tasks({ tasks, current }: { tasks: NotchTask[]; current: string | null }) {
+  const shown = tasks.filter((t) => t.planId !== current).slice(0, 2);
+  if (!shown.length) return null;
+  return (
+    <ul className="flex shrink-0 flex-col gap-0.5" aria-label="Recent tasks" data-notch-tasks>
+      {shown.map((t) => (
+        <li key={t.planId} className="flex min-w-0 items-center gap-2 text-[12px] leading-4 text-white/65">
+          <span className="min-w-0 flex-1 truncate">{t.title}</span>
+          <span className="shrink-0 font-pixel text-[11px] text-white/55">{TASK_WORD[t.status]}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 

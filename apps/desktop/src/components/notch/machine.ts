@@ -18,6 +18,31 @@ import type { NotchActivity } from './geometry';
 
 export const OPEN_DELAY_MS = 90;
 export const CLOSE_DELAY_MS = 450;
+/** How long a finished task's result stays on the card before the notch goes quiet by itself. */
+export const RESULT_MS = 4000;
+/** How long the notch keeps the last state's shape after listening or speaking ends, so a quick hand-over (you stop, Flow answers) does not flicker. */
+export const SETTLE_MS = 700;
+
+/**
+ * What the notch shows, by itself or on hover:
+ * - idle: nothing but the notch;
+ * - wings: listening or speaking, beside the camera;
+ * - card: a task running, or its result for RESULT_MS: a small card grown out of the notch with the title, a status, Flow's current words and progress;
+ * - open: the full panel (the pointer is on it, or it is pinned).
+ */
+export type NotchDisplay = 'idle' | 'wings' | 'card' | 'open';
+
+export function displayOf(activity: NotchActivity, open: boolean, resultShowing: boolean): NotchDisplay {
+  if (open) return 'open';
+  if (activity === 'listening' || activity === 'speaking') return 'wings';
+  if (activity === 'working' || resultShowing) return 'card';
+  return 'idle';
+}
+
+/** Whether a task's result still shows at `now`. */
+export function resultShows(result: { at: number } | null, now: number): boolean {
+  return result !== null && now - result.at >= 0 && now - result.at < RESULT_MS;
+}
 
 export interface NotchSignals {
   /** The dictation popup's state ('bubble' events). */
