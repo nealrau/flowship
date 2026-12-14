@@ -105,12 +105,23 @@ export interface NotchSurface {
   demo?: NotchDemo;
 }
 
-/** The window's frame the notch page asks for, in points from its screen's top-left. */
-export interface NotchFrame {
+/** The notch's visible shape, in points from its screen's top-left, with its lower corners' radius: where the pointer counts as on it, and where its window takes clicks. */
+export interface NotchRegion {
   x: number;
   y: number;
   width: number;
   height: number;
+  radius: number;
+}
+
+/** One finished movement of the notch's shape (components/notch/motion.ts), for one log line. */
+export interface NotchMotionReport {
+  to: string;
+  ms: number;
+  frames: number;
+  longestMs: number;
+  retargets: number;
+  heldBack: boolean;
 }
 
 /** One step of `flowship --fade-test` (src-tauri fade_test.rs): begin, enter or leave Agent mode for run `run`, end. */
@@ -171,10 +182,10 @@ export interface GhostBridge {
   useAppNow(planId: string): Promise<boolean>;
   /** The notch surface's screen and demo state; null where there is no notch window (Windows until Step 10). */
   notchSurface(): Promise<NotchSurface | null>;
-  /** Moves and sizes the notch window to the shape the page is about to draw. */
-  notchPlace(frame: NotchFrame): Promise<void>;
-  /** The visible shape the page draws, in points from its screen's top-left: where the pointer counts as on the notch. */
-  notchRegion(shape: NotchFrame): Promise<void>;
+  /** The visible shape the page draws: where the pointer counts as on the notch, and the only place its window takes clicks. The window itself never moves. */
+  notchRegion(shape: NotchRegion): Promise<void>;
+  /** One finished movement of the shape: one log line with its time, frames, longest frame and the window's moves (none). */
+  notchMotion(report: NotchMotionReport): Promise<void>;
   /** The person clicked into the notch's chat field (true) or is done with it: the panel takes the keyboard without bringing FlowShip forward, or gives it back. */
   notchTyping(on: boolean): Promise<boolean>;
   /** A request typed in the notch's chat field: the same path as a request said in Agent mode. */
@@ -201,8 +212,8 @@ export const ghostTauri: GhostBridge = {
   fit: (height) => call('approvals_fit', { height }),
   useAppNow: (planId) => call('ghost_use_app_now', { planId }),
   notchSurface: () => call('notch_surface'),
-  notchPlace: (frame) => call('notch_place', { frame }),
   notchRegion: (shape) => call('notch_region', { shape }),
+  notchMotion: (report) => call('notch_motion', { report }),
   notchTyping: (on) => call('notch_typing', { on }),
   notchAsk: (text) => call('notch_ask', { text }),
   notchReady: () => call('notch_ready'),
@@ -291,8 +302,8 @@ export function ghostMock(emit: GhostEmit, ask: (text: string) => Promise<void> 
     },
     // "?notch=plain" in the address previews the box drawn on a display without a notch.
     notchSurface: async () => ({ screen: typeof location !== 'undefined' && new URLSearchParams(location.search).get('notch') === 'plain' ? SAMPLE_PLAIN_SCREEN : SAMPLE_NOTCH_SCREEN }),
-    notchPlace: async () => {},
     notchRegion: async () => {},
+    notchMotion: async () => {},
     notchTyping: async () => true,
     notchReady: async () => {},
     notchTrace: async () => {},

@@ -175,7 +175,7 @@ pub fn run() {
             approvals::approvals_fit,
             agent::ghost_use_app_now,
             notch::notch_surface,
-            notch::notch_place,
+            notch::notch_motion,
             notch::notch_region,
             notch::notch_ready,
             notch::notch_trace,

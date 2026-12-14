@@ -3,10 +3,11 @@
  *
  * Everything it shows comes from the app's events (components/notch/feed.ts);
  * what state it is in, from components/notch/machine.ts; its sizes, from the
- * screen's own measurements (components/notch/geometry.ts). It tells the app
- * the frame it is about to draw (grow: the window first, then the shape;
- * shrink: the shape first, then the window), so the window takes clicks only
- * where the shape is.
+ * screen's own measurements (components/notch/geometry.ts). The window is
+ * made once by the app at `surfaceFrame` and never moves or changes size on
+ * a state change: only the shape inside it moves (components/notch/motion.ts).
+ * The page tells the app where the shape is (`notchRegion`), and the app lets
+ * clicks through everywhere else, from the pointer's real position.
  *
  * It never takes the keyboard by itself: only a click into its chat field
  * does (components/notch/controller.ts).
@@ -15,15 +16,16 @@
  * a drawn screen top, and the pointer over the window stands in for the
  * system's report. /notch-preview lays out every state side by side.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { bridge, isNative } from '@/bridge';
 import { SAMPLE_NOTCH_SCREEN, type NotchDemo, type NotchScreen, type NotchSurface } from '@/bridge/areas/ghost';
 import { useReducedMotion } from '@ui/components/hooks';
 import { NotchController, type WorkNow } from '@/components/notch/controller';
 import { companionOf, emptyFeed, ownWork, reduce, signalsOf, type FeedEvent, type NotchFeed } from '@/components/notch/feed';
-import { GROW_MS, SHRINK_MS, holds, layoutFor, unionFrame, type NotchActivity, type NotchLayout } from '@/components/notch/geometry';
+import { layoutFor, surfaceFrame, type NotchActivity, type NotchLayout } from '@/components/notch/geometry';
 import { RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from '@/components/notch/machine';
-import { NotchView, type NotchMotion } from '@/components/notch/notch-view';
+import type { MotionReport } from '@/components/notch/motion';
+import { NotchView } from '@/components/notch/notch-view';
 import { WARNING_MS } from '@/components/ghost-indicator';
 import { listenFadeTest, useFadeTest } from '@/components/fade-test';
 import { ghostRogueWarning } from '@/routes/main/agent/execution';
@@ -98,83 +100,14 @@ function demoLevel(): number {
 
 /* ------------------------------------------------------------ the frame */
 
-interface Morph {
-  /** The window's frame now. */
-  frame: NotchLayout['frame'];
-  /** What the shape shows. */
-  shown: NotchLayout;
-  motion: NotchMotion;
+/** Where the pointer counts as on the notch: the shape's own bounds (not the transparent rest of the window), in points from the screen's top-left, with its lower corners' radius. */
+export function regionOf(target: NotchLayout): { x: number; y: number; width: number; height: number; radius: number } {
+  return { x: target.frame.x + target.shape.ear, y: target.shape.top, width: target.shape.width, height: target.shape.height, radius: target.shape.radius };
 }
 
-/** After the next paint: two animation frames, or 50 ms where frames are held back (a page out of sight). */
-function nextPaint(): Promise<void> {
-  return new Promise((done) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      done();
-    };
-    requestAnimationFrame(() => requestAnimationFrame(finish));
-    window.setTimeout(finish, 50);
-  });
-}
-
-/**
- * Turns one layout into the next. Growing: the window takes the larger frame
- * first (the old shape stays where it was, centred), then the shape springs
- * out. Shrinking: the shape springs in, then the window follows.
- */
-function useMorph(screen: NotchScreen, target: NotchLayout, place: (frame: NotchLayout['frame']) => Promise<void>): Morph {
-  const [morph, setMorph] = useState<Morph>({ frame: target.frame, shown: target, motion: 'none' });
-  const current = useRef(morph);
-  current.current = morph;
-  const latest = useRef(target);
-  latest.current = target;
-  const key = JSON.stringify([target.frame, target.shape, target.variant, target.activity, target.open]);
-  const first = useRef(true);
-  useEffect(() => {
-    let live = true;
-    const next = latest.current;
-    const placed = (frame: NotchLayout['frame']) => place(frame).catch(() => undefined);
-    void (async () => {
-      const now = current.current;
-      if (first.current || next.shape.top !== now.shown.shape.top) {
-        // The first frame, or the shape moved to another row (the demo's box): no spring.
-        first.current = false;
-        await placed(next.frame);
-        if (live) setMorph({ frame: next.frame, shown: next, motion: 'none' });
-        return;
-      }
-      const grows = next.shape.width > now.shown.shape.width || next.shape.height > now.shown.shape.height;
-      if (!holds(now.frame, next.frame)) {
-        const union = unionFrame(screen, now.frame, next.frame);
-        await placed(union);
-        if (!live) return;
-        setMorph((m) => ({ ...m, frame: union, motion: 'none' }));
-        // Two frames: the larger window is painted with the old shape before the spring starts.
-        await nextPaint();
-        if (!live) return;
-        setMorph({ frame: union, shown: next, motion: 'grow' });
-      } else {
-        setMorph((m) => ({ ...m, shown: next, motion: grows ? 'grow' : 'shrink' }));
-      }
-      await new Promise((done) => window.setTimeout(done, (grows ? GROW_MS : SHRINK_MS) + 40));
-      if (!live) return;
-      const after = current.current.frame;
-      if (after.x === next.frame.x && after.width === next.frame.width && after.height === next.frame.height) {
-        setMorph((m) => ({ ...m, motion: 'none' }));
-        return;
-      }
-      // The spring is done: the window shrinks to the shape, so nothing around it takes clicks.
-      await placed(next.frame);
-      if (live) setMorph({ frame: next.frame, shown: next, motion: 'none' });
-    })();
-    return () => {
-      live = false;
-    };
-  }, [key, place, screen]);
-  return morph;
+/** A finished movement of the shape, for the app's log (src-tauri notch.rs `notch_motion`). */
+export function sendMotion(report: MotionReport): void {
+  void bridge.ghost.notchMotion(report).catch(() => undefined);
 }
 
 /* ------------------------------------------------------------ the page */
@@ -291,11 +224,11 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
   useEffect(() => {
     void bridge.ghost.notchTrace(trace).catch(() => undefined);
   }, [trace]);
-  const place = useCallback((frame: NotchLayout['frame']) => bridge.ghost.notchPlace(frame), []);
-  const morph = useMorph(screen, target, place);
-  // Where the pointer counts as on the notch: the visible shape, not the transparent rest of the window.
-  const region = { x: target.frame.x + target.shape.ear, y: target.shape.top, width: target.shape.width, height: target.shape.height };
-  const regionKey = `${region.x} ${region.y} ${region.width} ${region.height}`;
+  // The window: made once by the app at this frame, never moved or resized on a state change.
+  const frame = useMemo(() => surfaceFrame(screen), [screen]);
+  // Where the pointer counts as on the notch, and where the window takes clicks: the visible shape.
+  const region = regionOf(target);
+  const regionKey = `${region.x} ${region.y} ${region.width} ${region.height} ${region.radius}`;
   useEffect(() => {
     void bridge.ghost.notchRegion(region).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -326,9 +259,9 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
 
   const view = (
     <NotchView
-      layout={morph.shown}
-      box={{ width: morph.frame.width, height: morph.frame.height }}
-      motion={morph.motion}
+      layout={target}
+      box={{ width: frame.width, height: frame.height }}
+      onMotion={sendMotion}
       compact={compact}
       panel={panel}
       feed={feed}
@@ -380,7 +313,11 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
   );
 
   if (isNative) return <div className="fixed inset-0 overflow-hidden">{view}</div>;
-  return <BrowserScreen screen={screen} frame={morph.frame} onPointer={(inside) => controller.pointer(inside)}>{view}</BrowserScreen>;
+  return (
+    <BrowserScreen screen={screen} frame={frame} region={region} onPointer={(inside) => controller.pointer(inside)}>
+      {view}
+    </BrowserScreen>
+  );
 }
 
 /** Now, kept fresh until `until` (one timer to that moment, none otherwise): what makes a result go away by itself. */
@@ -432,10 +369,30 @@ function useStartWarning(feed: NotchFeed): string | null {
 /**
  * A screen's top drawn in the page, with its camera housing, and the notch
  * window placed on it where the app would place it. The pointer over the
- * window stands in for the system's report.
+ * visible shape (`region`) stands in for the system's report.
  */
-export function BrowserScreen({ screen, frame, onPointer, children, label }: { screen: NotchScreen; frame: NotchLayout['frame']; onPointer?: (inside: boolean) => void; children: React.ReactNode; label?: string }) {
+export function BrowserScreen({
+  screen,
+  frame,
+  region,
+  onPointer,
+  children,
+  label,
+}: {
+  screen: NotchScreen;
+  frame: NotchLayout['frame'];
+  region?: { x: number; y: number; width: number; height: number };
+  onPointer?: (inside: boolean) => void;
+  children: React.ReactNode;
+  label?: string;
+}) {
   const height = Math.max(96, frame.y + frame.height + 40);
+  const on = useRef(false);
+  const tell = (inside: boolean) => {
+    if (inside === on.current) return;
+    on.current = inside;
+    onPointer?.(inside);
+  };
   const style: CSSProperties = { width: screen.width, height };
   return (
     <div className="relative overflow-hidden bg-[#c9c4bb]" style={style} data-preview-screen={label ?? (screen.notch ? 'notch' : 'plain')}>
@@ -452,7 +409,19 @@ export function BrowserScreen({ screen, frame, onPointer, children, label }: { s
           data-hardware-notch
         />
       )}
-      <div className="absolute" style={{ left: frame.x, top: frame.y, width: frame.width, height: frame.height }} onPointerEnter={() => onPointer?.(true)} onPointerLeave={() => onPointer?.(false)} data-notch-window>
+      <div
+        className="absolute"
+        style={{ left: frame.x, top: frame.y, width: frame.width, height: frame.height }}
+        onPointerMove={(e) => {
+          if (!region) return;
+          const box = e.currentTarget.getBoundingClientRect();
+          const x = e.clientX - box.left + frame.x;
+          const y = e.clientY - box.top + frame.y;
+          tell(x >= region.x - 4 && x <= region.x + region.width + 4 && y >= region.y - 4 && y <= region.y + region.height + 4);
+        }}
+        onPointerLeave={() => tell(false)}
+        data-notch-window
+      >
         {children}
       </div>
     </div>

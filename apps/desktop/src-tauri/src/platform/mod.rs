@@ -433,22 +433,6 @@ pub fn notch_screen() -> Option<NotchScreen> {
     }
 }
 
-/// Calls `on_change(true)` when the pointer comes onto the window and
-/// `on_change(false)` when it leaves, whichever app is in front. No polling:
-/// the system reports the two crossings, nothing else. The window must take
-/// mouse events (`make_overlay(window, true)`).
-pub fn track_pointer(window: &tauri::WebviewWindow, on_change: Box<dyn Fn(bool) + Send + Sync>) -> Result<(), PlatformError> {
-    #[cfg(target_os = "macos")]
-    {
-        imp::track_pointer(window, on_change)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (window, on_change);
-        Err(PlatformError::Unsupported("pointer tracking on an overlay"))
-    }
-}
-
 /// The main display's highest refresh rate, in frames a second (macOS; None elsewhere or when it cannot be read).
 pub fn main_display_hz() -> Option<i64> {
     #[cfg(target_os = "macos")]
@@ -475,7 +459,18 @@ pub fn on_screens_changed(callback: Box<dyn Fn() + Send + Sync>) {
 /// Flow's pointer companion, only while it is on screen.
 pub fn watch_pointer_moves(on_move: Option<Box<dyn Fn(f64, f64) + Send + Sync>>) {
     #[cfg(target_os = "macos")]
-    imp::watch_moves(on_move);
+    imp::watch_moves("companion", on_move);
+    #[cfg(not(target_os = "macos"))]
+    let _ = on_move;
+}
+
+/// The same as `watch_pointer_moves`, for the notch surface: its own
+/// monitors, so the companion stopping never stops the notch's. The notch
+/// decides from each move whether the pointer is on its shape and whether
+/// its window takes clicks there; nothing runs while the pointer is still.
+pub fn watch_notch_pointer(on_move: Option<Box<dyn Fn(f64, f64) + Send + Sync>>) {
+    #[cfg(target_os = "macos")]
+    imp::watch_moves("notch", on_move);
     #[cfg(not(target_os = "macos"))]
     let _ = on_move;
 }
@@ -529,6 +524,14 @@ pub fn set_overlay_interactive(window: &tauri::WebviewWindow, interactive: bool)
     imp::set_overlay_interactive(window, interactive)
 }
 
+/// Lets the notch window take clicks (the pointer is on its visible shape) or
+/// pass them all through to the apps under it (everywhere else). The same
+/// window call as `set_overlay_interactive`, without touching the agent
+/// overlay's flag.
+pub fn set_notch_interactive(window: &tauri::WebviewWindow, interactive: bool) -> Result<(), PlatformError> {
+    imp::set_overlay_interactive(window, interactive)
+}
+
 /// Lets the speech bubble's panel take clicks or pass them all through (its
 /// leave is decoration only). The same window call as `set_overlay_interactive`
 /// on both systems, without touching the agent overlay's flag above.
@@ -560,6 +563,8 @@ pub enum PlatformError {
     MissingPermission(&'static str),
     #[error("that field is a password field, so FlowShip will not type into it")]
     SecureField,
+    /// Made only by the Windows code now (the Mac has every function).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     #[error("not supported on this system: {0}")]
     Unsupported(&'static str),
     #[error("{0}")]

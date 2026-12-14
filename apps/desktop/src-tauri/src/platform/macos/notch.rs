@@ -1,13 +1,11 @@
 //! The notch surface's native parts (macOS): the screen it sits on, its
-//! window's frame, the pointer coming onto it or leaving it, and display
-//! changes.
+//! window's frame, the pointer's moves, and display changes.
 //!
-//! The pointer is watched with one `NSTrackingArea` on the window's content
-//! view (mouse entered and exited, active always, the view's visible rect),
-//! so AppKit reports the two crossings whichever app is in front and
-//! FlowShip never has to ask where the pointer is. Nothing here runs while
-//! the pointer stays put: no timer, no polling. The area follows the window
-//! as it grows and shrinks.
+//! The pointer is watched with a global and a local `NSEvent` monitor for
+//! mouse moved and dragged (`watch_moves`), one pair per watcher (the notch,
+//! the pointer companion), so AppKit reports every move whichever app is in
+//! front, whether or not the notch window takes mouse events at that moment.
+//! Nothing here runs while the pointer stays put: no timer, no polling.
 //!
 //! Display changes come from `NSApplicationDidChangeScreenParametersNotification`.
 
@@ -16,9 +14,9 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use block2::RcBlock;
-use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol};
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::rc::autoreleasepool;
+use objc2::runtime::{AnyClass, AnyObject};
+use objc2::{MainThreadMarker, msg_send};
 use objc2_app_kit::{NSEvent, NSScreen};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
@@ -28,47 +26,10 @@ use super::{main_thread, overlay};
 const SCREEN_TIMEOUT: Duration = Duration::from_millis(300);
 /// The menu bar's height when the visible frame does not say (the menu bar hides itself).
 const MENU_BAR_FALLBACK: f64 = 24.0;
-/// NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect.
-const TRACKING_OPTIONS: usize = 0x01 | 0x80 | 0x200;
-
-type Hover = Box<dyn Fn(bool) + Send + Sync>;
-
-/// Who hears the pointer's crossings. One notch surface, so one listener.
-static HOVER: Mutex<Option<Hover>> = Mutex::new(None);
-/// The tracking area is added once per window.
-static TRACKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
-
-fn hover(inside: bool) {
-    if let Some(listener) = lock(&HOVER).as_ref() {
-        listener(inside);
-    }
-}
-
-define_class!(
-    // SAFETY: NSObject has no subclassing requirements, and this class adds no ivars.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "FlowShipNotchPointer"]
-    struct PointerOwner;
-
-    unsafe impl NSObjectProtocol for PointerOwner {}
-
-    impl PointerOwner {
-        #[unsafe(method(mouseEntered:))]
-        fn mouse_entered(&self, _event: &NSEvent) {
-            hover(true);
-        }
-
-        #[unsafe(method(mouseExited:))]
-        fn mouse_exited(&self, _event: &NSEvent) {
-            hover(false);
-        }
-    }
-);
 
 /* ------------------------------------------------------------- the screen */
 
@@ -136,46 +97,6 @@ pub(crate) fn place_overlay(window: &tauri::WebviewWindow, x: f64, y: f64, width
     })
 }
 
-/* --------------------------------------------------------- the pointer */
-
-pub(crate) fn track_pointer(window: &tauri::WebviewWindow, on_change: Hover) -> Result<(), PlatformError> {
-    *lock(&HOVER) = Some(on_change);
-    let label = window.label().to_string();
-    if lock(&TRACKED).contains(&label) {
-        return Ok(());
-    }
-    let target = window.clone();
-    overlay::run_on_main_and_wait(window, move || {
-        let mtm = MainThreadMarker::new().ok_or_else(|| PlatformError::Other("not on the main thread".into()))?;
-        let ns_window = target.ns_window().map_err(|e| PlatformError::Other(format!("no window: {e}")))?;
-        if ns_window.is_null() {
-            return Err(PlatformError::Other("no window".into()));
-        }
-        let class = AnyClass::get(c"NSTrackingArea").ok_or_else(|| PlatformError::Other("no NSTrackingArea".into()))?;
-        // SAFETY: live AppKit objects on the main thread. The area is made with
-        // alloc and init (+1), handed to the view (which keeps it), and our
-        // reference is released when `area` drops. NSTrackingArea does not
-        // keep its owner, so the owner is kept for the life of the app.
-        unsafe {
-            let ns_window: &AnyObject = &*ns_window.cast::<AnyObject>();
-            let content: *mut AnyObject = msg_send![ns_window, contentView];
-            if content.is_null() {
-                return Err(PlatformError::Other("the window has no content view".into()));
-            }
-            let content: &AnyObject = &*content;
-            let owner: Retained<PointerOwner> = msg_send![PointerOwner::alloc(mtm), init];
-            let bounds: NSRect = msg_send![content, bounds];
-            let allocated: *mut AnyObject = msg_send![class, alloc];
-            let made: *mut AnyObject = msg_send![allocated, initWithRect: bounds, options: TRACKING_OPTIONS, owner: &*owner, userInfo: ptr::null::<AnyObject>()];
-            let area = Retained::from_raw(made).ok_or_else(|| PlatformError::Other("could not make the tracking area".into()))?;
-            let _: () = msg_send![content, addTrackingArea: &*area];
-            std::mem::forget(owner);
-        }
-        lock(&TRACKED).push(target.label().to_string());
-        Ok(())
-    })
-}
-
 /* ------------------------------------------------------ display changes */
 
 pub(crate) fn on_screens_changed(callback: Box<dyn Fn() + Send + Sync>) {
@@ -202,20 +123,23 @@ pub(crate) fn on_screens_changed(callback: Box<dyn Fn() + Send + Sync>) {
 /// NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged.
 const MOVE_MASK: u64 = (1 << 5) | (1 << 6) | (1 << 7) | (1 << 27);
 
-/// The two monitors while they are installed (raw pointers, owned by AppKit until removed).
-static MOVE_MONITORS: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+/// The monitors while they are installed, by watcher (raw pointers, owned by AppKit until removed).
+static MOVE_MONITORS: Mutex<Vec<(&'static str, usize, usize)>> = Mutex::new(Vec::new());
 
 type Moves = Box<dyn Fn(f64, f64) + Send + Sync>;
 
 /// Calls `on_move` with the pointer's position (points from the main
 /// display's top-left) each time the pointer moves anywhere, or stops when
-/// None. A global monitor hears moves over other apps and a local one over
-/// FlowShip's own windows; mouse moves need no permission. Between moves
-/// nothing runs, and nothing at all once stopped.
-pub(crate) fn watch_moves(on_move: Option<Moves>) {
+/// None. `who` names the watcher (the notch, the companion): each has its own
+/// pair of monitors, so one stopping never stops the other. A global monitor
+/// hears moves over other apps and a local one over FlowShip's own windows;
+/// mouse moves need no permission. Between moves nothing runs, and nothing at
+/// all once stopped.
+pub(crate) fn watch_moves(who: &'static str, on_move: Option<Moves>) {
     main_thread::spawn_on_main(move || {
         let Some(class) = AnyClass::get(c"NSEvent") else { return };
         let mut installed = lock(&MOVE_MONITORS);
+        let at = installed.iter().position(|(name, _, _)| *name == who);
         // SAFETY: +addGlobalMonitorForEventsMatchingMask:handler:,
         // +addLocalMonitorForEventsMatchingMask:handler: and +removeMonitor:
         // on the main thread; AppKit copies each block and keeps each monitor
@@ -223,13 +147,14 @@ pub(crate) fn watch_moves(on_move: Option<Moves>) {
         unsafe {
             match on_move {
                 None => {
-                    if let Some((global, local)) = installed.take() {
+                    if let Some(at) = at {
+                        let (_, global, local) = installed.remove(at);
                         let _: () = msg_send![class, removeMonitor: global as *mut AnyObject];
                         let _: () = msg_send![class, removeMonitor: local as *mut AnyObject];
                     }
                 }
                 Some(on_move) => {
-                    if installed.is_some() {
+                    if at.is_some() {
                         return;
                     }
                     let on_move = std::sync::Arc::new(on_move);
@@ -250,7 +175,7 @@ pub(crate) fn watch_moves(on_move: Option<Moves>) {
                     let global: *mut AnyObject = msg_send![class, addGlobalMonitorForEventsMatchingMask: MOVE_MASK, handler: &*global_block];
                     let local: *mut AnyObject = msg_send![class, addLocalMonitorForEventsMatchingMask: MOVE_MASK, handler: &*local_block];
                     if !global.is_null() && !local.is_null() {
-                        *installed = Some((global as usize, local as usize));
+                        installed.push((who, global as usize, local as usize));
                     }
                 }
             }

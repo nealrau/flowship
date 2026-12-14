@@ -156,7 +156,10 @@ const APPROVAL_PATHS = [
  * commands (notch_typing, notch_ask) are left out on purpose.
  */
 const NOTCH_QUIET = [
-  { file: 'notch.rs', fns: ['start', 'create', 'show_once', 'notch_ready', 'notch_trace', 'screens_changed', 'surface', 'fit', 'place', 'idle_frame', 'parse_demo', 'demo_from_args', 'voice_level', 'notch_surface', 'notch_place', 'notch_region', 'hover_step', 'contains', 'tell', 'watch_pointer', 'dismiss'] },
+  {
+    file: 'notch.rs',
+    fns: ['start', 'create', 'show_once', 'notch_ready', 'notch_trace', 'notch_motion', 'motion_line', 'screens_changed', 'surface', 'place', 'surface_frame', 'shape_bounds', 'parse_demo', 'demo_from_args', 'voice_level', 'notch_surface', 'notch_region', 'hover_step', 'clicks_step', 'on_shape', 'contains', 'tell', 'set_clicks', 'pointer_at', 'moved', 'watch_pointer', 'dismiss'],
+  },
   { file: 'platform/macos/notch.rs', fns: null },
   // Flow's pointer companion: it follows the notch and never takes the keyboard or a click.
   { file: 'companion.rs', fns: null },

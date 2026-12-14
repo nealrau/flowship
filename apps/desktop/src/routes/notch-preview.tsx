@@ -5,16 +5,22 @@
  * shapes can be measured against the camera housing and the screen's edges.
  * The lines in the chat are samples for the preview; the app shows only what
  * Flow really said. /notch runs the live page on the mock bridge.
+ *
+ * At the top, the stress check: the hover turned on and off 12 times, 120 ms
+ * apart, on the real notch view in its fixed window, with a readout of what
+ * moved (stable data-testid names, for the lead's browser pane). It runs only
+ * when its button is pressed.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { SAMPLE_NOTCH_SCREEN, SAMPLE_PLAIN_SCREEN, type NotchScreen } from '@/bridge/areas/ghost';
 import { emptyFeed, type NotchFeed } from '@/components/notch/feed';
-import { layoutFor, outlineOf, outlinePath, type NotchActivity, type NotchLayout } from '@/components/notch/geometry';
-import { displayOf } from '@/components/notch/machine';
+import { layoutFor, outlineOf, outlinePath, surfaceFrame, type NotchActivity, type NotchLayout } from '@/components/notch/geometry';
+import { HoverMachine, displayOf } from '@/components/notch/machine';
+import type { MotionReport, ShapeMotion } from '@/components/notch/motion';
 import { COMPANION_OFFSET, CompanionMark } from '@/components/notch/companion';
 import { NotchView } from '@/components/notch/notch-view';
 import { ghostRogueWarning } from '@/routes/main/agent/execution';
-import { BrowserScreen } from './notch';
+import { BrowserScreen, regionOf } from './notch';
 
 interface Case {
   name: string;
@@ -171,21 +177,22 @@ function Shot({ screen, c, variant }: { screen: NotchScreen; c: Case; variant: s
   const layout = layoutFor(screen, { activity: display === 'card' ? 'working' : c.activity, open: c.open });
   const compact = layoutFor(screen, { activity: display === 'card' ? 'working' : c.activity === 'speaking' ? 'speaking' : 'listening', open: false });
   const panel = layoutFor(screen, { activity: c.activity, open: true });
+  const win = surfaceFrame(screen);
   const noop = () => {};
   return (
     <figure ref={ref} className="flex flex-col gap-1" data-preview-case={`${variant}: ${c.name}`}>
       <figcaption className="px-4 font-pixel text-[13px] text-ink">
         {variant}: {c.name}
         <span className="ml-2 text-ink-muted">
-          shape {layout.shape.width} by {layout.shape.height}, ears {layout.shape.ear}, corners {layout.shape.radius}, window {layout.frame.width} by {layout.frame.height} at x {layout.frame.x}
+          shape {layout.shape.width} by {layout.shape.height}, ears {layout.shape.ear}, corners {layout.shape.radius}, window {win.width} by {win.height} at x {win.x} (the same in every state)
         </span>
         <Audit target={ref} />
       </figcaption>
-      <BrowserScreen screen={screen} frame={layout.frame} label={`${variant}: ${c.name}`}>
+      <BrowserScreen screen={screen} frame={win} label={`${variant}: ${c.name}`}>
         <NotchView
           layout={layout}
-          box={{ width: layout.frame.width, height: layout.frame.height }}
-          motion="none"
+          box={{ width: win.width, height: win.height }}
+          still
           compact={compact}
           panel={panel}
           feed={c.feed}
@@ -216,6 +223,183 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+/** The stress check's toggles. */
+export const STRESS_TOGGLES = 12;
+export const STRESS_EVERY_MS = 120;
+
+interface StressResult {
+  state: 'ready' | 'running' | 'done';
+  transitions: number;
+  maxInFlight: number;
+  windowMoves: number;
+  longestFrameMs: number;
+  /** The shape came to rest exactly on the last state asked for. */
+  settled: boolean;
+  reports: MotionReport[];
+}
+
+const READY: StressResult = { state: 'ready', transitions: 0, maxInFlight: 0, windowMoves: 0, longestFrameMs: 0, settled: false, reports: [] };
+
+export function stressPasses(r: StressResult): boolean {
+  return r.state === 'done' && r.maxInFlight === 1 && r.windowMoves === 0 && r.settled && r.transitions > 0;
+}
+
+/**
+ * The stress check: the real notch view in its fixed window on the 14-inch
+ * screen, the hover turned on and off STRESS_TOGGLES times STRESS_EVERY_MS
+ * apart. Straight (the default), each toggle opens or closes the panel at
+ * once, so the shape turns back mid-way every time; through the hover timers
+ * (90 ms to open, 450 ms to close) it plays what the app does. The readout:
+ * transitions started, the most animations in flight at once (1 is right),
+ * the window's moves (0 is right, measured from its box on every frame), the
+ * longest frame, and PASS when those hold and the shape rests on the last
+ * state asked for.
+ */
+function Stress() {
+  const screen = SAMPLE_NOTCH_SCREEN;
+  const win = surfaceFrame(screen);
+  const [open, setOpen] = useState(false);
+  const [timers, setTimers] = useState(false);
+  const [result, setResult] = useState<StressResult>(READY);
+  const motion = useRef<ShapeMotion | null>(null);
+  const reports = useRef<MotionReport[]>([]);
+  const screenRef = useRef<HTMLDivElement | null>(null);
+  const hover = useRef<HoverMachine | null>(null);
+  if (!hover.current) hover.current = new HoverMachine(setOpen);
+  useEffect(() => () => hover.current?.dispose(), []);
+  const layout = layoutFor(screen, { activity: 'idle', open });
+  const noop = () => {};
+
+  const run = () => {
+    if (result.state === 'running') return;
+    const m = motion.current;
+    const box = screenRef.current?.querySelector<HTMLElement>('[data-notch-window]');
+    if (!m || !box) return;
+    if (!timers) hover.current!.close();
+    m.resetStats();
+    reports.current = [];
+    setResult({ ...READY, state: 'running' });
+    const outer = screenRef.current!;
+    const where = () => {
+      const a = box.getBoundingClientRect();
+      const b = outer.getBoundingClientRect();
+      return `${a.left - b.left} ${a.top - b.top} ${a.width} ${a.height}`;
+    };
+    const first = where();
+    let moves = 0;
+    let lastPlace = first;
+    let longest = 0;
+    let last = performance.now();
+    let sampling = true;
+    const sample = (at: number) => {
+      longest = Math.max(longest, at - last);
+      last = at;
+      const now = where();
+      if (now !== lastPlace) {
+        moves++;
+        lastPlace = now;
+      }
+      if (sampling) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    let k = 0;
+    let wantOpen = false;
+    const toggle = () => {
+      wantOpen = k % 2 === 0;
+      if (timers) {
+        if (wantOpen) hover.current!.enter();
+        else hover.current!.leave();
+      } else setOpen(wantOpen);
+      k++;
+      if (k < STRESS_TOGGLES) window.setTimeout(toggle, STRESS_EVERY_MS);
+      else window.setTimeout(finish, 60);
+    };
+    const finish = () => {
+      // Wait for the hover timers and the shape to come to rest.
+      if (m.moving || (timers && hover.current!.open !== wantOpen)) {
+        window.setTimeout(finish, 50);
+        return;
+      }
+      sampling = false;
+      const target = outlineOf(layoutFor(screen, { activity: 'idle', open: wantOpen }).shape);
+      const at = m.current;
+      const settled = (['width', 'height', 'top', 'radius', 'ear'] as const).every((key) => Math.abs(at[key] - target[key]) < 0.01);
+      setResult({ state: 'done', transitions: m.started + m.redirected, maxInFlight: m.maxInFlight, windowMoves: moves, longestFrameMs: Math.round(longest * 10) / 10, settled, reports: [...reports.current] });
+    };
+    toggle();
+  };
+
+  const pass = stressPasses(result);
+  const cell = 'flex flex-col gap-0.5 border border-rule px-2 py-1';
+  return (
+    <section className="flex flex-col gap-3 px-4" data-notch-stress>
+      <div className="flex flex-wrap items-center gap-4 text-[14px] text-ink">
+        <button type="button" className="border border-ink px-3 py-1 font-pixel text-[13px] disabled:opacity-50" onClick={run} disabled={result.state === 'running'} data-testid="notch-stress">
+          Run the stress check: {STRESS_TOGGLES} hover toggles, {STRESS_EVERY_MS} ms apart
+        </button>
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={timers} onChange={(e) => setTimers(e.target.checked)} disabled={result.state === 'running'} data-testid="notch-stress-timers" />
+          Through the hover timers (90 ms to open, 450 ms to close), as the app does
+        </label>
+      </div>
+      <dl className="grid grid-cols-6 gap-2 text-[13px] text-ink" data-testid="notch-stress-readout" data-state={result.state}>
+        <div className={cell}>
+          <dt className="text-ink-muted">Transitions started</dt>
+          <dd data-testid="notch-stress-transitions">{result.transitions}</dd>
+        </div>
+        <div className={cell}>
+          <dt className="text-ink-muted">Animations in flight, most at once (1)</dt>
+          <dd data-testid="notch-stress-inflight">{result.maxInFlight}</dd>
+        </div>
+        <div className={cell}>
+          <dt className="text-ink-muted">Window moves (0)</dt>
+          <dd data-testid="notch-stress-moves">{result.windowMoves}</dd>
+        </div>
+        <div className={cell}>
+          <dt className="text-ink-muted">Longest frame</dt>
+          <dd data-testid="notch-stress-longest">{result.longestFrameMs} ms</dd>
+        </div>
+        <div className={cell}>
+          <dt className="text-ink-muted">At rest on the last state</dt>
+          <dd data-testid="notch-stress-settled">{result.state === 'done' ? (result.settled ? 'yes' : 'no') : '-'}</dd>
+        </div>
+        <div className={cell}>
+          <dt className="text-ink-muted">Result</dt>
+          <dd className={result.state !== 'done' ? '' : pass ? 'text-moss' : 'text-live'} data-testid="notch-stress-result">
+            {result.state === 'done' ? (pass ? 'PASS' : 'FAIL') : result.state === 'running' ? 'Running' : 'Not run'}
+          </dd>
+        </div>
+      </dl>
+      <p className="text-[13px] text-ink-muted" data-testid="notch-stress-log">
+        {result.reports.length ? result.reports.map((r) => `${r.to} in ${r.ms} ms, ${r.frames} frames, longest ${Math.round(r.longestMs)} ms${r.retargets ? `, turned ${r.retargets} times` : ''}`).join('; ') : 'Each finished movement shows here, as the app writes it to its log.'}
+      </p>
+      <div ref={screenRef}>
+        <BrowserScreen screen={screen} frame={win} region={regionOf(layout)} label="Stress">
+          <NotchView
+            layout={layout}
+            box={{ width: win.width, height: win.height }}
+            motionRef={motion}
+            onMotion={(r) => reports.current.push(r)}
+            compact={layoutFor(screen, { activity: 'listening', open: false })}
+            panel={layoutFor(screen, { activity: 'idle', open: true })}
+            feed={chat}
+            activity="idle"
+            open={open}
+            micLevel={level}
+            voiceLevel={level}
+            display={open ? 'open' : 'idle'}
+            onSettings={noop}
+            onStop={noop}
+            onUseNow={noop}
+            onQuiet={noop}
+            field={{ mode: 'ask', draft: '', onDraft: noop, onDown: noop, onSubmit: noop, onKeyDown: noop, onBlur: noop }}
+          />
+        </BrowserScreen>
+      </div>
+    </section>
+  );
+}
+
 export function NotchPreview() {
   return (
     <main className="flex min-h-screen flex-col gap-10 bg-paper py-6" style={{ width: Math.max(SAMPLE_NOTCH_SCREEN.width, 1512) }}>
@@ -223,6 +407,9 @@ export function NotchPreview() {
         <h1 className="font-display text-[28px] text-ink">The notch</h1>
         <p className="text-[14px] text-ink-muted">Each state at full size on a 1512 point wide screen. The live page, on the mock bridge, is at /notch (add ?notch=plain for a screen without a notch).</p>
       </header>
+      <Group title="The stress check">
+        <Stress />
+      </Group>
       <Group title="Flow beside the pointer">
         <p className="px-4 text-[14px] text-ink-muted">Drawn on the overlay, which never takes a click. At rest beside the pointer, with a line in its bubble, and pointing at a place with a label. The grey arrow stands for the pointer.</p>
         <div className="relative mx-4 h-[180px] overflow-hidden bg-[#c9c4bb]" style={{ width: 1480 }} data-preview-companion>

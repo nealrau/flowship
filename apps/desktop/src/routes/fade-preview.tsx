@@ -17,7 +17,8 @@ import { ENTER, ENTER_TOTAL, EXIT, EXIT_TOTAL, REDUCED_ENTER, REDUCED_EXIT, STAG
 import { Ring } from '@/components/agent-overlay';
 import { COMPANION_OFFSET, CompanionMark } from '@/components/notch/companion';
 import { emptyFeed } from '@/components/notch/feed';
-import { GROW_MS, SHRINK_MS, layoutFor, mixOutline, outlineOf, springAt, type NotchLayout } from '@/components/notch/geometry';
+import { layoutFor, outlineOf, surfaceFrame, type NotchLayout } from '@/components/notch/geometry';
+import { outlineAt } from '@/components/notch/motion';
 import { NotchView } from '@/components/notch/notch-view';
 
 const SCREEN = SAMPLE_NOTCH_SCREEN;
@@ -45,14 +46,17 @@ export function totalOf({ exit, reduced }: FadeFrameOptions): number {
   return exit ? EXIT_TOTAL : ENTER_TOTAL;
 }
 
-/** The notch's shape at `t`: its spring from idle to listening (or back), as Step 2 plays it. */
+/** The notch's shape at `t`: its spring from idle to listening (or back), the one the page plays (motion.ts). */
 function notchAt(t: number, { exit, reduced }: FadeFrameOptions): NotchLayout {
-  const idle = layoutFor(SCREEN, { activity: 'idle', open: false });
+  const idle = outlineOf(layoutFor(SCREEN, { activity: 'idle', open: false }).shape);
   const wings = layoutFor(SCREEN, { activity: 'listening', open: false });
-  const k = reduced ? (exit ? 0 : 1) : exit ? 1 - springAt(t / SHRINK_MS, 0.92) : springAt(t / GROW_MS, 0.72);
-  const o = mixOutline(outlineOf(idle.shape), outlineOf(wings.shape), k);
+  const to = outlineOf(wings.shape);
+  const o = reduced ? (exit ? idle : to) : exit ? outlineAt(to, idle, t) : outlineAt(idle, to, t);
   return { ...wings, shape: { ...wings.shape, ...o } };
 }
+
+/** The notch window: fixed, as the app makes it. */
+const WINDOW = surfaceFrame(SCREEN);
 
 /** A plain desktop: a menu bar, the camera housing, two windows. */
 function Desktop({ children }: { children: ReactNode }) {
@@ -107,11 +111,11 @@ export function FadeFrame({ t, options }: { t: number; options: FadeFrameOptions
       <div className="pointer-events-none absolute inset-0" style={layer('ring', { transform: 'translateZ(0)' })} data-fade-frame="ring" data-opacity={o.ring.toFixed(3)}>
         <Ring w={W} h={H} reduced={options.reduced} notch={SCREEN.notch} rainbow={false} calm breathe={false} />
       </div>
-      <div className="absolute" style={{ left: notch.frame.x, top: notch.frame.y, width: notch.frame.width, height: notch.frame.height }} data-fade-frame="notch" data-opacity={o.notch.toFixed(3)}>
+      <div className="absolute" style={{ left: WINDOW.x, top: WINDOW.y, width: WINDOW.width, height: WINDOW.height }} data-fade-frame="notch" data-opacity={o.notch.toFixed(3)}>
         <NotchView
           layout={notch}
-          box={{ width: notch.frame.width, height: notch.frame.height }}
-          motion="none"
+          box={{ width: WINDOW.width, height: WINDOW.height }}
+          still
           compact={compact}
           panel={panel}
           feed={{ ...emptyFeed, bubble: 'listening' }}

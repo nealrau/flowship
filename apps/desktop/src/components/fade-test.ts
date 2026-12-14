@@ -1,6 +1,6 @@
 /*
- * The fade test on a page (`flowship --fade-test N`, src-tauri fade_test.rs):
- * the app tells each overlay page to enter and leave Agent mode N times; the
+ * The fade test on a page (`flowship --fade-test`, src-tauri fade_test.rs):
+ * the app tells each overlay page to enter and leave Agent mode once; the
  * page puts its real elements on (the overlay: the ring; the notch: its
  * listening wings, which bring the companion), and times every frame of each
  * fade with requestAnimationFrame. It starts no task and opens no microphone.
@@ -8,6 +8,10 @@
  * A measurement starts with the first fade that starts on the page, follows
  * any that start during it, and ends with the first frame after the last one
  * is over. Its report goes back to the app, which writes the table.
+ *
+ * The page ends its part by itself if the app's next word does not come
+ * within PHASE_LIMIT_MS (the app stopped, or an event was lost), so nothing
+ * the test showed can stay on screen.
  */
 import { useSyncExternalStore } from 'react';
 import { bridge } from '@/bridge';
@@ -24,6 +28,14 @@ interface TestState {
 }
 
 let state: TestState = { active: false, on: false, run: 0 };
+/** The longest wait for the app's next phase before the page ends the test by itself. The app's longest gap is 1.3 s. */
+export const PHASE_LIMIT_MS = 5000;
+let limit: ReturnType<typeof setTimeout> | null = null;
+/** Ends the test on this page after PHASE_LIMIT_MS without a word from the app (re-armed on each phase). */
+function armLimit(active: boolean) {
+  if (limit !== null) clearTimeout(limit);
+  limit = active ? setTimeout(() => set({ active: false, on: false }), PHASE_LIMIT_MS) : null;
+}
 const listeners = new Set<() => void>();
 const set = (next: Partial<TestState>) => {
   state = { ...state, ...next };
@@ -91,6 +103,7 @@ export function listenFadeTest(window: 'overlay' | 'notch'): void {
     if (state.active) measure(on, end, window);
   });
   bridge.on('fade-test', (phase: FadeTestPhase) => {
+    armLimit(phase.phase !== 'end');
     switch (phase.phase) {
       case 'begin':
         // The page's own frame interval at rest, before the first run. A frame loop runs while the test does.

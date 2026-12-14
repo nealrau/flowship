@@ -1,11 +1,18 @@
-//! `flowship --fade-test N` (Step 4): times every frame of the Agent-mode
-//! fade on the installed app's real overlays, N times in and out.
+//! `flowship --fade-test` (Step 4): times every frame of the Agent-mode fade
+//! on the installed app's real overlays, once in and once out.
+//!
+//! One pass, whatever number follows the flag (`MAX_RUNS`): the test puts
+//! the ring, the notch's wings and the companion on the person's real screen,
+//! so it must stay short, end by itself, take down what it showed, and never
+//! repeat. A hand-over the app has already run (the same id) is ignored, and
+//! each page ends its part by itself if the app's last word never comes
+//! (components/fade-test.ts).
 //!
 //! The command itself starts nothing: it hands `--fade-test-run N <id>` to
 //! the running FlowShip (through the single-instance plugin, like `--notch`)
 //! and waits for the result file in FlowShip's logs folder, then prints it.
 //! The running app tells the overlay page and the notch page to enter Agent
-//! mode and leave it N times (`fade-test` events): the overlay puts the ring
+//! mode and leave it once (`fade-test` events): the overlay puts the ring
 //! up, the notch shows its listening wings, and the wings bring the pointer
 //! companion, the same paths as fn and Control. No task starts and the
 //! microphone stays closed. Each page times its fades with
@@ -28,8 +35,9 @@ use tauri::{AppHandle, Emitter, Manager};
 pub const FLAG: &str = "--fade-test";
 const RUN_FLAG: &str = "--fade-test-run";
 /// Runs when the command line gives no number.
-pub const DEFAULT_RUNS: u32 = 20;
-pub const MAX_RUNS: u32 = 100;
+pub const DEFAULT_RUNS: u32 = 1;
+/// The most runs, whatever the command line asks: one pass.
+pub const MAX_RUNS: u32 = 1;
 /// Before the first run: each page times its frames at rest.
 const REST: Duration = Duration::from_millis(1200);
 /// Agent mode on: the entrance (420 ms) and a moment fully in.
@@ -60,6 +68,8 @@ pub struct Report {
 pub struct FadeTestState {
     running: AtomicBool,
     reports: Mutex<Vec<Report>>,
+    /// The hand-overs already run: the same one again does nothing.
+    seen: Mutex<Vec<String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -75,7 +85,7 @@ struct Phase {
 
 /* ------------------------------------------------------- the command line */
 
-/// `--fade-test [N]`: how many runs. None when the flag is not there.
+/// `--fade-test [N]`: how many runs, at most `MAX_RUNS` (one). None when the flag is not there.
 pub fn parse(args: &[String]) -> Option<u32> {
     let at = args.iter().position(|a| a == FLAG)?;
     let runs = args.get(at + 1).and_then(|s| s.parse::<u32>().ok()).unwrap_or(DEFAULT_RUNS);
@@ -119,7 +129,10 @@ pub fn from_args(args: &[String]) -> Option<i32> {
             return Some(2);
         }
     };
-    println!("Fade test: {runs} runs on the running FlowShip, about {} seconds. The ring will show on the screen.", (REST + (ON_FOR + OFF_FOR) * runs).as_secs());
+    if args.iter().skip_while(|a| a.as_str() != FLAG).nth(1).and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n > MAX_RUNS) {
+        println!("The fade test runs once, whatever number is given.");
+    }
+    println!("Fade test: one pass on the running FlowShip, about {} seconds. The ring will show on the screen and then go.", (REST + (ON_FOR + OFF_FOR) * runs + TAIL).as_secs_f64().ceil());
     // The hand-over: a second launch with the run flag; the single-instance plugin passes it to the running app and exits.
     if let Err(e) = flowship_mcp::process::command(exe).arg(RUN_FLAG).arg(runs.to_string()).arg(&id).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
         println!("Could not reach FlowShip: {e}");
@@ -158,6 +171,11 @@ pub fn start_from_args(app: &AppHandle, args: &[String], first_launch: bool) -> 
 
 async fn run(app: AppHandle, runs: u32, id: String) {
     let Some(state) = app.try_state::<FadeTestState>() else { return };
+    let runs = runs.clamp(1, MAX_RUNS);
+    if !first_time(&mut lock(&state.seen), &id) {
+        log::info!("fade test: {id} has already run; not again");
+        return;
+    }
     let file = result_file(&id);
     if state.running.swap(true, Ordering::SeqCst) {
         let _ = std::fs::write(&file, "Another fade test is running.\nRESULT FAIL\n");
@@ -194,6 +212,18 @@ async fn run(app: AppHandle, runs: u32, id: String) {
         log::warn!("fade test: could not write the result: {e}");
     }
     state.running.store(false, Ordering::SeqCst);
+}
+
+/// True the first time a hand-over's id is seen; it is remembered (the last 16).
+pub fn first_time(seen: &mut Vec<String>, id: &str) -> bool {
+    if seen.iter().any(|s| s == id) {
+        return false;
+    }
+    if seen.len() >= 16 {
+        seen.remove(0);
+    }
+    seen.push(id.to_string());
+    true
 }
 
 /// The result: a row per fade, a summary per page and direction, and PASS or FAIL.
@@ -256,13 +286,16 @@ mod tests {
     }
 
     #[test]
-    fn the_command_line_asks_for_runs() {
-        assert_eq!(parse(&args("flowship --fade-test 20")), Some(20));
-        assert_eq!(parse(&args("flowship --fade-test")), Some(DEFAULT_RUNS));
-        assert_eq!(parse(&args("flowship --fade-test 100000")), Some(MAX_RUNS));
-        assert_eq!(parse(&args("flowship --fade-test 0")), Some(1));
+    fn the_command_line_runs_one_pass_whatever_number_is_given() {
+        assert_eq!((DEFAULT_RUNS, MAX_RUNS), (1, 1));
+        for line in ["flowship --fade-test", "flowship --fade-test 20", "flowship --fade-test 100000", "flowship --fade-test 0", "flowship --fade-test -5", "flowship --fade-test many"] {
+            assert_eq!(parse(&args(line)), Some(1), "{line}");
+        }
         assert_eq!(parse(&args("flowship --layers")), None);
-        assert_eq!(parse_run(&args("flowship --fade-test-run 5 123-456")), Some((5, "123-456".into())));
+        // A hand-over asking for more is clamped too.
+        assert_eq!(parse_run(&args("flowship --fade-test-run 5 123-456")), Some((1, "123-456".into())));
+        // Roughly four seconds on screen, then it is over.
+        assert!(REST + (ON_FOR + OFF_FOR) * MAX_RUNS + TAIL <= Duration::from_secs(4));
         assert_eq!(parse_run(&args("flowship --fade-test-run 5 ../../x")), None);
         assert_eq!(parse_run(&args("flowship --fade-test-run 5")), None);
         // The hand-over is not the command again.
@@ -291,6 +324,24 @@ mod tests {
         let missing: Vec<Report> = all.iter().filter(|r| !(r.window == "notch" && r.dir == "exit" && r.run == 1)).cloned().collect();
         let text = table(&missing, 2, None, Duration::from_secs(4));
         assert!(text.contains("RESULT FAIL") && text.contains("notch exit: 1 of 2 runs"), "{text}");
+    }
+
+    #[test]
+    fn a_hand_over_runs_once_and_never_again() {
+        let mut seen = Vec::new();
+        assert!(first_time(&mut seen, "1-2"));
+        assert!(!first_time(&mut seen, "1-2"), "the same hand-over again does nothing");
+        assert!(first_time(&mut seen, "1-3"));
+        for i in 0..40 {
+            first_time(&mut seen, &format!("x-{i}"));
+        }
+        assert!(seen.len() <= 16);
+        // The run loop is bounded by the clamp, ends with the end phase, and the end hides what it showed on each page.
+        let src = include_str!("fade_test.rs");
+        let code = src.split("#[cfg(test)]").next().unwrap();
+        let run = code.split("async fn run(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(run.contains("let runs = runs.clamp(1, MAX_RUNS);") && run.contains("for run in 0..runs") && run.contains("phase: \"end\""));
+        assert!(!run.contains("loop {"), "no open-ended loop");
     }
 
     #[test]

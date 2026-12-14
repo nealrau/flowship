@@ -7,7 +7,8 @@ import { overlayScreen, overlaySurface } from '@/components/agent-overlay';
 import { demoFeed, voiceLevel } from '@/routes/notch';
 import { NotchController, type NotchPorts } from './controller';
 import { emptyFeed, reduce, signalsOf, workLine, workSentence, type FeedEvent, type NotchFeed } from './feed';
-import { BUBBLE_TOP, EDGE, IDLE_GROW, IDLE_LIP, OPEN_WIDTH, RADII, WING, holds, inside, layoutFor, mixOutline, outlineOf, outlinePath, outlinePolygon, springAt, unionFrame, variantOf, type NotchLayout } from './geometry';
+import { BUBBLE_TOP, EDGE, IDLE_INSET, IDLE_LIP, OPEN_WIDTH, RADII, SLACK, WING, centreOf, holds, inside, layoutFor, outlineOf, outlinePath, outlinePolygon, surfaceFrame, variantOf, type NotchLayout, type Outline } from './geometry';
+import { GROW, SHRINK, ShapeMotion, WATCHDOG_MS, outlineAt, type MotionClock, type MotionReport } from './motion';
 import { CLOSE_DELAY_MS, HoverMachine, OPEN_DELAY_MS, RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from './machine';
 import { NotchView, statusWord } from './notch-view';
 import { COMPANION_OFFSET, FLIGHT_MS, markAt, onOverlay } from './companion';
@@ -17,6 +18,8 @@ import overlaySource from '../agent-overlay.tsx?raw';
 import controllerSource from './controller.ts?raw';
 import viewSource from './notch-view.tsx?raw';
 import routeSource from '../../routes/notch.tsx?raw';
+import bridgeSource from '../../bridge/areas/ghost.ts?raw';
+import notchRustSource from '../../../src-tauri/src/notch.rs?raw';
 
 const MBP = SAMPLE_NOTCH_SCREEN;
 const PLAIN = SAMPLE_PLAIN_SCREEN;
@@ -375,15 +378,14 @@ describe('the notch geometry, from the screen', () => {
     expect(variantOf({ ...MBP, notch: { x: 0, width: 0, height: 0 } })).toBe('bubble');
   });
 
-  it('covers the camera housing when idle, a point larger, with its ears into the top edge', () => {
+  it('sits inside the camera housing when idle, with no ears, so nothing of it shows at rest', () => {
     const idle = layoutFor(MBP, { activity: 'idle', open: false });
-    expect(idle.shape).toMatchObject({ width: 185 + IDLE_GROW * 2, height: 32 + IDLE_GROW, top: 0, ear: RADII.notch.idle.ear, radius: RADII.notch.idle.lower });
-    // The window holds the shape and its two ears, centred on the notch.
-    expect(idle.frame.width).toBe(idle.shape.width + idle.shape.ear * 2);
+    expect(idle.shape).toMatchObject({ width: 185 - IDLE_INSET * 2, height: 32 - IDLE_INSET, top: 0, ear: 0, radius: RADII.notch.idle.lower });
+    // Centred on the notch.
     expect(idle.frame.x + idle.frame.width / 2).toBe(756);
     // A 16-inch Mac gets its own notch, not the 14-inch one.
     const sixteen = layoutFor(MBP16, { activity: 'idle', open: false });
-    expect(sixteen.shape).toMatchObject({ width: 180 + IDLE_GROW * 2, height: 37.5 + IDLE_GROW });
+    expect(sixteen.shape).toMatchObject({ width: 180 - IDLE_INSET * 2, height: 37.5 - IDLE_INSET });
     expect(sixteen.frame.x + sixteen.frame.width / 2).toBe(864);
   });
 
@@ -427,7 +429,7 @@ describe('the notch geometry, from the screen', () => {
     expect(forced.frame.x + forced.frame.width / 2).toBe(MBP.width / 2);
   });
 
-  it('keeps the window to the shape, so it takes clicks only where something is drawn', () => {
+  it("measures each shape's bounds: the shape and its ears, from the screen's top", () => {
     for (const screen of [MBP, PLAIN, MBP16])
       for (const activity of ['idle', 'listening', 'speaking', 'working'] as const)
         for (const open of [false, true]) {
@@ -437,17 +439,31 @@ describe('the notch geometry, from the screen', () => {
         }
   });
 
-  it('holds both shapes in one window while one turns into the other', () => {
-    const a = layoutFor(MBP, { activity: 'working', open: false }).frame;
-    const b = layoutFor(MBP, { activity: 'idle', open: true }).frame;
-    const u = unionFrame(MBP, a, b);
-    expect(holds(u, a) && holds(u, b)).toBe(true);
-    expect(holds(a, b)).toBe(false);
+  it('one window holds every shape, made once per screen: the same numbers as the app (notch.rs surface_frame)', () => {
+    expect(surfaceFrame(MBP)).toEqual({ x: 494, y: 0, width: 524, height: 268 });
+    expect(surfaceFrame(PLAIN)).toEqual({ x: 508, y: 0, width: 496, height: 236 });
+    expect(surfaceFrame(MBP16)).toEqual({ x: 602, y: 0, width: 524, height: 273.5 });
+    expect(notchRustSource).toContain('assert_eq!(surface_frame(&SAMPLE), Rect { x: 494.0, y: 0.0, width: 524.0, height: 268.0 });');
+    expect(notchRustSource).toContain('assert_eq!(surface_frame(&SAMPLE_PLAIN), Rect { x: 508.0, y: 0.0, width: 496.0, height: 236.0 });');
+    expect(notchRustSource).toContain('assert_eq!(surface_frame(&MBP16), Rect { x: 602.0, y: 0.0, width: 524.0, height: 273.5 });');
+    for (const screen of [MBP, PLAIN, MBP16]) {
+      const win = surfaceFrame(screen);
+      expect(win.x + win.width / 2).toBe(centreOf(screen));
+      // Every state, either variant, open or closed, with room for the spring's overshoot.
+      for (const bubble of [false, true])
+        for (const activity of ['idle', 'listening', 'speaking', 'working'] as const)
+          for (const open of [false, true]) {
+            const l = layoutFor(screen, { activity, open, bubble });
+            expect(holds(win, { ...l.frame, x: l.frame.x - SLACK, width: l.frame.width + SLACK * 2, height: l.frame.height + SLACK })).toBe(true);
+          }
+    }
   });
 
-  it('chooses corners in the ranges the owner gave: ears about 6 closed and 12 to 19 open, lower corners 10 to 14 closed and 24 to 32 open', () => {
+  it('chooses corners in the ranges the owner gave: ears about 6 closed and 12 to 19 open, lower corners 10 to 14 closed and 24 to 32 open; none at rest on a notch', () => {
+    for (const kind of ['wings', 'working'] as const) expect(RADII.notch[kind].ear).toBe(6);
+    // At rest the shape is inside the housing: an ear there would be the sliver beside it.
+    expect(RADII.notch.idle.ear).toBe(0);
     for (const kind of ['idle', 'wings', 'working'] as const) {
-      expect(RADII.notch[kind].ear).toBe(6);
       expect(RADII.notch[kind].lower).toBeGreaterThanOrEqual(10);
       expect(RADII.notch[kind].lower).toBeLessThanOrEqual(14);
     }
@@ -455,14 +471,6 @@ describe('the notch geometry, from the screen', () => {
     expect(RADII.notch.open.ear).toBeLessThanOrEqual(19);
     expect(RADII.notch.open.lower).toBeGreaterThanOrEqual(24);
     expect(RADII.notch.open.lower).toBeLessThanOrEqual(32);
-  });
-  it('springs: starts at 0, overshoots a little, ends at 1', () => {
-    const grow = Array.from({ length: 41 }, (_, i) => springAt(i / 40, 0.72));
-    expect(grow[0]).toBe(0);
-    expect(grow[40]).toBe(1);
-    expect(Math.max(...grow)).toBeGreaterThan(1);
-    expect(Math.max(...grow)).toBeLessThan(1.08);
-    expect(Math.max(...Array.from({ length: 41 }, (_, i) => springAt(i / 40, 0.92)))).toBeLessThan(1.01);
   });
 });
 
@@ -499,14 +507,14 @@ describe('the notch outline: rounded, never square', () => {
       expect(drawnAt(l, width - 0.3, height - 0.3)).toBe(false);
       // And its middle is drawn.
       expect(drawnAt(l, width / 2, l.shape.top + l.shape.height / 2)).toBe(true);
-      if (l.variant === 'notch') {
+      if (l.variant === 'notch' && l.shape.ear > 0) {
         // The top runs flush along the screen's edge, ears included...
         expect(drawnAt(l, l.shape.ear / 2, 0.2)).toBe(true);
         expect(drawnAt(l, width - l.shape.ear / 2, 0.2)).toBe(true);
         // ...and curves outward into it: under each ear, beside the body, nothing is drawn.
         expect(drawnAt(l, left - 0.5, l.shape.ear - 0.5)).toBe(false);
         expect(drawnAt(l, right + 0.5, l.shape.ear - 0.5)).toBe(false);
-      } else {
+      } else if (l.variant === 'bubble') {
         // The box is rounded at the top too.
         expect(drawnAt(l, left + 0.6, l.shape.top + 0.6)).toBe(false);
         expect(drawnAt(l, right - 0.6, l.shape.top + 0.6)).toBe(false);
@@ -514,40 +522,48 @@ describe('the notch outline: rounded, never square', () => {
     }
   });
 
-  it('covers the whole camera housing when idle, its own rounded corners included', () => {
+  it('lies inside the camera housing when idle, its rounded corners included, so no sliver shows beside it', () => {
     for (const screen of [MBP, MBP16]) {
       const l = layoutFor(screen, { activity: 'idle', open: false });
       const n = screen.notch!;
       const x0 = n.x - l.frame.x;
-      // The housing itself: a rectangle with lower corners of about 8 points.
+      // The housing: a rectangle with lower corners of about 8 points.
       const hr = 8;
-      for (let x = x0 + 0.25; x < x0 + n.width; x += 0.5)
-        for (let y = 0.25; y < n.height; y += 0.5) {
-          const dx = Math.max(0, Math.max(x0 + hr - x, x - (x0 + n.width - hr)));
-          const dy = Math.max(0, y - (n.height - hr));
-          if (dx > 0 && dy > 0 && Math.hypot(dx, dy) > hr) continue;
-          expect(drawnAt(l, x, y)).toBe(true);
-        }
+      const inHousing = (x: number, y: number) => {
+        if (x < x0 - 0.01 || x > x0 + n.width + 0.01 || y < -0.01 || y > n.height + 0.01) return false;
+        const dx = Math.max(0, Math.max(x0 + hr - x, x - (x0 + n.width - hr)));
+        const dy = Math.max(0, y - (n.height - hr));
+        return dx === 0 || dy === 0 || Math.hypot(dx, dy) <= hr + 0.01;
+      };
+      for (const [x, y] of outlinePolygon(l.frame.width, outlineOf(l.shape), l.variant, 48)) expect(inHousing(x, y)).toBe(true);
+      // And it fills the housing's middle, so growing out of it starts from the housing itself.
+      expect(drawnAt(l, x0 + n.width / 2, n.height / 2)).toBe(true);
+      expect(drawnAt(l, x0 + 1, 1)).toBe(true);
     }
   });
 
-  it('never goes square while it grows and shrinks: size and corners move together', () => {
+  it('never goes square while it grows, shrinks or turns back: size and corners move together on one spring', () => {
     const pairs: [NotchLayout, NotchLayout][] = [
       [layoutFor(MBP, { activity: 'idle', open: false }), layoutFor(MBP, { activity: 'idle', open: true })],
       [layoutFor(MBP, { activity: 'working', open: false }), layoutFor(MBP, { activity: 'listening', open: false })],
       [layoutFor(PLAIN, { activity: 'idle', open: false }), layoutFor(PLAIN, { activity: 'idle', open: true })],
     ];
     for (const [a, b] of pairs) {
-      const box = Math.max(a.frame.width, b.frame.width);
-      for (const damping of [0.72, 0.92])
-        for (let t = 0; t <= 1; t += 0.05) {
-          const o = mixOutline(outlineOf(a.shape), outlineOf(b.shape), springAt(t, damping));
+      const box = surfaceFrame(MBP).width;
+      for (const [from, to] of [
+        [a, b],
+        [b, a],
+      ] as const)
+        for (let t = 0; t <= 700; t += 20) {
+          const o = outlineAt(outlineOf(from.shape), outlineOf(to.shape), t);
           expect(o.radius).toBeGreaterThan(0);
           const poly = outlinePolygon(box, o, a.variant);
           const left = (box - o.width) / 2;
           const bottom = o.top + o.height;
-          expect(inside(poly, left + 0.6, bottom - 0.6)).toBe(false);
-          expect(inside(poly, left + o.width - 0.6, bottom - 0.6)).toBe(false);
+          if (o.radius >= 2) {
+            expect(inside(poly, left + 0.6, bottom - 0.6)).toBe(false);
+            expect(inside(poly, left + o.width - 0.6, bottom - 0.6)).toBe(false);
+          }
           expect(inside(poly, box / 2, o.top + o.height / 2)).toBe(true);
         }
     }
@@ -559,7 +575,7 @@ describe('the notch outline: rounded, never square', () => {
       <NotchView
         layout={l}
         box={{ width: l.frame.width, height: l.frame.height }}
-        motion="none"
+        still
         compact={l}
         panel={layoutFor(MBP, { activity: 'working', open: true })}
         feed={{ ...emptyFeed, work: { active: true, mode: 'watch', since: 1, planId: 'p1' }, label: 'Opening Safari' }}
@@ -680,7 +696,7 @@ describe('the notch view', () => {
       <NotchView
         layout={layout}
         box={{ width: layout.frame.width, height: layout.frame.height }}
-        motion="none"
+        still
         compact={layoutFor(screen, { activity: activity === 'idle' ? 'listening' : activity, open: false })}
         panel={layoutFor(screen, { activity, open: true })}
         feed={feed}
@@ -808,5 +824,220 @@ describe('the pointer companion', () => {
     expect(companionSource).not.toMatch(/@tauri-apps\/api\/(window|webviewWindow)|focus\(/);
     // It is drawn on the overlay, which is made click-through and never focusable (agent/overlay.rs, checked by check-no-focus-steal).
     expect(overlaySource).toMatch(/<Companion hidden=/);
+  });
+});
+
+/** A clock the tests drive: frames come only when `frames` is called, timers fire as time passes. */
+class FakeClock implements MotionClock {
+  t = 0;
+  private next = 1;
+  private pending = new Map<number, (at: number) => void>();
+  private timers = new Map<number, { at: number; fn: () => void }>();
+  now = () => this.t;
+  frame = (fn: (at: number) => void) => {
+    const id = this.next++;
+    this.pending.set(id, fn);
+    return id;
+  };
+  cancelFrame = (id: number) => void this.pending.delete(id);
+  later = (fn: () => void, ms: number) => {
+    const id = this.next++;
+    this.timers.set(id, { at: this.t + ms, fn });
+    return id;
+  };
+  cancelLater = (id: unknown) => void this.timers.delete(id as number);
+  /** Frames waiting now (a second loop would show as more than one). */
+  get waiting() {
+    return this.pending.size;
+  }
+  /** Moves time on by `ms`, firing timers that fall due, then delivers one frame. */
+  tick(ms: number) {
+    this.advance(ms);
+    const due = [...this.pending.values()];
+    this.pending.clear();
+    for (const fn of due) fn(this.t);
+  }
+  advance(ms: number) {
+    const end = this.t + ms;
+    for (;;) {
+      const first = [...this.timers.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+      if (!first || first[1].at > end) break;
+      this.timers.delete(first[0]);
+      this.t = first[1].at;
+      first[1].fn();
+    }
+    this.t = end;
+  }
+}
+
+describe("the shape's motion: one spring, turned from where it is, never two at once", () => {
+  const closed = outlineOf(layoutFor(MBP, { activity: 'idle', open: false }).shape);
+  const open = outlineOf(layoutFor(MBP, { activity: 'idle', open: true }).shape);
+  const wings = outlineOf(layoutFor(MBP, { activity: 'listening', open: false }).shape);
+
+  const rig = () => {
+    const clock = new FakeClock();
+    const drawn: Outline[] = [];
+    const reports: MotionReport[] = [];
+    const motion = new ShapeMotion(closed, (o) => drawn.push({ ...o }), (r) => reports.push(r), clock);
+    return { clock, drawn, reports, motion };
+  };
+  /** The largest change in width between two drawn frames. */
+  const largestStep = (drawn: Outline[]) => Math.max(...drawn.slice(1).map((o, i) => Math.abs(o.width - drawn[i]!.width)));
+  /** The spring's own fastest frame on a full grow at 60 frames a second: a frame faster than that would be a jump. */
+  const fullGrowStep = () => {
+    const full = rig();
+    full.motion.to(open, 'open');
+    for (let i = 0; i < 60 && full.motion.moving; i++) full.clock.tick(1000 / 60);
+    return largestStep(full.drawn);
+  };
+
+  it('grows to the target and stops: one report, every frame counted, nothing left running', () => {
+    const { clock, drawn, reports, motion } = rig();
+    motion.to(open, 'open');
+    for (let i = 0; i < 60 && motion.moving; i++) clock.tick(1000 / 60);
+    expect(motion.moving).toBe(false);
+    expect(clock.waiting).toBe(0);
+    expect(drawn.at(-1)).toEqual(open);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({ to: 'open', retargets: 0, heldBack: false });
+    expect(reports[0]!.frames).toBe(drawn.length);
+    expect(reports[0]!.longestMs).toBeCloseTo(1000 / 60, 1);
+    // A soft spring: settled in about half a second, with a small overshoot.
+    expect(reports[0]!.ms).toBeGreaterThan(300);
+    expect(reports[0]!.ms).toBeLessThan(650);
+    expect(Math.max(...drawn.map((o) => o.width))).toBeGreaterThan(open.width);
+    expect(Math.max(...drawn.map((o) => o.width))).toBeLessThan(open.width + (open.width - closed.width) * 0.08);
+  });
+
+  it('turns back from where it is when the pointer leaves mid-way: no jump, no restart, one loop', () => {
+    const { clock, drawn, reports, motion } = rig();
+    motion.to(open, 'open');
+    for (let i = 0; i < 7; i++) clock.tick(1000 / 60);
+    const before = drawn.at(-1)!;
+    const speed = before.width - drawn.at(-2)!.width;
+    expect(speed).toBeGreaterThan(0);
+    motion.to(closed, 'idle');
+    expect(clock.waiting).toBe(1);
+    clock.tick(1000 / 60);
+    const after = drawn.at(-1)!;
+    // The first frame after the turn carries on from the drawn outline, still moving outward a little (its speed is kept).
+    expect(Math.abs(after.width - before.width)).toBeLessThanOrEqual(Math.abs(speed) * 1.2);
+    expect(after.width).toBeGreaterThanOrEqual(before.width - 0.5);
+    for (let i = 0; i < 80 && motion.moving; i++) clock.tick(1000 / 60);
+    expect(drawn.at(-1)).toEqual(closed);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({ to: 'idle', retargets: 1 });
+    expect(motion.maxInFlight).toBe(1);
+    expect(largestStep(drawn)).toBeLessThanOrEqual(fullGrowStep() * 1.05);
+  });
+
+  it('takes 12 hover toggles 120 ms apart as one movement, one loop at a time, ending where the last one asked', () => {
+    const { clock, drawn, reports, motion } = rig();
+    let maxWaiting = 0;
+    for (let k = 0; k < 12; k++) {
+      motion.to(k % 2 === 0 ? open : closed, k % 2 === 0 ? 'open' : 'idle');
+      for (let f = 0; f < 120 / (1000 / 60); f++) {
+        maxWaiting = Math.max(maxWaiting, clock.waiting);
+        clock.tick(1000 / 60);
+      }
+    }
+    for (let i = 0; i < 80 && motion.moving; i++) clock.tick(1000 / 60);
+    expect(maxWaiting).toBe(1);
+    expect(motion.maxInFlight).toBe(1);
+    expect(motion.started).toBe(1);
+    expect(motion.redirected).toBe(11);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]!.retargets).toBe(11);
+    expect(drawn.at(-1)).toEqual(closed);
+    // Never a jump: no frame moves further than the spring's own fastest frame on a full grow.
+    expect(largestStep(drawn)).toBeLessThanOrEqual(fullGrowStep() * 1.05);
+  });
+
+  it('is time-based: at 30 or 120 frames a second it is in the same place at the same time', () => {
+    const at = (fps: number, ms: number) => {
+      const { clock, drawn, motion } = rig();
+      motion.to(wings, 'wings (listening)');
+      while (clock.t + 1000 / fps <= ms + 0.001) clock.tick(1000 / fps);
+      return drawn.at(-1)!;
+    };
+    for (const ms of [100, 200, 300]) expect(Math.abs(at(30, ms).width - at(120, ms).width)).toBeLessThan(1.5);
+  });
+
+  it('puts the shape at its target where frames are held back, and says so', () => {
+    const { clock, drawn, reports, motion } = rig();
+    motion.to(open, 'open');
+    clock.advance(WATCHDOG_MS + 10);
+    expect(motion.moving).toBe(false);
+    expect(drawn.at(-1)).toEqual(open);
+    expect(reports[0]).toMatchObject({ to: 'open', frames: 0, heldBack: true });
+  });
+
+  it('does nothing for the same target, and jumps without a report for a frozen frame', () => {
+    const { clock, drawn, reports, motion } = rig();
+    motion.to(closed, 'idle');
+    expect(motion.moving).toBe(false);
+    expect(clock.waiting).toBe(0);
+    motion.jump(open);
+    expect(drawn).toEqual([open]);
+    expect(reports).toHaveLength(0);
+  });
+
+  it('grows soft and shrinks quick', () => {
+    expect(GROW.zeta).toBeLessThan(SHRINK.zeta);
+    const grow = Array.from({ length: 40 }, (_, i) => outlineAt(closed, open, i * 20).width);
+    const shrink = Array.from({ length: 40 }, (_, i) => outlineAt(open, closed, i * 20).width);
+    expect(Math.max(...grow)).toBeGreaterThan(open.width);
+    expect(Math.min(...shrink)).toBeGreaterThan(closed.width - (open.width - closed.width) * 0.01);
+  });
+});
+
+describe('the notch window never moves or changes size when what it shows changes', () => {
+  it('has no way to: the page and the bridge cannot ask the app to place the window', () => {
+    expect(routeSource).not.toMatch(/notchPlace|notch_place|setFrame|setSize|setPosition/);
+    expect(bridgeSource).not.toMatch(/notchPlace|notch_place/);
+    expect(notchRustSource.split('#[cfg(test)]')[0]).not.toMatch(/fn notch_place/);
+  });
+
+  it('draws every state in the one fixed window: the page passes surfaceFrame, made once per screen', () => {
+    expect(routeSource).toContain('const frame = useMemo(() => surfaceFrame(screen), [screen]);');
+    expect(routeSource).toContain('box={{ width: frame.width, height: frame.height }}');
+    const win = surfaceFrame(MBP);
+    const sizes = new Set<string>();
+    for (const activity of ['idle', 'listening', 'speaking', 'working'] as const)
+      for (const open of [false, true]) {
+        const html = renderToStaticMarkup(
+          <NotchView
+            layout={layoutFor(MBP, { activity, open })}
+            box={{ width: win.width, height: win.height }}
+            compact={layoutFor(MBP, { activity: 'listening', open: false })}
+            panel={layoutFor(MBP, { activity, open: true })}
+            feed={emptyFeed}
+            activity={activity}
+            open={open}
+            micLevel={() => 0}
+            voiceLevel={() => 0}
+            onStop={() => {}}
+            onUseNow={() => {}}
+            onQuiet={() => {}}
+            onSettings={() => {}}
+            display={open ? 'open' : activity === 'idle' ? 'idle' : activity === 'working' ? 'card' : 'wings'}
+            field={{ mode: 'ask', draft: '', onDraft: () => {}, onDown: () => {}, onSubmit: () => {}, onKeyDown: () => {}, onBlur: () => {} }}
+          />,
+        );
+        const svg = /<svg[^>]*data-notch-outline[^>]*>/.exec(html)![0];
+        expect(svg).toContain(`width="${win.width}" height="${win.height}"`);
+        sizes.add(svg);
+      }
+    expect(sizes.size).toBe(1);
+    // The spring writes the path straight to the DOM; React never sets it again after mount.
+    expect(viewSource).toContain('d={outline.initial}');
+    expect(viewSource).not.toMatch(/requestAnimationFrame/);
+  });
+
+  it('cross-fades the panel with opacity only: its content is laid out at its own size, never scaled', () => {
+    const panel = viewSource.slice(viewSource.indexOf('function Panel('), viewSource.indexOf('const TASK_WORD'));
+    expect(panel).not.toMatch(/scale\(/);
+    expect(panel).toMatch(/transition: reduced \? 'none' : open \? 'opacity 200ms linear 90ms' : 'opacity 90ms linear'/);
   });
 });

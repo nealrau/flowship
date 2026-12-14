@@ -14,9 +14,11 @@
  * - bubble: the same states in a box at the top centre, every corner rounded.
  *   Idle it is a small lip just under the screen's top edge.
  *
- * Every size is in points. The window is the shape and its ears (plus the
- * bubble's gap above it), so it takes clicks only around what is drawn. The
- * shape itself is one outline (`outlinePath`), never a box with rounded corners.
+ * Every size is in points. The window never changes size: it is made once
+ * at `surfaceFrame`, large enough for every shape on its screen, and takes
+ * clicks only while the pointer is on the drawn shape (src-tauri notch.rs
+ * decides that from the pointer's position). The shape itself is one outline
+ * (`outlinePath`), never a box with rounded corners.
  */
 import type { NotchScreen } from '@/bridge/areas/ghost';
 
@@ -43,14 +45,18 @@ export const EDGE = 8;
 /**
  * The outline's corners, in points. Ears: the concave flare where the shape
  * meets the screen's top edge (notch only). Lower: the convex lower corners
- * (every corner in the box). Closed sizes first, then open.
+ * (every corner in the box). Closed sizes first, then open. Idle on a notch
+ * has no ears and rounder corners than the camera housing's own, so the
+ * shape at rest lies inside the housing, where no pixel can show it.
  */
 export const RADII = {
-  notch: { idle: { ear: 6, lower: 10 }, wings: { ear: 6, lower: 12 }, working: { ear: 6, lower: 14 }, open: { ear: 14, lower: 28 } },
+  notch: { idle: { ear: 0, lower: 12 }, wings: { ear: 6, lower: 12 }, working: { ear: 6, lower: 14 }, open: { ear: 14, lower: 28 } },
   bubble: { idle: { lower: IDLE_LIP.height / 2 }, wings: { lower: BUBBLE_ROW / 2 }, working: { lower: 16 }, open: { lower: 26 } },
 } as const;
-/** Closed and idle, the shape is this much larger than the camera housing on each side and below, so it covers it with room. */
-export const IDLE_GROW = 1;
+/** Closed and idle, the shape is this much smaller than the camera housing on each side and below, so no sliver of it shows beside the housing. */
+export const IDLE_INSET = 0.5;
+/** Room around the largest shape in the window, for the spring's small overshoot. */
+export const SLACK = 8;
 /**
  * How far a corner's curve runs along each edge, as a multiple of its radius,
  * and how far its handles reach: a smooth corner whose curvature eases in
@@ -76,7 +82,7 @@ export interface NotchLayout {
   activity: NotchActivity;
   open: boolean;
   shape: NotchShape;
-  /** The window, in points from its screen's top-left: the shape and its ears. */
+  /** The shape's bounds with its ears, in points from its screen's top-left (not the window: see `surfaceFrame`). */
   frame: { x: number; y: number; width: number; height: number };
   /** The row beside the camera: as tall as the notch (or the bubble's row). */
   band: number;
@@ -104,7 +110,7 @@ export function variantOf(screen: NotchScreen, forceBubble = false): NotchVarian
 export function layoutFor(screen: NotchScreen, { activity, open, bubble = false }: LayoutOptions): NotchLayout {
   const variant = variantOf(screen, bubble);
   const notch = variant === 'notch' ? screen.notch : null;
-  const centre = notch ? notch.x + notch.width / 2 : screen.width / 2;
+  const centre = centreOf(screen);
   const gap = notch ? half(notch.width) : BUBBLE_GAP;
   const band = notch ? half(notch.height) : BUBBLE_ROW;
   // The box drawn on a Mac that has a notch (the demo's `bubble`) sits under the camera, not behind it.
@@ -119,8 +125,8 @@ export function layoutFor(screen: NotchScreen, { activity, open, bubble = false 
     width = Math.max(gap + WING * 2, OPEN_WIDTH);
     height = band + OPEN_BODY;
   } else if (activity === 'idle') {
-    width = notch ? gap + IDLE_GROW * 2 : IDLE_LIP.width;
-    height = notch ? band + IDLE_GROW : IDLE_LIP.height;
+    width = notch ? gap - IDLE_INSET * 2 : IDLE_LIP.width;
+    height = notch ? band - IDLE_INSET : IDLE_LIP.height;
   } else if (activity === 'working') {
     width = Math.max(gap + WING * 2, CARD_WIDTH);
     height = band + CARD_BODY;
@@ -135,18 +141,39 @@ export function layoutFor(screen: NotchScreen, { activity, open, bubble = false 
   return { variant, activity, open, shape: { width, height, top, radius: radii.lower, ear }, frame: { x, y: 0, width: frameWidth, height: top + height }, band, gap, centre };
 }
 
-/** The window that holds both shapes while one turns into the other: the wider and the taller, on the same centre. */
-export function unionFrame(screen: NotchScreen, a: NotchLayout['frame'], b: NotchLayout['frame']): NotchLayout['frame'] {
-  const width = Math.max(a.width, b.width);
-  const height = Math.max(a.height, b.height);
-  const centre = (a.x + a.width / 2 + (b.x + b.width / 2)) / 2;
-  const x = half(Math.min(Math.max(centre - width / 2, 0), Math.max(0, screen.width - width)));
-  return { x, y: 0, width, height };
+/** The screen x every shape is centred on: the notch's middle where there is one (the box drawn there too), else the screen's. */
+export function centreOf(screen: NotchScreen): number {
+  return screen.notch && screen.notch.width > 0 && screen.notch.height > 0 ? screen.notch.x + screen.notch.width / 2 : screen.width / 2;
+}
+
+const ACTIVITIES: NotchActivity[] = ['idle', 'listening', 'speaking', 'working'];
+
+/**
+ * The notch window, made once per screen and never moved or resized on a
+ * state change: centred on the shapes' centre, as wide and as tall as the
+ * largest shape any state draws there (either variant, open or closed), plus
+ * SLACK for the spring's overshoot. src-tauri notch.rs `surface_frame` is the
+ * same function; their tests check the same numbers.
+ */
+export function surfaceFrame(screen: NotchScreen): NotchLayout['frame'] {
+  let width = 0;
+  let height = 0;
+  for (const bubble of [false, true])
+    for (const activity of ACTIVITIES)
+      for (const open of [false, true]) {
+        const l = layoutFor(screen, { activity, open, bubble });
+        width = Math.max(width, l.frame.width);
+        height = Math.max(height, l.frame.height);
+      }
+  const centre = centreOf(screen);
+  // Centred on the shapes, kept on the screen: a narrow screen trims both sides alike.
+  const halfWidth = Math.max(0, Math.min(width / 2 + SLACK, centre, screen.width - centre));
+  return { x: half(centre - halfWidth), y: 0, width: half(halfWidth * 2), height: half(height + SLACK) };
 }
 
 /** True when `outer` holds `inner` with nothing cut off. */
 export function holds(outer: NotchLayout['frame'], inner: NotchLayout['frame']): boolean {
-  return inner.x >= outer.x - 0.01 && inner.x + inner.width <= outer.x + outer.width + 0.01 && inner.height <= outer.height + 0.01;
+  return inner.x >= outer.x - 0.01 && inner.x + inner.width <= outer.x + outer.width + 0.01 && inner.y >= outer.y - 0.01 && inner.y + inner.height <= outer.y + outer.height + 0.01;
 }
 
 /* ------------------------------------------------------------ the outline */
@@ -257,17 +284,3 @@ export function mixOutline(a: Outline, b: Outline, t: number): Outline {
   const m = (x: number, y: number) => x + (y - x) * t;
   return { width: m(a.width, b.width), height: m(a.height, b.height), top: m(a.top, b.top), radius: Math.max(0, m(a.radius, b.radius)), ear: Math.max(0, m(a.ear, b.ear)) };
 }
-
-/** A damped spring's position at `t` (0 to 1 of its run): starts at 0, settles at 1. Below 1, `damping` overshoots a little. */
-export function springAt(t: number, damping: number): number {
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  const zeta = Math.min(Math.max(damping, 0.05), 0.999);
-  const omega = 5.3 / zeta;
-  const wd = omega * Math.sqrt(1 - zeta * zeta);
-  return 1 - Math.exp(-zeta * omega * t) * (Math.cos(wd * t) + ((zeta * omega) / wd) * Math.sin(wd * t));
-}
-
-/** Grow: a soft spring with a small overshoot (damping 0.72). Shrink: quicker and nearly still at the end (0.92). */
-export const GROW_MS = 460;
-export const SHRINK_MS = 320;

@@ -119,9 +119,11 @@ const PLATFORM: &[Row] = &[
         "The notch surface (notch.rs) is made on macOS only; on Windows the overlay keeps its banner and Ghost mode's indicator at the top centre. Waits for Step 10 (Windows): the work area's top centre as the surface's screen (indicator_position).",
     ),
     not_yet(
-        "track_pointer",
-        "Reports the pointer coming onto the notch surface and leaving it. The surface is macOS only; waits for Step 10 (Windows), which can use TrackMouseEvent with TME_HOVER | TME_LEAVE on the surface's window.",
+        "watch_notch_pointer",
+        "Reports the pointer's moves near the notch surface, so it opens on hover and takes clicks only on its shape. The surface is macOS only; waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL) like the companion.",
     ),
+    // The notch window's click-through: the same Windows call as set_overlay_interactive.
+    done("set_notch_interactive", "src/platform/windows/overlay.rs", "set_overlay_interactive"),
     not_yet(
         "watch_pointer_moves",
         "Moves the pointer companion with the pointer; the companion is macOS only for now, so this waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL) while the companion shows.",

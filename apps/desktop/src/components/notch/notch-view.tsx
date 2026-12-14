@@ -15,12 +15,14 @@
  * screen's edge, a concave ear into it at each end, and smooth convex lower
  * corners; the box without a notch is a smooth rounded rectangle. It is
  * filled in an SVG, and the content is clipped to the same path, so nothing
- * square is ever drawn: the window around it stays fully transparent. When
- * the shape changes, a spring moves its size and its corners together, one
- * path per animation frame for about half a second, then stops. The page
- * decides sizes (geometry.ts); this file only draws.
+ * square is ever drawn: the window around it stays fully transparent. The
+ * window never changes size: when the shape changes, one spring (motion.ts)
+ * moves its size and corners together, written straight to the path, and a
+ * new target mid-way turns it from where it is. The content is laid out at
+ * its own final size and only cross-fades (opacity); the outline clips it.
+ * The page decides sizes (geometry.ts); this file only draws.
  */
-import { useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MutableRefObject, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { cn } from '@ui/components/cn';
 import { useFade } from '../fade';
 import { PixelSpinner } from '@ui/components/pixel';
@@ -28,11 +30,10 @@ import { Waveform } from '@ui/components/waveform';
 import { appIconFor } from '@ui/icons/apps';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from '@/routes/main/agent/flow';
-import { GROW_MS, SHRINK_MS, WING, mixOutline, outlineOf, outlinePath, springAt, type NotchActivity, type NotchLayout, type NotchVariant, type Outline } from './geometry';
+import { WING, outlineOf, outlinePath, type NotchActivity, type NotchLayout, type NotchVariant, type Outline } from './geometry';
+import { ShapeMotion, type MotionReport } from './motion';
 import { ownWork, workLine, workSentence, type ChatEntry, type NotchFeed, type NotchResult, type NotchTask } from './feed';
 import type { NotchDisplay } from './machine';
-
-export type NotchMotion = 'grow' | 'shrink' | 'none';
 
 export interface NotchFieldProps {
   /** ask: a request to Flow. note: Tell Flow, while it works. off: another agent drives Flow. */
@@ -50,11 +51,16 @@ export interface NotchFieldProps {
 }
 
 export interface NotchViewProps {
-  /** What the shape shows now. */
+  /** What the shape shows (the spring heads there). */
   layout: NotchLayout;
-  /** The window's size: the outline is drawn centred in it. */
+  /** The window's size (`surfaceFrame`, fixed): the outline is drawn centred in it. */
   box: { width: number; height: number };
-  motion: NotchMotion;
+  /** Draw the layout at once, no spring: previews and frozen frames. Reduced motion does the same. */
+  still?: boolean;
+  /** Each finished movement of the shape, for the log. */
+  onMotion?: (report: MotionReport) => void;
+  /** The shape's motion, for the preview's stress readout. */
+  motionRef?: MutableRefObject<ShapeMotion | null>;
   /** The closed shape of the current activity, which the wings are laid out in. */
   compact: NotchLayout;
   /** The open shape, which the panel is laid out in. */
@@ -97,72 +103,85 @@ export function statusWord(activity: NotchActivity, feed: NotchFeed): string {
 /** `path(...)` for CSS clip-path from path data. */
 const clipOf = (d: string) => `path('${d}')`;
 
+/** The outline kept inside the window: the spring's overshoot never draws past its edges. */
+export function fitOutline(o: Outline, box: { width: number; height: number }): Outline {
+  const ear = Math.max(0, o.ear);
+  return {
+    width: Math.min(Math.max(0, o.width), Math.max(0, box.width - ear * 2)),
+    height: Math.min(Math.max(0, o.height), Math.max(0, box.height - o.top)),
+    top: o.top,
+    radius: Math.max(0, o.radius),
+    ear,
+  };
+}
+
 /**
- * Draws the outline into `path` and clips `clip` to it, following `target`
- * with a spring when `motion` says so: size and corners move together, one
- * path per animation frame until it settles. Nothing runs between changes.
+ * The shape's one spring (motion.ts), drawing into `path` and clipping `clip`
+ * directly, never through a React render. React sets the path once, at
+ * mount; after that only the motion writes it, so a render mid-movement
+ * cannot put an old outline back for a frame.
  */
-function useOutline(target: Outline, boxWidth: number, variant: NotchVariant, motion: NotchMotion, reduced: boolean | undefined) {
+function useShape(props: NotchViewProps) {
+  const { layout, box, reduced, onMotion, motionRef } = props;
+  const target = outlineOf(layout.shape);
   const path = useRef<SVGPathElement | null>(null);
   const clip = useRef<HTMLDivElement | null>(null);
-  const now = useRef<Outline>(target);
-  const box = useRef(boxWidth);
-  box.current = boxWidth;
-  const draw = (o: Outline) => {
-    now.current = o;
-    const d = outlinePath(box.current, o, variant);
-    path.current?.setAttribute('d', d);
-    if (clip.current) {
-      clip.current.style.clipPath = clipOf(d);
-      clip.current.style.setProperty('-webkit-clip-path', clipOf(d));
-    }
-  };
-  // The window changed size under the shape: draw where it is now, in the new box.
-  useLayoutEffect(() => draw(now.current));
-  const key = `${target.width} ${target.height} ${target.top} ${target.radius} ${target.ear} ${variant}`;
-  useEffect(() => {
-    const from = now.current;
-    if (reduced || motion === 'none') {
-      draw(target);
+  const geo = useRef({ box, variant: layout.variant });
+  geo.current = { box, variant: layout.variant };
+  const done = useRef(onMotion);
+  done.current = onMotion;
+  const [initial] = useState(() => outlinePath(box.width, fitOutline(target, box), layout.variant));
+  const motion = useRef<ShapeMotion | null>(null);
+  if (!motion.current) {
+    motion.current = new ShapeMotion(
+      target,
+      (o) => {
+        const d = outlinePath(geo.current.box.width, fitOutline(o, geo.current.box), geo.current.variant);
+        path.current?.setAttribute('d', d);
+        if (clip.current) {
+          clip.current.style.clipPath = clipOf(d);
+          clip.current.style.setProperty('-webkit-clip-path', clipOf(d));
+        }
+      },
+      (report) => done.current?.(report),
+    );
+  }
+  if (motionRef) motionRef.current = motion.current;
+  const label = props.display === 'wings' ? `wings (${props.activity})` : props.display;
+  const key = `${target.width} ${target.height} ${target.top} ${target.radius} ${target.ear}`;
+  // Another window size or variant (a display change, the demo's box): drawn there at once, no spring.
+  const frameKey = `${box.width} ${box.height} ${layout.variant}`;
+  const lastFrame = useRef(frameKey);
+  const still = Boolean(props.still || reduced);
+  useLayoutEffect(() => {
+    const m = motion.current!;
+    if (still || lastFrame.current !== frameKey) {
+      lastFrame.current = frameKey;
+      m.jump(target);
       return;
     }
-    const grow = motion === 'grow';
-    const ms = grow ? GROW_MS : SHRINK_MS;
-    const damping = grow ? 0.72 : 0.92;
-    const began = performance.now();
-    let frame = 0;
-    const step = (at: number) => {
-      const t = Math.min(1, (at - began) / ms);
-      draw(mixOutline(from, target, springAt(t, damping)));
-      if (t < 1) frame = requestAnimationFrame(step);
-    };
-    frame = requestAnimationFrame(step);
-    // Where frames are held back (a page out of sight), the shape still ends where it should.
-    const settle = window.setTimeout(() => draw(target), ms + 80);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.clearTimeout(settle);
-    };
+    m.to(target, label);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, motion, reduced]);
-  return { path, clip, d: outlinePath(boxWidth, now.current, variant) };
+  }, [key, frameKey, still]);
+  useLayoutEffect(() => () => motion.current?.dispose(), []);
+  return { path, clip, initial };
 }
 
 export function NotchView(props: NotchViewProps) {
-  const { layout, box, motion, reduced } = props;
+  const { layout, box } = props;
   const { shape, variant } = layout;
-  const outline = useOutline(outlineOf(shape), box.width, variant, motion, reduced);
+  const outline = useShape(props);
   const showCompact = props.display === 'wings' || props.display === 'card';
   // Step 4: the wings and the card fade with the Agent-mode timing (agent-fade.ts), and what they showed stays while they fade out.
   const held = useRef(props);
   if (showCompact) held.current = props;
   return (
     <div className="pointer-events-none absolute inset-0 select-none text-white" style={NOTCH_VARS} data-notch={variant} data-notch-activity={props.activity} data-notch-display={props.display} data-notch-open={props.open ? 'true' : 'false'}>
-      {/* Centred in the window, not pinned to its left: when the app resizes the window around the same centre, the drawing stays put until the page catches up. */}
-      <svg aria-hidden className="absolute top-0 left-1/2 block overflow-visible" style={{ marginLeft: -box.width / 2 }} width={box.width} height={box.height} viewBox={`0 0 ${box.width} ${box.height}`} data-notch-outline>
+      {/* The window's own size, which never changes: the outline is centred in it. */}
+      <svg aria-hidden className="absolute top-0 left-0 block" width={box.width} height={box.height} viewBox={`0 0 ${box.width} ${box.height}`} data-notch-outline>
         <path
           ref={outline.path}
-          d={outline.d}
+          d={outline.initial}
           fill="#000"
           // The box gets a 1 px grey edge, so it reads on a black menu bar too; the notch blends into the camera housing.
           stroke={variant === 'bubble' ? 'rgba(255,255,255,0.24)' : 'none'}
@@ -173,8 +192,8 @@ export function NotchView(props: NotchViewProps) {
       </svg>
       <div
         ref={outline.clip}
-        className="pointer-events-auto absolute top-0 left-1/2"
-        style={{ width: box.width, height: box.height, marginLeft: -box.width / 2, clipPath: clipOf(outline.d), WebkitClipPath: clipOf(outline.d) }}
+        className="pointer-events-auto absolute top-0 left-0"
+        style={{ width: box.width, height: box.height, clipPath: clipOf(outline.initial), WebkitClipPath: clipOf(outline.initial) }}
         data-notch-shape
         data-notch-clip
         data-shape-width={shape.width}
@@ -183,7 +202,7 @@ export function NotchView(props: NotchViewProps) {
         data-shape-radius={shape.radius}
       >
         <div className="absolute left-0 w-full" style={{ top: shape.top, height: Math.max(0, box.height - shape.top) }}>
-          <Compact {...(showCompact ? props : held.current)} shown={showCompact} reduced={reduced} />
+          <Compact {...(showCompact ? props : held.current)} shown={showCompact} reduced={props.reduced} />
           <Panel {...props} />
         </div>
       </div>
@@ -293,10 +312,9 @@ function Panel(props: NotchViewProps) {
         width: shape.width,
         height: shape.height,
         marginLeft: -shape.width / 2,
+        // Laid out at its own size always; only its opacity changes, so nothing moves inside the growing outline.
         opacity: open ? 1 : 0,
-        transform: open || reduced ? 'none' : 'scale(0.97)',
-        transformOrigin: '50% 0',
-        transition: reduced ? 'none' : open ? 'opacity 200ms linear 90ms, transform 260ms ease-out 60ms' : 'opacity 90ms linear, transform 120ms ease-in',
+        transition: reduced ? 'none' : open ? 'opacity 200ms linear 90ms' : 'opacity 90ms linear',
       }}
       aria-hidden={!open}
       data-notch-panel
