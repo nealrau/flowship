@@ -8,7 +8,13 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+### Added
+
+- The notch. On a Mac, Flow shows what it is doing at the top of the screen: a black shape that grows out of the notch, or a small box at the top centre on a display without one. It listens while you talk, shows Flow's voice while it speaks, and shows the app and what Flow is doing while it works. Point at it to open it: Stop, Use it now, and a field to type to Flow, with Flow's answers and steps under it. Pointing at it never takes the keyboard from your app.
+
 ### Changed
+
+- On a Mac, the banner under the top edge in Watch mode and Ghost mode's indicator are now part of the notch, so there is one thing at the top of the screen. Tell Flow is the notch's field while Flow works. Windows keeps the banner and the indicator for now.
 
 - Two modes, two keys. Hold fn to dictate. Hold fn and Control for Agent mode: what you say goes to Flow. Pressing Control while you already dictate switches that dictation to Agent mode. Voice edits of selected text move to fn and Option, and fn and A no longer asks Flow, so it is the Mac's shortcut again. Settings you saved move once; a key you chose yourself stays. Windows keeps its keys for now.
 - Saying "Hey Flow" while you dictate now switches to Agent mode as you speak: the popup says Flow is listening as soon as it hears the wake word and the start of a request. What you said before it is typed, "Hey Flow" is not, and the rest goes to Flow.

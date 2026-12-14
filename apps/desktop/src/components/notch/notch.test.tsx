@@ -7,7 +7,7 @@ import { overlayScreen, overlaySurface } from '@/components/agent-overlay';
 import { demoFeed, voiceLevel } from '@/routes/notch';
 import { NotchController, type NotchPorts } from './controller';
 import { emptyFeed, reduce, signalsOf, workLine, workSentence, type FeedEvent, type NotchFeed } from './feed';
-import { BUBBLE_TOP, EDGE, IDLE_LIP, OPEN_WIDTH, WING, clipFor, holds, layoutFor, springEasing, unionFrame, variantOf } from './geometry';
+import { BUBBLE_TOP, EDGE, IDLE_GROW, IDLE_LIP, OPEN_WIDTH, RADII, WING, holds, inside, layoutFor, mixOutline, outlineOf, outlinePath, outlinePolygon, springAt, unionFrame, variantOf, type NotchLayout } from './geometry';
 import { CLOSE_DELAY_MS, HoverMachine, OPEN_DELAY_MS, activityOf } from './machine';
 import { NotchView, statusWord } from './notch-view';
 import controllerSource from './controller.ts?raw';
@@ -234,14 +234,16 @@ describe('the notch geometry, from the screen', () => {
     expect(variantOf({ ...MBP, notch: { x: 0, width: 0, height: 0 } })).toBe('bubble');
   });
 
-  it('is the camera housing itself when idle', () => {
+  it('covers the camera housing when idle, a point larger, with its ears into the top edge', () => {
     const idle = layoutFor(MBP, { activity: 'idle', open: false });
-    expect(idle.shape).toMatchObject({ width: 185, height: 32, top: 0 });
-    expect(idle.frame).toEqual({ x: 663.5, y: 0, width: 185, height: 32 });
+    expect(idle.shape).toMatchObject({ width: 185 + IDLE_GROW * 2, height: 32 + IDLE_GROW, top: 0, ear: RADII.notch.idle.ear, radius: RADII.notch.idle.lower });
+    // The window holds the shape and its two ears, centred on the notch.
+    expect(idle.frame.width).toBe(idle.shape.width + idle.shape.ear * 2);
+    expect(idle.frame.x + idle.frame.width / 2).toBe(756);
     // A 16-inch Mac gets its own notch, not the 14-inch one.
     const sixteen = layoutFor(MBP16, { activity: 'idle', open: false });
-    expect(sixteen.shape).toMatchObject({ width: 180, height: 37.5 });
-    expect(sixteen.frame.x).toBe(774);
+    expect(sixteen.shape).toMatchObject({ width: 180 + IDLE_GROW * 2, height: 37.5 + IDLE_GROW });
+    expect(sixteen.frame.x + sixteen.frame.width / 2).toBe(864);
   });
 
   it('grows wings beside the camera, centred on it, and a line under it while working', () => {
@@ -262,7 +264,7 @@ describe('the notch geometry, from the screen', () => {
   it('opens a panel under and around the camera that stays on the screen', () => {
     const open = layoutFor(MBP, { activity: 'idle', open: true });
     expect(open.shape.width).toBe(OPEN_WIDTH);
-    expect(open.frame.x).toBe(756 - OPEN_WIDTH / 2);
+    expect(open.frame.x).toBe(756 - (OPEN_WIDTH + open.shape.ear * 2) / 2);
     expect(open.frame.x).toBeGreaterThanOrEqual(0);
     expect(open.frame.x + open.frame.width).toBeLessThanOrEqual(MBP.width);
     // A narrow screen keeps an edge.
@@ -289,7 +291,7 @@ describe('the notch geometry, from the screen', () => {
       for (const activity of ['idle', 'listening', 'speaking', 'working'] as const)
         for (const open of [false, true]) {
           const l = layoutFor(screen, { activity, open });
-          expect(l.frame.width).toBe(l.shape.width);
+          expect(l.frame.width).toBe(l.shape.width + l.shape.ear * 2);
           expect(l.frame.height).toBe(l.shape.top + l.shape.height);
         }
   });
@@ -302,21 +304,141 @@ describe('the notch geometry, from the screen', () => {
     expect(holds(a, b)).toBe(false);
   });
 
-  it('clips with rounded lower corners on the notch and every corner in the box', () => {
-    const l = layoutFor(MBP, { activity: 'listening', open: false });
-    expect(clipFor({ width: 480, height: 228 }, l.shape, 'notch')).toBe(`inset(0px ${(480 - l.shape.width) / 2}px ${228 - 32}px ${(480 - l.shape.width) / 2}px round 0 0 10px 10px)`);
-    const b = layoutFor(PLAIN, { activity: 'listening', open: false });
-    expect(clipFor({ width: b.shape.width, height: b.shape.height }, b.shape, 'bubble')).toBe('inset(0px 0px 0px 0px round 14px)');
+  it('chooses corners in the ranges the owner gave: ears about 6 closed and 12 to 19 open, lower corners 10 to 14 closed and 24 to 32 open', () => {
+    for (const kind of ['idle', 'wings', 'working'] as const) {
+      expect(RADII.notch[kind].ear).toBe(6);
+      expect(RADII.notch[kind].lower).toBeGreaterThanOrEqual(10);
+      expect(RADII.notch[kind].lower).toBeLessThanOrEqual(14);
+    }
+    expect(RADII.notch.open.ear).toBeGreaterThanOrEqual(12);
+    expect(RADII.notch.open.ear).toBeLessThanOrEqual(19);
+    expect(RADII.notch.open.lower).toBeGreaterThanOrEqual(24);
+    expect(RADII.notch.open.lower).toBeLessThanOrEqual(32);
+  });
+  it('springs: starts at 0, overshoots a little, ends at 1', () => {
+    const grow = Array.from({ length: 41 }, (_, i) => springAt(i / 40, 0.72));
+    expect(grow[0]).toBe(0);
+    expect(grow[40]).toBe(1);
+    expect(Math.max(...grow)).toBeGreaterThan(1);
+    expect(Math.max(...grow)).toBeLessThan(1.08);
+    expect(Math.max(...Array.from({ length: 41 }, (_, i) => springAt(i / 40, 0.92)))).toBeLessThan(1.01);
+  });
+});
+
+/** Is the point inside the drawn outline of this layout (in window points)? */
+function drawnAt(l: NotchLayout, x: number, y: number): boolean {
+  return inside(outlinePolygon(l.frame.width, outlineOf(l.shape), l.variant), x, y);
+}
+
+describe('the notch outline: rounded, never square', () => {
+  const cases = (screen: NotchScreen) =>
+    (['idle', 'listening', 'speaking', 'working'] as const).flatMap((activity) => [false, true].map((open) => layoutFor(screen, { activity, open })));
+
+  it('is one closed path of straight edges and curves', () => {
+    for (const l of [...cases(MBP), ...cases(PLAIN)]) {
+      const d = outlinePath(l.frame.width, outlineOf(l.shape), l.variant);
+      expect(d.startsWith('M')).toBe(true);
+      expect(d.endsWith('Z')).toBe(true);
+      // Four curved corners in the box; two ears and two lower corners on the notch.
+      expect(d.match(/C/g)).toHaveLength(4);
+    }
   });
 
-  it('springs: starts at 0, overshoots a little, ends at 1', () => {
-    const values = springEasing(0.72).replace(/^linear\(|\)$/g, '').split(', ').map(Number);
-    expect(values[0]).toBe(0);
-    expect(values[values.length - 1]).toBe(1);
-    const peak = Math.max(...values);
-    expect(peak).toBeGreaterThan(1);
-    expect(peak).toBeLessThan(1.08);
-    expect(Math.max(...springEasing(0.92).replace(/^linear\(|\)$/g, '').split(', ').map(Number))).toBeLessThan(1.01);
+  it('leaves the corners of its window empty: no square corner is drawn, closed or open', () => {
+    for (const l of [...cases(MBP), ...cases(PLAIN), ...cases(MBP16)]) {
+      const { width, height } = l.frame;
+      const bottom = l.shape.top + l.shape.height;
+      const left = (width - l.shape.width) / 2;
+      const right = left + l.shape.width;
+      // The lower corners of the shape's own box are outside the outline.
+      expect(drawnAt(l, left + 0.6, bottom - 0.6)).toBe(false);
+      expect(drawnAt(l, right - 0.6, bottom - 0.6)).toBe(false);
+      // So are the window's own lower corners.
+      expect(drawnAt(l, 0.3, height - 0.3)).toBe(false);
+      expect(drawnAt(l, width - 0.3, height - 0.3)).toBe(false);
+      // And its middle is drawn.
+      expect(drawnAt(l, width / 2, l.shape.top + l.shape.height / 2)).toBe(true);
+      if (l.variant === 'notch') {
+        // The top runs flush along the screen's edge, ears included...
+        expect(drawnAt(l, l.shape.ear / 2, 0.2)).toBe(true);
+        expect(drawnAt(l, width - l.shape.ear / 2, 0.2)).toBe(true);
+        // ...and curves outward into it: under each ear, beside the body, nothing is drawn.
+        expect(drawnAt(l, left - 0.5, l.shape.ear - 0.5)).toBe(false);
+        expect(drawnAt(l, right + 0.5, l.shape.ear - 0.5)).toBe(false);
+      } else {
+        // The box is rounded at the top too.
+        expect(drawnAt(l, left + 0.6, l.shape.top + 0.6)).toBe(false);
+        expect(drawnAt(l, right - 0.6, l.shape.top + 0.6)).toBe(false);
+      }
+    }
+  });
+
+  it('covers the whole camera housing when idle, its own rounded corners included', () => {
+    for (const screen of [MBP, MBP16]) {
+      const l = layoutFor(screen, { activity: 'idle', open: false });
+      const n = screen.notch!;
+      const x0 = n.x - l.frame.x;
+      // The housing itself: a rectangle with lower corners of about 8 points.
+      const hr = 8;
+      for (let x = x0 + 0.25; x < x0 + n.width; x += 0.5)
+        for (let y = 0.25; y < n.height; y += 0.5) {
+          const dx = Math.max(0, Math.max(x0 + hr - x, x - (x0 + n.width - hr)));
+          const dy = Math.max(0, y - (n.height - hr));
+          if (dx > 0 && dy > 0 && Math.hypot(dx, dy) > hr) continue;
+          expect(drawnAt(l, x, y)).toBe(true);
+        }
+    }
+  });
+
+  it('never goes square while it grows and shrinks: size and corners move together', () => {
+    const pairs: [NotchLayout, NotchLayout][] = [
+      [layoutFor(MBP, { activity: 'idle', open: false }), layoutFor(MBP, { activity: 'idle', open: true })],
+      [layoutFor(MBP, { activity: 'working', open: false }), layoutFor(MBP, { activity: 'listening', open: false })],
+      [layoutFor(PLAIN, { activity: 'idle', open: false }), layoutFor(PLAIN, { activity: 'idle', open: true })],
+    ];
+    for (const [a, b] of pairs) {
+      const box = Math.max(a.frame.width, b.frame.width);
+      for (const damping of [0.72, 0.92])
+        for (let t = 0; t <= 1; t += 0.05) {
+          const o = mixOutline(outlineOf(a.shape), outlineOf(b.shape), springAt(t, damping));
+          expect(o.radius).toBeGreaterThan(0);
+          const poly = outlinePolygon(box, o, a.variant);
+          const left = (box - o.width) / 2;
+          const bottom = o.top + o.height;
+          expect(inside(poly, left + 0.6, bottom - 0.6)).toBe(false);
+          expect(inside(poly, left + o.width - 0.6, bottom - 0.6)).toBe(false);
+          expect(inside(poly, box / 2, o.top + o.height / 2)).toBe(true);
+        }
+    }
+  });
+
+  it('draws the shape as that path and clips everything else to it: no box behind it', () => {
+    const l = layoutFor(MBP, { activity: 'working', open: false });
+    const html = renderToStaticMarkup(
+      <NotchView
+        layout={l}
+        box={{ width: l.frame.width, height: l.frame.height }}
+        motion="none"
+        compact={l}
+        panel={layoutFor(MBP, { activity: 'working', open: true })}
+        feed={{ ...emptyFeed, work: { active: true, mode: 'watch', since: 1, planId: 'p1' }, label: 'Opening Safari' }}
+        activity="working"
+        open={false}
+        micLevel={() => 0}
+        voiceLevel={() => 0}
+        onStop={() => {}}
+        onUseNow={() => {}}
+        onQuiet={() => {}}
+        field={{ mode: 'ask', draft: '', onDraft: () => {}, onDown: () => {}, onSubmit: () => {}, onKeyDown: () => {}, onBlur: () => {} }}
+      />,
+    );
+    const d = outlinePath(l.frame.width, outlineOf(l.shape), 'notch');
+    expect(html).toContain(`d="${d}"`);
+    expect(html).toContain(`clip-path:path(&#x27;${d}&#x27;)`);
+    // No element is filled black but the path: nothing square sits behind the shape.
+    expect(html).not.toMatch(/background(-color)?:\s*(#000|black|rgb\(0, 0, 0\))/);
+    expect(html).not.toMatch(/class="[^"]*\bbg-black\b/);
+    expect(viewSource).not.toMatch(/inset\(/);
   });
 });
 
@@ -402,7 +524,7 @@ describe('the words on the notch', () => {
 
   it('has no em dashes and no emoji', () => {
     for (const src of [viewSource, routeSource, controllerSource]) {
-      expect(src).not.toMatch(/—/);
+      expect(src.includes(String.fromCharCode(0x2014))).toBe(false);
       expect(src).not.toMatch(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
     }
   });
@@ -414,7 +536,7 @@ describe('the notch view', () => {
     return renderToStaticMarkup(
       <NotchView
         layout={layout}
-        box={{ width: layout.frame.width, height: layout.frame.height - layout.shape.top }}
+        box={{ width: layout.frame.width, height: layout.frame.height }}
         motion="none"
         compact={layoutFor(screen, { activity: activity === 'idle' ? 'listening' : activity, open: false })}
         panel={layoutFor(screen, { activity, open: true })}

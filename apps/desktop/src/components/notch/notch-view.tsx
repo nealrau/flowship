@@ -11,18 +11,23 @@
  * - Open (the pointer is on it): the panel, with what Flow is doing, the chat
  *   (the Agent conversation and the task's steps) and a field to type to Flow.
  *
- * The shape grows and shrinks with a spring: the browser animates its
- * clip-path and the flares' transform (no script per frame); the content
- * fades. The page decides sizes (geometry.ts); this file only draws.
+ * The shape is one outline (geometry.ts `outlinePath`): a flat top along the
+ * screen's edge, a concave ear into it at each end, and smooth convex lower
+ * corners; the box without a notch is a smooth rounded rectangle. It is
+ * filled in an SVG, and the content is clipped to the same path, so nothing
+ * square is ever drawn: the window around it stays fully transparent. When
+ * the shape changes, a spring moves its size and its corners together, one
+ * path per animation frame for about half a second, then stops. The page
+ * decides sizes (geometry.ts); this file only draws.
  */
-import { useEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { cn } from '@ui/components/cn';
 import { PixelSpinner } from '@ui/components/pixel';
 import { Waveform } from '@ui/components/waveform';
 import { appIconFor } from '@ui/icons/apps';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from '@/routes/main/agent/flow';
-import { EAR, GROW_EASING, GROW_MS, SHRINK_EASING, SHRINK_MS, WING, clipFor, type NotchActivity, type NotchLayout } from './geometry';
+import { GROW_MS, SHRINK_MS, WING, mixOutline, outlineOf, outlinePath, springAt, type NotchActivity, type NotchLayout, type NotchVariant, type Outline } from './geometry';
 import { ownWork, workLine, workSentence, type ChatEntry, type NotchFeed } from './feed';
 
 export type NotchMotion = 'grow' | 'shrink' | 'none';
@@ -45,7 +50,7 @@ export interface NotchFieldProps {
 export interface NotchViewProps {
   /** What the shape shows now. */
   layout: NotchLayout;
-  /** The shape area: the window's frame without the gap above the shape. */
+  /** The window's size: the outline is drawn centred in it. */
   box: { width: number; height: number };
   motion: NotchMotion;
   /** The closed shape of the current activity, which the wings are laid out in. */
@@ -72,11 +77,6 @@ const NOTCH_VARS = {
   '--ink-faint': 'rgba(255,255,255,0.55)',
 } as CSSProperties;
 
-function transitionFor(motion: NotchMotion, reduced: boolean | undefined, property: string): string {
-  if (reduced || motion === 'none') return 'none';
-  return motion === 'grow' ? `${property} ${GROW_MS}ms ${GROW_EASING}` : `${property} ${SHRINK_MS}ms ${SHRINK_EASING}`;
-}
-
 export function statusWord(activity: NotchActivity, feed: NotchFeed): string {
   if (activity === 'listening') return feed.bubble === 'processing' ? 'Writing' : 'Listening';
   if (activity === 'speaking') return 'Speaking';
@@ -84,59 +84,95 @@ export function statusWord(activity: NotchActivity, feed: NotchFeed): string {
   return 'Ready';
 }
 
+/** `path(...)` for CSS clip-path from path data. */
+const clipOf = (d: string) => `path('${d}')`;
+
+/**
+ * Draws the outline into `path` and clips `clip` to it, following `target`
+ * with a spring when `motion` says so: size and corners move together, one
+ * path per animation frame until it settles. Nothing runs between changes.
+ */
+function useOutline(target: Outline, boxWidth: number, variant: NotchVariant, motion: NotchMotion, reduced: boolean | undefined) {
+  const path = useRef<SVGPathElement | null>(null);
+  const clip = useRef<HTMLDivElement | null>(null);
+  const now = useRef<Outline>(target);
+  const box = useRef(boxWidth);
+  box.current = boxWidth;
+  const draw = (o: Outline) => {
+    now.current = o;
+    const d = outlinePath(box.current, o, variant);
+    path.current?.setAttribute('d', d);
+    if (clip.current) {
+      clip.current.style.clipPath = clipOf(d);
+      clip.current.style.setProperty('-webkit-clip-path', clipOf(d));
+    }
+  };
+  // The window changed size under the shape: draw where it is now, in the new box.
+  useLayoutEffect(() => draw(now.current));
+  const key = `${target.width} ${target.height} ${target.top} ${target.radius} ${target.ear} ${variant}`;
+  useEffect(() => {
+    const from = now.current;
+    if (reduced || motion === 'none') {
+      draw(target);
+      return;
+    }
+    const grow = motion === 'grow';
+    const ms = grow ? GROW_MS : SHRINK_MS;
+    const damping = grow ? 0.72 : 0.92;
+    const began = performance.now();
+    let frame = 0;
+    const step = (at: number) => {
+      const t = Math.min(1, (at - began) / ms);
+      draw(mixOutline(from, target, springAt(t, damping)));
+      if (t < 1) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    // Where frames are held back (a page out of sight), the shape still ends where it should.
+    const settle = window.setTimeout(() => draw(target), ms + 80);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(settle);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, motion, reduced]);
+  return { path, clip, d: outlinePath(boxWidth, now.current, variant) };
+}
+
 export function NotchView(props: NotchViewProps) {
   const { layout, box, motion, reduced } = props;
   const { shape, variant } = layout;
-  const clip = clipFor(box, shape, variant);
-  const transition = transitionFor(motion, reduced, 'clip-path');
-  const earTransition = transitionFor(motion, reduced, 'transform');
-  // The flares show once the shape is more than the camera housing.
-  const flared = variant === 'notch' && (props.open || props.activity !== 'idle');
+  const outline = useOutline(outlineOf(shape), box.width, variant, motion, reduced);
   const showCompact = !props.open && props.activity !== 'idle';
   return (
     <div className="pointer-events-none absolute inset-0 select-none text-white" style={NOTCH_VARS} data-notch={variant} data-notch-activity={props.activity} data-notch-open={props.open ? 'true' : 'false'}>
+      <svg aria-hidden className="absolute top-0 left-0 block overflow-visible" width={box.width} height={box.height} viewBox={`0 0 ${box.width} ${box.height}`} data-notch-outline>
+        <path
+          ref={outline.path}
+          d={outline.d}
+          fill="#000"
+          // The box gets a 1 px grey edge, so it reads on a black menu bar too; the notch blends into the camera housing.
+          stroke={variant === 'bubble' ? 'rgba(255,255,255,0.24)' : 'none'}
+          strokeWidth={1}
+          className="pointer-events-auto"
+          data-notch-path
+        />
+      </svg>
       <div
-        className="pointer-events-auto absolute left-1/2"
-        style={{ top: shape.top, width: box.width, height: box.height, marginLeft: -box.width / 2, clipPath: clip, WebkitClipPath: clip, transition, background: variant === 'bubble' ? 'rgba(255,255,255,0.22)' : '#000' }}
+        ref={outline.clip}
+        className="pointer-events-auto absolute top-0 left-0"
+        style={{ width: box.width, height: box.height, clipPath: clipOf(outline.d), WebkitClipPath: clipOf(outline.d) }}
         data-notch-shape
+        data-notch-clip
         data-shape-width={shape.width}
         data-shape-height={shape.height}
+        data-shape-ear={shape.ear}
+        data-shape-radius={shape.radius}
       >
-        {variant === 'bubble' && (
-          // A 1 px grey ring around the box, so it reads on a black menu bar too.
-          <div className="absolute inset-0 bg-black" style={{ clipPath: clipFor(box, { ...shape, width: shape.width - 2, height: shape.height - 2, radius: Math.max(0, shape.radius - 1), top: 0 }, 'bubble'), WebkitClipPath: clipFor(box, { ...shape, width: shape.width - 2, height: shape.height - 2, radius: Math.max(0, shape.radius - 1), top: 0 }, 'bubble'), transition, transform: 'translateY(1px)' }} />
-        )}
-        <Compact {...props} shown={showCompact} />
-        <Panel {...props} />
+        <div className="absolute left-0 w-full" style={{ top: shape.top, height: Math.max(0, box.height - shape.top) }}>
+          <Compact {...props} shown={showCompact} />
+          <Panel {...props} />
+        </div>
       </div>
-      {variant === 'notch' && (
-        <>
-          <span
-            aria-hidden
-            className="absolute top-0 left-1/2 block"
-            style={{
-              width: EAR,
-              height: EAR,
-              transform: `translateX(${-shape.width / 2 - EAR}px)`,
-              transition: `${earTransition}${reduced ? '' : ', opacity 120ms linear'}`,
-              opacity: flared ? 1 : 0,
-              background: `radial-gradient(circle at 0 100%, transparent ${EAR - 0.5}px, #000 ${EAR}px)`,
-            }}
-          />
-          <span
-            aria-hidden
-            className="absolute top-0 left-1/2 block"
-            style={{
-              width: EAR,
-              height: EAR,
-              transform: `translateX(${shape.width / 2}px)`,
-              transition: `${earTransition}${reduced ? '' : ', opacity 120ms linear'}`,
-              opacity: flared ? 1 : 0,
-              background: `radial-gradient(circle at 100% 100%, transparent ${EAR - 0.5}px, #000 ${EAR}px)`,
-            }}
-          />
-        </>
-      )}
     </div>
   );
 }

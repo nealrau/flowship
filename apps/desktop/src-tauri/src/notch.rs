@@ -117,10 +117,16 @@ pub fn window_config(spec: &WindowSpec, title: &str) -> tauri::utils::config::Wi
     }
 }
 
-/// The idle frame: the camera housing itself, or a small box at the top centre.
+/// How far the idle shape reaches past the camera housing on each side: a
+/// point of its own, and the ear that flares into the screen's top edge
+/// (`IDLE_GROW` and `RADII.notch.idle.ear` in components/notch/geometry.ts).
+const IDLE_REACH: f64 = 1.0 + 6.0;
+
+/// The idle frame: the camera housing and its ears, or a small box at the top
+/// centre. The page places the window itself once it has loaded.
 pub fn idle_frame(screen: &NotchScreen) -> Rect {
     match screen.notch {
-        Some(n) => Rect { x: screen.x + n.x, y: screen.y, width: n.width.max(1.0), height: n.height.max(1.0) },
+        Some(n) => Rect { x: screen.x + n.x - IDLE_REACH, y: screen.y, width: n.width.max(1.0) + IDLE_REACH * 2.0, height: n.height.max(1.0) + 1.0 },
         None => {
             let width = 72.0_f64.min(screen.width);
             Rect { x: screen.x + (screen.width - width) / 2.0, y: screen.y, width, height: 12.0 }
@@ -163,6 +169,8 @@ fn create(app: &AppHandle, screen: &NotchScreen) -> tauri::Result<WebviewWindow>
     if let Err(e) = crate::platform::track_pointer(
         &window,
         Box::new(move |inside| {
+            // One line per crossing (never more often than the pointer crosses the edge), so a hover can be checked in the log.
+            log::info!("notch: pointer {}", if inside { "on" } else { "off" });
             let _ = hover.emit("notch-hover", inside);
         }),
     ) {
@@ -365,8 +373,10 @@ mod tests {
     }
 
     #[test]
-    fn idle_is_the_camera_housing_itself_or_a_small_box_at_the_top_centre() {
-        assert_eq!(idle_frame(&MBP), Rect { x: 664.0, y: 0.0, width: 185.0, height: 32.0 });
+    fn idle_covers_the_camera_housing_or_is_a_small_box_at_the_top_centre() {
+        assert_eq!(idle_frame(&MBP), Rect { x: 657.0, y: 0.0, width: 199.0, height: 33.0 });
+        let f = idle_frame(&MBP);
+        assert_eq!(f.x + f.width / 2.0, 664.0 + 185.0 / 2.0, "centred on the notch");
         let plain = idle_frame(&PLAIN);
         assert_eq!(plain.x + plain.width / 2.0, 1512.0 + 960.0, "centred on its screen");
         assert_eq!(plain.y, -200.0, "at the screen's top");

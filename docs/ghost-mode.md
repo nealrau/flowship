@@ -7,7 +7,22 @@ Flow can work in two ways, and it can ask your OK in one place. This page says w
 Choose how Flow works in Settings, Agent.
 
 - **Watch.** Apps come forward, Flow's cursor shows each step, and a yellow ring marks the screen. Press Esc to stop.
-- **Ghost.** Steps run in the background while you keep working. Flow's own cursor shows where it is. Your mouse and keyboard stay yours. The only sign on screen is a small indicator just under the top edge, below the notch on a Mac that has one. It says that Flow is working and in which app.
+- **Ghost.** Steps run in the background while you keep working. Your mouse and keyboard stay yours. The only sign on screen is the notch at the top of the screen. It says that Flow is working and in which app.
+
+## The notch
+
+On a Mac, Flow shows what it is doing at the top of the screen. On a Mac with a notch, a black shape grows out of the notch. On a display without one, a small box sits at the top centre.
+
+- **Idle.** Nothing to see: the notch itself, or a thin line at the top.
+- **Listening.** While you dictate or talk to Flow, a microphone and its level.
+- **Speaking.** While Flow talks, its voice as a moving line.
+- **Working.** While Flow works, a spinner, the app it uses, and a short line on what it is doing.
+
+Point at it and it opens. You see what Flow is doing, with Stop, and in Ghost mode Use it now when Flow waits for the app you are in. You can also type to Flow there: what you type goes to Flow as if you said it in Agent mode, and Flow's answers and its steps show under it. While Flow works, what you type is a note for the task, as Tell Flow. Move the pointer away and it closes after a moment.
+
+Pointing at the notch never takes the keyboard from the app you are in. Only a click into its field does, and the keyboard goes back when you send, press Esc, or click somewhere else. Questions that need your OK still wait in the approval queue at the right edge.
+
+On Windows, the banner and the indicator stay as they were for now.
 
 You can also say "in ghost mode" or "in watch mode" when you ask Flow by voice, to choose for that one task.
 

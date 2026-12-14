@@ -14,8 +14,9 @@
  * - bubble: the same states in a box at the top centre, every corner rounded.
  *   Idle it is a small lip just under the screen's top edge.
  *
- * Every size is in points. The window is exactly the shape (plus the bubble's
- * gap above it), so it takes clicks only where something is drawn.
+ * Every size is in points. The window is the shape and its ears (plus the
+ * bubble's gap above it), so it takes clicks only around what is drawn. The
+ * shape itself is one outline (`outlinePath`), never a box with rounded corners.
  */
 import type { NotchScreen } from '@/bridge/areas/ghost';
 
@@ -39,18 +40,35 @@ export const BUBBLE_GAP = 8;
 export const IDLE_LIP = { width: 72, height: 8 } as const;
 /** Kept clear of the screen's sides. */
 export const EDGE = 8;
-/** The camera housing's own lower corners, roughly. */
-export const NOTCH_RADIUS = 8;
-/** The flare where a notch shape meets the screen's top edge. */
-export const EAR = 6;
+/**
+ * The outline's corners, in points. Ears: the concave flare where the shape
+ * meets the screen's top edge (notch only). Lower: the convex lower corners
+ * (every corner in the box). Closed sizes first, then open.
+ */
+export const RADII = {
+  notch: { idle: { ear: 6, lower: 10 }, wings: { ear: 6, lower: 12 }, working: { ear: 6, lower: 14 }, open: { ear: 14, lower: 28 } },
+  bubble: { idle: { lower: IDLE_LIP.height / 2 }, wings: { lower: BUBBLE_ROW / 2 }, working: { lower: 16 }, open: { lower: 26 } },
+} as const;
+/** Closed and idle, the shape is this much larger than the camera housing on each side and below, so it covers it with room. */
+export const IDLE_GROW = 1;
+/**
+ * How far a corner's curve runs along each edge, as a multiple of its radius,
+ * and how far its handles reach: a smooth corner whose curvature eases in
+ * (like a squircle), not a circular arc that starts abruptly.
+ */
+export const SMOOTH_SPAN = 1.28;
+export const SMOOTH_HANDLE = 0.64;
 
 export interface NotchShape {
+  /** The body's width, without the ears. */
   width: number;
   height: number;
   /** From the window's top edge (the screen's top). */
   top: number;
   /** Lower corners (notch), or every corner (bubble). */
   radius: number;
+  /** The concave flare at each top corner (notch only; 0 in the box). */
+  ear: number;
 }
 
 export interface NotchLayout {
@@ -58,7 +76,7 @@ export interface NotchLayout {
   activity: NotchActivity;
   open: boolean;
   shape: NotchShape;
-  /** The window, in points from its screen's top-left. */
+  /** The window, in points from its screen's top-left: the shape and its ears. */
   frame: { x: number; y: number; width: number; height: number };
   /** The row beside the camera: as tall as the notch (or the bubble's row). */
   band: number;
@@ -91,32 +109,30 @@ export function layoutFor(screen: NotchScreen, { activity, open, bubble = false 
   const band = notch ? half(notch.height) : BUBBLE_ROW;
   // The box drawn on a Mac that has a notch (the demo's `bubble`) sits under the camera, not behind it.
   const top = notch ? 0 : BUBBLE_TOP + (screen.notch ? half(screen.notch.height) : 0);
-  const room = Math.max(0, screen.width - EDGE * 2);
+  const kind = open ? 'open' : activity === 'idle' ? 'idle' : activity === 'working' ? 'working' : 'wings';
+  const radii = notch ? RADII.notch[kind] : { ear: 0, ...RADII.bubble[kind] };
+  const ear = radii.ear;
+  const room = Math.max(0, screen.width - EDGE * 2 - ear * 2);
   let width: number;
   let height: number;
-  let radius: number;
   if (open) {
     width = Math.max(gap + WING * 2, OPEN_WIDTH);
     height = band + OPEN_BODY;
-    radius = notch ? 22 : 18;
   } else if (activity === 'idle') {
-    width = notch ? gap : IDLE_LIP.width;
-    height = notch ? band : IDLE_LIP.height;
-    radius = notch ? NOTCH_RADIUS : IDLE_LIP.height / 2;
+    width = notch ? gap + IDLE_GROW * 2 : IDLE_LIP.width;
+    height = notch ? band + IDLE_GROW : IDLE_LIP.height;
   } else if (activity === 'working') {
     width = Math.max(gap + WING * 2, MIN_WORKING);
     height = band + LINE;
-    radius = notch ? 12 : 14;
   } else {
     width = gap + WING * 2;
     height = band;
-    radius = notch ? 10 : band / 2;
   }
   width = half(Math.min(width, room || width));
   height = half(height);
-  const frameHeight = top + height;
-  const x = half(Math.min(Math.max(centre - width / 2, 0), Math.max(0, screen.width - width)));
-  return { variant, activity, open, shape: { width, height, top, radius }, frame: { x, y: 0, width, height: frameHeight }, band, gap, centre };
+  const frameWidth = width + ear * 2;
+  const x = half(Math.min(Math.max(centre - frameWidth / 2, 0), Math.max(0, screen.width - frameWidth)));
+  return { variant, activity, open, shape: { width, height, top, radius: radii.lower, ear }, frame: { x, y: 0, width: frameWidth, height: top + height }, band, gap, centre };
 }
 
 /** The window that holds both shapes while one turns into the other: the wider and the taller, on the same centre. */
@@ -133,39 +149,125 @@ export function holds(outer: NotchLayout['frame'], inner: NotchLayout['frame']):
   return inner.x >= outer.x - 0.01 && inner.x + inner.width <= outer.x + outer.width + 0.01 && inner.height <= outer.height + 0.01;
 }
 
-/**
- * The clip that shows `shape` inside a box of `box` (the window's shape area):
- * centred, from the top. Rounded lower corners for the notch, every corner for the bubble.
- */
-export function clipFor(box: { width: number; height: number }, shape: NotchShape, variant: NotchVariant): string {
-  const side = Math.max(0, (box.width - shape.width) / 2);
-  const bottom = Math.max(0, box.height - shape.height);
-  const r = Math.max(0, Math.min(shape.radius, shape.width / 2, shape.height));
-  const corners = variant === 'notch' ? `0 0 ${r}px ${r}px` : `${r}px`;
-  return `inset(0px ${side}px ${bottom}px ${side}px round ${corners})`;
+/* ------------------------------------------------------------ the outline */
+
+/** The shape's measures at one moment of a spring: what the outline is drawn from. */
+export interface Outline {
+  width: number;
+  height: number;
+  top: number;
+  radius: number;
+  ear: number;
 }
 
+export const outlineOf = (shape: NotchShape): Outline => ({ width: shape.width, height: shape.height, top: shape.top, radius: shape.radius, ear: shape.ear });
+
+/** A point and three cubic curve segments are all an outline is made of. */
+export type Segment = { kind: 'M' | 'L'; x: number; y: number } | { kind: 'C'; x1: number; y1: number; x2: number; y2: number; x: number; y: number } | { kind: 'Z' };
+
+const r2 = (v: number) => Math.round(v * 100) / 100;
+
 /**
- * A damped spring sampled into a CSS `linear()` easing, so the browser
- * animates the grow and shrink itself (no script on each frame). `damping`
- * below 1 overshoots a little and settles: 0.7 bounces about 5 percent.
+ * The shape as one closed outline in a box `boxWidth` wide (the window's
+ * width), centred, from `o.top` down. Notch: a flat top along the screen's
+ * edge, a concave ear into it at each end, straight sides, and two smooth
+ * convex lower corners. Box: a smooth rounded rectangle (a pill when the
+ * radius is half its height).
  */
-export function springEasing(damping: number, samples = 32): string {
+export function outlineSegments(boxWidth: number, o: Outline, variant: NotchVariant): Segment[] {
+  const w = Math.max(0, o.width);
+  const h = Math.max(0, o.height);
+  const left = (boxWidth - w) / 2;
+  const right = left + w;
+  const top = o.top;
+  const bottom = top + h;
+  const k = SMOOTH_HANDLE;
+  if (variant === 'bubble') {
+    // Every corner the same: the span along each edge is capped at half the side, so a pill stays a pill.
+    const p = Math.max(0, Math.min(o.radius * SMOOTH_SPAN, w / 2, h / 2));
+    return [
+      { kind: 'M', x: left + p, y: top },
+      { kind: 'L', x: right - p, y: top },
+      { kind: 'C', x1: right - p + k * p, y1: top, x2: right, y2: top + p - k * p, x: right, y: top + p },
+      { kind: 'L', x: right, y: bottom - p },
+      { kind: 'C', x1: right, y1: bottom - p + k * p, x2: right - p + k * p, y2: bottom, x: right - p, y: bottom },
+      { kind: 'L', x: left + p, y: bottom },
+      { kind: 'C', x1: left + p - k * p, y1: bottom, x2: left, y2: bottom - p + k * p, x: left, y: bottom - p },
+      { kind: 'L', x: left, y: top + p },
+      { kind: 'C', x1: left, y1: top + p - k * p, x2: left + p - k * p, y2: top, x: left + p, y: top },
+      { kind: 'Z' },
+    ];
+  }
+  // The ears take their share of the height first; the lower corners the rest.
+  const e = Math.max(0, Math.min(o.ear, h / 2, (boxWidth - w) / 2));
+  const p = Math.max(0, Math.min(o.radius * SMOOTH_SPAN, w / 2, h - e));
+  return [
+    { kind: 'M', x: left - e, y: top },
+    { kind: 'L', x: right + e, y: top },
+    // Right ear: along the top edge, then down into the side (concave: the curve bends toward the outside).
+    { kind: 'C', x1: right + e - k * e, y1: top, x2: right, y2: top + e - k * e, x: right, y: top + e },
+    { kind: 'L', x: right, y: bottom - p },
+    { kind: 'C', x1: right, y1: bottom - p + k * p, x2: right - p + k * p, y2: bottom, x: right - p, y: bottom },
+    { kind: 'L', x: left + p, y: bottom },
+    { kind: 'C', x1: left + p - k * p, y1: bottom, x2: left, y2: bottom - p + k * p, x: left, y: bottom - p },
+    { kind: 'L', x: left, y: top + e },
+    { kind: 'C', x1: left, y1: top + e - k * e, x2: left - e + k * e, y2: top, x: left - e, y: top },
+    { kind: 'Z' },
+  ];
+}
+
+/** The outline as SVG path data, which CSS `clip-path: path()` takes too. */
+export function outlinePath(boxWidth: number, o: Outline, variant: NotchVariant): string {
+  return outlineSegments(boxWidth, o, variant)
+    .map((s) => (s.kind === 'Z' ? 'Z' : s.kind === 'C' ? `C${r2(s.x1)} ${r2(s.y1)} ${r2(s.x2)} ${r2(s.y2)} ${r2(s.x)} ${r2(s.y)}` : `${s.kind}${r2(s.x)} ${r2(s.y)}`))
+    .join(' ');
+}
+
+/** The outline as a polygon (each curve in `steps` straight pieces), to test points against it. */
+export function outlinePolygon(boxWidth: number, o: Outline, variant: NotchVariant, steps = 24): [number, number][] {
+  const pts: [number, number][] = [];
+  let at: [number, number] = [0, 0];
+  for (const s of outlineSegments(boxWidth, o, variant)) {
+    if (s.kind === 'Z') continue;
+    if (s.kind === 'C') {
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const u = 1 - t;
+        pts.push([u * u * u * at[0] + 3 * u * u * t * s.x1 + 3 * u * t * t * s.x2 + t * t * t * s.x, u * u * u * at[1] + 3 * u * u * t * s.y1 + 3 * u * t * t * s.y2 + t * t * t * s.y]);
+      }
+    } else pts.push([s.x, s.y]);
+    at = [s.x, s.y];
+  }
+  return pts;
+}
+
+/** Even-odd point-in-polygon. */
+export function inside(poly: [number, number][], x: number, y: number): boolean {
+  let hit = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i]!;
+    const [xj, yj] = poly[j]!;
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
+  }
+  return hit;
+}
+
+/** The outline between two shapes, `t` of the way (t may pass 1 on a spring's overshoot). Size and corners move together. */
+export function mixOutline(a: Outline, b: Outline, t: number): Outline {
+  const m = (x: number, y: number) => x + (y - x) * t;
+  return { width: m(a.width, b.width), height: m(a.height, b.height), top: m(a.top, b.top), radius: Math.max(0, m(a.radius, b.radius)), ear: Math.max(0, m(a.ear, b.ear)) };
+}
+
+/** A damped spring's position at `t` (0 to 1 of its run): starts at 0, settles at 1. Below 1, `damping` overshoots a little. */
+export function springAt(t: number, damping: number): number {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
   const zeta = Math.min(Math.max(damping, 0.05), 0.999);
-  // Settles to within half a percent at t = 1.
   const omega = 5.3 / zeta;
   const wd = omega * Math.sqrt(1 - zeta * zeta);
-  const at = (t: number) => 1 - Math.exp(-zeta * omega * t) * (Math.cos(wd * t) + ((zeta * omega) / wd) * Math.sin(wd * t));
-  const points: string[] = [];
-  for (let i = 0; i <= samples; i++) {
-    const t = i / samples;
-    points.push(i === samples ? '1' : String(Math.round(at(t) * 1000) / 1000));
-  }
-  return `linear(${points.join(', ')})`;
+  return 1 - Math.exp(-zeta * omega * t) * (Math.cos(wd * t) + ((zeta * omega) / wd) * Math.sin(wd * t));
 }
 
-/** Grow: a soft spring with a small overshoot. Shrink: quicker and nearly still at the end. */
+/** Grow: a soft spring with a small overshoot (damping 0.72). Shrink: quicker and nearly still at the end (0.92). */
 export const GROW_MS = 460;
 export const SHRINK_MS = 320;
-export const GROW_EASING = springEasing(0.72);
-export const SHRINK_EASING = springEasing(0.92);

@@ -283,7 +283,7 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
   const view = (
     <NotchView
       layout={morph.shown}
-      box={{ width: morph.frame.width, height: Math.max(1, morph.frame.height - morph.shown.shape.top) }}
+      box={{ width: morph.frame.width, height: morph.frame.height }}
       motion={morph.motion}
       compact={compact}
       panel={panel}
