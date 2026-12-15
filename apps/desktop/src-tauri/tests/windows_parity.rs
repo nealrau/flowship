@@ -129,6 +129,14 @@ const PLATFORM: &[Row] = &[
         "Moves the pointer companion with the pointer; the companion is macOS only for now, so this waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL) while the companion shows.",
     ),
     not_yet(
+        "watch_notch_clicks",
+        "Closes the notch's panel on a mouse-down away from its shape, while the panel is open or its field has the keyboard. The surface is macOS only; waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL) for button-down messages while the panel is open.",
+    ),
+    not_yet(
+        "on_notch_resign_key",
+        "Ends typing in the notch's field when its panel stops being the key window. The surface is macOS only; waits for Step 10 (Windows), which can watch WM_KILLFOCUS or EVENT_SYSTEM_FOREGROUND for the surface's window.",
+    ),
+    not_yet(
         "on_person_away",
         "Closes the notch's panel when another app comes forward, the desktop changes or the session locks; the surface is macOS only, so this waits for Step 10 (Windows), which can use SetWinEventHook(EVENT_SYSTEM_FOREGROUND) and WTSRegisterSessionNotification.",
     ),
@@ -139,6 +147,7 @@ const PLATFORM: &[Row] = &[
         "set_overlay_typing",
         "Tell Flow's note box on the overlay needs the overlay to take the keyboard without becoming the foreground window; on Windows set_overlay_typing answers false for now, and Tell Flow brings up the Agent screen's note box instead. Waits for a no-activate overlay that can take key input (WS_EX_NOACTIVATE with a focused child), tested on Windows hardware.",
     ),
+    not_needed("give_back_overlay_typing", "On Windows the overlay never takes the keyboard (set_overlay_typing answers false and Tell Flow uses the Agent screen), so there is nothing to give back."),
     // The bubble's click-through: the same Windows call as set_overlay_interactive.
     done("set_bubble_interactive", "src/platform/windows/overlay.rs", "set_overlay_interactive"),
     not_needed(

@@ -30,7 +30,17 @@
 //! 50 ms, in case a move over FlowShip's own window is not reported. The
 //! panel opens and closes on `notch-hover`; another app coming forward,
 //! another Space, the screen sleeping or locking close it too
-//! (`notch-dismiss`).
+//! (`notch-dismiss`), wherever the pointer is.
+//!
+//! While the panel is open or its field has the keyboard, a global and a
+//! local mouse-down monitor (`platform::watch_notch_clicks`) hear every
+//! click, and one off the visible shape (the transparent rest of the window
+//! included) closes the panel at once and gives the keyboard back, whatever
+//! held it; the click still goes where it landed. The panel losing key
+//! status ends typing too (`platform::on_notch_resign_key`). The field's own
+//! blur is never relied on: a panel that never activates FlowShip may not
+//! get one. Each hold and its release is one log line, `notch: typing on`
+//! and `notch: typing off (why)`, never what was typed.
 //!
 //! Idle cost: nothing runs while the pointer is still or away from the
 //! notch, and the page sleeps until an event arrives.
@@ -84,6 +94,8 @@ pub struct NotchState {
     hover: Mutex<Hover>,
     /// The pointer watcher runs (only while the pointer is inside the window).
     watching: AtomicBool,
+    /// The mouse-down watch is installed (only while the panel is open or its field has the keyboard).
+    clicks_watched: AtomicBool,
     /// The window is on screen (after the page's first paint).
     shown: AtomicBool,
     /// Window moves already counted in a motion log line.
@@ -119,6 +131,77 @@ pub struct Hover {
     pub suppressed: bool,
     /// What the window was last set to: it takes clicks (true) or lets them all through.
     pub clicks: bool,
+    /// The page says its panel is open (`notch_open`).
+    pub open: bool,
+    /// What holds the keyboard in the panel's field, if anything.
+    pub field: Field,
+}
+
+/// What holds the keyboard in the notch's chat field.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Field {
+    #[default]
+    None,
+    /// A request typed to Flow (`notch_typing`).
+    Ask,
+    /// Tell Flow, a note to the task Flow works on (`agent::agent_note_begin`).
+    Note,
+}
+
+/// Why the field let go of the keyboard, for the log: one of these words, never what was typed.
+pub const RELEASES: [&str; 5] = ["clicked away", "lost the keyboard", "Esc", "sent", "closed"];
+
+/// The log's word for a release: one of `RELEASES`, "closed" for anything else.
+pub fn release_reason(why: &str) -> &'static str {
+    RELEASES.iter().copied().find(|r| *r == why).unwrap_or("closed")
+}
+
+/// Whether the mouse-down watch runs: while the panel is open or its field has the keyboard, never otherwise.
+pub fn click_watch(h: &Hover) -> bool {
+    h.open || h.field != Field::None
+}
+
+/// A mouse-down at `at` (None when its place cannot be read): true when it
+/// closes the panel. Anywhere off the visible shape counts, the transparent
+/// rest of the window included; a click whose place is unknown counts too,
+/// so nothing can hold the panel after the person has gone elsewhere.
+pub fn click_away(h: &Hover, at: Option<(f64, f64)>) -> bool {
+    let on = match (at, h.region) {
+        (Some((x, y)), Some(r)) => on_shape(&r, h.radius, x, y),
+        _ => false,
+    };
+    click_watch(h) && !on
+}
+
+/// The person went elsewhere: what to close, if anything (None when the
+/// panel is closed, nothing is held and the pointer is away). Wherever the
+/// pointer is, the panel closes and the field lets go; it stays closed under
+/// a pointer still on the shape until the pointer has left and come back.
+pub fn dismiss_step(h: &mut Hover) -> Option<Field> {
+    if !(h.open || h.field != Field::None || h.reported) {
+        return None;
+    }
+    h.suppressed = h.suppressed || h.reported;
+    h.reported = false;
+    h.open = false;
+    Some(std::mem::take(&mut h.field))
+}
+
+/// The field asks to hold the keyboard: only while the panel is open. False
+/// when it closed in between (a click away, another app): the caller hands
+/// the keyboard straight back.
+pub fn hold_step(h: &mut Hover, field: Field) -> bool {
+    if !h.open {
+        return false;
+    }
+    h.field = field;
+    true
+}
+
+/// The field lets go of the keyboard: what held it, once.
+pub fn release_step(h: &mut Hover) -> Option<Field> {
+    let was = std::mem::take(&mut h.field);
+    (was != Field::None).then_some(was)
 }
 
 fn contains(r: &Rect, x: f64, y: f64, margin: f64) -> bool {
@@ -265,21 +348,145 @@ fn watch_pointer(app: &AppHandle) {
     }
 }
 
-/// The person went elsewhere (another app came forward, another Space, the
-/// screen slept or locked): the panel closes whatever the pointer is on, and
-/// opens again only once the pointer has left and come back.
+/// The person went elsewhere (a mouse-down off the shape, another app came
+/// forward, another Space, the screen slept or locked, Esc caught by the
+/// app): the panel closes and the field lets go of the keyboard, whatever
+/// holds them and wherever the pointer is. Under a pointer still on the
+/// shape it opens again only once the pointer has left and come back.
 fn dismiss(app: &AppHandle, why: &str) {
     let Some(state) = app.try_state::<NotchState>() else { return };
-    let mut h = lock(&state.hover);
-    if !h.reported && !h.suppressed {
-        return;
+    let typing_why = release_reason(why);
+    let field = {
+        let mut h = lock(&state.hover);
+        let Some(field) = dismiss_step(&mut h) else { return };
+        // Under the lock, like the lookers' word, so the order is kept.
+        log::info!("notch: closed ({why})");
+        if field != Field::None {
+            log::info!("notch: typing off ({})", typing_why);
+        }
+        let _ = app.emit("notch-hover", false);
+        let _ = app.emit("notch-dismiss", why);
+        field
+    };
+    hand_back(app, field, typing_why);
+    sync_click_watch(app);
+}
+
+/// A mouse-down anywhere, while the panel is open or its field has the
+/// keyboard (`watch_notch_clicks`): off the visible shape, it closes. The
+/// click itself goes on to wherever it landed.
+fn clicked(app: &AppHandle, at: Option<(f64, f64)>) {
+    let Some(state) = app.try_state::<NotchState>() else { return };
+    let away = click_away(&lock(&state.hover), at);
+    if away {
+        dismiss(app, "clicked away");
     }
-    h.reported = false;
-    h.suppressed = true;
-    // Under the lock, like the lookers' word, so the order is kept.
-    log::info!("notch: closed ({why})");
-    let _ = app.emit("notch-hover", false);
-    let _ = app.emit("notch-dismiss", why);
+}
+
+/// The notch panel stopped being the key window (another window took the
+/// keyboard: a click in another app, FlowShip's own window, Cmd-Tab). The
+/// deliberate hand-back never counts: the field has let go before it orders
+/// the panel out and in.
+fn lost_key(app: &AppHandle) {
+    release(app, "lost the keyboard");
+}
+
+/// The field lets go of the keyboard and the page is told; the panel stays
+/// open while the pointer is on it and closes as usual once it is gone.
+fn release(app: &AppHandle, why: &'static str) {
+    let Some(field) = typing_off(app, why) else { return };
+    hand_back(app, field, why);
+    let _ = app.emit("notch-release", why);
+}
+
+/// The panel's field took the keyboard (`notch_typing`, or Tell Flow in
+/// `agent::agent_note_begin`). False when the panel closed in between; the
+/// keyboard has then been handed straight back.
+pub fn typing_on(app: &AppHandle, window: &WebviewWindow, field: Field) -> bool {
+    if window.label() != LABEL {
+        return true;
+    }
+    let Some(state) = app.try_state::<NotchState>() else { return true };
+    let held = {
+        let mut h = lock(&state.hover);
+        let held = hold_step(&mut h, field);
+        if held {
+            // Taking the keyboard makes the panel take clicks too; the look below lets them through again off the shape.
+            h.clicks = true;
+            log::info!("notch: typing on");
+        }
+        held
+    };
+    if !held {
+        let _ = crate::platform::give_back_overlay_typing(window);
+        return false;
+    }
+    if field == Field::Ask {
+        crate::escape::set_field(true);
+    }
+    sync_click_watch(app);
+    pointer_at(app, crate::platform::pointer_location());
+    true
+}
+
+/// Whether the field may ask for the keyboard now: the notch's panel must be open. Other windows (the agent overlay) always may.
+pub fn may_type(app: &AppHandle, window: &WebviewWindow) -> bool {
+    window.label() != LABEL || app.try_state::<NotchState>().is_none_or(|state| lock(&state.hover).open)
+}
+
+/// The field let go of the keyboard: one log line with why, the first time
+/// only. What held it, or None if nothing did. The caller hands the keyboard
+/// back after this, so the resign-key that causes is already nobody's.
+pub fn typing_off(app: &AppHandle, why: &str) -> Option<Field> {
+    let state = app.try_state::<NotchState>()?;
+    let was = release_step(&mut lock(&state.hover))?;
+    if was == Field::Ask {
+        crate::escape::set_field(false);
+    }
+    log::info!("notch: typing off ({why})", why = release_reason(why));
+    sync_click_watch(app);
+    Some(was)
+}
+
+/// Gives the keyboard back to the app in front after the field let go: a
+/// request field directly, Tell Flow through the note's own close (Flow goes on).
+fn hand_back(app: &AppHandle, field: Field, why: &str) {
+    match field {
+        Field::None => {}
+        Field::Ask => {
+            crate::escape::set_field(false);
+            if let Some(window) = app.get_webview_window(LABEL)
+                && let Err(e) = crate::platform::give_back_overlay_typing(&window)
+            {
+                log::warn!("notch: could not give the keyboard back: {e}");
+            }
+        }
+        Field::Note => crate::agent::close_note_why(app, why),
+    }
+}
+
+/// Esc caught by the app (it had Esc for Flow) while the field has the keyboard: the panel closes and the keyboard goes back.
+pub fn escape(app: &AppHandle) {
+    dismiss(app, "Esc");
+}
+
+/// Starts or stops the mouse-down watch to match the latest state, on the
+/// main thread, reading the state when it runs (like `sync_clicks`), so
+/// requests from several threads can never leave it in the wrong state.
+fn sync_click_watch(app: &AppHandle) {
+    let handle = app.clone();
+    let posted = app.run_on_main_thread(move || {
+        let Some(state) = handle.try_state::<NotchState>() else { return };
+        let want = click_watch(&lock(&state.hover));
+        if state.clicks_watched.swap(want, Ordering::SeqCst) == want {
+            return;
+        }
+        let heard = handle.clone();
+        crate::platform::watch_notch_clicks(want.then(|| Box::new(move |at: Option<(f64, f64)>| clicked(&heard, at)) as crate::platform::ClickHandler));
+    });
+    if let Err(e) = posted {
+        log::warn!("notch: could not reach the main thread for the click watch: {e}");
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -454,6 +661,11 @@ fn create(app: &AppHandle, screen: &NotchScreen) -> tauri::Result<WebviewWindow>
     crate::platform::on_screens_changed(Box::new(move || screens_changed(&changed)));
     let away = app.clone();
     crate::platform::on_person_away(Box::new(move |why| dismiss(&away, why)));
+    // The panel losing the keyboard ends typing, however it lost it.
+    let resigned = app.clone();
+    if let Err(e) = crate::platform::on_notch_resign_key(&window, Box::new(move || lost_key(&resigned))) {
+        log::warn!("notch: could not hear the panel losing the keyboard: {e}");
+    }
     // The page cannot hear events until it has loaded; it reads the surface itself then.
     let loaded = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -711,19 +923,31 @@ pub fn notch_motion(state: tauri::State<'_, NotchState>, report: Motion) {
 
 /// The person clicked into the chat field (`on`), or is done with it: the
 /// panel takes the keyboard without bringing FlowShip forward, or gives it
-/// back to the app in front. False where it cannot take typing.
+/// back to the app in front. False where it cannot take typing, and when the
+/// panel closed before the keyboard came (a click away while it was asked
+/// for): then nothing holds it. `why` the field let go: Esc, sent or closed.
 #[tauri::command]
-pub fn notch_typing(app: AppHandle, on: bool) -> Result<bool, String> {
+pub fn notch_typing(app: AppHandle, on: bool, why: Option<String>) -> Result<bool, String> {
     let window = app.get_webview_window(LABEL).ok_or("The notch is not on screen.")?;
-    let typing = crate::platform::set_overlay_typing(&window, on).map_err(|e| e.to_string())?;
-    // Taking the keyboard makes the panel take clicks too; the next look at the pointer lets them through again off the shape.
-    if on
-        && typing
-        && let Some(state) = app.try_state::<NotchState>()
-    {
-        lock(&state.hover).clicks = true;
+    if on {
+        if !may_type(&app, &window) {
+            return Ok(false);
+        }
+        let typing = crate::platform::set_overlay_typing(&window, true).map_err(|e| e.to_string())?;
+        return Ok(typing && typing_on(&app, &window, Field::Ask));
     }
-    Ok(typing)
+    // Let go first: the resign-key the hand-back causes is then nobody's, not the person leaving.
+    typing_off(&app, why.as_deref().unwrap_or("closed"));
+    crate::platform::give_back_overlay_typing(&window).map(|()| true).map_err(|e| e.to_string())
+}
+
+/// The page's panel opened or closed: the mouse-down watch runs only while
+/// it is open or its field has the keyboard.
+#[tauri::command]
+pub fn notch_open(app: AppHandle, open: bool) {
+    let Some(state) = app.try_state::<NotchState>() else { return };
+    lock(&state.hover).open = open;
+    sync_click_watch(&app);
 }
 
 /// A request typed in the notch's chat field: the same path as a request said
@@ -739,7 +963,8 @@ pub fn notch_ask(app: AppHandle, text: String) -> Result<(), String> {
         return Err("That is too long for one request.".into());
     }
     if let Some(window) = app.get_webview_window(LABEL) {
-        let _ = crate::platform::set_overlay_typing(&window, false);
+        typing_off(&app, "sent");
+        let _ = crate::platform::give_back_overlay_typing(&window);
     }
     crate::wake::hand_request(&app, text, None, crate::wake::Dictated::default());
     Ok(())
@@ -900,6 +1125,8 @@ mod tests {
             reported: false,
             suppressed: false,
             clicks: false,
+            open: false,
+            field: Field::None,
         }
     }
 
@@ -972,6 +1199,151 @@ mod tests {
         assert!(watch.contains("pointer_at(&app, crate::platform::pointer_location())"));
         // Only `tell` and `dismiss` send notch-hover.
         assert_eq!(code.matches("\"notch-hover\"").count(), 2);
+    }
+
+    /// The open panel with the field holding the keyboard and the pointer gone: the state the owner's log shows at 13:40 (pointer off at 27.363, never "shows idle").
+    fn typing_pointer_gone() -> Hover {
+        let mut h = open_hover();
+        hover_step(&mut h, Some((756.0, 100.0)));
+        h.open = true;
+        h.field = Field::Ask;
+        assert_eq!(hover_step(&mut h, Some((756.0, 400.0))).0, Some(false), "the pointer left");
+        h
+    }
+
+    #[test]
+    fn typing_held_with_the_pointer_gone_a_click_outside_closes_and_gives_the_keyboard_back() {
+        let mut h = typing_pointer_gone();
+        assert!(click_watch(&h), "the click watch runs while the field has the keyboard");
+        // A click on another app's window, far from the notch.
+        assert!(click_away(&h, Some((300.0, 500.0))));
+        assert_eq!(dismiss_step(&mut h), Some(Field::Ask), "it closes, and the keyboard goes back");
+        assert_eq!(h.field, Field::None);
+        assert!(!h.open && !h.reported);
+        assert!(!click_watch(&h), "nothing open, nothing held: the click watch stops");
+        // Tell Flow is released the same way.
+        let mut h = typing_pointer_gone();
+        h.field = Field::Note;
+        assert!(click_away(&h, Some((1400.0, 20.0))), "a click on the menu bar beside the notch");
+        assert_eq!(dismiss_step(&mut h), Some(Field::Note));
+    }
+
+    #[test]
+    fn typing_held_with_the_pointer_gone_another_app_a_space_or_a_lock_closes_it() {
+        // The pointer is nowhere near the notch: `dismiss` must not depend on it.
+        for field in [Field::Ask, Field::Note, Field::None] {
+            let mut h = typing_pointer_gone();
+            h.field = field;
+            assert_eq!(dismiss_step(&mut h), Some(field), "{field:?}");
+            assert!(!h.open && h.field == Field::None);
+            assert!(!h.suppressed, "the pointer is away: the next hover opens it as usual");
+        }
+        // Nothing open, nothing held, the pointer away: nothing to close and nothing to log.
+        let mut h = open_hover();
+        assert_eq!(dismiss_step(&mut h), None);
+        // The pointer on the shape: it stays closed until the pointer has left and come back.
+        let mut h = open_hover();
+        hover_step(&mut h, Some((756.0, 100.0)));
+        h.open = true;
+        assert_eq!(dismiss_step(&mut h), Some(Field::None));
+        assert!(h.suppressed);
+        assert_eq!(hover_step(&mut h, Some((756.0, 120.0))).0, None);
+    }
+
+    #[test]
+    fn a_click_on_the_shape_does_not_close_it() {
+        let mut h = typing_pointer_gone();
+        for (x, y) in [(756.0, 100.0), (756.0, 2.0), (530.0, 10.0), (990.0, 200.0), (540.0, 210.0)] {
+            assert!(!click_away(&h, Some((x, y))), "{x},{y} is on the panel");
+        }
+        assert_eq!(h.field, Field::Ask);
+        // Open by hover alone (nothing typed): the same.
+        h.field = Field::None;
+        assert!(click_watch(&h));
+        assert!(!click_away(&h, Some((756.0, 150.0))));
+    }
+
+    #[test]
+    fn a_click_on_the_transparent_part_of_the_window_counts_as_outside() {
+        let mut h = typing_pointer_gone();
+        // The real window on the sample screen: 494 to 1018 wide, 268 tall, the panel 480 by 228 in it.
+        let window = surface_frame(&SAMPLE);
+        h.window = Some(window);
+        // Inside the window: beside the shape, in a rounded-off lower corner, and below it in the slack.
+        for (x, y) in [(window.x + 2.0, 100.0), (517.0, 227.0), (995.0, 227.0), (756.0, window.height - 0.5), (514.0, 5.0)] {
+            assert!(contains(&window, x, y, 0.0), "{x},{y} is in the window");
+            assert!(click_away(&h, Some((x, y))), "{x},{y} is not on the shape");
+        }
+        // A click whose place cannot be read closes it too: it can never hold the panel.
+        assert!(click_away(&h, None));
+        // With nothing open and nothing held, no click counts.
+        assert!(!click_away(&open_hover(), Some((300.0, 500.0))));
+    }
+
+    #[test]
+    fn losing_the_keyboard_ends_typing_once() {
+        let mut h = typing_pointer_gone();
+        assert_eq!(release_step(&mut h), Some(Field::Ask));
+        assert_eq!(h.field, Field::None);
+        assert_eq!(release_step(&mut h), None, "said once");
+        // The panel stays open; the page closes it after the usual delay, the pointer being gone.
+        assert!(h.open);
+    }
+
+    #[test]
+    fn a_field_request_that_lands_after_a_dismissal_holds_nothing() {
+        let mut h = typing_pointer_gone();
+        h.field = Field::None;
+        dismiss_step(&mut h);
+        assert!(!hold_step(&mut h, Field::Ask), "the panel closed while the field asked for the keyboard");
+        assert_eq!(h.field, Field::None);
+        // Open again: it may.
+        h.open = true;
+        assert!(hold_step(&mut h, Field::Note));
+        assert_eq!(h.field, Field::Note);
+    }
+
+    #[test]
+    fn after_a_click_away_a_new_hover_opens_the_panel_as_usual() {
+        let mut h = typing_pointer_gone();
+        assert!(click_away(&h, Some((300.0, 500.0))));
+        dismiss_step(&mut h);
+        assert_eq!(hover_step(&mut h, Some((756.0, 10.0))).0, Some(true));
+        // Clicked away a point beside the shape (inside the hover margin): it opens once the pointer has left and come back.
+        let mut h = open_hover();
+        hover_step(&mut h, Some((756.0, 100.0)));
+        h.open = true;
+        h.field = Field::Ask;
+        hover_step(&mut h, Some((516.0 - 2.0, 100.0)));
+        assert!(click_away(&h, Some((516.0 - 2.0, 100.0))));
+        dismiss_step(&mut h);
+        assert_eq!(hover_step(&mut h, Some((520.0, 100.0))).0, None);
+        hover_step(&mut h, Some((300.0, 500.0)));
+        assert_eq!(hover_step(&mut h, Some((520.0, 100.0))).0, Some(true));
+    }
+
+    #[test]
+    fn the_typing_log_says_why_in_a_few_known_words_never_what_was_typed() {
+        for why in ["clicked away", "lost the keyboard", "Esc", "sent", "closed"] {
+            assert_eq!(release_reason(why), why);
+        }
+        assert_eq!(release_reason("buy milk and call mum"), "closed");
+        assert_eq!(release_reason(""), "closed");
+        let code = include_str!("notch.rs").split("#[cfg(test)]").next().unwrap();
+        assert_eq!(code.matches("\"notch: typing on\"").count(), 1);
+        assert_eq!(code.matches("\"notch: typing off ({why})\"").count(), 1);
+    }
+
+    #[test]
+    fn the_deliberate_hand_back_is_never_taken_for_the_person_leaving() {
+        let code = include_str!("notch.rs").split("#[cfg(test)]").next().unwrap();
+        // The field is let go before the panel is ordered out and in, so the resign-key that causes is already nobody's.
+        let cmd = code.split("pub fn notch_typing(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        let off = cmd.find("typing_off(&app").expect("notch_typing releases the field");
+        let hand = cmd.rfind("give_back_overlay_typing(&window)").expect("and hands the keyboard back");
+        assert!(off < hand);
+        let lost = code.split("fn lost_key(").nth(1).expect("the panel losing key status is heard").split("\n}\n").next().unwrap();
+        assert!(lost.contains("release(app, \"lost the keyboard\")"));
     }
 
     #[test]

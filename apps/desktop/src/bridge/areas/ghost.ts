@@ -152,8 +152,10 @@ export interface GhostEvents {
   'ghost-wait': GhostWait;
   /** The pointer is on the notch's visible shape (true) or off it (false): decided by the app from the pointer's position, never by page events. */
   'notch-hover': boolean;
-  /** The person went elsewhere (another app, another Space, the screen slept or locked): close the panel, the field too. The reason, for the log. */
+  /** The person went elsewhere (a mouse-down off the notch's visible shape, another app, another Space, the screen slept or locked): close the panel, the field too. The reason, for the log. */
   'notch-dismiss': string;
+  /** The panel lost the keyboard (another window became key): the app already took it back; the field only lets go. The reason, for the log. */
+  'notch-release': string;
   /** The notch's screen changed (a display was added, removed or rearranged), or its page has just loaded. */
   'notch-screen': NotchSurface;
   /** `flowship --notch <state>`: show this state until `--notch off`. */
@@ -187,7 +189,9 @@ export interface GhostBridge {
   /** One finished movement of the shape: one log line with its time, frames, longest frame and the window's moves (none). */
   notchMotion(report: NotchMotionReport): Promise<void>;
   /** The person clicked into the notch's chat field (true) or is done with it: the panel takes the keyboard without bringing FlowShip forward, or gives it back. */
-  notchTyping(on: boolean): Promise<boolean>;
+  notchTyping(on: boolean, why?: 'Esc' | 'sent' | 'closed'): Promise<boolean>;
+  /** The panel is open (true) or closed: the app watches for a click away from the shape only while it is open or the field has the keyboard. */
+  notchOpen(open: boolean): Promise<void>;
   /** A request typed in the notch's chat field: the same path as a request said in Agent mode. */
   notchAsk(text: string): Promise<void>;
   /** The notch page has painted: the app shows its window now. */
@@ -214,7 +218,8 @@ export const ghostTauri: GhostBridge = {
   notchSurface: () => call('notch_surface'),
   notchRegion: (shape) => call('notch_region', { shape }),
   notchMotion: (report) => call('notch_motion', { report }),
-  notchTyping: (on) => call('notch_typing', { on }),
+  notchTyping: (on, why) => call('notch_typing', { on, why }),
+  notchOpen: (open) => call('notch_open', { open }),
   notchAsk: (text) => call('notch_ask', { text }),
   notchReady: () => call('notch_ready'),
   notchTrace: (line) => call('notch_trace', { line }),
@@ -305,6 +310,7 @@ export function ghostMock(emit: GhostEmit, ask: (text: string) => Promise<void> 
     notchRegion: async () => {},
     notchMotion: async () => {},
     notchTyping: async () => true,
+    notchOpen: async () => {},
     notchReady: async () => {},
     notchTrace: async () => {},
     notchSettings: async () => {},

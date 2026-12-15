@@ -16,6 +16,8 @@ static UI: AtomicBool = AtomicBool::new(false);
 static SPEAKING: AtomicBool = AtomicBool::new(false);
 /// The user is typing a note to Flow in the overlay's banner: Esc closes the box.
 static NOTE: AtomicBool = AtomicBool::new(false);
+/// The user is typing a request in the notch's field: Esc closes the panel and gives the keyboard back.
+static FIELD: AtomicBool = AtomicBool::new(false);
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
 /// Who an Escape press belongs to.
@@ -117,10 +119,10 @@ pub fn set_speaking(on: bool) {
 
 pub fn route() -> Route {
     let route = route_for(DICTATION.load(Ordering::SeqCst), acting(), SPEAKING.load(Ordering::SeqCst));
-    note_route(route, NOTE.load(Ordering::SeqCst))
+    note_route(route, NOTE.load(Ordering::SeqCst) || FIELD.load(Ordering::SeqCst))
 }
 
-/// While the note box on the overlay is open, Esc closes it instead of stopping Flow.
+/// While the note box on the overlay or the notch's field has the keyboard, Esc closes it instead of stopping Flow.
 pub fn note_route(route: Route, note: bool) -> Route {
     if note && route == Route::StopAgent { Route::CloseNote } else { route }
 }
@@ -135,10 +137,21 @@ pub fn note_open() -> bool {
     NOTE.load(Ordering::SeqCst)
 }
 
-/// Esc while the note box is open: close it.
+/// The notch's request field has the keyboard (true) or let go.
+pub fn set_field(on: bool) {
+    FIELD.store(on, Ordering::SeqCst);
+}
+
+/// Esc while the note box or the notch's field is open: close it.
 pub fn close_note() {
-    if let Some(app) = APP.get() {
-        crate::agent::close_note(app);
+    let Some(app) = APP.get() else { return };
+    // The notch's panel closes and its field lets go, a note in it included.
+    if FIELD.load(Ordering::SeqCst) || NOTE.load(Ordering::SeqCst) {
+        crate::notch::escape(app);
+    }
+    // A note box elsewhere (the agent overlay where there is no notch).
+    if NOTE.load(Ordering::SeqCst) {
+        crate::agent::close_note_why(app, "Esc");
     }
 }
 

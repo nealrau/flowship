@@ -475,6 +475,36 @@ pub fn watch_notch_pointer(on_move: Option<Box<dyn Fn(f64, f64) + Send + Sync>>)
     let _ = on_move;
 }
 
+/// What `watch_notch_clicks` calls with each mouse-down's place.
+pub type ClickHandler = Box<dyn Fn(Option<(f64, f64)>) + Send + Sync>;
+
+/// Calls `on_click` with the place of every mouse-down (left, right or
+/// other button; None when it cannot be read), in points from the main
+/// display's top-left, whichever app or window it lands on, FlowShip's own
+/// included, or stops when None. The notch runs it only while its panel is
+/// open or its field has the keyboard, to close it on a click away from its
+/// shape. It only listens: every click goes on to where it landed.
+pub fn watch_notch_clicks(on_click: Option<ClickHandler>) {
+    #[cfg(target_os = "macos")]
+    imp::watch_clicks("notch", on_click);
+    #[cfg(not(target_os = "macos"))]
+    let _ = on_click;
+}
+
+/// Calls `callback` each time the notch's window stops being the key window
+/// (another window took the keyboard), for as long as the app runs.
+pub fn on_notch_resign_key(window: &tauri::WebviewWindow, callback: Box<dyn Fn() + Send + Sync>) -> Result<(), PlatformError> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::on_resign_key(window, callback)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, callback);
+        Ok(())
+    }
+}
+
 /// Calls `callback` with a reason when the person has gone elsewhere: another
 /// app came forward, another Space or desktop is showing, the screen slept, or
 /// the session locked or was switched away.
@@ -513,6 +543,22 @@ pub fn set_overlay_typing(window: &tauri::WebviewWindow, on: bool) -> Result<boo
     {
         let _ = (window, on);
         Ok(false)
+    }
+}
+
+/// Gives the keyboard back from the overlay or the notch to the app in
+/// front, and can never take it: the one call the notch's close and
+/// click-away paths may make. Nothing to give back where overlays never
+/// take the keyboard.
+pub fn give_back_overlay_typing(window: &tauri::WebviewWindow) -> Result<(), PlatformError> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::give_back_typing(window)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        Ok(())
     }
 }
 

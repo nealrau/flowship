@@ -9,14 +9,20 @@
  *   leaving closes it after a short delay, so a slip off the edge does not.
  *   While the person types in the chat field it stays open whatever the
  *   pointer does; a pin (the demo's "open", or a warning that must be read)
- *   holds it open too.
+ *   holds it open too. `close` ends every hold at once: a click away from
+ *   the shape, Esc, another app, Space, sleep or lock.
  *
  * Timers are passed in, so the tests drive them.
  */
 import type { BubbleState } from '@/bridge/types';
 import type { NotchActivity } from './geometry';
 
-export const OPEN_DELAY_MS = 90;
+/**
+ * The dwell before the panel opens. 200 ms: the owner's log (13:40) shows it
+ * opening for a pointer that was on the notch about 190 ms on its way past;
+ * a real hover rests longer than that, and the grow starts right after.
+ */
+export const OPEN_DELAY_MS = 200;
 export const CLOSE_DELAY_MS = 450;
 /** How long a finished task's result stays on the card before the notch goes quiet by itself. */
 export const RESULT_MS = 4000;

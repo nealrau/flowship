@@ -6,6 +6,7 @@ import { overlayParts } from '@/components/ghost-indicator';
 import { overlayScreen, overlaySurface } from '@/components/agent-overlay';
 import { demoFeed, voiceLevel } from '@/routes/notch';
 import { NotchController, type NotchPorts } from './controller';
+import { CLICK_AWAY_STEPS, onShape, runClickAwayCheck } from './click-away-check';
 import { emptyFeed, reduce, signalsOf, workLine, workSentence, type FeedEvent, type NotchFeed } from './feed';
 import { BUBBLE_TOP, EDGE, IDLE_INSET, IDLE_LIP, OPEN_WIDTH, RADII, SLACK, WING, centreOf, holds, inside, layoutFor, outlineOf, outlinePath, outlinePolygon, surfaceFrame, variantOf, type NotchLayout, type Outline } from './geometry';
 import { GROW, SHRINK, ShapeMotion, WATCHDOG_MS, outlineAt, type MotionClock, type MotionReport } from './motion';
@@ -208,8 +209,9 @@ describe('the notch by itself: quiet at rest, a card while Flow works, the resul
     expect(SETTLE_MS).toBe(700);
     expect(CLOSE_DELAY_MS).toBeGreaterThanOrEqual(300);
     expect(CLOSE_DELAY_MS).toBeLessThanOrEqual(500);
-    expect(OPEN_DELAY_MS).toBeGreaterThanOrEqual(80);
-    expect(OPEN_DELAY_MS).toBeLessThanOrEqual(120);
+    // 150 to 200 ms since the owner's log (13:40): the panel opened for a pointer that was on the notch about 200 ms on its way past.
+    expect(OPEN_DELAY_MS).toBeGreaterThanOrEqual(150);
+    expect(OPEN_DELAY_MS).toBeLessThanOrEqual(200);
   });
 });
 
@@ -367,6 +369,219 @@ describe('hovering never takes the keyboard', () => {
     expect(routeSource).not.toMatch(/@tauri-apps\/api\/(window|webviewWindow)/);
     expect(routeSource.match(/controller\.fieldDown\(/g)).toHaveLength(1);
     expect(viewSource).toMatch(/onPointerDown=\{onDown\}/);
+  });
+});
+
+describe('a click away closes the panel, whatever holds it', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** The app's side, recorded: what the page asked for and why. `answer` holds the field's request until the test lets it go. */
+  const app = (answer?: Promise<boolean>) => {
+    const calls: string[] = [];
+    const p: NotchPorts = {
+      typing: (on, why) => {
+        calls.push(on ? 'typing:true' : `typing:false:${why ?? ''}`);
+        return on && answer ? answer : Promise.resolve(true);
+      },
+      noteBegin: () => {
+        calls.push('noteBegin');
+        return answer ?? Promise.resolve(true);
+      },
+      noteEnd: async (why) => {
+        calls.push(`noteEnd:${why ?? ''}`);
+      },
+      ask: async (text) => {
+        calls.push(`ask:${text}`);
+      },
+      note: async (planId, text) => {
+        calls.push(`note:${planId}:${text}`);
+        return planId ?? '';
+      },
+    };
+    return { p, calls };
+  };
+  const idle = { own: false, client: false, planId: null };
+  const working = { own: true, client: false, planId: 'p1' };
+  const opened = (p: NotchPorts) => {
+    const c = new NotchController(p, () => {});
+    c.pointer(true);
+    vi.advanceTimersByTime(OPEN_DELAY_MS);
+    expect(c.hover.open).toBe(true);
+    return c;
+  };
+  const later = () => {
+    let resolve: (ok: boolean) => void = () => {};
+    const promise = new Promise<boolean>((r) => (resolve = r));
+    return { promise, resolve };
+  };
+
+  it('does not open for a pointer brushing past, as the log at 13:40 shows (on the notch about 190 ms)', () => {
+    const seen: boolean[] = [];
+    const m = new HoverMachine((open) => seen.push(open));
+    m.enter();
+    vi.advanceTimersByTime(140);
+    m.leave();
+    vi.advanceTimersByTime(1000);
+    expect(seen).toEqual([]);
+  });
+
+  it('typing held, the pointer gone, then the app says the person clicked away: it closes at once and the keyboard goes back', async () => {
+    const { p, calls } = app();
+    const c = opened(p);
+    await c.fieldDown(idle);
+    c.pointer(false);
+    vi.advanceTimersByTime(CLOSE_DELAY_MS * 10);
+    expect(c.hover.open).toBe(true);
+    c.dismiss();
+    expect(c.hover.open).toBe(false);
+    await vi.runAllTimersAsync();
+    expect(c.field).toBe('none');
+    expect(calls).toEqual(['typing:true', 'typing:false:closed']);
+  });
+
+  it('a field request still pending when the panel is dismissed holds nothing and gives the keyboard back', async () => {
+    const pending = later();
+    const { p, calls } = app(pending.promise);
+    const c = opened(p);
+    const down = c.fieldDown(idle);
+    c.pointer(false);
+    c.dismiss();
+    pending.resolve(true);
+    expect(await down).toBe(false);
+    expect(c.field).toBe('none');
+    vi.advanceTimersByTime(CLOSE_DELAY_MS * 10);
+    expect(c.hover.open).toBe(false);
+    await vi.runAllTimersAsync();
+    expect(calls).toEqual(['typing:true', 'typing:false:closed']);
+    // Tell Flow the same way: Flow is let go at once.
+    const note = later();
+    const n = app(note.promise);
+    const d = opened(n.p);
+    const asked = d.fieldDown(working);
+    d.dismiss();
+    note.resolve(true);
+    expect(await asked).toBe(false);
+    expect(d.field).toBe('none');
+    expect(n.calls).toEqual(['noteBegin', 'noteEnd:closed']);
+  });
+
+  it('a field request that lands after the panel closed by itself holds nothing either', async () => {
+    const pending = later();
+    const { p, calls } = app(pending.promise);
+    const c = opened(p);
+    const down = c.fieldDown(idle);
+    c.hover.close();
+    pending.resolve(true);
+    expect(await down).toBe(false);
+    expect(c.field).toBe('none');
+    expect(calls).toEqual(['typing:true', 'typing:false:closed']);
+  });
+
+  it('the panel losing the keyboard ends typing; with the pointer gone it then closes as usual', async () => {
+    const { p, calls } = app();
+    const c = opened(p);
+    await c.fieldDown(idle);
+    c.pointer(false);
+    vi.advanceTimersByTime(CLOSE_DELAY_MS * 4);
+    expect(c.hover.open).toBe(true);
+    c.released();
+    expect(c.field).toBe('none');
+    vi.advanceTimersByTime(CLOSE_DELAY_MS);
+    expect(c.hover.open).toBe(false);
+    // The app already gave the keyboard back: the page asks for nothing more.
+    await vi.runAllTimersAsync();
+    expect(calls).toEqual(['typing:true']);
+  });
+
+  it('Esc in the field gives the keyboard back and closes the panel at once, the pointer on it or not', async () => {
+    const { p, calls } = app();
+    const c = opened(p);
+    await c.fieldDown(idle);
+    c.escape();
+    expect(c.hover.open).toBe(false);
+    expect(c.field).toBe('none');
+    await vi.runAllTimersAsync();
+    expect(calls).toEqual(['typing:true', 'typing:false:Esc']);
+    const n = app();
+    const d = opened(n.p);
+    await d.fieldDown(working);
+    d.escape();
+    await vi.runAllTimersAsync();
+    expect(n.calls).toEqual(['noteBegin', 'noteEnd:Esc']);
+  });
+
+  it('keeps an unsent draft through a click away, and clears it once sent', async () => {
+    const { p } = app();
+    const c = opened(p);
+    await c.fieldDown(idle);
+    c.setDraft('Put my screenshots in a folder');
+    c.dismiss();
+    await vi.runAllTimersAsync();
+    expect(c.draft).toBe('Put my screenshots in a folder');
+    c.pointer(false);
+    c.pointer(true);
+    vi.advanceTimersByTime(OPEN_DELAY_MS);
+    await c.fieldDown(idle);
+    expect(c.draft).toBe('Put my screenshots in a folder');
+    await c.send(c.draft, idle);
+    expect(c.draft).toBe('');
+    // A send that fails keeps the words.
+    c.setDraft('hello');
+    await expect(c.send(c.draft, { own: false, client: true, planId: null })).rejects.toThrow();
+    expect(c.draft).toBe('hello');
+  });
+
+  it('after a click away a new hover opens the panel as usual', async () => {
+    const { p } = app();
+    const c = opened(p);
+    await c.fieldDown(idle);
+    c.dismiss();
+    await vi.runAllTimersAsync();
+    // The app says the pointer is off (it sends that with the dismissal), then on again.
+    c.pointer(false);
+    c.pointer(true);
+    vi.advanceTimersByTime(OPEN_DELAY_MS);
+    expect(c.hover.open).toBe(true);
+    c.pointer(false);
+    vi.advanceTimersByTime(CLOSE_DELAY_MS);
+    expect(c.hover.open).toBe(false);
+  });
+
+  it('tells the app why the keyboard goes back', async () => {
+    const { p, calls } = app();
+    const c = opened(p);
+    await c.fieldDown(idle);
+    await c.send('open Safari', idle);
+    expect(calls).toEqual(['typing:true', 'typing:false:sent', 'ask:open Safari']);
+    const n = app();
+    const d = opened(n.p);
+    await d.fieldDown(working);
+    await d.send('skip problem 3', working);
+    expect(n.calls).toEqual(['noteBegin', 'note:p1:skip problem 3', 'noteEnd:sent']);
+  });
+
+  it('the page hears the app: a click away, the keyboard lost, Esc; and it says when the panel is open', () => {
+    expect(routeSource).toMatch(/bridge\.on\('notch-dismiss'/);
+    expect(routeSource).toMatch(/bridge\.on\('notch-release', \(\) => \{\s*controller\.released\(\);/);
+    expect(routeSource).toMatch(/bridge\.ghost\.notchOpen\(open\)/);
+    expect(routeSource).toMatch(/if \(e\.key === 'Escape'\) \{[^}]*controller\.escape\(\);/);
+    expect(routeSource).toMatch(/onDraft: \(text\) => setDraftShown\(controller\.setDraft\(text\)\)/);
+    expect(bridgeSource).toMatch(/notchOpen: \(open\) => call\('notch_open', \{ open \}\)/);
+    expect(bridgeSource).toMatch(/notchTyping: \(on, why\) => call\('notch_typing', \{ on, why \}\)/);
+    expect(bridgeSource).toMatch(/'notch-release': string;/);
+  });
+
+  it('runs the preview\'s click-away check, and every step passes', async () => {
+    const steps = await runClickAwayCheck((ms) => vi.advanceTimersByTimeAsync(ms));
+    expect(steps.map((s) => s.id)).toEqual(CLICK_AWAY_STEPS.map((s) => s.id));
+    for (const s of steps) expect(s.ok, s.label).toBe(true);
+  });
+
+  it('decides on and off the shape with the app\'s own numbers (notch.rs on_shape)', () => {
+    const region = { x: 516, y: 0, width: 480, height: 228, radius: 28 };
+    for (const [x, y] of [[756, 100], [756, 2], [530, 10], [990, 200], [540, 210]] as const) expect(onShape(region, x, y)).toBe(true);
+    for (const [x, y] of [[496, 100], [517, 227], [995, 227], [756, 267.5], [514, 5], [300, 500]] as const) expect(onShape(region, x, y)).toBe(false);
   });
 });
 

@@ -95,7 +95,7 @@ export const tauriBridge: Bridge = {
     overlayNotch: () => call('agent_overlay_notch'),
     openNote: () => call('agent_open_note'),
     noteBegin: () => call('agent_note_begin'),
-    noteEnd: () => call('agent_note_end'),
+    noteEnd: (why) => call('agent_note_end', { why }),
     log: () => call('agent_log'),
     undo: (entryId) => call('agent_undo', { entryId }),
   },

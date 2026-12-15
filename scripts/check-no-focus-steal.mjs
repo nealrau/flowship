@@ -119,7 +119,8 @@ const CALLS = [
   ['platform/macos/overlay.rs order_native_window', 'orderFrontRegardless', 1, 'quiet', 'orders a non-activating panel in front without making it key (show_overlay)'],
   ['platform/macos/overlay.rs show_overlay', 'order_front_regardless', 1, 'quiet', 'the same, through tauri-nspanel: in front, never key'],
   ['platform/macos/overlay.rs set_overlay_typing', 'make_key_window', 1, 'typing', 'Tell Flow, or the notch chat field: the panel takes the keyboard after the person clicked into its field; it stays non-activating, so FlowShip never comes forward'],
-  ['platform/macos/overlay.rs set_overlay_typing', 'order_front_regardless', 2, 'quiet', 'keeps the panel in front while it takes the keyboard, and again after handing it back'],
+  ['platform/macos/overlay.rs set_overlay_typing', 'order_front_regardless', 1, 'quiet', 'keeps the panel in front while it takes the keyboard'],
+  ['platform/macos/overlay.rs give_back_typing', 'order_front_regardless', 1, 'quiet', 'the panel comes back at once after ordering out handed the keyboard to the app in front; it never takes the keyboard'],
   ['notch.rs create', 'WebviewWindowBuilder::from_config', 1, 'quiet', 'the notch window: focus false and focusable false (checked below), made hidden, shown by show_overlay'],
   ['notch.rs notch_settings', 'show_main', 1, 'activates', "the notch panel's Settings, a button the person pressed; never the show or hover path (checked below)"],
   ['notch.rs notch_settings', '"navigate"', 1, 'activates', 'the same'],
@@ -153,12 +154,13 @@ const APPROVAL_PATHS = [
 /**
  * The notch surface's show and hover path: none of these may reach a call that
  * takes the keyboard. A file with no list: all of it. The chat field's own
- * commands (notch_typing, notch_ask) are left out on purpose.
+ * commands (notch_typing, notch_ask) are left out on purpose; closing the
+ * panel and a click away are in, and may only give the keyboard back.
  */
 const NOTCH_QUIET = [
   {
     file: 'notch.rs',
-    fns: ['start', 'create', 'show_once', 'notch_ready', 'notch_trace', 'notch_motion', 'motion_line', 'screens_changed', 'surface', 'place', 'surface_frame', 'shape_bounds', 'parse_demo', 'demo_from_args', 'voice_level', 'notch_surface', 'notch_region', 'hover_step', 'clicks_step', 'on_shape', 'contains', 'tell', 'sync_clicks', 'pointer_at', 'moved', 'watch_pointer', 'dismiss'],
+    fns: ['start', 'create', 'show_once', 'notch_ready', 'notch_trace', 'notch_motion', 'motion_line', 'screens_changed', 'surface', 'place', 'surface_frame', 'shape_bounds', 'parse_demo', 'demo_from_args', 'voice_level', 'notch_surface', 'notch_region', 'hover_step', 'clicks_step', 'on_shape', 'contains', 'tell', 'sync_clicks', 'pointer_at', 'moved', 'watch_pointer', 'dismiss', 'clicked', 'lost_key', 'release', 'hand_back', 'typing_off', 'escape', 'sync_click_watch', 'notch_open', 'click_watch', 'click_away', 'dismiss_step', 'release_step', 'release_reason'],
   },
   { file: 'platform/macos/notch.rs', fns: null },
   // Flow's pointer companion: it follows the notch and never takes the keyboard or a click.

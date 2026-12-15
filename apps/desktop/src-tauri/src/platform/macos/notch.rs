@@ -183,6 +183,86 @@ pub(crate) fn watch_moves(who: &'static str, on_move: Option<Moves>) {
     });
 }
 
+/* ------------------------------------------------------- mouse-downs */
+
+/// NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown.
+const CLICK_MASK: u64 = (1 << 1) | (1 << 3) | (1 << 25);
+
+/// The mouse-down monitors while they are installed, by watcher (raw pointers, owned by AppKit until removed).
+static CLICK_MONITORS: Mutex<Vec<(&'static str, usize, usize)>> = Mutex::new(Vec::new());
+
+type Clicks = Box<dyn Fn(Option<(f64, f64)>) + Send + Sync>;
+
+/// Where a mouse event happened, in points from the main display's
+/// top-left: its own CGEvent's location, the same space as
+/// `pointer_location`, whether it was heard by the global monitor (another
+/// app) or the local one (a FlowShip window). Main thread only.
+fn event_place(event: *mut AnyObject) -> Option<(f64, f64)> {
+    if event.is_null() {
+        return None;
+    }
+    // SAFETY: `event` is the live NSEvent a monitor was handed, on the main
+    // thread; -CGEvent returns its CGEventRef, owned by the NSEvent (not
+    // released here), or NULL; CGEventGetLocation only reads it.
+    unsafe {
+        let cg: *mut std::ffi::c_void = msg_send![&*event, CGEvent];
+        if cg.is_null() {
+            return None;
+        }
+        let at = super::ffi::CGEventGetLocation(cg);
+        (at.x.is_finite() && at.y.is_finite()).then_some((at.x, at.y))
+    }
+}
+
+/// Calls `on_click` with the place of every left, right or other mouse-down,
+/// whichever app it lands on (a global monitor) or FlowShip's own windows (a
+/// local one), or stops when None. Both only listen: the global one cannot
+/// hold an event back, and the local one hands each event on unchanged, so
+/// the click still reaches what is under it. Mouse-downs need no permission.
+/// Always queued on the main thread, never run inline, so a handler may
+/// stop the watch it is called from.
+pub(crate) fn watch_clicks(who: &'static str, on_click: Option<Clicks>) {
+    let job = move || {
+        let Some(class) = AnyClass::get(c"NSEvent") else { return };
+        let mut installed = lock(&CLICK_MONITORS);
+        let at = installed.iter().position(|(name, _, _)| *name == who);
+        // SAFETY: +addGlobalMonitorForEventsMatchingMask:handler:,
+        // +addLocalMonitorForEventsMatchingMask:handler: and +removeMonitor:
+        // on the main thread; AppKit copies each block and keeps each monitor
+        // until it is removed. The local block returns the event it was given.
+        unsafe {
+            match on_click {
+                None => {
+                    if let Some(at) = at {
+                        let (_, global, local) = installed.remove(at);
+                        let _: () = msg_send![class, removeMonitor: global as *mut AnyObject];
+                        let _: () = msg_send![class, removeMonitor: local as *mut AnyObject];
+                    }
+                }
+                Some(on_click) => {
+                    if at.is_some() {
+                        return;
+                    }
+                    let on_click = std::sync::Arc::new(on_click);
+                    let global_click = on_click.clone();
+                    let global_block = RcBlock::new(move |event: *mut AnyObject| global_click(event_place(event)));
+                    let local_click = on_click.clone();
+                    let local_block = RcBlock::new(move |event: *mut AnyObject| -> *mut AnyObject {
+                        local_click(event_place(event));
+                        event
+                    });
+                    let global: *mut AnyObject = msg_send![class, addGlobalMonitorForEventsMatchingMask: CLICK_MASK, handler: &*global_block];
+                    let local: *mut AnyObject = msg_send![class, addLocalMonitorForEventsMatchingMask: CLICK_MASK, handler: &*local_block];
+                    if !global.is_null() && !local.is_null() {
+                        installed.push((who, global as usize, local as usize));
+                    }
+                }
+            }
+        }
+    };
+    main_thread::post_on_main(job);
+}
+
 /* ------------------------------------------------- the person went elsewhere */
 
 /// What each notification means, for the log.

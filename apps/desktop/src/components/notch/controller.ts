@@ -10,15 +10,26 @@
  *   its next action until the note is sent or the field is left;
  * - otherwise as a plain request field (`typing(true)`).
  * Sending, Esc, a click elsewhere, and the panel closing all give it back.
+ *
+ * A click away is decided by the app, from where the mouse went down against
+ * the visible shape (src-tauri notch.rs `click_away`), never by the field's
+ * blur: it sends `notch-dismiss`, and the panel closes whatever holds it. The
+ * panel losing the keyboard (`notch-release`) ends typing. A field request
+ * that answers after either, or after the panel closed, holds nothing: each
+ * way out moves `round` on, and an answer from an older round gives the
+ * keyboard straight back. The draft is kept until it is sent.
  */
 import { HoverMachine, type Timers } from './machine';
 
+/** Why the keyboard went back, for the app's log (`notch: typing off (...)`). Never what was typed. */
+export type Release = 'Esc' | 'sent' | 'closed';
+
 export interface NotchPorts {
   /** The panel takes the keyboard without bringing FlowShip forward (true), or gives it back. */
-  typing(on: boolean): Promise<boolean>;
+  typing(on: boolean, why?: Release): Promise<boolean>;
   /** Tell Flow: the panel takes the keyboard and Flow holds its next action. False where it cannot. */
   noteBegin(): Promise<boolean>;
-  noteEnd(): Promise<void>;
+  noteEnd(why?: Release): Promise<void>;
   /** A request, the same path as one said in Agent mode. */
   ask(text: string): Promise<void>;
   /** A note for the task Flow works on. */
@@ -39,6 +50,9 @@ export class NotchController {
   readonly hover: HoverMachine;
   private mode: FieldMode = 'none';
   private asking: Promise<boolean> | null = null;
+  /** Moves on at every way out, so a field request answered after one holds nothing. */
+  private round = 0;
+  private words = '';
 
   constructor(
     private readonly ports: NotchPorts,
@@ -46,14 +60,28 @@ export class NotchController {
     timers?: Timers,
   ) {
     this.hover = new HoverMachine((open) => {
-      // The panel closed while the field had the keyboard: give it back.
-      if (!open && this.mode !== 'none') void this.fieldDone();
+      if (!open) {
+        this.round++;
+        // The panel closed while the field had the keyboard: give it back.
+        if (this.mode !== 'none') void this.fieldDone('closed');
+      }
       onOpen(open);
     }, timers);
   }
 
   get field(): FieldMode {
     return this.mode;
+  }
+
+  /** What is typed and not sent yet: kept through a click away, cleared once sent. */
+  get draft(): string {
+    return this.words;
+  }
+
+  /** Keeps what is typed; returns it, for the field to show. */
+  setDraft(text: string): string {
+    this.words = text;
+    return text;
   }
 
   /** The app says the pointer is on the notch's shape (true) or off it, from its position. Takes nothing. */
@@ -68,53 +96,70 @@ export class NotchController {
     if (this.mode !== 'none') return Promise.resolve(true);
     if (this.asking) return this.asking;
     const want: FieldMode = work.own ? 'note' : 'ask';
+    const round = this.round;
     this.asking = (want === 'note' ? this.ports.noteBegin() : this.ports.typing(true))
       .catch(() => false)
-      .then((ok) => {
+      .then(async (ok) => {
         this.asking = null;
-        if (ok) {
-          this.mode = want;
-          this.hover.setTyping(true);
+        if (!ok) return false;
+        if (round !== this.round) {
+          // Dismissed, released or closed (each moves the round on) while the app was giving the keyboard: hand it straight back.
+          await this.giveBack(want, 'closed');
+          return false;
         }
-        return ok;
+        this.mode = want;
+        this.hover.setTyping(true);
+        return true;
       });
     return this.asking;
   }
 
-  /** The field is done (Esc, a click elsewhere, or the panel closed): the keyboard goes back. */
-  async fieldDone(): Promise<void> {
+  /** The field is done (sent, or the panel closed): the keyboard goes back. */
+  async fieldDone(why: Release = 'closed'): Promise<void> {
     const was = this.mode;
     if (was === 'none') return;
     this.mode = 'none';
+    this.round++;
     this.hover.setTyping(false);
-    try {
-      if (was === 'note') await this.ports.noteEnd();
-      else await this.ports.typing(false);
-    } catch {
-      // The window is gone or the task ended; nothing holds the keyboard.
-    }
+    await this.giveBack(was, why);
+  }
+
+  /** Esc in the field: the keyboard goes back and the panel closes at once. */
+  escape(): void {
+    void this.fieldDone('Esc');
+    this.hover.close();
   }
 
   /**
-   * The person went elsewhere (another app came forward, another Space, the
-   * screen slept or locked): the panel closes now, the field included.
+   * The person went elsewhere (a click away from the shape, another app came
+   * forward, another Space, the screen slept or locked): the panel closes now,
+   * the field included.
    */
   dismiss(): void {
-    if (this.mode !== 'none') void this.fieldDone();
+    this.round++;
+    if (this.mode !== 'none') void this.fieldDone('closed');
     this.hover.close();
+  }
+
+  /** The panel lost the keyboard (the app already took it back): only forget it here. The panel closes as usual once the pointer is gone. */
+  released(): void {
+    this.round++;
+    if (this.mode === 'none') return;
+    this.mode = 'none';
+    this.hover.setTyping(false);
   }
 
   /** The note box was closed from elsewhere (Esc caught by the app, or Flow went on): only forget it here. */
   noteClosed(): void {
     if (this.mode !== 'note') return;
-    this.mode = 'none';
-    this.hover.setTyping(false);
+    this.released();
   }
 
   /**
    * Sends what is in the field: a note to the task while Flow works on one,
    * else a request. The keyboard goes back first, so Flow's own keys reach
-   * the app it works in. Throws the reason when it was not sent.
+   * the app it works in. Throws the reason when it was not sent, and the
+   * draft stays.
    */
   async send(text: string, work: WorkNow): Promise<'ask' | 'note'> {
     const words = text.trim();
@@ -122,15 +167,26 @@ export class NotchController {
     if (work.client) throw new Error('Another agent is using Flow right now.');
     if (work.own) {
       await this.ports.note(work.planId, words);
-      await this.fieldDone();
+      this.words = '';
+      await this.fieldDone('sent');
       return 'note';
     }
-    await this.fieldDone();
+    await this.fieldDone('sent');
     await this.ports.ask(words);
+    this.words = '';
     return 'ask';
   }
 
   dispose(): void {
     this.hover.dispose();
+  }
+
+  private async giveBack(mode: FieldMode, why: Release): Promise<void> {
+    try {
+      if (mode === 'note') await this.ports.noteEnd(why);
+      else if (mode === 'ask') await this.ports.typing(false, why);
+    } catch {
+      // The window is gone or the task ended; nothing holds the keyboard.
+    }
   }
 }

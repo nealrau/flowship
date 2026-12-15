@@ -10,7 +10,10 @@
  * clicks through everywhere else, from the pointer's real position.
  *
  * It never takes the keyboard by itself: only a click into its chat field
- * does (components/notch/controller.ts).
+ * does (components/notch/controller.ts). It tells the app when its panel is
+ * open (`notchOpen`), so the app watches for a click away from the shape
+ * only then, and closes it on the app's word (`notch-dismiss`), not on the
+ * field's blur, which a panel that never activates FlowShip may not get.
  *
  * In a plain browser (pnpm dev) the same page runs on the mock bridge inside
  * a drawn screen top, and the pointer over the window stands in for the
@@ -168,9 +171,9 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
     () =>
       new NotchController(
         {
-          typing: (on) => bridge.ghost.notchTyping(on),
+          typing: (on, why) => bridge.ghost.notchTyping(on, why),
           noteBegin: () => bridge.agent.noteBegin(),
-          noteEnd: () => bridge.agent.noteEnd(),
+          noteEnd: (why) => bridge.agent.noteEnd(why),
           ask: (text) => bridge.ghost.notchAsk(text),
           note: (planId, text) => bridge.agent.taskNote(planId, text),
         },
@@ -191,12 +194,21 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
       }),
     [controller],
   );
-  // Another app, another Space, the screen asleep or locked: the panel closes, the field too.
+  // A click away from the shape, another app, another Space, the screen asleep or locked: the panel closes, the field too.
   useEffect(
     () =>
       bridge.on('notch-dismiss', () => {
-        inputRef.current?.blur();
         controller.dismiss();
+        inputRef.current?.blur();
+      }),
+    [controller],
+  );
+  // The panel lost the keyboard (another window became key): typing ends; the panel closes once the pointer is gone.
+  useEffect(
+    () =>
+      bridge.on('notch-release', () => {
+        controller.released();
+        inputRef.current?.blur();
       }),
     [controller],
   );
@@ -233,8 +245,13 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
     void bridge.ghost.notchRegion(region).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [regionKey]);
+  // The app watches for a click away only while the panel is open (or the field has the keyboard). After the shape, so the open panel's shape is known first.
+  useEffect(() => {
+    void bridge.ghost.notchOpen(open).catch(() => undefined);
+  }, [open]);
 
-  const [draft, setDraft] = useState('');
+  // The draft lives in the controller, so a click away or a close loses no text; this only redraws the field.
+  const [draft, setDraftShown] = useState(() => controller.draft);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const work: WorkNow = { own: ownWork(feed) && feed.work.planId !== 'notch-demo', client: Boolean(feed.client), planId: feed.work.planId ?? feed.planId };
@@ -248,7 +265,7 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
     try {
       dispatch({ type: 'asked', text: words, note: work.own });
       await controller.send(words, work);
-      setDraft('');
+      setDraftShown(controller.draft);
       inputRef.current?.blur();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -284,7 +301,7 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
       field={{
         mode,
         draft,
-        onDraft: setDraft,
+        onDraft: (text) => setDraftShown(controller.setDraft(text)),
         inputRef,
         busy,
         error,
@@ -300,13 +317,13 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
         onKeyDown: (e) => {
           if (e.key === 'Escape') {
             e.preventDefault();
+            controller.escape();
             inputRef.current?.blur();
-            void controller.fieldDone();
           }
         },
         onBlur: () => {
-          // A click elsewhere: the panel lost the keyboard. A send blurs too, after its own hand-back.
-          if (!busy) void controller.fieldDone();
+          // Focus left the field inside the panel (a button in it). A click away and the panel losing the keyboard are the app's word, above. A send blurs too, after its own hand-back.
+          if (!busy) void controller.fieldDone('closed');
         },
       }}
     />

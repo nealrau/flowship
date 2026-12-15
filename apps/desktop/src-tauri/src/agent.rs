@@ -753,11 +753,20 @@ pub fn agent_open_note(app: AppHandle) {
 #[tauri::command]
 pub fn agent_note_begin(app: AppHandle) -> Result<bool, String> {
     let Some(window) = crate::notch::typing_window(&app) else { return Ok(false) };
+    // The notch's panel closed before the click's request came (a click away): nothing to hold.
+    if !crate::notch::may_type(&app, &window) {
+        return Ok(false);
+    }
     let notes = app.state::<TaskNotes>();
     let Some(plan) = notes.start_writing_inline() else { return Err("Flow is not working on a task right now.".into()) };
     match crate::platform::set_overlay_typing(&window, true) {
         Ok(true) => {
             crate::escape::set_note(true);
+            if !crate::notch::typing_on(&app, &window, crate::notch::Field::Note) {
+                // The panel closed while it took the keyboard: Flow goes on, nothing is held.
+                close_note(&app);
+                return Ok(false);
+            }
             log::info!("agent: Tell Flow on the overlay; holding {plan} for a note");
             Ok(true)
         }
@@ -773,20 +782,27 @@ pub fn agent_note_begin(app: AppHandle) -> Result<bool, String> {
     }
 }
 
-/// The overlay's note box closed (sent, cancelled, or Esc).
+/// The overlay's note box closed (sent, cancelled, or Esc): `why`, for the notch's log.
 #[tauri::command]
-pub fn agent_note_end(app: AppHandle) {
-    close_note(&app);
+pub fn agent_note_end(app: AppHandle, why: Option<String>) {
+    close_note_why(&app, why.as_deref().unwrap_or("closed"));
 }
 
 /// Closes the overlay's note box: the keyboard goes back to the app in front
 /// and Flow goes on. Also for Esc while the box is open, and when Flow stops
 /// waiting for the note.
 pub fn close_note(app: &AppHandle) {
+    close_note_why(app, "closed");
+}
+
+/// `close_note`, saying why the note box let go of the keyboard (the notch logs it once).
+pub fn close_note_why(app: &AppHandle, why: &str) {
     crate::escape::set_note(false);
+    // Let go before the hand-back, so the panel resigning key is not taken for the person leaving.
+    crate::notch::typing_off(app, why);
     app.state::<TaskNotes>().cancel_inline();
     if let Some(window) = crate::notch::typing_window(app)
-        && let Err(e) = crate::platform::set_overlay_typing(&window, false)
+        && let Err(e) = crate::platform::give_back_overlay_typing(&window)
     {
         log::warn!("agent: could not give the keyboard back: {e}");
     }

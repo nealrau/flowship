@@ -9,17 +9,20 @@
  * At the top, the stress check: the hover turned on and off 12 times, 120 ms
  * apart, on the real notch view in its fixed window, with a readout of what
  * moved (stable data-testid names, for the lead's browser pane). It runs only
- * when its button is pressed.
+ * when its button is pressed. Under it, the click-away check: the real
+ * controller typed into, then clicked away from in each way the owner hit
+ * (components/notch/click-away-check.ts), also only on its button.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { SAMPLE_NOTCH_SCREEN, SAMPLE_PLAIN_SCREEN, type NotchScreen } from '@/bridge/areas/ghost';
 import { emptyFeed, type NotchFeed } from '@/components/notch/feed';
 import { layoutFor, outlineOf, outlinePath, surfaceFrame, type NotchActivity, type NotchLayout } from '@/components/notch/geometry';
-import { HoverMachine, displayOf } from '@/components/notch/machine';
+import { CLOSE_DELAY_MS, HoverMachine, OPEN_DELAY_MS, displayOf } from '@/components/notch/machine';
 import type { MotionReport, ShapeMotion } from '@/components/notch/motion';
 import { COMPANION_OFFSET, CompanionMark } from '@/components/notch/companion';
 import { NotchView } from '@/components/notch/notch-view';
 import { ghostRogueWarning } from '@/routes/main/agent/execution';
+import { CLICK_AWAY_STEPS, runClickAwayCheck, type ClickAwayStep } from '@/components/notch/click-away-check';
 import { BrowserScreen, regionOf } from './notch';
 
 interface Case {
@@ -249,7 +252,7 @@ export function stressPasses(r: StressResult): boolean {
  * screen, the hover turned on and off STRESS_TOGGLES times STRESS_EVERY_MS
  * apart. Straight (the default), each toggle opens or closes the panel at
  * once, so the shape turns back mid-way every time; through the hover timers
- * (90 ms to open, 450 ms to close) it plays what the app does. The readout:
+ * (OPEN_DELAY_MS to open, CLOSE_DELAY_MS to close) it plays what the app does. The readout:
  * transitions started, the most animations in flight at once (1 is right),
  * the window's moves (0 is right, measured from its box on every frame), the
  * longest frame, and PASS when those hold and the shape rests on the last
@@ -339,7 +342,7 @@ function Stress() {
         </button>
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={timers} onChange={(e) => setTimers(e.target.checked)} disabled={result.state === 'running'} data-testid="notch-stress-timers" />
-          Through the hover timers (90 ms to open, 450 ms to close), as the app does
+          Through the hover timers ({OPEN_DELAY_MS} ms to open, {CLOSE_DELAY_MS} ms to close), as the app does
         </label>
       </div>
       <dl className="grid grid-cols-6 gap-2 text-[13px] text-ink" data-testid="notch-stress-readout" data-state={result.state}>
@@ -400,6 +403,47 @@ function Stress() {
   );
 }
 
+/**
+ * The click-away check: the real NotchController on a stand-in for the app,
+ * in real time (about 4 s). Each step, then PASS when all held.
+ */
+function ClickAway() {
+  const [state, setState] = useState<'ready' | 'running' | 'done'>('ready');
+  const [steps, setSteps] = useState<ClickAwayStep[]>([]);
+  const run = async () => {
+    if (state === 'running') return;
+    setState('running');
+    setSteps([]);
+    const result = await runClickAwayCheck((ms) => new Promise((r) => window.setTimeout(r, ms)));
+    setSteps(result);
+    setState('done');
+  };
+  const pass = state === 'done' && steps.length === CLICK_AWAY_STEPS.length && steps.every((s) => s.ok);
+  return (
+    <section className="flex flex-col gap-3 px-4" data-notch-clickaway>
+      <div className="flex flex-wrap items-center gap-4 text-[14px] text-ink">
+        <button type="button" className="border border-ink px-3 py-1 font-pixel text-[13px] disabled:opacity-50" onClick={() => void run()} disabled={state === 'running'} data-testid="notch-clickaway">
+          Run the click away while typing check
+        </button>
+        <span className={state !== 'done' ? '' : pass ? 'text-moss' : 'text-live'} data-testid="notch-clickaway-result" data-state={state}>
+          {state === 'done' ? (pass ? 'PASS' : 'FAIL') : state === 'running' ? 'Running' : 'Not run'}
+        </span>
+      </div>
+      <ol className="flex flex-col gap-1 text-[13px] text-ink">
+        {CLICK_AWAY_STEPS.map((step) => {
+          const done = steps.find((s) => s.id === step.id);
+          return (
+            <li key={step.id} className="flex gap-3" data-testid={`notch-clickaway-${step.id}`} data-ok={done ? String(done.ok) : undefined}>
+              <span className={`w-10 font-pixel ${done ? (done.ok ? 'text-moss' : 'text-live') : 'text-ink-muted'}`}>{done ? (done.ok ? 'yes' : 'no') : '-'}</span>
+              <span>{step.label}</span>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
 export function NotchPreview() {
   return (
     <main className="flex min-h-screen flex-col gap-10 bg-paper py-6" style={{ width: Math.max(SAMPLE_NOTCH_SCREEN.width, 1512) }}>
@@ -409,6 +453,9 @@ export function NotchPreview() {
       </header>
       <Group title="The stress check">
         <Stress />
+      </Group>
+      <Group title="Click away while typing">
+        <ClickAway />
       </Group>
       <Group title="Flow beside the pointer">
         <p className="px-4 text-[14px] text-ink-muted">Drawn on the overlay, which never takes a click. At rest beside the pointer, with a line in its bubble, and pointing at a place with a label. The grey arrow stands for the pointer.</p>

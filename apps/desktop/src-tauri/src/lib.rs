@@ -184,6 +184,7 @@ pub fn run() {
             companion::companion_now,
             fade_test::fade_test_report,
             notch::notch_typing,
+            notch::notch_open,
             notch::notch_ask,
             stats::stats_get,
             stats::stats_reset,

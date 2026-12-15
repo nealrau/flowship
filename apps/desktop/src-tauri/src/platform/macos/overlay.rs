@@ -274,17 +274,30 @@ pub(crate) fn set_overlay_interactive(window: &tauri::WebviewWindow, interactive
 /// the app in front (the panel leaves the screen for an instant and comes
 /// back, which hands key status back to that app's window).
 pub(crate) fn set_overlay_typing(window: &tauri::WebviewWindow, on: bool) -> Result<(), PlatformError> {
+    if !on {
+        return give_back_typing(window);
+    }
     let target = window.clone();
     run_on_main_and_wait(window, move || {
         let panel = existing_panel(&target).ok_or_else(|| PlatformError::Other("the overlay is not a panel".into()))?;
-        if on {
-            TYPING.store(true, std::sync::atomic::Ordering::SeqCst);
-            panel.set_ignores_mouse_events(false);
-            panel.order_front_regardless();
-            panel.make_key_window();
-            focus_webview(&target);
-            return Ok(());
-        }
+        TYPING.store(true, std::sync::atomic::Ordering::SeqCst);
+        panel.set_ignores_mouse_events(false);
+        panel.order_front_regardless();
+        panel.make_key_window();
+        focus_webview(&target);
+        Ok(())
+    })
+}
+
+/// Gives the keyboard back to the app in front, and nothing else: it can
+/// never take it. Only while the panel is still the key window does it
+/// leave the screen for an instant and come back (no public call hands key
+/// status to another app's window); after a click in another window or a
+/// lost key, that window already has the keyboard and nothing is ordered.
+pub(crate) fn give_back_typing(window: &tauri::WebviewWindow) -> Result<(), PlatformError> {
+    let target = window.clone();
+    run_on_main_and_wait(window, move || {
+        let panel = existing_panel(&target).ok_or_else(|| PlatformError::Other("the overlay is not a panel".into()))?;
         let was_typing = TYPING.swap(false, std::sync::atomic::Ordering::SeqCst);
         if was_typing && panel.as_panel().isKeyWindow() {
             // resignKeyWindow alone leaves the keyboard nowhere; ordering out
@@ -292,6 +305,35 @@ pub(crate) fn set_overlay_typing(window: &tauri::WebviewWindow, on: bool) -> Res
             // in the same pass of the run loop, so nothing flickers.
             panel.hide();
             panel.order_front_regardless();
+        }
+        Ok(())
+    })
+}
+
+/// Calls `callback` each time the overlay's panel stops being the key window
+/// (NSWindowDidResignKeyNotification for that panel only). The observer lives
+/// as long as the app. The block runs on the main thread, where AppKit posts it.
+pub(crate) fn on_resign_key(window: &tauri::WebviewWindow, callback: Box<dyn Fn() + Send + Sync>) -> Result<(), PlatformError> {
+    let target = window.clone();
+    run_on_main_and_wait(window, move || {
+        let panel = existing_panel(&target).ok_or_else(|| PlatformError::Other("the overlay is not a panel".into()))?;
+        let object: *const AnyObject = (panel.as_panel() as *const objc2_app_kit::NSPanel).cast();
+        let center_class = AnyClass::get(c"NSNotificationCenter").ok_or_else(|| PlatformError::Other("no notification center".into()))?;
+        let name = NSString::from_str("NSWindowDidResignKeyNotification");
+        let block = RcBlock::new(move |_note: *mut AnyObject| {
+            let _ = catch_unwind(AssertUnwindSafe(&callback));
+        });
+        // SAFETY: -addObserverForName:object:queue:usingBlock: on the default
+        // center with the live panel as the sender (only its notifications),
+        // a nil queue (the block runs where it is posted, the main thread) and
+        // a block (NSNotification *); the center copies the block and keeps the
+        // observer for the life of the app, and the panel lives as long.
+        unsafe {
+            let center: *mut AnyObject = msg_send![center_class, defaultCenter];
+            if center.is_null() {
+                return Err(PlatformError::Other("no notification center".into()));
+            }
+            let _observer: *mut AnyObject = msg_send![&*center, addObserverForName: &*name, object: object, queue: ptr::null::<AnyObject>(), usingBlock: &*block];
         }
         Ok(())
     })

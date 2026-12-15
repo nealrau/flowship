@@ -710,7 +710,7 @@ export interface Bridge {
      */
     noteBegin(): Promise<boolean>;
     /** The overlay's note box closed: the keyboard goes back to the app in front and Flow goes on. */
-    noteEnd(): Promise<void>;
+    noteEnd(why?: 'Esc' | 'sent' | 'closed'): Promise<void>;
     log(): Promise<ActionLogEntry[]>;
     undo(entryId: string): Promise<ActionLogEntry>;
   };
