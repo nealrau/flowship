@@ -119,6 +119,9 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         ]
     }
 
+    /// A live view stream is running now (`engine.status`).
+    func running() -> Bool { lock.withLock { stream != nil } }
+
     func stop() async -> JSON {
         let running: SCStream? = lock.withLock {
             let s = stream

@@ -990,6 +990,14 @@ pub fn notch_idle(app: AppHandle, idle: bool) -> bool {
     set_clip(&app)
 }
 
+/// The notch page is idle and settled, and its window shows only the notch (`flowship --transition-test`).
+pub fn idle_now(app: &AppHandle) -> Option<(bool, bool)> {
+    let state = app.try_state::<NotchState>()?;
+    app.get_webview_window(LABEL)?;
+    let clip = *lock(&state.clip);
+    Some((clip.page_idle, clip.clipped))
+}
+
 /// One line from the page for the log: what the notch shows changed. With
 /// the pointer's own lines, every open and close can be counted.
 #[tauri::command]

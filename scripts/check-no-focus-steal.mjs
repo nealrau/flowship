@@ -132,6 +132,7 @@ const CALLS = [
   ['approvals.rs create', 'WebviewWindowBuilder::from_config', 1, 'quiet', 'the queue window: focus false and focusable false (checked below)'],
   ['agent/overlay.rs create', 'WebviewWindowBuilder::new', 1, 'quiet', "the indicator's window: made hidden, shown by show_overlay"],
   // Other apps, in Watch mode only.
+  ['platform/macos/layers.rs bring_back', 'activateWithOptions', 1, 'other-app', "after a Watch task the app the person was in comes back to the front, as Flow found it (agent.rs give_back_front); never FlowShip"],
   ['uia/macos.rs activate', 'activateWithOptions', 1, 'other-app', 'Watch mode brings the app Flow works in forward; Ghost mode never calls it (Uia::bring_forward)'],
   ['uia/macos.rs bring_up', 'activateWithOptions', 1, 'other-app', "Flow's open tool, for an app that already runs: Watch mode brings that app forward, never started a second time; Ghost mode never calls it, and FlowShip itself is refused before it (uia::opening)"],
   ['uia/windows.rs activate', 'SetForegroundWindow', 1, 'other-app', 'Watch mode brings the app Flow works in forward; Ghost mode never calls it (Uia::bring_forward)'],

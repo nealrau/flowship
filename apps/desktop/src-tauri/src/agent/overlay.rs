@@ -162,6 +162,11 @@ impl Overlay {
         }
     }
 
+    /// The overlay window is on screen now (`flowship --transition-test`).
+    pub fn on_screen(&self) -> bool {
+        self.shown.load(Ordering::SeqCst)
+    }
+
     /// A test draws on the overlay (`flowship --fade-test`): it stays on screen until the test lets go.
     pub fn hold_for_test(&self, on: bool) {
         self.testing.store(on, Ordering::SeqCst);

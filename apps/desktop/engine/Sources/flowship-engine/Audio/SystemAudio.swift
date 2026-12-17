@@ -139,6 +139,9 @@ enum SystemAudio {
     /// The longest a capture holds, whatever is asked.
     static let maxHold = 60.0
 
+    /// How many captures of the Mac's sound are running now (`engine.status`).
+    static func running() -> Int { captures.withLock { $0.count } }
+
     /// `hear.start`: starts capturing the Mac's sound and answers once audio
     /// can flow, so an action after it (pressing Play) is heard from its start.
     /// Holds up to `hold` seconds; `hear.finish` takes the part it wants.

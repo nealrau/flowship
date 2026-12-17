@@ -101,6 +101,13 @@ final class Server: Sendable {
             return try p.string("action") == "start" ? AudioMonitor.shared.start() : AudioMonitor.shared.stop()
         case "audio.pretendHeadset":
             return await audio.pretendBluetoothDefault()
+        case "engine.status":
+            // What is open now, for `flowship --transition-test`: the microphone, the live view, captures of the Mac's sound, the output.
+            var out = (await audio.route()).objectValue ?? [:]
+            out["liveView"] = .bool(LiveView.shared.running())
+            out["hearCaptures"] = .int(SystemAudio.running())
+            out["output"] = .bool(SharedOutput.shared.running())
+            return .object(out)
         case "sound.status":
             return ["running": .bool(SharedOutput.shared.running()), "starts": .int(SharedOutput.shared.starts)]
         case "transcribe.file":

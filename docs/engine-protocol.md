@@ -132,6 +132,10 @@ For `flowship --audio-check`. `start` listens to every audio device's CoreAudio 
 
 For `flowship --audio-check`: with the microphone open, the engine decides again as if a Bluetooth headset had become the default input (the real devices, one pretend default). Result: `{ moved, open, device? }`; `moved` must be false. No device changes.
 
+### engine.status
+
+Result: `audio.route`'s fields plus `{ liveView, hearCaptures, output }`: whether a live view stream runs, how many captures of the Mac's sound run, and whether the shared output runs. For `flowship --transition-test`; nothing changes.
+
 ### sound.status
 
 Result: `{ running, starts }`: whether the shared output is running and how many times it has started.
