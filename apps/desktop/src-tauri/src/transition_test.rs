@@ -65,7 +65,10 @@ pub fn verdict(during: &Surfaces, left: &Left, after: &Surfaces, mic_expected: b
         let _ = writeln!(out, "{}  {what}", if ok { "ok    " } else { "NOT OK" });
     };
     line(during.overlay && during.working, format!("during: the overlay is on screen ({}) and Flow is working ({})", during.overlay, during.working));
-    line(!mic_expected || during.mic_open, format!("during: the microphone is {}{}", if during.mic_open { "open" } else { "closed" }, if mic_expected { "" } else { " (listening during tasks is off, muted, or no open speech model)" }));
+    line(
+        !mic_expected || during.mic_open,
+        format!("during: the microphone is {}{}", if during.mic_open { "open" } else { "closed" }, if mic_expected { "" } else { " (listening during tasks is off, muted, or no open speech model)" }),
+    );
     line(after.live_view == during.live_view || !after.live_view, format!("during: the live view {}", if during.live_view { "runs" } else { "could not start (screen recording)" }));
     let within = LEAVE_WITHIN.as_millis();
     let gone = |ms: Option<u128>| ms.map_or_else(|| format!("still up after {within} ms"), |ms| format!("gone {ms} ms after the end"));

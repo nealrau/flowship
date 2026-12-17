@@ -108,7 +108,8 @@ pub(super) fn closing(app: &AppHandle, plan_id: &str, reply: &str) -> bool {
 
 /// Whether the closing reply's first sentence was already said by the stream.
 pub fn covered(spoken: &str, reply: &str) -> bool {
-    let words = |t: &str| flowship_core::spoken::for_speech(t).to_lowercase().chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    let words =
+        |t: &str| flowship_core::spoken::for_speech(t).to_lowercase().chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
     let first = flowship_core::spoken::Sentences::new(usize::MAX).whole(reply).into_iter().next().unwrap_or_default();
     let (spoken, first) = (words(spoken), words(&first));
     !first.is_empty() && spoken.contains(&first)

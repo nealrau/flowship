@@ -838,6 +838,28 @@ mod tests {
         vec![json!({"type": "message_delta", "delta": {"stop_reason": reason}, "usage": {"output_tokens": 40}}), json!({"type": "message_stop"})]
     }
 
+    /// Act sooner: on the first turn, set_goal and the first action share the reply. set_goal goes out as the
+    /// action starts streaming, and the action goes out as soon as it is whole, before the reply's last
+    /// words, never waiting for another turn.
+    #[test]
+    fn speed_the_first_action_goes_out_in_the_turn_that_sets_the_goal() {
+        let mut events = vec![start(), json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "goal", "name": "set_goal", "input": {}}})];
+        events
+            .push(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"outcome\": \"Open Safari\", \"done_when\": [\"Safari is in front\"]}"}}));
+        events.push(json!({"type": "content_block_stop", "index": 0}));
+        events.extend(call_events(1, "act", "{\"id\": \"e1\"}", true));
+        let whole_at = events.len() - 1;
+        events.push(json!({"type": "content_block_start", "index": 2, "content_block": {"type": "text", "text": ""}}));
+        events.push(json!({"type": "content_block_delta", "index": 2, "delta": {"type": "text_delta", "text": "Opening Safari."}}));
+        events.push(json!({"type": "content_block_stop", "index": 2}));
+        events.extend(end("tool_use"));
+        let (early, _) = early_stream(&events);
+        let ids: Vec<&str> = early.iter().map(|(_, id, _, _)| id.as_str()).collect();
+        assert_eq!(ids, ["goal", "act"], "the goal first, then the action, in one turn");
+        assert_eq!(early[0].0, 4, "set_goal goes as the action starts");
+        assert_eq!(early[1].0, whole_at + 1, "the action goes as the next block starts, before the reply ends");
+    }
+
     /// Skydive speed: each call goes out as soon as it is whole, while later calls still stream, in order.
     #[test]
     fn skydive_speed_calls_go_out_while_the_reply_streams_in_order() {
