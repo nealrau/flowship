@@ -2019,8 +2019,20 @@ fn first_message(goal: &str, mode: Mode, front: &str, permission: PermissionMode
     format!("Task: {goal}\n\nContext:\n- Mode: {mode_words}\n- Front app: {front_line}\n- {}\n- Today: {today}", crate::code::rules::permission_line(permission))
 }
 
-/// How often a waiting turn looks at Stop.
-const STOP_POLL: Duration = Duration::from_millis(100);
+/// How often a waiting turn looks at Stop: often enough that Stop ends the task within about 100 ms.
+const STOP_POLL: Duration = Duration::from_millis(20);
+
+/// Runs `work` until it ends, or until Stop: then it is dropped where it is
+/// (the model's HTTP stream closes, the action in progress is let go, a
+/// question waiting for an answer goes away) and None comes back. Nothing of
+/// it runs after that. The task loop races every turn with Stop this way.
+pub(crate) async fn unless_stopped<F: std::future::Future>(stop: &AtomicBool, work: F) -> Option<F::Output> {
+    tokio::select! {
+        biased;
+        () = until_stopped(stop) => None,
+        out = work => Some(out),
+    }
+}
 
 /// Resolves once Stop or Esc was pressed.
 async fn until_stopped(stop: &AtomicBool) {
@@ -2384,7 +2396,8 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     let mut cut = 0u32;
     // Replies that stopped before the task was done and were told to go on, in a row with no action between.
     let mut early = 0u32;
-    let _ = warming.await;
+    // The warm-up waits at most until Stop.
+    let _ = unless_stopped(&start.stop, warming).await;
     // What Buddies used, added to the task's total; Some once they ran.
     let buddy_usage: Mutex<Option<crate::code::events::Usage>> = Mutex::new(None);
     let finish = |mut usage: crate::code::events::Usage| {
@@ -2510,7 +2523,11 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
             }
             done
         };
-        let (turn, ran) = tokio::join!(model_side, run_side);
+        // Stop ends the turn where it is: the model's stream closes and the action in progress is let go.
+        let Some((turn, ran)) = unless_stopped(&start.stop, async { tokio::join!(model_side, run_side) }).await else {
+            log::info!("agent: stopped mid-turn; nothing of the turn runs after this");
+            return Err(stopped(&run));
+        };
         if let Some(ended) = ran.ended {
             return Err(ended);
         }
@@ -4453,6 +4470,61 @@ mod tests {
     /// Agent speed, 3d: no fixed wait on the task path. Every sleep in these
     /// files waits for something itself, or is a rule (pacing, the note hold,
     /// a wait the model asked for, retry backoff), each on the allow-list with its reason.
+    /// Stop truly stops: a fake long task (an action every 5 ms, each holding a
+    /// resource while it runs, the way an action holds the model's stream or a
+    /// question) is raced with Stop exactly as `run_task` races each turn.
+    /// After Stop it ends within 100 ms, no action event comes in the next
+    /// 300 ms, and every resource it held is released.
+    #[test]
+    fn stop_ends_a_long_task_at_once_and_nothing_runs_after() {
+        use std::sync::atomic::AtomicUsize;
+        struct Held(Arc<AtomicUsize>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let actions: Arc<Mutex<Vec<std::time::Instant>>> = Arc::default();
+        let held = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let long_task = {
+            let (actions, held) = (actions.clone(), held.clone());
+            async move {
+                loop {
+                    held.fetch_add(1, Ordering::SeqCst);
+                    let _resource = Held(held.clone());
+                    actions.lock().unwrap().push(std::time::Instant::now());
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        };
+        let pressed: Arc<Mutex<Option<std::time::Instant>>> = Arc::default();
+        let presser = {
+            let (stop, pressed) = (stop.clone(), pressed.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                *pressed.lock().unwrap() = Some(std::time::Instant::now());
+                stop.store(true, Ordering::SeqCst);
+            })
+        };
+        let out: Option<()> = rt.block_on(unless_stopped(&stop, long_task));
+        let ended = std::time::Instant::now();
+        presser.join().unwrap();
+        assert!(out.is_none(), "Stop ended it");
+        let pressed = pressed.lock().unwrap().expect("Stop was pressed");
+        assert!(ended.duration_since(pressed) < Duration::from_millis(100), "ended {:?} after Stop", ended.duration_since(pressed));
+        let before = actions.lock().unwrap().len();
+        assert!(before > 5, "the task was acting until Stop");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(actions.lock().unwrap().len(), before, "no action after Stop");
+        assert_eq!(held.load(Ordering::SeqCst), 0, "every resource the task held is released");
+        // The real loop races the whole turn (the model's stream and the actions) with Stop, and checks it before every call.
+        let code = include_str!("task.rs").split("#[cfg(test)]\nmod tests").next().unwrap_or_default();
+        assert!(code.contains("unless_stopped(&start.stop, async { tokio::join!(model_side, run_side) }).await"));
+        assert!(STOP_POLL <= Duration::from_millis(25));
+    }
+
     #[test]
     fn speed_no_fixed_waits_on_the_task_path() {
         let files = [
