@@ -12,7 +12,9 @@ FlowShip draws every icon itself, by hand, on a pixel grid. There is no icon fon
 | `packages/ui/src/icons/app-icon.ts` | The app icon: the white ship marks, the black plate, and each size's grid. |
 | `packages/ui/src/icons/tray.ts` | 18 x 18 menu bar template icons: `idle` and `listening`. |
 | `packages/ui/src/icons/cursor.ts` | Flow's pixel mouse: 24 x 24 sprite frames, legend, hotspot, and frame counts. |
-| `packages/ui/src/icons/FlowCursor.tsx` | `FlowCursor`, the React component that draws a cursor frame. |
+| `packages/ui/src/icons/FlowCursor.tsx` | `FlowCursor`, the React component that draws a cursor frame, and `FlowActionSprite`, which draws a frame of an action animation. |
+| `packages/ui/src/icons/cursor-actions.ts` | Flow's action animations: 24 x 24 sprites put together from hand-drawn motifs, each with its hotspot, frame rate, and loop or one-shot. |
+| `packages/ui/src/icons/flow-actions.ts` | The action kinds (`FlowActionKind`), and for each its sprite, the still it shows on the way, its 16 px icon, and a short word. |
 | `packages/ui/src/icons/index.ts` | Barrel export for all of the above. |
 | `packages/ui/scripts/build-icons.mjs` | Writes every icon file the desktop app ships: the PNGs, `icon.icns`, `icon.ico`, and the tray PNGs. |
 | `packages/ui/scripts/app-icon-raster.mjs` | Renders the app icon from `app-icon.ts`, and encodes the ICNS and ICO containers. |
@@ -177,6 +179,7 @@ Give each marker a `title` (or an `aria-label` on its trigger), because no visib
 | Actions | `plus` `minus` `close` `menu` `more` `drag` `search` `filter` `refresh` `undo` `redo` `copy` `clipboard` `trash` `download` `upload` `send` `pin` |
 | Files | `folder` `folder-open` `file` `file-diff` `package` `branch` (source code in general) `github` (only as the link to FlowShip's repository on GitHub) |
 | Time | `history` `clock` `calendar` `bell` |
+| Flow's actions | `act-click` `act-double-click` `act-right-click` `act-choose` `act-drag` (a closed hand) `act-scroll` (a wheel mouse with arrows) `act-hover` (Flow's arrow with a glint) `act-web-search` (a lens over a globe) `act-hear` (sound arcs into an ear) `act-wait` (an hourglass) `act-paused` (an open hand, "after you"). See Flow's action animations below for the kinds that borrow other icons. |
 | Windows | `app-window` `browser` `sidebar` `terminal` `shell` `notch` (the top of a MacBook screen with its notch, for Flow's notch settings) |
 | Appearance | `sun` `moon` `laptop` (light, dark, follow the system) |
 | System | `settings` `sliders` `power` `chip` (local processing) `bolt` `wifi` `offline` `globe` `lock` `unlock` `shield` `key` `eye` `eye-off` `user` `accessibility` `mail` `shopping-bag` (app store) |
@@ -340,6 +343,39 @@ const tip = flowCursorHotspot(2); // { x: 12, y: 12 } at scale 2
 
 `frame` wraps around the state's frame count (`FLOW_CURSOR_FRAME_COUNTS`), so a ticking counter works. The SVG sets `pointer-events: none` and is decorative unless given a `title`. The overlay owns the animation. Suggested timing: about 90 ms per click frame, played once, and about 180 ms per think frame, looped. The yellow screen ring is drawn by the overlay too, not by the sprite.
 
+## Flow's action animations
+
+So a person can see at a glance what Flow is doing, its cursor plays a short pixel animation for each kind of action. The native side tags every cursor event (`cursor.kind` on 'agent-visual') and every task step ('agent-task' step `action`) with the kind (`ActionKind`, src-tauri agent/types.rs); done and failed come from the task's own events. The sprites are 24 x 24 frames on the cursor's grid with the cursor's legend, put together in `cursor-actions.ts` from small hand-drawn motifs (the bare arrow, the star, ripple rings, key caps, a hand, a lens, an hourglass), so they read as one family. Most keep Flow's arrow with a badge where the star sits, so the cursor is still Flow's own.
+
+| Kind | Lands (sprite) | On the way | Icon |
+|---|---|---|---|
+| `click` | Press in, a ripple at the exact point, rest with the star lit. Once, 250 ms. | Arrow, star lit | `act-click` |
+| `double-click` | Two presses, the second with both rings. Once, 286 ms. | Arrow, star lit | `act-double-click` |
+| `right-click` | A ripple opening to the right, a mouse with its right button lit. Once, 300 ms. | The mouse badge | `act-right-click` |
+| `type` | The cursor becomes a text caret; tiny keys tap below it and the caret flickers. Loop. The overlay also flickers a mark bar under the field. | Arrow with the key caps | `text-cursor` |
+| `keys` | A key cap pressed twice. Once, 333 ms. The overlay shows the combo as key caps (cmd + S) beside the cursor for 600 ms. | The key cap | `command-key` |
+| `choose` | A tick runs down a list and lands, lit. Once, 333 ms. | The list | `act-choose` |
+| `drag` | An open hand reaches; a closed hand holds while it moves; it lets go with a puff. Once, 250 ms. | Open hand | `act-drag` |
+| `scroll-up`, `-down`, `-left`, `-right` | A wheel mouse whose wheel turns, with motion lines the way the page moves. Loop. | First frame | `act-scroll` |
+| `hover` | The star lights and the tip glints. Once, 250 ms. | Arrow, star lit | `act-hover` |
+| `read` | A scan bar runs down lines in the badge; the overlay sweeps one subtle mark line down the screen. Loop. | First frame | `eye` |
+| `think` | The base `think` frames, unchanged. | | `agent` |
+| `zoom` | The cursor becomes a lens whose glint travels. Loop. | First frame | `search` |
+| `search` | A small lit lens passes over a globe. Loop. | First frame | `act-web-search` |
+| `web-read` | A page's lines roll up under a mark line. Loop. | First frame | `globe` |
+| `hear` | Sound arcs travel into an ear. Loop. | First frame | `act-hear` |
+| `draw` | The cursor becomes a pencil that wiggles over a short stroke. Loop. | First frame | `edit` |
+| `wait` | An hourglass runs. Loop. | First frame | `act-wait` |
+| `paused` | A small open hand, "after you", waves. Loop. | First frame | `act-paused` |
+| `done` | A check with a small burst. Once, 300 ms. | | `check` |
+| `failed` | A short shake with a mark "!". Once, 286 ms. | | `warning` |
+
+**Hotspots.** Each sprite has its own (`flowActionSprites[name].hotspot`): the arrow tip (6, 6) wherever the arrow stays, the caret's middle (6, 9), the palm (12, 12), the lens centre (6, 6), the pencil tip (6, 9). Place a sprite with `flowActionHotspot(name, scale)`; the point Flow acts on stays put when the look changes.
+
+**Timing.** One-shots play once in under 400 ms (`FLOW_ACTION_ONE_SHOT_MS`) and rest on their last frame; loops repeat while the action lasts and hold still on their first frame after `FLOW_ACTION_LOOP_MS` (2.4 s). Frames are swapped on timers, never a frame loop, and nothing is awaited by the task: the animation runs beside the action. Reduce Motion and Ghost mode's calm cursor show the still with no timer. The overlay shows the action's still while the cursor glides toward it, plays the sprite when it lands, and between actions thinks, or shows the step Flow is doing in place (reading, looking closely, searching the web, reading a page, hearing, drawing, waiting, paused, done, failed).
+
+The notch's card shows the kind's icon beside Flow's step line, and the companion shows it in its bubble beside the working line. `#/flow-preview` in the browser preview shows every kind side by side: the sprite playing, its still on the way, every frame, and its icon in the step line and the bubble; `?reduced` shows the stills.
+
 ## Commands
 
 ```sh
@@ -375,6 +411,9 @@ The tests check that:
 - every cursor frame is a 24 x 24 grid drawn only from the legend, with the documented frame counts
 - the cursor hotspot is the arrow tip, click frames press 1 px away from it, and the ripple is centred on it
 - every cursor frame is distinct, nothing is live vermilion, and the outline and body stay pinned in both themes
+- every action sprite frame is a 24 x 24 grid from the cursor legend with an outline and a body, and no frame repeats the one before it
+- every action sprite has a hotspot on the grid and a frame rate, one-shots take 400 ms at most and a loop's cycle fits its cap, and sprites that keep the arrow keep its tip on the arrow's hotspot
+- every action kind has a sprite, a still for the way there, and an icon that exists
 
 The built-file checks read what `build-icons.mjs` wrote, so run the build before the tests.
 

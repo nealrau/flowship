@@ -59,7 +59,7 @@ pub use actionlog::ActionLog;
 pub use overlay::LABEL as OVERLAY_LABEL;
 pub use overlay::main_screen;
 #[cfg_attr(not(test), allow(unused_imports))]
-pub use types::{ActionLogEntry, AgentVisual, Cursor, CursorAction, Glide, Mode, Outcome, PlanStep, Rect, StepStatus};
+pub use types::{ActionKind, ActionLogEntry, AgentVisual, Cursor, CursorAction, Glide, Mode, Outcome, PlanStep, Rect, StepStatus};
 
 /// How long Watch mode lets an app come forward before looking for its window.
 const FRONT_WAIT: Duration = Duration::from_millis(600);

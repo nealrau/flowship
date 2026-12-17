@@ -42,7 +42,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
 
-use super::types::Mode;
+use super::types::{ActionKind, Mode};
 use crate::code::timing::{Timing, Wait};
 
 /// The task's goal, work style, finish check and loop watch (flowship_core::goal).
@@ -128,6 +128,9 @@ pub enum TaskEvent {
         status: &'static str,
         #[serde(skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        /// What the action is, for its icon beside the step line.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        action: Option<ActionKind>,
     },
     /// An action waits for the user's OK.
     #[serde(rename_all = "camelCase")]
@@ -652,6 +655,8 @@ struct Run {
     /// Times the model's history has been trimmed (set by the task loop before each call).
     trims: usize,
     steps: usize,
+    /// What the tool call being run does, for its steps' icon.
+    action: Option<ActionKind>,
     /// Where this run's time goes (Agent speed).
     timing: Arc<Mutex<Timing>>,
     /// Questions asked of the person so far (a batch of actions stops after one).
@@ -852,12 +857,12 @@ impl Run {
     fn step(&mut self, title: &str) -> String {
         self.steps += 1;
         let id = format!("{}t{}", self.id_prefix(), self.steps);
-        emit(&self.app, TaskEvent::Step { plan_id: self.plan_id.clone(), id: id.clone(), title: format!("{}{title}", self.label), status: "running", detail: None });
+        emit(&self.app, TaskEvent::Step { plan_id: self.plan_id.clone(), id: id.clone(), title: format!("{}{title}", self.label), status: "running", detail: None, action: self.action });
         id
     }
 
     fn end_step(&self, id: &str, title: &str, status: &'static str, detail: Option<String>) {
-        emit(&self.app, TaskEvent::Step { plan_id: self.plan_id.clone(), id: id.to_string(), title: format!("{}{title}", self.label), status, detail });
+        emit(&self.app, TaskEvent::Step { plan_id: self.plan_id.clone(), id: id.to_string(), title: format!("{}{title}", self.label), status, detail, action: self.action });
     }
 
     /// Tell Flow opened the note box: Flow holds its next action until the
@@ -870,6 +875,7 @@ impl Run {
         if !notes.writing(&self.plan_id) {
             return;
         }
+        self.action = Some(ActionKind::Paused);
         let step = self.step("Waiting for your note");
         let started = std::time::Instant::now();
         let mut seen_front = false;
@@ -1312,6 +1318,7 @@ impl Run {
             Ok(v) => v.clone(),
             Err(raw) => return (vec![json!({ "type": "text", "text": json!({ "INVALID_JSON": raw }).to_string() })], true),
         };
+        self.action = ActionKind::of_tool(&call.name, &input);
         let text = |t: String| vec![json!({ "type": "text", "text": t })];
         match call.name.as_str() {
             "read_screen" => {
@@ -2662,6 +2669,7 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         shown: Shown::on(),
         trims: 0,
         steps: 0,
+        action: None,
         timing: timing.clone(),
         asked: 0,
         big: false,
@@ -2707,7 +2715,10 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
                 if query.is_none() {
                     at.0 += 1;
                 }
-                emit(&search_app, TaskEvent::Step { plan_id: search_plan.clone(), id, title, status: if query.is_some() { "running" } else { "done" }, detail: None });
+                emit(
+                    &search_app,
+                    TaskEvent::Step { plan_id: search_plan.clone(), id, title, status: if query.is_some() { "running" } else { "done" }, detail: None, action: Some(ActionKind::Search) },
+                );
             }),
         );
     }
@@ -3140,6 +3151,7 @@ impl Run {
             shown: Shown::default(),
             trims: 0,
             steps: 0,
+            action: None,
             timing: Arc::default(),
             asked: 0,
             big: false,
@@ -5103,8 +5115,10 @@ mod tests {
 
     #[test]
     fn events_say_what_kind_they_are() {
-        let v = serde_json::to_value(TaskEvent::Step { plan_id: "p1".into(), id: "t1".into(), title: "Reading the screen".into(), status: "running", detail: None }).unwrap();
+        let v = serde_json::to_value(TaskEvent::Step { plan_id: "p1".into(), id: "t1".into(), title: "Reading the screen".into(), status: "running", detail: None, action: None }).unwrap();
         assert_eq!(v, json!({ "kind": "step", "planId": "p1", "id": "t1", "title": "Reading the screen", "status": "running" }));
+        let typed = TaskEvent::Step { plan_id: "p1".into(), id: "t2".into(), title: "Typing".into(), status: "running", detail: None, action: Some(ActionKind::Type) };
+        assert_eq!(serde_json::to_value(typed).unwrap()["action"], "type", "the step names its action for its icon");
         let answers = TaskAnswers::default();
         let rx = answers.register("p1-ask-1");
         answers.answer("p1-ask-1", true).unwrap();

@@ -11,6 +11,7 @@ import { ApprovalsRoute } from '@/routes/approvals';
 import { NotchRoute } from '@/routes/notch';
 import { NotchPreview } from '@/routes/notch-preview';
 import { FadePreview } from '@/routes/fade-preview';
+import { FlowPreview } from '@/routes/flow-preview';
 import { lazy, Suspense } from 'react';
 import { useDeviceMotion } from '@/lib/use-device';
 
@@ -23,7 +24,7 @@ const SiteApp = import.meta.env.DEV ? lazy(() => import('@site/App').then((m) =>
  * (#/, #/bubble, #/notch, #/onboarding). In the browser preview (pnpm dev), the
  * marketing site is at /, the app at /app, the gallery at /gallery, and the
  * notch surface at /notch (live, on the mock bridge) and /notch-preview (every state), and the Agent-mode
- * entrance at /fade-preview (frozen at ?t= ms).
+ * entrance at /fade-preview (frozen at ?t= ms), and Flow's action animations at /flow-preview.
  */
 export function App() {
   const route = useRoute();
@@ -36,6 +37,8 @@ export function App() {
   if (route.startsWith('/notch-preview')) return <NotchPreview />;
   // The Agent-mode entrance frozen at ?t= ms, with a strip of 8 frames (browser preview).
   if (route.startsWith('/fade-preview')) return <FadePreview />;
+  // Every one of Flow's action animations side by side (browser preview).
+  if (route.startsWith('/flow-preview')) return <FlowPreview />;
   if (route.startsWith('/notch')) return <NotchRoute />;
 
   let page;

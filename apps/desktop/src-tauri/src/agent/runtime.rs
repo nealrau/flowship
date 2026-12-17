@@ -449,7 +449,15 @@ impl Runtime {
 
     /// The same, naming the app the step works in (Ghost mode's indicator shows it).
     fn show_in(&self, mode: Mode, label: &str, at: (f64, f64), action: CursorAction, target: Option<Rect>, app: Option<String>) {
-        (self.hooks.visual)(&AgentVisual { active: true, mode, label: Some(label.to_string()), cursor: Some(Cursor { x: at.0, y: at.1, action, glide: None }), target, app, ..AgentVisual::off(mode) });
+        (self.hooks.visual)(&AgentVisual {
+            active: true,
+            mode,
+            label: Some(label.to_string()),
+            cursor: Some(Cursor { x: at.0, y: at.1, action, kind: None, glide: None }),
+            target,
+            app,
+            ..AgentVisual::off(mode)
+        });
     }
 
     fn hide(&self, mode: Mode) {

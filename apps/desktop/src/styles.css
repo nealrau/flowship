@@ -33,3 +33,21 @@
   .rich-word { animation: none; }
   .rich-dot { animation: none; opacity: 0.7; }
 }
+
+/* Flow's action effects (components/flow-action.tsx): a mark bar that flickers
+ * in steps under a field while Flow types, and one subtle scan line down the
+ * screen while it reads. Opacity and transform only; both end on their own.
+ * Reduce Motion: neither is drawn. */
+@keyframes flow-type-flicker {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+@keyframes flow-read-sweep {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(0, var(--sweep-to, 100vh), 0); }
+}
+.flow-type-flicker { animation: flow-type-flicker 240ms steps(2, jump-none) 5 both; }
+.flow-read-sweep { animation: flow-read-sweep 900ms cubic-bezier(0.4, 0, 0.6, 1) 1 both; will-change: transform; }
+@media (prefers-reduced-motion: reduce) {
+  .flow-type-flicker, .flow-read-sweep { animation: none; display: none; }
+}

@@ -8,6 +8,7 @@ import {
   type FlowCursorPixel,
   type FlowCursorState,
 } from './cursor';
+import { flowActionSprites, type FlowActionSpriteName } from './cursor-actions';
 import { gridPath } from './paths';
 
 export { FLOW_CURSOR_FRAME_COUNTS, FLOW_CURSOR_HOTSPOT, FLOW_CURSOR_SIZE, type FlowCursorState };
@@ -110,6 +111,76 @@ export function FlowCursor({ state = 'move', frame = 0, scale = 1, className, ti
       pointerEvents="none"
       className={className}
       data-flow-cursor={state}
+      data-frame={index}
+      {...a11y}
+      {...rest}
+    >
+      {labelled ? <title id={titleId}>{title}</title> : null}
+      {paths.map(([ink, d]) => (
+        <path key={ink} d={d} style={INK_STYLE[ink]} />
+      ))}
+    </svg>
+  );
+}
+
+const actionPathCache = new Map<string, readonly (readonly [Ink, string])[]>();
+
+/** Wrap any frame number into an action sprite's range. */
+export function flowActionFrameIndex(sprite: FlowActionSpriteName, frame = 0): number {
+  const count = flowActionSprites[sprite].frames.length;
+  const whole = Number.isFinite(frame) ? Math.trunc(frame) : 0;
+  return ((whole % count) + count) % count;
+}
+
+/** Path data per color for one frame of an action sprite, merged into pixel runs and cached. */
+export function flowActionPaths(sprite: FlowActionSpriteName, frame = 0): readonly (readonly [Ink, string])[] {
+  const index = flowActionFrameIndex(sprite, frame);
+  const key = `${sprite}:${index}`;
+  let paths = actionPathCache.get(key);
+  if (!paths) {
+    const grid = flowActionSprites[sprite].frames[index] ?? [];
+    paths = INKS.map((ink) => [ink, gridPath(grid, ink)] as const).filter(([, d]) => d.length > 0);
+    actionPathCache.set(key, paths);
+  }
+  return paths;
+}
+
+/** An action sprite's hotspot in CSS pixels at a given scale. */
+export function flowActionHotspot(sprite: FlowActionSpriteName, scale = 1): { x: number; y: number } {
+  const s = snapScale(scale, false);
+  const { x, y } = flowActionSprites[sprite].hotspot;
+  return { x: x * s, y: y * s };
+}
+
+export interface FlowActionSpriteProps extends Omit<FlowCursorProps, 'state'> {
+  /** Which action animation (cursor-actions.ts). */
+  sprite: FlowActionSpriteName;
+}
+
+/**
+ * One frame of one of Flow's action animations, drawn like `FlowCursor` (same
+ * grid, inks and overrides). The caller picks the frame; swapping frames
+ * changes only path data, never layout. Place it with `flowActionHotspot`.
+ */
+export function FlowActionSprite({ sprite, frame = 0, scale = 1, className, title, ref, ...rest }: FlowActionSpriteProps) {
+  const titleId = useId();
+  const s = snapScale(scale);
+  const px = FLOW_CURSOR_SIZE * s;
+  const index = flowActionFrameIndex(sprite, frame);
+  const paths = flowActionPaths(sprite, index);
+  const labelled = typeof title === 'string' && title.length > 0;
+  const a11y = labelled ? { role: 'img', 'aria-labelledby': titleId } : { 'aria-hidden': true as const };
+  return (
+    <svg
+      ref={ref}
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox={`0 0 ${FLOW_CURSOR_SIZE} ${FLOW_CURSOR_SIZE}`}
+      width={px}
+      height={px}
+      shapeRendering="crispEdges"
+      pointerEvents="none"
+      className={className}
+      data-flow-action={sprite}
       data-frame={index}
       {...a11y}
       {...rest}

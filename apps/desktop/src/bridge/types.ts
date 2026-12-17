@@ -5,6 +5,7 @@
  * Rust mirrors these shapes with serde (camelCase).
  */
 
+import type { FlowActionKind } from '@ui/icons/flow-actions';
 import type { AbilityBridge, AbilityEvents, AbilitySettings, WebSource } from './areas/abilities';
 import type { BrowserBridge, BrowserEvents, BrowserSettings } from './areas/browser';
 import type { BuddyBridge, BuddyEvents, BuddySettings } from './areas/buddies';
@@ -467,6 +468,8 @@ export interface AgentVisual {
     x: number;
     y: number;
     action: 'move' | 'point' | 'click' | 'think';
+    /** Which action it is (typing, a shortcut, a drag, ...), for its own animation (src-tauri agent/types.rs ActionKind). */
+    kind?: FlowActionKind;
     /** Flow moves the real pointer on this plan (Watch mode): the sprite follows it in lockstep, from the same point, on the same curve, from the same moment. */
     glide?: CursorGlide;
   };
@@ -625,7 +628,8 @@ export interface UpdateStatus {
 /** One update from a screen task (agent/task.rs, decision D79). */
 export type AgentTaskEvent =
   | { kind: 'say'; planId: string; text: string }
-  | { kind: 'step'; planId: string; id: string; title: string; status: 'running' | 'done' | 'failed' | 'denied'; detail?: string }
+  /** `action`: what the step does, for its icon beside the step line. */
+  | { kind: 'step'; planId: string; id: string; title: string; status: 'running' | 'done' | 'failed' | 'denied'; detail?: string; action?: FlowActionKind }
   | { kind: 'ask'; planId: string; requestId: string; title: string; reason: string }
   /** The user sent Flow a note while it works ("wait, undo that"). */
   | { kind: 'note'; planId: string; text: string }

@@ -52,7 +52,10 @@ import { Input } from '@ui/components/input';
 import { cn } from '@ui/components/cn';
 import { useReducedMotion, useStepClock } from '@ui/components/hooks';
 import { FrameLayer, PixelSpinner } from '@ui/components/pixel';
-import { FlowCursor, flowCursorHotspot, type FlowCursorState } from '@ui/icons/FlowCursor';
+import { FlowActionSprite, FlowCursor, flowActionHotspot, flowCursorHotspot } from '@ui/icons/FlowCursor';
+import type { FlowActionSpriteName } from '@ui/icons/cursor-actions';
+import { flowActionKind, flowActionOfCursor, flowActions, type FlowActionKind } from '@ui/icons/flow-actions';
+import { ComboBadge, ReadSweep, TypeFlicker, comboOf, useActionFrame, useStepAction } from './flow-action';
 import { fittsMs, motionPoint } from './cursor-motion';
 import type { CursorGlide } from '@/bridge/types';
 import { PixelIcon } from '@ui/icons/PixelIcon';
@@ -270,34 +273,53 @@ function useNotch(wanted: boolean): ScreenNotch | null {
 
 /* ---------------------------------------------------------- the cursor */
 
+/** Steps Flow takes without moving its cursor: while one runs, the waiting cursor shows it instead of thinking. */
+const IN_PLACE: ReadonlySet<FlowActionKind> = new Set<FlowActionKind>(['read', 'zoom', 'search', 'web-read', 'hear', 'draw', 'wait', 'paused', 'done', 'failed']);
+
+/** What Flow's cursor shows: its plain arrow (null), or an action sprite, still or played from its start. */
+export interface CursorLook {
+  sprite: FlowActionSpriteName | null;
+  /** Which frame a still shows; null plays the sprite. */
+  still: number | null;
+}
+
 /**
- * Flow's pixel mouse (FlowCursor, packages/ui). Think twinkles at 6 fps; a click
- * plays its two frames once (100 ms each) and then rests on point. Ghost mode
- * stays calm: no click ripple. Reduced motion: one still frame per state.
+ * Picks the cursor's look. On the way to an action it shows that action's
+ * hint, a still (the key caps before typing, the open hand before a drag);
+ * when it lands the action's own animation plays. While it waits between
+ * actions it thinks, or shows the step it is doing in place (reading,
+ * searching the web, waiting, ...). Exported for tests.
  */
-function CursorSprite({ action, seq, scale, calm, reduced }: { action: CursorAction; seq: number; scale: number; calm: boolean; reduced: boolean }) {
-  const twinkle = useStepClock(6, action === 'think' && !reduced);
-  const [clickFrame, setClickFrame] = useState<number | null>(null);
-  useEffect(() => {
-    if (action !== 'click' || calm) {
-      setClickFrame(null);
-      return;
-    }
-    if (reduced) {
-      setClickFrame(1);
-      return;
-    }
-    setClickFrame(0);
-    const second = window.setTimeout(() => setClickFrame(1), 100);
-    const done = window.setTimeout(() => setClickFrame(null), 250);
-    return () => {
-      window.clearTimeout(second);
-      window.clearTimeout(done);
-    };
-  }, [action, seq, calm, reduced]);
-  const state: FlowCursorState = action === 'click' ? (clickFrame === null ? 'point' : 'click') : action;
-  const frame = action === 'think' ? twinkle : (clickFrame ?? 0);
-  return <FlowCursor state={state} frame={frame} scale={scale} />;
+export function cursorLook(cursor: { action: CursorAction; kind?: unknown } | undefined, arrived: boolean, parkedKind: FlowActionKind | null): CursorLook {
+  if (!cursor) {
+    if (parkedKind && IN_PLACE.has(parkedKind)) return { sprite: flowActions[parkedKind].sprite, still: null };
+    return { sprite: null, still: null };
+  }
+  const kind = flowActionKind(cursor.kind) ?? flowActionOfCursor(cursor.action);
+  if (!kind || kind === 'think') return { sprite: null, still: null };
+  if (kind === 'drag') {
+    // Reaching for the start with an open hand; holding while it moves (Rust sends the move as a click); letting go with a puff.
+    if (cursor.action !== 'click') return { sprite: 'drag-reach', still: 0 };
+    return arrived ? { sprite: 'drag-drop', still: null } : { sprite: 'drag-hold', still: 0 };
+  }
+  const action = flowActions[kind];
+  return arrived ? { sprite: action.sprite, still: null } : { sprite: action.glide.sprite, still: action.glide.frame };
+}
+
+/**
+ * Flow's pixel mouse (FlowCursor, packages/ui) and its action animations
+ * (cursor-actions.ts). Think twinkles at 6 fps while Flow thinks. An action
+ * plays when the cursor lands (one-shots under 400 ms, loops held still after
+ * a few cycles), on timers beside the action, never awaited. Ghost mode stays
+ * calm and Reduce Motion shows stills: the same look, no motion.
+ */
+function CursorSprite({ look, seq, scale, calm, reduced }: { look: CursorLook; seq: number; scale: number; calm: boolean; reduced: boolean }) {
+  const thinking = look.sprite === null;
+  const twinkle = useStepClock(6, thinking && !reduced);
+  const sprite = look.sprite ?? 'think';
+  const played = useActionFrame(sprite, `${seq}:${sprite}`, look.still !== null || reduced || calm || thinking);
+  if (thinking) return <FlowCursor state="think" frame={twinkle} scale={scale} />;
+  return <FlowActionSprite sprite={sprite} frame={look.still ?? played} scale={scale} />;
 }
 
 /** Flow's home on screen: the middle of the notch's lower edge, or the top middle of a screen without one. */
@@ -929,6 +951,8 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   // the cursor last was (the outcome is spoken after the run ends), and stays a
   // moment after the reply finishes. A Stop takes it away at once.
   const speech = useSpeech();
+  // The step Flow is on, from its task's events: what the waiting cursor shows, and the read sweep.
+  const stepNow = useStepAction();
   const lastPos = useRef<{ x: number; y: number } | null>(null);
   const lastFor = useRef<string | null>(null);
   // A new plan has no cursor yet: its first reply is not captioned where the last run ended.
@@ -985,8 +1009,14 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   if (!shown && !homing && !captioned && !ringLayer && !companion && !drawingsOn) return null;
 
   const action: CursorAction = cursor?.action ?? (parked ? 'think' : 'move');
-  const thinking = action === 'think';
-  const hotspot = flowCursorHotspot(scale);
+  const look = cursorLook(cursor, arrived, parked ? stepNow.kind : null);
+  // Moving with nothing to do yet: the plain arrow.
+  const plain = !look.sprite && action === 'move';
+  const thinking = !look.sprite && !plain;
+  const lookKind: FlowActionKind | null = cursor ? (flowActionKind(cursor.kind) ?? flowActionOfCursor(cursor.action)) : look.sprite ? stepNow.kind : null;
+  const hotspot = look.sprite ? flowActionHotspot(look.sprite, scale) : flowCursorHotspot(scale);
+  // Waiting in place on a step (reading, searching the web, ...): the tag says the step.
+  const tagText = label ?? (look.sprite && !cursor ? stepNow.title : undefined);
   let tagStyle: CSSProperties | undefined;
   if (pos) {
     // Beside the star at the arrow's tail (16 grid px right of the tip), flipped left near the edge.
@@ -1010,13 +1040,18 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
       {shown && parts.outline && watch && visual.target && <TargetOutline target={visual.target} reduced={reduced} />}
       {captioned && speech && captionStyle && <Caption speech={speech} style={captionStyle} watch={watch} />}
 
+      {shown && watch && ownWork && stepNow.kind === 'read' && <ReadSweep key={stepNow.seq} play={stepNow.seq} reduced={reduced} h={h} />}
+      {shown && watch && arrived && lookKind === 'type' && visual.target && <TypeFlicker key={seq} box={visual.target} play={seq} reduced={reduced} />}
+      {shown && watch && arrived && pos && lookKind === 'keys' && (
+        <ComboBadge key={seq} keys={comboOf(label)} play={seq} reduced={reduced} style={{ left: Math.min(pos.x + 18 * scale, w - 160), top: Math.max(8, pos.y - 18 - 8 * scale) }} />
+      )}
       <FadeBox part="cursor" on={cursorOn} reduced={reduced}>
         {pos && (
           <>
             <div aria-hidden className="fixed top-0 left-0 will-change-transform" style={{ transform: `translate3d(${pos.x - hotspot.x}px, ${pos.y - hotspot.y}px, 0)` }}>
-              <CursorSprite action={action === 'click' && !arrived ? 'move' : action} seq={seq} scale={scale} calm={!watch} reduced={reduced} />
+              {plain ? <FlowCursor state="move" scale={scale} /> : <CursorSprite look={look} seq={look.sprite && !cursor ? stepNow.seq : seq} scale={scale} calm={!watch} reduced={reduced} />}
             </div>
-            {(label || thinking) && (
+            {(tagText || thinking) && (
               <div ref={tagRef} aria-hidden className="fixed" style={tagStyle}>
                 <div
                   className={cn(
@@ -1025,8 +1060,8 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
                   )}
                 >
                   <FrameLayer shadow={watch} className={watch ? undefined : '[--frame-color:var(--ink-muted)]'} />
-                  {thinking ? <PixelSpinner className="shrink-0" /> : <PixelIcon name="agent" className="shrink-0 text-moss" />}
-                  <span className="min-w-0 truncate">{label ?? 'Thinking'}</span>
+                  {thinking ? <PixelSpinner className="shrink-0" /> : <PixelIcon name={lookKind ? flowActions[lookKind].icon : 'agent'} className="shrink-0 text-moss" data-flow-tag-action={lookKind ?? undefined} />}
+                  <span className="min-w-0 truncate">{tagText ?? 'Thinking'}</span>
                 </div>
               </div>
             )}

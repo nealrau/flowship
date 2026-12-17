@@ -3,6 +3,7 @@
  * closely enough to design every screen in a plain browser (pnpm dev).
  * Nothing here touches the network, the microphone, or the clipboard.
  */
+import type { FlowActionKind } from '@ui/icons/flow-actions';
 import type {
   ActionLogEntry, AgentExecution, AgentPlan, Bridge, BridgeEvents, BubbleSnapshot, CodeEvent, DictionaryEntry, HistoryEntry,
   ModelInfo, PermissionKind, PermissionState, PermissionStatus, PlanStep, ProviderId, ProviderKeyStatus, Settings,
@@ -212,11 +213,16 @@ async function runScreenTask(plan: AgentPlan, task: AgentPlan['steps'][number], 
   emit('agent-plan', { ...plan });
   const say = (text: string) => emit('agent-task', { kind: 'say', planId, text });
   let n = 0;
-  const step = async (title: string, i: number, ms = 1400) => {
+  // Each step names its action, as the native side does (agent/types.rs ActionKind), so the preview shows its animation.
+  const step = async (title: string, i: number, ms = 1400, kind: FlowActionKind = 'click') => {
     const sid = `t${++n}`;
-    emit('agent-task', { kind: 'step', planId, id: sid, title, status: 'running' });
-    emit('agent-visual', { active: true, mode, label: title, cursor: { ...spot(i), action: 'click' } });
-    await wait(ms);
+    emit('agent-task', { kind: 'step', planId, id: sid, title, status: 'running', action: kind });
+    if (kind === 'read') await wait(ms);
+    else {
+      const at = spot(i);
+      emit('agent-visual', { active: true, mode, label: title, cursor: { ...at, action: 'click', kind }, target: { x: at.x - 60, y: at.y - 12, width: 120, height: 24 } });
+      await wait(ms);
+    }
     emit('agent-task', { kind: 'step', planId, id: sid, title, status: 'done' });
     emit('agent-visual', { active: false, mode });
   };
@@ -225,7 +231,7 @@ async function runScreenTask(plan: AgentPlan, task: AgentPlan['steps'][number], 
     for (const note of came) {
       if (/undo/i.test(note)) {
         say(`You asked me to undo that. Putting back my last answer.`);
-        await step('Pressing Command-Z in Safari', 1);
+        await step('Pressing cmd+z', 1, 1400, 'keys');
       } else say(`Got your note: "${note}". Doing that next.`);
     }
   };
@@ -234,10 +240,11 @@ async function runScreenTask(plan: AgentPlan, task: AgentPlan['steps'][number], 
     await notes();
     if (stoppedPlans.has(planId)) break;
     say(`Problem ${p}: 3x + ${p} = ${3 * p + p}, so 3x = ${3 * p} and x = ${p}.`);
-    await step(`Typing ${p} in the answer box`, p);
+    if (p === 1) await step('Reading the screen', p, 1400, 'read');
+    await step(`Typing ${p} in the answer box`, p, 1400, 'type');
     await notes();
     if (stoppedPlans.has(planId)) break;
-    await step('Pressing Submit Answer', p + 1);
+    await step('Pressing Submit Answer', p + 1, 1400, 'click');
     await wait(2500);
   }
   const stopped = stoppedPlans.has(planId);

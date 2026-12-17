@@ -69,6 +69,18 @@ impl PointerAct {
         }
     }
 
+    /// Which action it is, for its own animation on the overlay.
+    fn action_kind(&self) -> ActionKind {
+        match *self {
+            PointerAct::Click { button: Button::Right, .. } => ActionKind::RightClick,
+            PointerAct::Click { count: 2.., .. } => ActionKind::DoubleClick,
+            PointerAct::Click { .. } => ActionKind::Click,
+            PointerAct::Drag { .. } => ActionKind::Drag,
+            PointerAct::Scroll { dx, dy, .. } => ActionKind::of_scroll(dx, dy),
+            PointerAct::Hover { .. } => ActionKind::Hover,
+        }
+    }
+
     fn verb(&self) -> &'static str {
         match self {
             PointerAct::Click { button: Button::Right, .. } => "Right-clicked",
@@ -253,8 +265,9 @@ impl<P: Platform> Uia<P> {
         let width = under.as_ref().and_then(|i| i.frame).map(|f| f[2].min(f[3])).filter(|w| *w >= 1.0).unwrap_or(flowship_core::motion::DEFAULT_WIDTH);
         let real = self.platform.pointer_location();
         let approach = if matches!(act, PointerAct::Click { .. }) { CursorAction::Click } else { CursorAction::Point };
+        let kind = act.action_kind();
         // Flow's own cursor gets there first; the action lands when it arrives.
-        self.glide_sprite(first, width, &label, approach, client, pid, &stopped)?;
+        self.glide_sprite(first, width, &label, approach, kind, client, pid, &stopped)?;
         std::thread::sleep(DWELL);
         if watch
             && let (Some(before), Some(now)) = (real, self.platform.pointer_location())
@@ -276,7 +289,7 @@ impl<P: Platform> Uia<P> {
                 std::thread::sleep(PRESS);
                 // The cursor holds on and moves with the drag; the app gets the same path, a frame at a time.
                 let plan = self.glide_plan(to, flowship_core::motion::DEFAULT_WIDTH);
-                self.show_glide(&plan, &label, CursorAction::Click, client, pid);
+                self.show_glide(&plan, &label, CursorAction::Click, kind, client, pid);
                 let began = Instant::now();
                 loop {
                     if stopped() {
@@ -323,25 +336,25 @@ impl<P: Platform> Uia<P> {
     }
 
     /// Tells the overlay to glide Flow's cursor on `plan` from this moment, and keeps it as where the cursor is going.
-    fn show_glide(&self, plan: &flowship_core::motion::Move, label: &str, action: CursorAction, client: Option<&str>, pid: i32) {
+    fn show_glide(&self, plan: &flowship_core::motion::Move, label: &str, action: CursorAction, kind: ActionKind, client: Option<&str>, pid: i32) {
         let carry = (plan.v0.0 * plan.ms, plan.v0.1 * plan.ms);
         let glide = crate::agent::Glide { from_x: plan.from.0, from_y: plan.from.1, ms: plan.ms, started_at: epoch_ms(), carry_x: carry.0, carry_y: carry.1 };
-        self.show_moving(label, Some(plan.to), None, action, client, pid, LINGER, Some(glide));
+        self.show_moving(label, Some(plan.to), None, action, kind, client, pid, LINGER, Some(glide));
         *lock(&self.sprite) = Some((*plan, Instant::now()));
     }
 
     /// Glides Flow's own cursor to `to` and waits until it is there: the action never lands before it.
     #[allow(clippy::too_many_arguments)]
-    fn glide_sprite(&self, to: (f64, f64), width: f64, label: &str, action: CursorAction, client: Option<&str>, pid: i32, stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
+    fn glide_sprite(&self, to: (f64, f64), width: f64, label: &str, action: CursorAction, kind: ActionKind, client: Option<&str>, pid: i32, stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
         let known = lock(&self.sprite).is_some();
         let wait = if known || self.platform.reduce_motion() {
             let plan = self.glide_plan(to, width);
-            self.show_glide(&plan, label, action, client, pid);
+            self.show_glide(&plan, label, action, kind, client, pid);
             plan.ms
         } else {
             // Flow does not know where its cursor is (the first move of a task): the overlay glides it
             // from where it shows, and the action waits as long as the longest such glide takes.
-            self.show_moving(label, Some(to), None, action, client, pid, LINGER, None);
+            self.show_moving(label, Some(to), None, action, kind, client, pid, LINGER, None);
             flowship_core::motion::fitts_ms(2_500.0, width, speed_now())
         };
         let until = Instant::now() + Duration::from_secs_f64(wait.max(0.0) / 1000.0);

@@ -368,6 +368,60 @@ test('the cursor body stays light in both themes so it never looks like the macO
   assert.deepEqual([flowCursorLegend.m.light, flowCursorLegend.m.dark], ['#55703D', '#97B27D']);
 });
 
+// --- Flow's action animations (cursor-actions.ts, flow-actions.ts) ------------------------
+import {
+  flowActionSprites, flowActionSpriteNames, flowActionSpriteMs, FLOW_ACTION_LOOP_MS, FLOW_ACTION_ONE_SHOT_MS,
+} from '../src/icons/cursor-actions.ts';
+import { FLOW_ACTION_KINDS, flowActions } from '../src/icons/flow-actions.ts';
+
+test('every action sprite frame is a 24 x 24 grid from the cursor legend, with an outline and a body', () => {
+  const keys = Object.keys(flowCursorLegend).join('');
+  for (const name of flowActionSpriteNames) {
+    const { frames } = flowActionSprites[name];
+    assert.ok(frames.length > 0, `${name}: no frames`);
+    frames.forEach((grid, i) => {
+      assert.equal(grid.length, 24, `${name}[${i}]: expected 24 rows`);
+      grid.forEach((row, y) => assert.match(row, new RegExp(`^[.${keys}]{24}$`), `${name}[${i}] row ${y}`));
+      const used = new Set(grid.join(''));
+      for (const ink of ['k', 'w']) assert.ok(used.has(ink), `${name}[${i}] is missing ${ink}`);
+    });
+  }
+});
+
+test('action sprites move: no frame repeats the one before it', () => {
+  for (const name of flowActionSpriteNames) {
+    const { frames } = flowActionSprites[name];
+    for (let i = 1; i < frames.length; i++) assert.notEqual(frames[i].join('\n'), frames[i - 1].join('\n'), `${name}[${i}] repeats the frame before`);
+  }
+});
+
+test('every action sprite has a hotspot on the grid, a frame rate, and short one-shots', () => {
+  for (const name of flowActionSpriteNames) {
+    const s = flowActionSprites[name];
+    assert.ok(Number.isInteger(s.hotspot.x) && s.hotspot.x >= 0 && s.hotspot.x < FLOW_CURSOR_SIZE, `${name}: hotspot x`);
+    assert.ok(Number.isInteger(s.hotspot.y) && s.hotspot.y >= 0 && s.hotspot.y < FLOW_CURSOR_SIZE, `${name}: hotspot y`);
+    assert.ok(s.fps > 0, `${name}: fps`);
+    if (s.loop) assert.ok(flowActionSpriteMs(name) <= FLOW_ACTION_LOOP_MS, `${name}: a loop's cycle fits the cap`);
+    else assert.ok(flowActionSpriteMs(name) <= FLOW_ACTION_ONE_SHOT_MS, `${name}: one-shot takes ${flowActionSpriteMs(name)} ms`);
+  }
+  // Sprites that keep Flow's arrow keep its tip on the same hotspot, so switching to them never jumps.
+  for (const name of ['hover', 'read', 'search', 'web-read', 'hear', 'wait', 'paused', 'done', 'choose', 'right-click']) {
+    const { x, y } = flowActionSprites[name].hotspot;
+    assert.deepEqual({ x, y }, { ...FLOW_CURSOR_HOTSPOT }, name);
+    assert.equal(flowActionSprites[name].frames.at(-1)[y][x], 'k', `${name}: the arrow tip rests on the hotspot`);
+  }
+});
+
+test('every action kind has a sprite, a still for the way there, and an icon', () => {
+  for (const kind of FLOW_ACTION_KINDS) {
+    const a = flowActions[kind];
+    assert.ok(flowActionSprites[a.sprite], `${kind}: sprite ${a.sprite}`);
+    assert.ok(flowActionSprites[a.glide.sprite]?.frames[a.glide.frame], `${kind}: glide ${a.glide.sprite}[${a.glide.frame}]`);
+    assert.ok(iconNames.includes(a.icon), `${kind}: icon ${a.icon}`);
+  }
+  assert.equal(new Set(FLOW_ACTION_KINDS).size, FLOW_ACTION_KINDS.length);
+});
+
 // --- ghost and app icons (Ghost mode indicator) ---------------------------------------
 import { appIconFor, appIconNames } from '../src/icons/apps.ts';
 
