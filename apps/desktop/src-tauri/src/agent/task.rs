@@ -482,6 +482,8 @@ Notes while you work:
 
 {web}
 
+{ask}
+
 Show your work:
 - Start with the work, not an acknowledgement: never open with \"Got it\", \"On it\", \"Sure\", \"Okay\", or a line about which app you will work in.
 - Before each step, say in one short line what you are doing. For each problem, write the problem, your working, and your answer in a line or two, for example: \"Problem 3: 3x + 5 = 20, so 3x = 15 and x = 5.\" The user sees this as you go.
@@ -492,6 +494,7 @@ Show your work:
         visual = super::visual::PROMPT,
         draw = super::draw::PROMPT,
         web = super::web::PROMPT,
+        ask = super::ask::PROMPT,
         goal = goal::PROMPT,
     )
 }
@@ -521,6 +524,8 @@ pub fn tool_specs() -> Vec<ToolSpec> {
     // Drawing on the screen and the web (draw.rs, web.rs).
     specs.extend(super::draw::tool_specs());
     specs.extend(super::web::tool_specs());
+    // Asking the person a question that is theirs (ask.rs).
+    specs.extend(super::ask::tool_specs());
     specs.extend(crate::mcp::browser::task_tools());
     specs
 }
@@ -1802,6 +1807,16 @@ impl Run {
                 let (out, err) = crate::mcp::browser::execute(prepared, self.mode == Mode::Ghost).await;
                 self.end_step(&step, &title, if err { "failed" } else { "done" }, if err { Some(out.clone()) } else { None });
                 (text(with_answer(by_person, out)), err)
+            }
+            "ask_person" => {
+                // A choice that is the person's (ask.rs): the rest of this turn waits for the answer.
+                self.asked += 1;
+                let step = self.step(super::ask::STEP);
+                let _timed = Timed::new(&self.timing, Wait::Person);
+                let stop = self.stop.clone();
+                let (said, failed) = super::ask::call(&self.app, &self.plan_id, &input, &stop).await;
+                self.end_step(&step, super::ask::STEP, if failed { "failed" } else { "done" }, None);
+                (text(said), failed)
             }
             "draw" | "clear_drawings" | "web_search" | "read_page" => {
                 // Drawing on the screen and the web (draw.rs, web.rs).

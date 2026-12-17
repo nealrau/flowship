@@ -700,7 +700,8 @@ impl Shell for TauriShell {
     }
 
     fn front(&self, front: Option<Front>) {
-        crate::platform::set_answer_front(front);
+        // A question Flow asks the person waits behind every approval (agent/ask.rs puts the two together).
+        crate::agent::ask::approval_front(existing().is_some_and(Approvals::is_waiting), front);
     }
 
     fn answered(&self, title: &str, allowed: bool) {
@@ -801,7 +802,7 @@ pub fn answer_keys_changed(app: &AppHandle) {
     } else {
         // Nothing has asked yet; the key tap has nothing to answer either way.
         let _ = app;
-        crate::platform::set_answer_front(None);
+        crate::agent::ask::approval_front(false, None);
     }
 }
 

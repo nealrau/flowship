@@ -28,6 +28,7 @@ import { answeredAt, companionActivity, companionOf, emptyFeed, ownWork, reduce,
 import { layoutFor, surfaceFrame, type NotchActivity, type NotchLayout } from '@/components/notch/geometry';
 import { RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from '@/components/notch/machine';
 import type { MotionReport } from '@/components/notch/motion';
+import type { AskAnswer } from '@/bridge/areas/ask';
 import { WindowClip } from '@/components/notch/window-clip';
 import { NotchView } from '@/components/notch/notch-view';
 import { WARNING_MS } from '@/components/ghost-indicator';
@@ -94,6 +95,12 @@ function subscribe() {
       .then((cards) => dispatch({ type: 'approvals', cards }))
       .catch(() => undefined);
   }
+  // A question Flow asks the person mid-task, with choices A to D (src-tauri agent/ask.rs).
+  bridge.on('agent-ask', (card) => dispatch({ type: 'ask', card }));
+  void bridge.ask
+    .now()
+    .then((card) => card && dispatch({ type: 'ask', card }))
+    .catch(() => undefined);
   // Flow listening to the Mac's own sound (the hear tool, src-tauri agent/hear.rs).
   bridge.on('hear', (state) => dispatch({ type: 'hear', state }));
   bridge.on('hear-level', (l) => {
@@ -217,6 +224,7 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
           noteEnd: (why) => bridge.agent.noteEnd(why),
           ask: (text) => bridge.ghost.notchAsk(text),
           note: (planId, text) => bridge.agent.taskNote(planId, text),
+          open: (open) => bridge.ghost.notchOpen(open),
         },
         setOpen,
       ),
@@ -236,11 +244,14 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
     [controller],
   );
   // A click away from the shape, another app, another Space, the screen asleep or locked: the panel closes, the field too.
+  // Esc while Flow's question has the keyboard (the app catches Esc while Flow acts) skips the question.
   useEffect(
     () =>
-      bridge.on('notch-dismiss', () => {
+      bridge.on('notch-dismiss', (why) => {
+        const skip = why === 'Esc' && askKeysRef.current;
         controller.dismiss();
         inputRef.current?.blur();
+        if (skip) void answerAskRef.current({ skip: true });
       }),
     [controller],
   );
@@ -250,14 +261,66 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
       bridge.on('notch-release', () => {
         controller.released();
         inputRef.current?.blur();
+        setAskKeys(false);
       }),
     [controller],
   );
 
+  // Flow's question to the person (src-tauri agent/ask.rs): Tab opens its card with the keyboard; an answer gives the keyboard back first, so Flow's own keys reach the app.
+  const ask = feed.ask;
+  const [askKeys, setAskKeysState] = useState(false);
+  const askKeysRef = useRef(false);
+  const setAskKeys = (on: boolean) => {
+    askKeysRef.current = on;
+    setAskKeysState(on);
+  };
+  const [askDraft, setAskDraft] = useState('');
+  const askBoxRef = useRef<HTMLDivElement | null>(null);
+  const askInputRef = useRef<HTMLInputElement | null>(null);
+  const askRef = useRef(ask);
+  askRef.current = ask;
+  const answerAsk = async (answer: AskAnswer) => {
+    const card = askRef.current;
+    if (!card) return;
+    if (askKeysRef.current) {
+      setAskKeys(false);
+      await controller.fieldDone('sent');
+    }
+    setAskDraft('');
+    await bridge.ask.answer(card.id, answer).catch(() => undefined);
+  };
+  const answerAskRef = useRef(answerAsk);
+  answerAskRef.current = answerAsk;
+  useEffect(
+    () =>
+      bridge.on('agent-ask-keys', (id) => {
+        if (askRef.current?.id !== id) return;
+        void controller.questionKeys().then((ok) => {
+          if (!ok) return;
+          setAskKeys(true);
+          // The panel becomes key a moment after; focus once it has.
+          const focus = () => (askInputRef.current ?? askBoxRef.current)?.focus();
+          focus();
+          window.setTimeout(focus, 60);
+        });
+      }),
+    [controller],
+  );
+  // A new question starts clean; one answered elsewhere (the Agent screen, by voice, timed out) gives the keyboard back.
+  const askId = ask?.id ?? null;
+  useEffect(() => {
+    setAskDraft('');
+    if (askKeysRef.current) {
+      setAskKeys(false);
+      void controller.fieldDone('sent');
+    }
+  }, [askId, controller]);
+
   // The Ghost and Rogue warning holds the panel open for its first moments, so it is read.
   const warning = useStartWarning(feed);
-  const pinned = demo?.state === 'open' || Boolean(warning);
-  useEffect(() => controller.hover.setPinned(pinned), [controller, pinned]);
+  // Flow's question opens the panel on its card too (a click away closes it; the closed card still says Tab to answer).
+  const pinned = demo?.state === 'open' || Boolean(warning) || askId !== null;
+  useEffect(() => controller.hover.setPinned(pinned), [controller, pinned, askId]);
 
   const bubble = demo?.bubble ?? false;
   const screen = surface.screen;
@@ -275,8 +338,13 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
   useEffect(() => {
     void bridge.ghost.companionState(companion.shown, companion.line).catch(() => undefined);
   }, [companion.shown, companion.line]);
+  // The question's card is on screen (the open panel or the closed card): Tab waits out its guard from now.
+  const askDrawn = askId !== null && (display === 'open' || display === 'card');
+  useEffect(() => {
+    if (askDrawn && askId) void bridge.ask.seen(askId).catch(() => undefined);
+  }, [askDrawn, askId]);
   // Every change of what the notch shows goes to the log once, with its time (src-tauri notch.rs notch_trace).
-  const trace = `${display}${display === 'wings' ? ` (${activity})` : ''}${result ? (result.ok ? ' (result)' : ' (result, stopped)') : ''}${feed.question ? ' (question)' : answered ? ` (${answered.text.toLowerCase()})` : ''}`;
+  const trace = `${display}${display === 'wings' ? ` (${activity})` : ''}${result ? (result.ok ? ' (result)' : ' (result, stopped)') : ''}${feed.question ? ' (question)' : feed.ask ? ' (ask)' : answered ? ` (${answered.text.toLowerCase()})` : ''}`;
   useEffect(() => {
     void bridge.ghost.notchTrace(trace).catch(() => undefined);
   }, [trace]);
@@ -336,6 +404,7 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
       answered={answered}
       onAnswer={(card, choice) => void bridge.ghost.answer(card.id, choice).catch(() => undefined)}
       onSettings={() => void bridge.ghost.notchSettings().catch(() => undefined)}
+      ask={{ keysOpen: askKeys, draft: askDraft, onDraft: setAskDraft, onAnswer: (a) => void answerAsk(a), boxRef: askBoxRef, inputRef: askInputRef }}
       reduced={reduced}
       onStop={() => {
         if (feed.speaking) void bridge.voice.stop().catch(() => undefined);

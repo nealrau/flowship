@@ -5,6 +5,7 @@
 
 pub mod agent;
 pub mod answer_keys;
+pub mod ask;
 pub mod approvals;
 pub mod bindings;
 pub mod buddies;

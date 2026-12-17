@@ -491,6 +491,11 @@ pub fn spoken_note(app: &AppHandle, text: &str) -> bool {
 
 /// An utterance from the person while Flow works: a command, a note, or (not addressed to Flow) nothing.
 fn heard(app: &AppHandle, text: &str, source: Source) {
+    // A question Flow asked waits: "B", "option two" or a choice's words answer it (agent/ask.rs, matched here, no model).
+    if crate::agent::ask::spoken(app, text) {
+        refresh(app);
+        return;
+    }
     let wake_word = app.try_state::<AppState>().map(|s| s.settings.get().wake_word).unwrap_or_default();
     let name = crate::brand::assistant_name();
     let routed = lock().utterance(text, source, &wake_word, name, now_ms());

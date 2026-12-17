@@ -61,6 +61,12 @@ pub enum KeyEvent {
         ticket: u64,
         allow: bool,
     },
+    /// Tab opened the question Flow asks the person (`agent::ask`), named by
+    /// its ticket; it waits behind every approval. The key was swallowed.
+    /// macOS only for now.
+    OpenQuestion {
+        ticket: u64,
+    },
     /// A key registered with `set_bound_keys` pressed while the trigger is
     /// held, by its identity: a letter `a`-`z` or a digit `0`-`9`, the one
     /// that key types on the user's keyboard layout (S35; a layout without
@@ -473,6 +479,8 @@ pub enum Haptic {
     Stopped,
     /// The person allowed a request: two quick crisp ticks.
     Allowed,
+    /// Flow asks the person a question: a firm tap, then a crisp tick.
+    Question,
 }
 
 /// The taps for a moment, each with its time in milliseconds from the first.
@@ -484,6 +492,7 @@ pub fn haptic_taps(haptic: Haptic) -> &'static [(HapticTap, u64)] {
         Haptic::Done => &[(HapticTap::Alignment, 0), (HapticTap::Level, 90)],
         Haptic::Stopped => &[(HapticTap::Generic, 0), (HapticTap::Generic, 70), (HapticTap::Level, 160)],
         Haptic::Allowed => &[(HapticTap::Alignment, 0), (HapticTap::Alignment, 45)],
+        Haptic::Question => &[(HapticTap::Level, 0), (HapticTap::Alignment, 80)],
     }
 }
 

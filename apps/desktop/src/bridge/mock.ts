@@ -13,6 +13,7 @@ import { PROVIDERS, detectProvider, maskKey } from '@/lib/providers';
 import { runsOnLine, shownName } from '@/lib/model-names';
 import { mockContext, mockContextSettings } from './mock-context';
 import { abilityDefaults, abilityMock } from './areas/abilities';
+import { askMock } from './areas/ask';
 import { browserDefaults, browserMock } from './areas/browser';
 import { buddyDefaults, buddyMock } from './areas/buddies';
 import { converseMock } from './areas/converse';
@@ -1109,4 +1110,5 @@ export const mockBridge: Bridge = {
   privacy: privacyMock(emit),
   browser: browserMock(emit),
   abilities: abilityMock(emit),
+  ask: askMock(emit),
 };

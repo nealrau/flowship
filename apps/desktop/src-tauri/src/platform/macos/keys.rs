@@ -841,7 +841,11 @@ fn handle_tap_event(context: &TapContext, event_type: u32, event: CGEventRef) ->
                 };
                 if let Some(taken) = answer_key(&mut answers, answer_front(), ANSWER_TYPING.load(Ordering::Relaxed), raw, flags, super::super::clock_ms()) {
                     if let Some((ticket, answer)) = taken.answer {
-                        let _ = context.tx.send(KeyEvent::Answer { ticket, allow: answer == Answer::Allow });
+                        let event = match answer {
+                            Answer::Open => KeyEvent::OpenQuestion { ticket },
+                            Answer::Allow | Answer::Deny => KeyEvent::Answer { ticket, allow: answer == Answer::Allow },
+                        };
+                        let _ = context.tx.send(event);
                     }
                     return taken.swallow;
                 }

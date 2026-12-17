@@ -7,6 +7,7 @@
 
 import type { FlowActionKind } from '@ui/icons/flow-actions';
 import type { AbilityBridge, AbilityEvents, AbilitySettings, WebSource } from './areas/abilities';
+import type { AskBridge, AskEvents } from './areas/ask';
 import type { BrowserBridge, BrowserEvents, BrowserSettings } from './areas/browser';
 import type { BuddyBridge, BuddyEvents, BuddySettings } from './areas/buddies';
 import type { ConverseBridge, ConverseEvents } from './areas/converse';
@@ -643,7 +644,7 @@ export type AgentTaskEvent =
 
 /* ---------- Events pushed from native ---------- */
 
-export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents, ConverseEvents, AbilityEvents, HearEvents {
+export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents, ConverseEvents, AbilityEvents, HearEvents, AskEvents {
   bubble: BubbleSnapshot;
   /** The popup's own snapshot, with the live transcript's stages; only the popup listens (the others get "bubble" without them). */
   'bubble-popup': BubbleSnapshot;
@@ -853,4 +854,6 @@ export interface Bridge {
   privacy: PrivacyBridge;
   browser: BrowserBridge;
   abilities: AbilityBridge;
+  /** A question Flow asks the person mid-task (bridge/areas/ask.ts). */
+  ask: AskBridge;
 }

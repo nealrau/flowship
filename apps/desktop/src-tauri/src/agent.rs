@@ -22,6 +22,7 @@
 //! user's real cursor or types keystrokes.
 
 mod actionlog;
+pub mod ask;
 pub mod buddies;
 pub mod draw;
 mod files;
