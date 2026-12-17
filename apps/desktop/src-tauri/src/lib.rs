@@ -34,6 +34,7 @@ mod notch;
 mod paths;
 mod perception_test;
 mod platform;
+mod refine;
 mod scribe;
 mod settings;
 mod speech;

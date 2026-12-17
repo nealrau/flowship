@@ -92,12 +92,13 @@ pub struct ProcessResult {
 
 /// Runs text through the full Scribe pipeline without audio (playground and tests).
 #[tauri::command(rename_all = "camelCase")]
-pub async fn dictation_process(state: State<'_, AppState>, raw: String, app_bundle_id: Option<String>) -> Res<ProcessResult> {
+pub async fn dictation_process(app: tauri::AppHandle, state: State<'_, AppState>, raw: String, app_bundle_id: Option<String>) -> Res<ProcessResult> {
     let settings = state.settings.get();
     let app_id = app_bundle_id.unwrap_or_default();
     let target = scribe::Target { app_id: &app_id, ..Default::default() };
-    let plan = scribe::plan(&settings, dictionary_entries(&state), snippet_entries(&state), target, crate::llm::ready(&state.paths.models()));
-    let out = scribe::run(&state.paths.models(), &raw, &plan).await;
+    let provider_ready = settings.prompt_mode && crate::refine::provider_ready(&app);
+    let plan = scribe::plan(&settings, dictionary_entries(&state), snippet_entries(&state), target, crate::llm::ready(&state.paths.models()), provider_ready);
+    let out = scribe::run(&app, &state.paths.models(), &raw, &plan, std::time::Instant::now()).await;
     Ok(ProcessResult { text: out.text, edits: out.edits })
 }
 

@@ -47,11 +47,24 @@ pub fn shape(spoken: &str) -> StructuredTask {
     let cleaned = render(&remove_fillers(tokenize(spoken)).0);
     let mut parts: Vec<String> = Vec::new();
     for sentence in cleaned.split_inclusive(['.', '!', '?']) {
-        for piece in sentence.split(" and then ").flat_map(|p| p.split(" also ")) {
-            let p = piece.trim();
-            if p.len() > 2 {
-                parts.push(p.to_string());
+        // "Fix the login and then add a test" is two asks; the joining word stays with the second one,
+        // so no word the speaker said is lost. A piece too short to stand alone stays with the next one.
+        let mut carry = String::new();
+        let pieces = split_keeping(sentence, &[" and then ", " also "]);
+        let count = pieces.len();
+        for (i, piece) in pieces.into_iter().enumerate() {
+            let joined = if carry.is_empty() { piece } else { format!("{carry} {piece}") };
+            if joined.split_whitespace().count() < 3 && i + 1 < count {
+                carry = joined;
+                continue;
             }
+            carry.clear();
+            if !joined.trim().is_empty() {
+                parts.push(joined.trim().to_string());
+            }
+        }
+        if !carry.trim().is_empty() {
+            parts.push(carry.trim().to_string());
         }
     }
     let lower: Vec<String> = parts.iter().map(|p| p.to_lowercase()).collect();
@@ -77,6 +90,21 @@ pub fn shape(spoken: &str) -> StructuredTask {
     }
     task.context = context.join(" ");
     task
+}
+
+/// `text` split before each of `joins`, the joining words kept at the start of the piece after them
+/// ("fix it and then test it" gives "fix it" and "and then test it").
+fn split_keeping(text: &str, joins: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    loop {
+        let lower = rest.to_lowercase();
+        let Some((at, _)) = joins.iter().filter_map(|j| lower.find(j).map(|at| (at, *j))).min_by_key(|(at, _)| *at) else { break };
+        out.push(rest[..at].to_string());
+        rest = &rest[at + 1..];
+    }
+    out.push(rest.to_string());
+    out
 }
 
 pub fn to_prompt(t: &StructuredTask) -> String {
@@ -111,5 +139,14 @@ mod tests {
         assert_eq!(t.constraints, vec!["Don't touch the auth code.".to_string()]);
         assert_eq!(t.done_when, vec!["The profile tests pass.".to_string()]);
         assert!(to_prompt(&t).starts_with("Goal: Add a retry"));
+    }
+
+    #[test]
+    fn no_word_is_lost_when_a_sentence_is_split() {
+        let t = shape("I also need the header to be blue. Fix the login and then add a test for it.");
+        let all = format!("{} {} {}", t.goal, t.context, t.constraints.join(" "));
+        for word in ["I", "also", "need", "header", "blue", "login", "then", "add", "test"] {
+            assert!(all.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case(word)), "{word} lost: {all}");
+        }
     }
 }

@@ -404,6 +404,17 @@ pub fn data_map(database: &str, audio: &str) -> Vec<DataSource> {
             ),
         },
         DataSource {
+            id: "prompt_mode",
+            name: "Prompt Mode refinement",
+            reads: "What you dictate into an AI chat app while Prompt Mode is on, after it is turned into text on this device. Never your screen, the text in the field, or anything else.",
+            kept: "Not kept: sent for that one dictation".into(),
+            leaves: Leaves::WithYourTask,
+            note: format!(
+                "Only when Prompt Mode refinement is Cloud (the default once you add a key or Premium): the words of that dictation go to your key's provider, or on Premium {}, to be shaped into a prompt. Choose On device in Settings to keep them on this device.",
+                crate::brand::premium_route_words()
+            ),
+        },
+        DataSource {
             id: "keys",
             name: "API keys",
             reads: "The keys you paste in Code.",
@@ -723,7 +734,7 @@ mod tests {
         for source in crate::knowledge::Source::SCANS.iter().chain([crate::knowledge::Source::Dictation, crate::knowledge::Source::Tasks].iter()) {
             assert!(ids.contains(&source.id()), "the data map lists {}", source.id());
         }
-        for id in ["interview", "history", "recordings", "wake", "screen", "mac-sound", "keys", "front"] {
+        for id in ["interview", "history", "recordings", "wake", "screen", "mac-sound", "keys", "front", "prompt_mode"] {
             assert!(ids.contains(&id), "{id}");
         }
         for s in &map {

@@ -329,7 +329,7 @@ fn polish(generator: &mut dyn Generator, params: &Value) -> Result<Value, TaskEr
 /// Strips tags, code fences, labels, and wrapping quotes the model may add.
 fn strip_wrappers(raw: &str) -> String {
     let mut s = remove_thinking(raw).trim().to_string();
-    for tag in ["<transcript>", "</transcript>", "<selection>", "</selection>"] {
+    for tag in ["<transcript>", "</transcript>", "<selection>", "</selection>", "<guide>", "</guide>", "<|im_start|>", "<|im_end|>", "<|endoftext|>"] {
         s = s.replace(tag, "");
     }
     if s.starts_with("```") {
@@ -507,10 +507,19 @@ pub fn reuses_speakers_words(output: &str, input: &str) -> bool {
     // A dictated question must stay a question: new words and a lost question
     // mark mean the model answered it.
     let first = input_words.iter().find(|w| !LEADING_FILLERS.contains(&w.as_str()));
-    if first.is_some_and(|f| QUESTION_STARTERS.contains(&f.as_str())) && novel > 0 && !output.contains('?') {
-        return false;
-    }
-    true
+    !(first.is_some_and(|f| QUESTION_STARTERS.contains(&f.as_str())) && novel > 0 && !output.contains('?'))
+}
+
+/* ------------------------------------------------------- kept context */
+
+/// Instructions the kept context is for: the polish, which a dictation waits on.
+pub fn kept_instructions(system: &str) -> bool {
+    system == POLISH
+}
+
+/// The instructions to read ahead for a task (`prime`), when it is one the kept context is for.
+pub fn instructions_for(task: &str) -> Option<&'static str> {
+    (task == "llm.polish").then_some(POLISH)
 }
 
 /* --------------------------------------------------------------- edit */

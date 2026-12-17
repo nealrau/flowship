@@ -605,8 +605,10 @@ async fn worker(app: AppHandle, mut ops: UnboundedReceiver<Op>) {
             }
             Op::Stop(mode) => {
                 if let Some(a) = active.take() {
+                    // The person stopped speaking now: "text in the app N ms after the stop" counts from here.
+                    let stopped = Instant::now();
                     match state.speech.stop(&a.rec).await {
-                        Ok(t) => deliver(&app, &state, mode, t, &a.ctx, a.names).await,
+                        Ok(t) => deliver(&app, &state, mode, t, &a.ctx, a.names, stopped).await,
                         Err(e) => {
                             log::warn!("dictation failed during recognition");
                             if let SpeechError::ModelFailed { audio_path: Some(path), .. } = &e {
@@ -645,7 +647,7 @@ async fn worker(app: AppHandle, mut ops: UnboundedReceiver<Op>) {
             Op::Undo => {
                 match kept.take() {
                     Some(k) => match state.speech.transcribe_file(k.backend, &k.path, &k.locale, &k.strings).await {
-                        Ok(t) => deliver(&app, &state, k.mode, t, &k.ctx, k.names).await,
+                        Ok(t) => deliver(&app, &state, k.mode, t, &k.ctx, k.names, Instant::now()).await,
                         Err(e) => report(&state, &e),
                     },
                     None => state.bubble.hide(),
@@ -667,7 +669,7 @@ async fn worker(app: AppHandle, mut ops: UnboundedReceiver<Op>) {
                         Err(e) => report(&state, &e),
                         Ok(()) => match waiting.take() {
                             Some(w) => match state.speech.transcribe_file(w.backend, &w.path, &w.locale, &w.strings).await {
-                                Ok(t) => deliver(&app, &state, w.mode, t, &w.ctx, w.names).await,
+                                Ok(t) => deliver(&app, &state, w.mode, t, &w.ctx, w.names, Instant::now()).await,
                                 Err(e) => report(&state, &e),
                             },
                             // Nothing was waiting: the model is ready for the next dictation.
@@ -765,6 +767,7 @@ async fn begin(app: &AppHandle, state: &AppState) -> Result<Active, SpeechError>
     }
     let kind = scribe::app_kind(&settings, &ctx.app.id, &ctx.window_title, ctx.url.as_deref());
     state.bubble.set_target(app_ref(&ctx), scribe::smart_label(&settings, kind));
+    get_ready_for(app, state, &settings, kind);
     // A password field: no word of it may reach the screen, live or at the end, and the popup says so at once.
     if ctx.secure {
         state.bubble.set_secure(PASSWORD_MESSAGE);
@@ -786,6 +789,28 @@ async fn begin(app: &AppHandle, state: &AppState) -> Result<Active, SpeechError>
         watch_for_password_field(app.clone(), secure);
     }
     Ok(Active { rec, ctx, names })
+}
+
+/// While the person speaks, what the end of this dictation will need gets ready, so the stop waits for nothing:
+/// in an AI chat app with Prompt Mode on Cloud, the provider's model, key and connection (nothing of theirs is
+/// sent); elsewhere with Medium cleanup, Flow's model loaded with the polish instructions read.
+fn get_ready_for(app: &AppHandle, state: &AppState, settings: &crate::settings::Settings, kind: Option<flowship_core::AppKind>) {
+    let prompt_mode = settings.smart_mode && settings.prompt_mode && kind == Some(flowship_core::AppKind::AiChat);
+    if prompt_mode {
+        if settings.prompt_refinement.cloud(crate::refine::provider_ready(app)) {
+            crate::refine::prepare(app);
+        }
+        return;
+    }
+    let models = state.paths.models();
+    if settings.cleanup == crate::settings::CleanupLevel::Medium && settings.polish_enabled() && crate::llm::ready(&models) {
+        tauri::async_runtime::spawn(async move {
+            crate::llm::warm(&models).await;
+            // Another request (a voice edit, a plan) may have taken the kept context: the polish instructions go
+            // back in now, not after the stop. Costs nothing when they are already there.
+            let _ = crate::llm::request(&models, "prime", json!({ "task": "llm.polish" }), Duration::from_secs(5)).await;
+        });
+    }
 }
 
 /// How often the focused field is read again while live words show (the same reading `begin` does).
@@ -812,7 +837,7 @@ fn watch_for_password_field(app: AppHandle, secure: Arc<AtomicBool>) {
 }
 
 /// Processes a transcript and puts the result where the user is typing.
-async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Transcript, start_ctx: &FieldContext, names: Vec<String>) {
+async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Transcript, start_ctx: &FieldContext, names: Vec<String>, stopped: Instant) {
     let discard_audio = || {
         if let Some(path) = &transcript.audio_path {
             let _ = std::fs::remove_file(path);
@@ -896,6 +921,7 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
     let mut on_screen: Vec<String> = Vec::new();
     // Said in the bubble after the text is in: Medium cleanup was chosen and could not run, so Light was used.
     let mut notice: Option<&'static str> = None;
+    let mut how = "voice edit";
     let (text, edits, kind, replace, history_mode, steps) = if mode == Mode::Command {
         let selection = ctx.selection.clone().filter(|s| !s.trim().is_empty()).or_else(|| start_ctx.selection.clone().filter(|s| !s.trim().is_empty()));
         if !crate::llm::ready(&state.paths.models()) {
@@ -939,17 +965,23 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
             known,
             lexicon,
         };
-        let plan = scribe::plan(&settings, dictionary_entries(state), snippet_entries(state), target, crate::llm::ready(&state.paths.models()));
-        let out = scribe::run(&state.paths.models(), &heard, &plan).await;
+        let provider_ready = settings.prompt_mode && crate::refine::provider_ready(app);
+        let plan = scribe::plan(&settings, dictionary_entries(state), snippet_entries(state), target, crate::llm::ready(&state.paths.models()), provider_ready);
+        let out = scribe::run(app, &state.paths.models(), &heard, &plan, stopped).await;
         notice = out.notice;
+        how = out.how;
         (out.text, out.edits, plan.kind, false, "dictation", out.stages)
     };
+    // The output gate, whatever made the text: no prompt delimiter or template token reaches the app.
+    let text = flowship_core::gate::final_text(&text);
     if text.trim().is_empty() {
         state.bubble.error(NOTHING_HEARD);
         return;
     }
 
     let method = insert(&ctx, &text, replace).await;
+    // Numbers only, never the words.
+    log::info!("dictation: text in the app {} ms after the stop ({how}, {} words)", stopped.elapsed().as_millis(), text.split_whitespace().count());
     let method = match method {
         Ok(m) => m,
         Err(PlatformError::SecureField) => {

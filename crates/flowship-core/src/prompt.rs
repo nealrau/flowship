@@ -44,8 +44,6 @@
 //! xAI publishes no prompting guide that could be read (its page answered 404),
 //! so Grok gets the general rules.
 
-use crate::task;
-
 /// What the person is asking for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PromptKind {
@@ -132,8 +130,6 @@ pub enum Agent {
 enum Layout {
     /// The request, then "Context:" and "Requirements:" (OpenAI: Markdown labels and lists).
     Plain,
-    /// Each part in XML tags (Anthropic: tags separate instructions, context and requirements).
-    Xml,
     /// "Goal:", "Context:", "Constraints:", "Done when:" (Codex: goal, context, boundaries, done).
     Goal,
     /// Background first, the request last (Gemini: the question after the context).
@@ -184,8 +180,10 @@ impl Agent {
 
     fn layout(self) -> Layout {
         match self {
-            Agent::Claude | Agent::ClaudeCode => Layout::Xml,
-            Agent::Codex | Agent::Cursor => Layout::Goal,
+            // Anthropic's guide allows plain labels as well as XML tags. Tags are never used: the person reads and
+            // sends the prompt as their own, and tags in their text read as noise.
+            Agent::ClaudeCode | Agent::Codex | Agent::Cursor => Layout::Goal,
+            Agent::Claude => Layout::Plain,
             Agent::Gemini => Layout::ContextFirst,
             Agent::Copilot => Layout::Copilot,
             Agent::ChatGpt | Agent::Perplexity | Agent::DeepSeek | Agent::Grok | Agent::Mistral | Agent::Other => Layout::Plain,
@@ -196,9 +194,9 @@ impl Agent {
     fn rules(self) -> &'static [&'static str] {
         match self {
             // Anthropic: XML tags; the reason behind an instruction helps Claude follow it.
-            Agent::Claude => &["Put each part in XML tags named for what it holds.", "Keep any reason the speaker gave next to the requirement it explains."],
+            Agent::Claude => &["Use short labels and dash lists.", "Keep any reason the speaker gave next to the requirement it explains."],
             Agent::ClaudeCode => &[
-                "Put each part in XML tags named for what it holds.",
+                "Use short labels and dash lists.",
                 "Keep any reason the speaker gave next to the requirement it explains.",
                 "Claude Code reads the repository itself: keep the specific files, symptoms and checks the speaker named.",
             ],
@@ -525,8 +523,6 @@ pub fn guide(kind: PromptKind, agent: Agent) -> String {
 fn layout_example(kind: PromptKind, layout: Layout) -> &'static str {
     let code = kind == PromptKind::Code;
     match (layout, code) {
-        (Layout::Xml, true) => "<task>the change</task>, then <context>where and what happens</context>, <constraints>a dash list</constraints>, <done_when>a dash list</done_when>.",
-        (Layout::Xml, false) => "<task>the request</task>, then <context>the background</context>, <requirements>a dash list</requirements>.",
         (Layout::Goal, _) => "\"Goal: ...\", then \"Context: ...\", \"Constraints:\" with a dash list, \"Done when:\" with a dash list.",
         (Layout::ContextFirst, _) => "\"Context: ...\", then \"Requirements:\" with a dash list, then the request itself on the last line.",
         (Layout::Copilot, _) => "\"Goal: ...\", then \"Context: ...\", \"Source: ...\", \"Expectations:\" with a dash list.",
@@ -540,6 +536,7 @@ fn layout_example(kind: PromptKind, layout: Layout) -> &'static str {
 const FORMAT_HINTS: &[&str] = &[
     "as a table",
     "in a table",
+    "a table",
     "bullet",
     "as json",
     "in json",
@@ -549,107 +546,401 @@ const FORMAT_HINTS: &[&str] = &[
     "words or fewer",
     "under ",
     "one paragraph",
+    "a paragraph",
     "step by step",
     "with examples",
     "in spanish",
     "in french",
     "in german",
     "format",
+    "no jargon",
+    "tone",
+    "keep it",
 ];
 /// Context that names where an answer should come from (Copilot's "Source").
 const SOURCE_HINTS: &[&str] =
     &["attached", "this file", "the file", "this document", "the document", "this page", "my email", "my emails", "my inbox", "my calendar", "my notes", "from my", "based on", "using the"];
+/// Words that make a sentence a limit or a requirement on the work.
+const REQUIREMENT_HINTS: &[&str] = &[
+    ", don't ",
+    " and don't ",
+    " but don't ",
+    ", do not ",
+    " and do not ",
+    "must ",
+    "should not",
+    "shouldn't",
+    "make sure",
+    "no more than",
+    "at most",
+    "at least",
+    "it should",
+    "it needs to",
+    "it has to",
+    "has to",
+    "have to",
+    "needs to",
+    "need to be",
+    "should be",
+    "should work",
+    "should stay",
+    "should still",
+];
+/// Words that say what done means, or how to check the work.
+const DONE_HINTS: &[&str] = &["done when", "it's done when", "when you're done", "when you are done", "should pass", "tests pass", "test passes", "is green", "works when", "to verify", "to check it"];
+/// Verbs that open an ask ("Fix the login", "Write a toast"), said first in a sentence.
+const ASK_VERBS: &[&str] = &[
+    "add",
+    "fix",
+    "build",
+    "make",
+    "create",
+    "refactor",
+    "write",
+    "update",
+    "remove",
+    "rename",
+    "implement",
+    "explain",
+    "find",
+    "compare",
+    "summarize",
+    "summarise",
+    "draft",
+    "tell",
+    "give",
+    "show",
+    "help",
+    "list",
+    "plan",
+    "suggest",
+    "translate",
+    "review",
+    "check",
+    "change",
+    "move",
+    "use",
+    "rewrite",
+    "edit",
+    "proofread",
+    "research",
+    "analyze",
+    "analyse",
+    "debug",
+    "investigate",
+    "look",
+    "delete",
+    "replace",
+    "set",
+    "turn",
+    "convert",
+    "generate",
+    "describe",
+    "recommend",
+    "design",
+    "test",
+    "clean",
+    "split",
+    "merge",
+    "port",
+    "migrate",
+    "optimize",
+    "speed",
+];
+/// How an ask may open before its verb ("can you", "I want you to", "please").
+const ASK_OPENERS: &[&str] = &["can you", "could you", "would you", "will you", "i want you to", "i'd like you to", "i need you to", "i want", "i need", "we need", "please", "let's"];
+/// Words at the start of a sentence that come before what it says ("Oh and fix it", "So, add a test").
+const LEAD_INS: &[&str] = &["and", "oh", "so", "also", "then", "okay", "ok", "well", "now", "plus", "but", "right"];
+
+/// What a sentence of a request does in the prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// The ask itself: the change, the question, the thing to write.
+    Ask,
+    /// Background: what happens, where, why.
+    Context,
+    /// A limit or requirement on the work: scope, format, tone, length.
+    Requirement,
+    /// What done means, or how to check it.
+    Done,
+}
+
+/// The sentences of a request, in order, with their end marks. Line breaks end a sentence too.
+pub fn sentences(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut current = String::new();
+        let chars: Vec<char> = line.chars().collect();
+        for (i, &c) in chars.iter().enumerate() {
+            current.push(c);
+            // A period inside a word ("settings.ts", "2.5") does not end the sentence.
+            let ends = matches!(c, '.' | '?' | '!') && chars.get(i + 1).is_none_or(|n| n.is_whitespace() || matches!(n, '"' | '\'' | ')'));
+            if ends {
+                let s = current.trim();
+                if !s.is_empty() {
+                    out.push(s.to_string());
+                }
+                current.clear();
+            }
+        }
+        let s = current.trim();
+        if !s.is_empty() {
+            out.push(s.to_string());
+        }
+    }
+    out
+}
+
+/// A sentence without its lead-in words, lower case, for matching.
+fn bare(sentence: &str) -> String {
+    let mut p = padded(sentence);
+    loop {
+        let t = p.trim_start();
+        match LEAD_INS.iter().find(|w| t.starts_with(&format!("{w} "))) {
+            Some(w) => p = format!(" {}", &t[w.len()..]),
+            None => return format!(" {}", t.trim_start()),
+        }
+    }
+}
+
+/// Words that open a limit on the work ("Don't touch the auth code", "Keep the format", "Make sure it is fast").
+const LIMIT_OPENERS: &[&str] = &["don't", "do not", "dont", "never", "keep", "make sure", "avoid", "only", "no", "without", "be sure", "leave"];
+
+/// True when the sentence opens as an ask: "Can you add", "Please fix", "Add a retry", "I need a summary".
+fn opens_as_ask(sentence: &str) -> bool {
+    let b = bare(sentence);
+    let t = b.trim_start();
+    if ASK_OPENERS.iter().any(|o| t.starts_with(&format!("{o} "))) {
+        return true;
+    }
+    ASK_VERBS.contains(&t.split(' ').next().unwrap_or(""))
+}
+
+/// True when an ask is inside the sentence: "the toggle has the same issue, so fix that too".
+fn asks_inside(sentence: &str) -> bool {
+    // "..., can you make that say what failed": a request after a pause.
+    let l = sentence.to_lowercase();
+    if [", can you ", ", could you ", ", would you ", ", please ", "; can you ", "; please "].iter().any(|o| l.contains(o)) {
+        return true;
+    }
+    let b = bare(sentence);
+    [" so ", " then ", " and ", " please "].iter().any(|join| b.split(join).skip(1).any(|rest| ASK_VERBS.contains(&rest.split(' ').next().unwrap_or(""))))
+}
+
+fn opens_with(sentence: &str, words: &[&str]) -> bool {
+    let b = bare(sentence);
+    let t = b.trim_start();
+    words.iter().any(|w| t.starts_with(&format!("{w} ")))
+}
+
+/// The role of each sentence, from its words: what done means, then limits and requirements, then asks;
+/// everything else is background. When no sentence asks, the question (or else the first sentence) is the ask.
+pub fn roles(sentences: &[String], agent: Agent) -> Vec<Role> {
+    let _ = agent;
+    let mut out: Vec<Role> = sentences
+        .iter()
+        .map(|s| {
+            let l = s.to_lowercase();
+            let hints = |list: &[&str]| list.iter().any(|h| l.contains(h));
+            if s.trim_end().ends_with('?') && !opens_as_ask(s) {
+                Role::Ask
+            } else if hints(DONE_HINTS) {
+                Role::Done
+            } else if opens_with(s, LIMIT_OPENERS) {
+                Role::Requirement
+            } else if opens_with(s, &["use"]) && hints(SOURCE_HINTS) {
+                // "Use the attached slides" points to the material: background (Copilot's "Source").
+                Role::Context
+            } else if opens_as_ask(s) {
+                Role::Ask
+            } else if hints(REQUIREMENT_HINTS) || hints(FORMAT_HINTS) {
+                Role::Requirement
+            } else if asks_inside(s) {
+                Role::Ask
+            } else {
+                Role::Context
+            }
+        })
+        .collect();
+    if !out.contains(&Role::Ask) && !out.is_empty() {
+        let at = sentences.iter().position(|s| s.trim_end().ends_with('?')).unwrap_or(0);
+        out[at] = Role::Ask;
+    }
+    out
+}
+
+/// A list item: the sentence without its lead-in words and end mark, starting with a capital.
+fn item(sentence: &str) -> String {
+    let mut s = sentence.trim().to_string();
+    loop {
+        let lower = s.to_lowercase();
+        let Some(w) = LEAD_INS.iter().find(|w| lower.starts_with(&format!("{w} ")) || lower.starts_with(&format!("{w}, "))) else { break };
+        s = s[w.len()..].trim_start_matches([',', ' ']).to_string();
+    }
+    let s = s.trim_end_matches(['.', ';', ',']).trim().to_string();
+    capital(&s)
+}
+
+/// A sentence that starts the prompt or a part of it: without "So," or "Okay so", with a capital.
+fn lead_sentence(sentence: &str) -> String {
+    let mut s = sentence.trim().to_string();
+    loop {
+        let lower = s.to_lowercase();
+        let Some(w) = ["so", "okay", "ok", "well", "um", "uh", "right"].iter().find(|w| lower.starts_with(&format!("{w} ")) || lower.starts_with(&format!("{w}, "))) else { break };
+        s = s[w.len()..].trim_start_matches([',', ' ']).to_string();
+    }
+    capital(&s)
+}
+
+/// An ask as a direct instruction: "Can you add a retry?" is "Add a retry." A real question stays a question.
+fn ask_sentence(sentence: &str) -> String {
+    let mut s = lead_sentence(sentence);
+    let mut was_request = false;
+    loop {
+        let lower = s.to_lowercase();
+        let Some(o) = ["can you ", "could you ", "would you ", "will you ", "i want you to ", "i'd like you to ", "i need you to ", "please "].iter().find(|o| lower.starts_with(**o)) else { break };
+        s = s[o.len()..].trim_start_matches([',', ' ']).to_string();
+        was_request = true;
+    }
+    if was_request && s.ends_with('?') {
+        s.pop();
+        s.push('.');
+    }
+    if !s.ends_with(['.', '!', '?']) {
+        s.push('.');
+    }
+    capital(&s)
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
 
 /// The parts of a request, in the speaker's words.
 #[derive(Debug, Default)]
 struct Parts {
-    lead: String,
+    asks: Vec<String>,
     context: Vec<String>,
     source: Vec<String>,
     requirements: Vec<String>,
     done: Vec<String>,
 }
 
-/// Prompt Mode without the model: the speaker's sentences, ordered and labeled
-/// the way `agent` reads best. Short requests pass through untouched.
-pub fn shape(text: &str, agent: Agent) -> String {
-    let sentences = text.matches(['.', '?', '!']).count();
-    if sentences < 2 || text.contains('\n') {
-        return text.to_string();
+/// True when a request is short enough to send as said (one or two short sentences): nothing to lay out.
+pub fn is_short(text: &str) -> bool {
+    short(&sentences(text))
+}
+
+/// True when the request is short enough to send as said: one or two sentences and few words.
+fn short(sentences: &[String]) -> bool {
+    sentences.len() < 2 || (sentences.len() == 2 && sentences.iter().map(|s| s.split_whitespace().count()).sum::<usize>() < 20)
+}
+
+/// The prompt for `sentences` with these `roles` (one per sentence), laid out the way `agent` reads best.
+/// Every sentence appears once, in the speaker's words; only lead-ins ("so", "oh and") and end marks of
+/// list items change. Short requests and roles that do not match the sentences give the sentences as said.
+pub fn render_roles(sentences: &[String], roles: &[Role], agent: Agent) -> String {
+    let as_said = sentences.join(" ");
+    if roles.len() != sentences.len() || short(sentences) {
+        return as_said;
     }
-    let kind = kind_of(text, agent);
+    let text = sentences.join(" ");
+    let kind = kind_of(&text, agent);
     let layout = agent.layout();
-    let t = task::shape(text);
-    let mut parts = Parts { lead: t.goal.clone(), requirements: t.constraints.clone(), ..Default::default() };
-    let mut sentences: Vec<String> = t.context.split_inclusive(['.', '?', '!']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
-    // No sentence asks for anything, so the first one was taken as the goal: when the speaker asked a
-    // question later ("I'm going to Lisbon. What should I see?"), the question is the request.
-    if !task::asks(&parts.lead)
-        && !parts.lead.ends_with('?')
-        && let Some(at) = sentences.iter().position(|s| s.ends_with('?'))
-    {
-        let question = sentences.remove(at);
-        sentences.insert(0, std::mem::replace(&mut parts.lead, question));
-    }
-    for s in &sentences {
-        let l = s.to_ascii_lowercase();
-        if FORMAT_HINTS.iter().any(|h| l.contains(h)) {
-            parts.requirements.push(s.clone());
-        } else if layout == Layout::Copilot && SOURCE_HINTS.iter().any(|h| l.contains(h)) {
-            parts.source.push(s.clone());
-        } else {
-            parts.context.push(s.clone());
+    let mut parts = Parts::default();
+    for (s, role) in sentences.iter().zip(roles) {
+        let l = s.to_lowercase();
+        match role {
+            Role::Ask => parts.asks.push(ask_sentence(s)),
+            Role::Context if layout == Layout::Copilot && SOURCE_HINTS.iter().any(|h| l.contains(h)) => parts.source.push(lead_sentence(s)),
+            Role::Context => parts.context.push(lead_sentence(s)),
+            Role::Requirement => parts.requirements.push(item(s)),
+            Role::Done => parts.done.push(item(&strip_done_words(s))),
         }
     }
-    // What the speaker said "done" means; `task::shape` adds a default line when they said none.
-    let said_done = t.done_when.iter().filter(|d| !d.starts_with("The change works")).cloned();
-    // A coding task keeps its check apart (Claude Code, Codex: what done means); otherwise it is a requirement.
-    if kind == PromptKind::Code || layout == Layout::Goal {
-        parts.done.extend(said_done);
-    } else {
-        parts.requirements.extend(said_done);
+    if parts.asks.is_empty() {
+        parts.asks.push(parts.context.first().cloned().unwrap_or_default());
+        if !parts.context.is_empty() {
+            parts.context.remove(0);
+        }
     }
-    if parts.lead.is_empty() || (parts.requirements.is_empty() && parts.context.is_empty() && parts.source.is_empty() && parts.done.is_empty()) {
-        return text.to_string();
+    // Only asks: the request is its own prompt.
+    if parts.context.is_empty() && parts.source.is_empty() && parts.requirements.is_empty() && parts.done.is_empty() {
+        return parts.asks.join(" ");
+    }
+    // A coding task keeps its check apart (Claude Code, Codex: what done means); otherwise it is a requirement.
+    if kind != PromptKind::Code && layout != Layout::Goal {
+        let done = std::mem::take(&mut parts.done);
+        parts.requirements.extend(done);
     }
     render(&parts, layout, kind)
+}
+
+/// "Done when the tests pass" says what done means; the list item is "The tests pass".
+fn strip_done_words(sentence: &str) -> String {
+    let lower = sentence.to_lowercase();
+    for lead in ["it's done when", "it is done when", "done when", "when you're done,", "when you are done,", "when you're done", "when you are done"] {
+        if let Some(at) = lower.find(lead) {
+            // Only when nothing but lead-ins comes before it.
+            if bare(&sentence[..at]).trim().is_empty() {
+                return sentence[at + lead.len()..].trim_start_matches([',', ' ']).to_string();
+            }
+        }
+    }
+    sentence.to_string()
+}
+
+/// Prompt Mode without a model: the speaker's sentences, ordered and labeled the way `agent` reads best.
+/// Short requests pass through untouched.
+pub fn shape(text: &str, agent: Agent) -> String {
+    if text.contains('\n') {
+        return text.to_string();
+    }
+    let said = sentences(text);
+    if short(&said) {
+        return text.to_string();
+    }
+    let r = roles(&said, agent);
+    render_roles(&said, &r, agent)
 }
 
 fn list(items: &[String]) -> String {
     items.iter().map(|r| format!("- {}", r.trim_end_matches('.'))).collect::<Vec<_>>().join("\n")
 }
 
+/// The asks as the lead: one paragraph, or a list when a coding task has several.
+fn lead(p: &Parts, layout: Layout, label: Option<&str>) -> String {
+    let several = p.asks.len() > 1 && layout == Layout::Goal;
+    match (label, several) {
+        (Some(label), true) => format!("{label}:\n{}", list(&p.asks.iter().map(|a| item(a)).collect::<Vec<_>>())),
+        (Some(label), false) => format!("{label}: {}", p.asks.join(" ")),
+        (None, _) => p.asks.join(" "),
+    }
+}
+
 fn render(p: &Parts, layout: Layout, kind: PromptKind) -> String {
     let mut blocks: Vec<String> = Vec::new();
     let context = p.context.iter().chain(&p.source).cloned().collect::<Vec<_>>().join(" ");
-    let requirements_label = if kind == PromptKind::Code { "constraints" } else { "requirements" };
+    let requirements_label = if kind == PromptKind::Code { "Constraints" } else { "Requirements" };
     match layout {
-        Layout::Xml => {
-            blocks.push(format!("<task>{}</task>", p.lead));
-            if !context.is_empty() {
-                blocks.push(format!("<context>{context}</context>"));
-            }
-            if !p.requirements.is_empty() {
-                blocks.push(format!("<{requirements_label}>\n{}\n</{requirements_label}>", list(&p.requirements)));
-            }
-            if !p.done.is_empty() {
-                blocks.push(format!("<done_when>\n{}\n</done_when>", list(&p.done)));
-            }
-        }
         Layout::Goal => {
-            blocks.push(format!("Goal: {}", p.lead));
+            blocks.push(lead(p, layout, Some("Goal")));
             if !context.is_empty() {
                 blocks.push(format!("Context: {context}"));
             }
             if !p.requirements.is_empty() {
-                blocks.push(format!("Constraints:\n{}", list(&p.requirements)));
+                blocks.push(format!("{requirements_label}:\n{}", list(&p.requirements)));
             }
             if !p.done.is_empty() {
                 blocks.push(format!("Done when:\n{}", list(&p.done)));
             }
         }
         Layout::Copilot => {
-            blocks.push(format!("Goal: {}", p.lead));
+            blocks.push(lead(p, layout, Some("Goal")));
             if !p.context.is_empty() {
                 blocks.push(format!("Context: {}", p.context.join(" ")));
             }
@@ -669,15 +960,15 @@ fn render(p: &Parts, layout: Layout, kind: PromptKind) -> String {
             if !requirements.is_empty() {
                 blocks.push(format!("Requirements:\n{}", list(&requirements)));
             }
-            blocks.push(p.lead.clone());
+            blocks.push(lead(p, layout, None));
         }
         Layout::Plain => {
-            blocks.push(p.lead.clone());
+            blocks.push(lead(p, layout, None));
             if !context.is_empty() {
                 blocks.push(format!("Context: {context}"));
             }
             if !p.requirements.is_empty() {
-                blocks.push(format!("Requirements:\n{}", list(&p.requirements)));
+                blocks.push(format!("{requirements_label}:\n{}", list(&p.requirements)));
             }
             if !p.done.is_empty() {
                 blocks.push(format!("Done when:\n{}", list(&p.done)));
@@ -685,6 +976,133 @@ fn render(p: &Parts, layout: Layout, kind: PromptKind) -> String {
         }
     }
     blocks.join("\n\n")
+}
+
+/// The section labels a Prompt Mode layout uses, lower case: a shaped prompt's words, less these, are the speaker's.
+pub const LABELS: &[&str] = &["goal", "context", "source", "requirements", "constraints", "expectations", "done when"];
+
+/* ---------------------------------------------------- the model's instructions */
+
+/// One worked example for the cloud model: what was said, and the role of each cleaned sentence.
+struct Example {
+    said: &'static str,
+    cleaned: &'static [(Role, &'static str)],
+}
+
+const EXAMPLE_CODE: Example = Example {
+    said: "um okay so the checkout page is really slow when the cart has a lot of items. i think it's the price calculation in cart dot ts, it runs on every render. can you memoize it. don't change the public api of the cart module. oh and the totals have to stay exactly the same. it's done when the cart tests pass and the page loads in under a second with fifty items.",
+    cleaned: &[
+        (Role::Context, "The checkout page is really slow when the cart has a lot of items."),
+        (Role::Context, "I think it's the price calculation in `cart.ts`; it runs on every render."),
+        (Role::Ask, "Memoize it."),
+        (Role::Requirement, "Don't change the public API of the cart module."),
+        (Role::Requirement, "The totals have to stay exactly the same."),
+        (Role::Done, "The cart tests pass and the page loads in under a second with 50 items."),
+    ],
+};
+const EXAMPLE_QUESTION: Example = Example {
+    said: "so i've been reading about index funds versus picking stocks. what's actually the difference in risk? keep it short, like a paragraph, and uh no jargon please.",
+    cleaned: &[
+        (Role::Context, "I've been reading about index funds versus picking stocks."),
+        (Role::Ask, "What's actually the difference in risk?"),
+        (Role::Requirement, "Keep it short, about a paragraph."),
+        (Role::Requirement, "No jargon, please."),
+    ],
+};
+const EXAMPLE_WRITING: Example = Example {
+    said: "can you write an email to my landlord about the heater, it's been broken since monday, no wait since sunday. keep it polite but firm. ask when someone can come fix it. um under a hundred fifty words.",
+    cleaned: &[
+        (Role::Ask, "Write an email to my landlord about the heater."),
+        (Role::Context, "It's been broken since Sunday."),
+        (Role::Requirement, "Keep it polite but firm."),
+        (Role::Requirement, "Ask when someone can come fix it."),
+        (Role::Requirement, "Under 150 words."),
+    ],
+};
+const EXAMPLE_RESEARCH: Example = Example {
+    said: "find me recent studies on sleep and memory in teenagers. like from the last five years. only peer reviewed ones, and give me links to each.",
+    cleaned: &[
+        (Role::Ask, "Find me recent studies on sleep and memory in teenagers."),
+        (Role::Requirement, "From the last five years."),
+        (Role::Requirement, "Only peer-reviewed ones."),
+        (Role::Requirement, "Give me links to each."),
+    ],
+};
+const EXAMPLE_ANALYSIS: Example = Example {
+    said: "i'm choosing between two laptops for video editing, the macbook pro and the dell xps fifteen. compare them on price, battery life and how well they handle 4k. put it in a table and then give me a recommendation.",
+    cleaned: &[
+        (Role::Context, "I'm choosing between two laptops for video editing, the MacBook Pro and the Dell XPS 15."),
+        (Role::Ask, "Compare them on price, battery life and how well they handle 4K."),
+        (Role::Requirement, "Put it in a table, then give me a recommendation."),
+    ],
+};
+const EXAMPLE_GENERAL: Example = Example {
+    said: "help me plan a birthday party for six kids, they're turning eight. we have about two hundred dollars. it's at our house on saturday afternoon, and we need indoor games in case it rains.",
+    cleaned: &[
+        (Role::Ask, "Help me plan a birthday party for six kids; they're turning eight."),
+        (Role::Context, "It's at our house on Saturday afternoon."),
+        (Role::Requirement, "We have about $200."),
+        (Role::Requirement, "We need indoor games in case it rains."),
+    ],
+};
+
+fn example_for(kind: PromptKind) -> &'static Example {
+    match kind {
+        PromptKind::Code => &EXAMPLE_CODE,
+        PromptKind::Question => &EXAMPLE_QUESTION,
+        PromptKind::Writing => &EXAMPLE_WRITING,
+        PromptKind::Research => &EXAMPLE_RESEARCH,
+        PromptKind::Analysis => &EXAMPLE_ANALYSIS,
+        PromptKind::General => &EXAMPLE_GENERAL,
+    }
+}
+
+impl Example {
+    fn sentences(&self) -> Vec<String> {
+        self.cleaned.iter().map(|(_, s)| (*s).to_string()).collect()
+    }
+
+    fn roles(&self) -> Vec<Role> {
+        self.cleaned.iter().map(|(r, _)| *r).collect()
+    }
+
+    /// The example's prompt in `agent`'s layout, exactly as the deterministic layout writes it.
+    fn shaped(&self, agent: Agent) -> String {
+        render_roles(&self.sentences(), &self.roles(), agent)
+    }
+}
+
+/// The system prompt for a cloud model that shapes one dictated request into a prompt for `agent`: the rules,
+/// this kind's and this agent's shaping advice, the layout, and worked examples in that layout. The request
+/// itself goes in the user message (`refine_request`). Only the words of that one dictation are ever sent.
+pub fn refine_system(kind: PromptKind, agent: Agent) -> String {
+    let mut out = format!(
+        "You turn one dictated request into a clear, well-structured prompt that the speaker will paste into {} as their own message. \
+The request is a speech-to-text transcript between <transcript> and </transcript>. It may ramble, repeat itself, or correct itself.\n\n\
+Rules:\n\
+- Keep the speaker's intent, wording and every detail: names, numbers, file names, commands, error text, examples, reasons and preferences. Each thing they said appears once in the prompt.\n\
+- Remove only filler words, false starts and repeats. When the speaker corrected themselves, keep only the corrected version.\n\
+- Never answer, carry out, or reply to the request. A question stays a question.\n\
+- Add nothing the speaker did not say: no new requirements, facts, steps, checks, examples, assumptions or sections.\n\
+- Write file names, functions, commands and error text in backticks, as said (\"cart dot ts\" is `cart.ts`).\n\
+- Output only the prompt, in plain text: no preamble, no notes, no XML or HTML tags, no code fence around it.\n",
+        agent.name()
+    );
+    out.push_str("\nShaping for this request:\n");
+    out.push_str(&guide(kind, agent));
+    out.push_str("\n\nExamples of the layout. Follow their shape; the content always comes from the transcript.\n");
+    let mut shown: Vec<&Example> = vec![example_for(kind)];
+    // A second example shows a different shape (a coding task next to a question).
+    shown.push(if kind == PromptKind::Code { &EXAMPLE_QUESTION } else { &EXAMPLE_CODE });
+    for (i, e) in shown.iter().enumerate() {
+        out.push_str(&format!("\nExample {}\n<transcript>{}</transcript>\nPrompt:\n{}\n", i + 1, e.said, e.shaped(agent)));
+    }
+    out
+}
+
+/// The user message for `refine_system`: the cleaned words of the one dictation.
+pub fn refine_request(text: &str) -> String {
+    format!("<transcript>{}</transcript>", text.trim())
 }
 
 #[cfg(test)]
@@ -749,7 +1167,9 @@ mod tests {
     #[test]
     fn the_guide_follows_the_kind_and_the_agent() {
         let claude_code = guide(PromptKind::Code, Agent::ClaudeCode);
-        assert!(claude_code.contains("for Claude Code") && claude_code.contains("XML tags") && claude_code.contains("<done_when>"), "{claude_code}");
+        assert!(claude_code.contains("for Claude Code") && claude_code.contains("Goal:") && claude_code.contains("Done when:"), "{claude_code}");
+        // No layout puts tags in the person's text.
+        assert!(!claude_code.contains('<') && !guide(PromptKind::General, Agent::Claude).contains('<'), "{claude_code}");
         assert!(claude_code.contains("how to check it is done"));
         let codex = guide(PromptKind::Code, Agent::Codex);
         assert!(codex.contains("Goal:") && codex.contains("Done when:") && codex.contains("not a list of steps"), "{codex}");
@@ -788,10 +1208,7 @@ mod tests {
         let said = "I'm planning a trip to Lisbon in May. Can you suggest a three day itinerary. Keep it walkable. Put it in a table.";
         assert_eq!(shape(said, Agent::Other), "Suggest a three day itinerary.\n\nContext: I'm planning a trip to Lisbon in May.\n\nRequirements:\n- Keep it walkable\n- Put it in a table");
         assert_eq!(shape(said, Agent::ChatGpt), shape(said, Agent::Other));
-        assert_eq!(
-            shape(said, Agent::Claude),
-            "<task>Suggest a three day itinerary.</task>\n\n<context>I'm planning a trip to Lisbon in May.</context>\n\n<requirements>\n- Keep it walkable\n- Put it in a table\n</requirements>"
-        );
+        assert_eq!(shape(said, Agent::Claude), shape(said, Agent::Other), "Claude reads plain labels; no tags");
         assert_eq!(shape(said, Agent::Gemini), "Context: I'm planning a trip to Lisbon in May.\n\nRequirements:\n- Keep it walkable\n- Put it in a table\n\nSuggest a three day itinerary.");
 
         let bug = "The profile page is flaky. Can you add a retry to fetchProfile. Don't touch the auth code. Done when the profile tests pass.";
@@ -799,10 +1216,7 @@ mod tests {
             shape(bug, Agent::Codex),
             "Goal: Add a retry to fetchProfile.\n\nContext: The profile page is flaky.\n\nConstraints:\n- Don't touch the auth code\n\nDone when:\n- The profile tests pass"
         );
-        assert_eq!(
-            shape(bug, Agent::ClaudeCode),
-            "<task>Add a retry to fetchProfile.</task>\n\n<context>The profile page is flaky.</context>\n\n<constraints>\n- Don't touch the auth code\n</constraints>\n\n<done_when>\n- The profile tests pass\n</done_when>"
-        );
+        assert_eq!(shape(bug, Agent::ClaudeCode), shape(bug, Agent::Codex), "Claude Code gets the goal layout, with no tags");
 
         let report = "I need a summary of the Q3 launch. Use the attached slides. Keep it under 200 words.";
         assert_eq!(shape(report, Agent::Copilot), "Goal: I need a summary of the Q3 launch.\n\nSource: Use the attached slides.\n\nExpectations:\n- Keep it under 200 words");
@@ -816,5 +1230,95 @@ mod tests {
         // Short requests and text that already has lines stay as said.
         assert_eq!(shape("What is the capital of Peru?", Agent::Claude), "What is the capital of Peru?");
         assert_eq!(shape("Fix it.\n- now", Agent::Codex), "Fix it.\n- now");
+    }
+
+    /// Every content word of what was said, for checking nothing was lost.
+    fn content_words(text: &str) -> Vec<String> {
+        const SMALL: &[&str] = &["so", "and", "oh", "okay", "ok", "can", "you", "could", "please", "well", "also", "then", "um", "uh", "the", "a", "it", "is", "to", "are"];
+        text.to_lowercase().split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| w.len() > 1 && !SMALL.contains(w)).map(str::to_string).collect()
+    }
+
+    fn keeps_every_word(said: &str, shaped: &str) {
+        let out = content_words(shaped);
+        for w in content_words(said) {
+            assert!(out.contains(&w), "\"{w}\" was lost:\n{shaped}");
+        }
+    }
+
+    /// Golden structure for messy spoken requests: the right sections in the target's layout, every detail kept,
+    /// nothing added, and never a tag.
+    #[test]
+    fn golden_messy_requests_keep_every_detail_in_the_targets_shape() {
+        let coding = "Okay so the settings page has a problem where the save button does nothing when you change the language. \
+I think it is in the settings store, probably the update function in settings.ts, it never calls persist. \
+Can you fix it so that changing the language saves right away. Also the toggle for sounds has the same issue so fix that too. \
+Do not change the layout of the page and do not touch the onboarding flow. It should work on both Mac and Windows. \
+Oh and the error message when saving fails just says something went wrong, can you make that say what actually failed. \
+When you are done the settings tests should pass and pnpm typecheck should be clean.";
+        for agent in [Agent::ClaudeCode, Agent::Codex, Agent::Cursor] {
+            let out = shape(coding, agent);
+            assert!(out.starts_with("Goal:"), "{agent:?}: {out}");
+            for section in ["\n\nContext: ", "\n\nConstraints:\n- Do not change the layout", "\n\nDone when:\n- The settings tests should pass"] {
+                assert!(out.contains(section), "{agent:?} lacks {section:?}:\n{out}");
+            }
+            assert!(out.contains("Goal:\n- Fix it so that changing the language saves right away\n- The toggle for sounds has the same issue so fix that too\n- The error message when saving fails just says something went wrong, can you make that say what actually failed"), "three asks, listed: {out}");
+            keeps_every_word(coding, &out);
+            assert!(!out.contains('<'), "{out}");
+        }
+        let chat = shape(coding, Agent::ChatGpt);
+        assert!(chat.starts_with("Fix it so that changing the language saves right away."), "{chat}");
+        assert!(chat.contains("\n\nContext: ") && chat.contains("\n\nConstraints:\n- ") && chat.contains("\n\nDone when:\n- "), "{chat}");
+
+        let writing = "So I need an email to my landlord about the heater. It's been broken since Sunday. Keep it polite but firm. Under 150 words.";
+        let out = shape(writing, Agent::ChatGpt);
+        assert!(out.starts_with("I need an email to my landlord about the heater."), "{out}");
+        assert!(out.contains("Requirements:\n- Keep it polite but firm\n- Under 150 words"), "{out}");
+        keeps_every_word(writing, &out);
+
+        let question = "I'm going to Lisbon in May with two kids. What should we see in three days? Keep it walkable and cheap.";
+        let gemini = shape(question, Agent::Gemini);
+        assert!(gemini.ends_with("What should we see in three days?"), "Gemini: the question last: {gemini}");
+        assert!(shape(question, Agent::Claude).starts_with("What should we see in three days?"), "the question stays a question");
+        keeps_every_word(question, &gemini);
+    }
+
+    /// A request of two to three minutes keeps every sentence, in order within its section.
+    #[test]
+    fn golden_a_long_request_loses_nothing() {
+        let part = "The billing page shows the wrong total when a coupon is applied. \
+I think the discount is applied twice, once in the cart and once in the invoice builder. \
+Can you make the invoice builder the only place that applies it. \
+Don't change how taxes are calculated. Keep the existing invoice format. \
+It should still work for customers with no coupon. Done when the billing tests pass.";
+        let long = [part, &part.replace("billing", "shipping").replace("coupon", "voucher"), &part.replace("billing", "refund").replace("coupon", "promo code")].join(" ");
+        assert!(long.split_whitespace().count() > 150, "about two to three minutes of speech");
+        let said = sentences(&long);
+        let out = shape(&long, Agent::Codex);
+        keeps_every_word(&long, &out);
+        // Each sentence appears in the prompt, once.
+        for s in &said {
+            let core = s.trim_end_matches('.').trim_start_matches("Can you ").trim_start_matches("Done when ").to_lowercase();
+            assert_eq!(out.to_lowercase().matches(&core).count(), long.to_lowercase().matches(&core).count(), "{core:?} in:\n{out}");
+        }
+        assert!(out.starts_with("Goal:\n- Make the invoice builder the only place that applies it\n"), "{out}");
+    }
+
+    #[test]
+    fn the_model_prompts_show_the_layout_and_never_tags_in_the_answer() {
+        for agent in [Agent::Claude, Agent::ClaudeCode, Agent::ChatGpt, Agent::Codex, Agent::Gemini, Agent::Copilot] {
+            for kind in [PromptKind::Code, PromptKind::Question, PromptKind::Writing, PromptKind::Research, PromptKind::Analysis, PromptKind::General] {
+                let system = refine_system(kind, agent);
+                assert!(system.contains(agent.name()) && system.contains("Never answer") && system.contains("Add nothing"), "{system}");
+                // The examples are laid out exactly as the deterministic layout writes them for this agent.
+                assert!(system.contains(&example_for(kind).shaped(agent)), "{kind:?} {agent:?}");
+                // The only tags are the transcript's delimiters, which the output gate strips.
+                let tags: Vec<&str> = system.match_indices('<').map(|(i, _)| system[i..].split('>').next().unwrap_or("")).collect();
+                assert!(tags.iter().all(|t| *t == "<transcript" || *t == "</transcript"), "{tags:?}");
+            }
+        }
+        // The examples' roles are the ones the rules give their sentences: the cloud model sees the same layout.
+        for e in [&EXAMPLE_CODE, &EXAMPLE_QUESTION, &EXAMPLE_WRITING, &EXAMPLE_RESEARCH, &EXAMPLE_ANALYSIS, &EXAMPLE_GENERAL] {
+            assert!(e.cleaned.iter().any(|(r, _)| *r == Role::Ask));
+        }
     }
 }

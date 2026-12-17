@@ -105,6 +105,30 @@ pub enum CleanupLevel {
     Medium,
 }
 
+/// Where Prompt Mode's prompt is shaped. Settings shows two choices, On device and Cloud; `Auto` is the value until
+/// the person picks one, and means Cloud when a provider key or Premium is set up, else On device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PromptRefinement {
+    #[default]
+    Auto,
+    /// FlowShip's own rules lay the prompt out on this Mac, at once; nothing leaves it.
+    OnDevice,
+    /// The words of that one dictation go to the provider of the person's key (or Premium), which shapes them
+    /// within about 2.5 s; the rules' prompt is used when it is slower, unreachable, or its answer is refused.
+    Cloud,
+}
+
+impl PromptRefinement {
+    /// True when Prompt Mode's words go to a cloud model, given whether a key or Premium is set up.
+    pub fn cloud(self, provider_ready: bool) -> bool {
+        match self {
+            PromptRefinement::Auto | PromptRefinement::Cloud => provider_ready,
+            PromptRefinement::OnDevice => false,
+        }
+    }
+}
+
 impl CleanupLevel {
     pub fn core(self) -> Cleanup {
         match self {
@@ -397,6 +421,8 @@ pub struct Settings {
     pub smart_mode: bool,
     /// Prompt Mode inside Smart mode.
     pub prompt_mode: bool,
+    /// Where Prompt Mode shapes the prompt: on this Mac or with the person's cloud provider.
+    pub prompt_refinement: PromptRefinement,
     pub learn_corrections: bool,
     pub styles: Styles,
     /// "auto" or a BCP 47 locale such as "en-US".
@@ -596,6 +622,7 @@ impl Default for Settings {
             spoken_formatting: true,
             smart_mode: true,
             prompt_mode: true,
+            prompt_refinement: PromptRefinement::Auto,
             learn_corrections: true,
             styles: Styles::default(),
             language: "auto".into(),
@@ -943,6 +970,7 @@ mod tests {
             "spokenFormatting",
             "smartMode",
             "promptMode",
+            "promptRefinement",
             "learnCorrections",
             "styles",
             "language",
