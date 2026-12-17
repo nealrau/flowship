@@ -53,7 +53,8 @@ import { cn } from '@ui/components/cn';
 import { useReducedMotion, useStepClock } from '@ui/components/hooks';
 import { FrameLayer, PixelSpinner } from '@ui/components/pixel';
 import { FlowCursor, flowCursorHotspot, type FlowCursorState } from '@ui/icons/FlowCursor';
-import { glideMs, glidePoint } from './cursor-motion';
+import { fittsMs, motionPoint } from './cursor-motion';
+import type { CursorGlide } from '@/bridge/types';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from '@/routes/main/agent/flow';
 import type { GhostApp, GhostWait } from '@/bridge/areas/ghost';
@@ -62,6 +63,7 @@ import { Companion } from './notch/companion';
 import { DrawingsLayer, useDrawings } from './agent-drawings';
 import { FadeBox, useFade } from './fade';
 import { listenFadeTest, useFadeTest } from './fade-test';
+import { glideEnded, listenMotionTest } from './motion-test';
 import { ghostRogueWarning } from '@/routes/main/agent/execution';
 import { splitAtRange, stopSpeaking, useSpeech } from '@/routes/main/agent/speech';
 
@@ -127,7 +129,7 @@ function show(visual: AgentVisual) {
   // A click plays once the cursor is there: its hold covers the move first
   // (a task's first move comes from under the banner).
   const from = lastSpot ?? (typeof window === 'undefined' ? null : { x: window.innerWidth / 2, y: 64 });
-  const travel = spot && from && !prefersReducedMotion() ? glideMs(Math.hypot(spot.x - from.x, spot.y - from.y)) : 0;
+  const travel = spot && from && !prefersReducedMotion() ? (spot.glide?.ms ?? fittsMs(Math.hypot(spot.x - from.x, spot.y - from.y), visual.target?.width)) : 0;
   holdUntil = spot?.action === 'click' ? Date.now() + travel + CLICK_HOLD_MS : 0;
   if (spot) lastSpot = { x: spot.x, y: spot.y };
 }
@@ -308,13 +310,18 @@ interface GlideOptions {
 }
 
 /**
- * Moves the cursor to each new goal at the display's frame rate, in whole
- * pixels, on `glidePoint`'s curve; a new goal mid-move bends from where the
- * cursor is. Jumps under reduced motion.
+ * Moves the cursor to each new goal at the display's frame rate, on the shared
+ * motion model (`motionPoint`, timed by `fittsMs` for a target `width` wide),
+ * to fractions of a pixel. A new goal mid-move starts from where the cursor is
+ * at the speed it has, so it neither stops nor jumps. When Flow moves the real
+ * pointer, `glide` is that move's plan and the cursor follows it in lockstep.
+ * Jumps under reduced motion.
  */
-function useGlide(goal: { x: number; y: number } | null, { animate, remember, showParked, origin }: GlideOptions) {
+function useGlide(goal: { x: number; y: number } | null, { animate, remember, showParked, origin }: GlideOptions, glide?: CursorGlide, width?: number) {
   const [pos, setPos] = useState(goal);
   const at = useRef(goal);
+  // The cursor's speed, in points a millisecond, for a new goal mid-move.
+  const speed = useRef({ x: 0, y: 0, at: 0 });
   const start = useRef(origin);
   start.current = origin;
   const gx = goal?.x;
@@ -330,25 +337,38 @@ function useGlide(goal: { x: number; y: number } | null, { animate, remember, sh
       setPos(showParked ? at.current : null);
       return;
     }
-    const target = { x: Math.round(gx), y: Math.round(gy) };
-    const from = at.current ?? (animate ? start.current : null);
-    if (!from || !animate || Math.hypot(target.x - from.x, target.y - from.y) < 2) {
+    const target = { x: gx, y: gy };
+    const planned = glide && animate ? glide : undefined;
+    const from = planned ? { x: planned.fromX, y: planned.fromY } : (at.current ?? (animate ? start.current : null));
+    if (!from || !animate || Math.hypot(target.x - from.x, target.y - from.y) < 0.5) {
       at.current = target;
+      speed.current = { x: 0, y: 0, at: performance.now() };
       setPos(target);
       return;
     }
-    const duration = glideMs(Math.hypot(target.x - from.x, target.y - from.y));
-    const began = performance.now();
+    // The real pointer's own plan, or a move of the cursor's own that keeps the speed it has now.
+    const duration = planned ? planned.ms : fittsMs(Math.hypot(target.x - from.x, target.y - from.y), width);
+    const moving = performance.now() - speed.current.at < 50;
+    const carry = planned ? { x: planned.carryX, y: planned.carryY } : moving ? { x: speed.current.x * duration, y: speed.current.y * duration } : { x: 0, y: 0 };
+    const began = planned ? performance.now() - Math.max(0, Date.now() - planned.startedAt) : performance.now();
     let frame = 0;
+    let last = { ...from, at: began };
+    const stamps: number[] = [];
     const step = (now: number) => {
-      const t = Math.min(1, (now - began) / duration);
-      const next = glidePoint(from, target, t);
+      if (planned) stamps.push(now);
+      const t = duration > 0 ? Math.min(1, Math.max(0, (now - began) / duration)) : 1;
+      const next = motionPoint(from, target, t, carry);
+      const dt = Math.max(1, now - last.at);
+      speed.current = t < 1 ? { x: (next.x - last.x) / dt, y: (next.y - last.y) / dt, at: now } : { x: 0, y: 0, at: now };
+      last = { ...next, at: now };
       at.current = next;
       setPos(next);
       if (t < 1) frame = requestAnimationFrame(step);
+      else if (planned) glideEnded(stamps, target, next);
     };
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
+    // The plan is read when the goal changes; a new plan always comes with a new goal.
   }, [gx, gy, animate, remember, showParked]);
   return pos;
 }
@@ -849,13 +869,18 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   // Between actions the cursor waits where it last acted (in Watch mode it shows,
   // thinking), so the next move starts there instead of jumping across the screen.
   const parked = shown && ownWork && !cursor;
-  const pos = useGlide(cursor ? { x: cursor.x, y: cursor.y } : null, {
-    animate: !reduced,
-    remember: shown && ownWork,
-    showParked: watch,
-    origin: { x: Math.round(w / 2), y: (notch ? Math.round(notch.height) : 0) + 64 },
-  });
-  const arrived = Boolean(cursor && pos && pos.x === Math.round(cursor.x) && pos.y === Math.round(cursor.y));
+  const pos = useGlide(
+    cursor ? { x: cursor.x, y: cursor.y } : null,
+    {
+      animate: !reduced,
+      remember: shown && ownWork,
+      showParked: watch,
+      origin: { x: Math.round(w / 2), y: (notch ? Math.round(notch.height) : 0) + 64 },
+    },
+    cursor?.glide,
+    visual.target?.width,
+  );
+  const arrived = Boolean(cursor && pos && Math.abs(pos.x - cursor.x) < 0.01 && Math.abs(pos.y - cursor.y) < 0.01);
 
   // The tag sits beside the cursor and flips to the left near the right edge.
   const tagRef = useRef<HTMLDivElement | null>(null);
@@ -905,6 +930,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   const test = useFadeTest();
   useEffect(() => {
     if (onOverlayPage) listenFadeTest('overlay');
+    if (onOverlayPage) listenMotionTest();
   }, [onOverlayPage]);
   const testOn = onOverlayPage && test.active && test.on;
   const ringOn = (shown && parts.ring && (watch || ownWork)) || testOn;
@@ -954,7 +980,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
       <FadeBox part="cursor" on={cursorOn} reduced={reduced}>
         {pos && (
           <>
-            <div aria-hidden className="fixed" style={{ left: pos.x - hotspot.x, top: pos.y - hotspot.y }}>
+            <div aria-hidden className="fixed top-0 left-0 will-change-transform" style={{ transform: `translate3d(${pos.x - hotspot.x}px, ${pos.y - hotspot.y}px, 0)` }}>
               <CursorSprite action={action === 'click' && !arrived ? 'move' : action} seq={seq} scale={scale} calm={!watch} reduced={reduced} />
             </div>
             {(label || thinking) && (

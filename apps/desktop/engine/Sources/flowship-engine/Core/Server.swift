@@ -120,6 +120,12 @@ final class Server: Sendable {
             return ScreenLook.requestPermission()
         case "screen.look":
             return try await ScreenLook.look(p)
+        case "screen.liveStart":
+            return try await LiveView.shared.start(p)
+        case "screen.liveFrame":
+            return try await LiveView.shared.frame(p)
+        case "screen.liveStop":
+            return await LiveView.shared.stop()
         case "voice.list":
             return VoiceOutput.shared.voices()
         case "voice.speak":

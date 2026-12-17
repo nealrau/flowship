@@ -25,12 +25,14 @@ mod actionlog;
 pub mod buddies;
 pub mod draw;
 mod files;
+mod live;
 mod music;
 pub mod obvious;
 mod overlay;
 mod plan;
 mod runtime;
 mod screen;
+mod settle;
 pub mod task;
 mod tools;
 mod types;
@@ -55,7 +57,7 @@ pub use actionlog::ActionLog;
 pub use overlay::LABEL as OVERLAY_LABEL;
 pub use overlay::main_screen;
 #[cfg_attr(not(test), allow(unused_imports))]
-pub use types::{ActionLogEntry, AgentVisual, Cursor, CursorAction, Mode, Outcome, PlanStep, Rect, StepStatus};
+pub use types::{ActionLogEntry, AgentVisual, Cursor, CursorAction, Glide, Mode, Outcome, PlanStep, Rect, StepStatus};
 
 /// How long Watch mode lets an app come forward before looking for its window.
 const FRONT_WAIT: Duration = Duration::from_millis(600);
@@ -456,6 +458,16 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
     };
     let screen_plan = |choice: &crate::code::Choice| plan::screen_task_plan(&request, &goal, &plan::screen_model_label(&choice.provider, &choice.name, &choice.model), new_id(), now_iso());
     let fit = if windows { plan::Fit::Local } else { plan::fit(&request, &mentioned) };
+    // Agent speed: with a saved key, a request goes straight into the screen loop, which plans in its
+    // own first turn; no separate planning call (and its disclosure question) comes first.
+    if let Ok(choice) = &screen
+        && !windows
+        && fit == plan::Fit::Local
+        && plan::straight_to_screen(fit, &request, &mentioned, true)
+    {
+        log::info!("agent: smart detection: straight to a screen task, planned inline (no separate planning call)");
+        return Ok(agent.runtime.insert_from(screen_plan(choice), Vars::new(), &policy, origin));
+    }
     if fit == plan::Fit::Screen || (fit == plan::Fit::ScreenIfKey && screen.is_ok()) {
         let built = match &screen {
             Ok(choice) => screen_plan(choice),
@@ -1209,9 +1221,14 @@ mod origin_tests {
         let agent: String = code(include_str!("agent.rs")).split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(agent.contains("let mentioned = if origin.heard() { state.knowledge.mentions(&request) } else { state.knowledge.learn_request(&request) };"));
         assert_eq!(agent.matches("learn_request(").count(), 1);
-        // Every plan `plan_request` stores carries the origin: an obvious one, a built-in plan, a screen task or its needs-a-key note,
-        // a screen task as the fallback, and a planned one. So does the plan `quick_plan` stores for an obvious part of a longer request.
-        assert_eq!(agent.matches("agent.runtime.insert_from(").count(), 6);
+        // Every plan `plan_request` stores carries the origin: an obvious one, a built-in plan, a screen task planned inline (no separate
+        // planning call), a screen task or its needs-a-key note, a screen task as the fallback, and a planned one. So does the plan
+        // `quick_plan` stores for an obvious part of a longer request.
+        assert_eq!(agent.matches("agent.runtime.insert_from(").count(), 7);
+        for call in agent.split("agent.runtime.insert_from(").skip(1) {
+            let args = call.split([';', '}']).next().unwrap_or_default();
+            assert!(args.trim_end().ends_with("origin))") || args.trim_end().ends_with("origin)"), "a plan stored without its origin: {args}");
+        }
         assert_eq!(agent.matches("agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin)").count(), 3, "both of Obvious mode's plans and the built-in one, each with its origin");
         assert!(!agent.contains("agent.runtime.insert("), "no plan is stored without its origin");
         assert_eq!(agent.matches("origin }").count(), 2, "the dictated context and the remote planner both ask with the origin");

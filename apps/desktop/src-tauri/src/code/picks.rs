@@ -257,17 +257,28 @@ pub async fn credentials(app: &tauri::AppHandle, mut choice: Choice) -> Result<(
     }
     let stored = load(&state.db, &choice.provider).filter(|c| c.model == choice.model);
     choice.effort = stored.as_ref().filter(|c| c.reasoning).map(|_| "high");
+    let by_user = stored.as_ref().is_some_and(|c| c.by_user());
     // Agent speed: Flow's own pair; a model the user chose with Change runs every step.
     if let Some(c) = stored.filter(|c| !c.by_user()) {
         choice.fast_effort = c.fast_reasoning.then_some("low");
         choice.fast = c.fast;
     }
+    default_pair(&mut choice, by_user);
     let provider = choice.provider.clone();
     let key = tauri::async_runtime::spawn_blocking(move || crate::keys::load_secret(&provider))
         .await
         .map_err(|_| "The keychain did not answer.".to_string())??
         .ok_or_else(|| format!("The {} key is missing from the {}. Add it again in Code, Key and folder.", choice.name, super::KEY_STORE))?;
     Ok((choice, key))
+}
+
+/// Agent speed: an Anthropic key whose choice holds no fast model steps on
+/// Anthropic's fast line anyway (`anthropic::default_fast`), unless the user
+/// chose the model with Change, which runs every step.
+fn default_pair(choice: &mut Choice, by_user: bool) {
+    if choice.provider == "anthropic" && choice.fast.is_none() && !by_user {
+        choice.fast = super::anthropic::default_fast(&choice.model).map(str::to_string);
+    }
 }
 
 /// A Premium task's model and token: the service's list is read now, at the
@@ -376,6 +387,26 @@ async fn list_for(code: &super::CodeState, status: &ProviderKeyStatus) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Skydive speed: with only an Anthropic key, quick steps run on Haiku even when the key's choice holds no pair.
+    #[test]
+    fn skydive_speed_anthropic_steps_default_to_the_fast_line() {
+        let mut c = Choice { provider: "anthropic".into(), model: "claude-opus-5-5".into(), ..Choice::default() };
+        default_pair(&mut c, false);
+        assert_eq!(c.fast.as_deref(), Some("claude-haiku-5-5"));
+        // A pair Flow chose from the list stays as it is.
+        let mut kept = Choice { provider: "anthropic".into(), model: "claude-opus-5-5".into(), fast: Some("claude-sonnet-5-5".into()), ..Choice::default() };
+        default_pair(&mut kept, false);
+        assert_eq!(kept.fast.as_deref(), Some("claude-sonnet-5-5"));
+        // The user's own Change runs every step on their model.
+        let mut theirs = Choice { provider: "anthropic".into(), model: "claude-opus-5-5".into(), ..Choice::default() };
+        default_pair(&mut theirs, true);
+        assert_eq!(theirs.fast, None);
+        // Other providers get no Claude name.
+        let mut other = Choice { provider: "openai".into(), model: "gpt-6.2".into(), ..Choice::default() };
+        default_pair(&mut other, false);
+        assert_eq!(other.fast, None);
+    }
 
     fn groq_list() -> Vec<ModelInfo> {
         ["qwen/qwen3.8-27b", "meta-llama/llama-4-maverick-17b-128e-instruct", "llama-3.3-70b-versatile", "whisper-large-v3"].iter().map(|id| ModelInfo::named(id)).collect()

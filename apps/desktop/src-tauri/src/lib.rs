@@ -29,8 +29,10 @@ mod llm;
 mod logging;
 mod mcp;
 mod models;
+mod motion_test;
 mod notch;
 mod paths;
+mod perception_test;
 mod platform;
 mod scribe;
 mod settings;
@@ -65,6 +67,14 @@ pub fn run() {
     if let Some(code) = fade_test::from_args(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
     }
+    // `--motion-test`: moves the real pointer through a few targets and reports how evenly and exactly it moved.
+    if let Some(code) = motion_test::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
+    // `--perception-test`: the compact screen state against the old outline (fixtures here), then scripted tasks on the running app.
+    if let Some(code) = perception_test::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let paths = paths::Paths::detect();
     if let Err(e) = paths.ensure() {
         eprintln!("FlowShip could not create its folders: {e}");
@@ -79,7 +89,13 @@ pub fn run() {
         // `--notch <state>` or `--companion <what>` on a second launch shows that state (notch.rs, companion.rs), and
         // `--fade-test-run` runs the fade test (fade_test.rs), `--draw-demo` shows Flow's sample drawings (agent/draw.rs); any other launch opens the window.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if !notch::demo_from_args(app, &args) && !companion::demo_from_args(app, &args) && !fade_test::start_from_args(app, &args, false) && !agent::draw::demo_from_args(app, &args) {
+            if !notch::demo_from_args(app, &args)
+                && !companion::demo_from_args(app, &args)
+                && !fade_test::start_from_args(app, &args, false)
+                && !agent::draw::demo_from_args(app, &args)
+                && !perception_test::start_from_args(app, &args, false)
+                && !motion_test::start_from_args(app, &args, false)
+            {
                 ui::reopen(app);
             }
         }))
@@ -190,6 +206,7 @@ pub fn run() {
             companion::companion_state,
             companion::companion_now,
             fade_test::fade_test_report,
+            motion_test::motion_test_report,
             notch::notch_typing,
             notch::notch_open,
             notch::notch_ask,
@@ -294,6 +311,7 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     app.manage(notch::NotchState::default());
     app.manage(companion::CompanionState::default());
     app.manage(fade_test::FadeTestState::default());
+    app.manage(motion_test::MotionTestState::default());
     app.manage(uia::UiaState::new(handle.clone()));
     let mcp = mcp::McpState::new(handle.clone());
     mcp.sync(current.mcp_enabled);
@@ -327,6 +345,8 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
             agent::draw::demo_from_args(&demo, &args);
         });
     }
+    perception_test::start_from_args(&handle, &first_args, true);
+    motion_test::start_from_args(&handle, &first_args, true);
     if notch::parse_demo(&first_args).is_some() {
         let demo = handle.clone();
         tauri::async_runtime::spawn(async move {

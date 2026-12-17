@@ -39,6 +39,13 @@ fn strings(calls: &[ToolCall]) -> Vec<String> {
     out
 }
 
+/// One call's own arguments are a decline (the model wrote its refusal into
+/// them). Such a call never runs, also when it runs while the reply still
+/// streams (Agent speed); `judge` then ends the task when the turn is done.
+pub fn declines_in(call: &ToolCall) -> bool {
+    refusal::in_arguments(strings(std::slice::from_ref(call)).iter().map(String::as_str)).is_some()
+}
+
 /// Judges a finished turn. `said` is what the model said this turn;
 /// `acted_before` is whether any action already ran in this task; `provider`
 /// and `model` name who answered (the fallback model when the provider used one).

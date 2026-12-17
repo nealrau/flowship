@@ -18,6 +18,7 @@ import companionSource from './companion.tsx?raw';
 import overlaySource from '../agent-overlay.tsx?raw';
 import controllerSource from './controller.ts?raw';
 import viewSource from './notch-view.tsx?raw';
+import { RichText } from '../rich-text';
 import routeSource from '../../routes/notch.tsx?raw';
 import bridgeSource from '../../bridge/areas/ghost.ts?raw';
 import notchRustSource from '../../../src-tauri/src/notch.rs?raw';
@@ -852,6 +853,29 @@ describe('the chat', () => {
     expect(f.chat[2]?.text).toBe('Waiting for your OK: Press Send in Mail');
   });
 
+  it('shows Flow words as they stream, in one entry that grows in place and stops streaming at the end', () => {
+    const typing = run([
+      { type: 'working', work: { active: true, mode: 'watch', since: 1, planId: 'p1' } },
+      { type: 'task', event: { kind: 'typing', planId: 'p1', text: 'Your screen shows' } },
+      { type: 'task', event: { kind: 'typing', planId: 'p1', text: 'Your screen shows Safari with' } },
+    ]);
+    const flow = typing.chat.filter((e) => e.kind === 'flow');
+    expect(flow.map((e) => [e.text, e.kind === 'flow' && e.streaming])).toEqual([['Your screen shows Safari with', true]]);
+    const said = run([
+      { type: 'working', work: { active: true, mode: 'watch', since: 1, planId: 'p1' } },
+      { type: 'task', event: { kind: 'typing', planId: 'p1', text: 'Your screen shows' } },
+      { type: 'task', event: { kind: 'say', planId: 'p1', text: 'Your screen shows Safari with two tabs.' } },
+      { type: 'task', event: { kind: 'typing', planId: 'p1', text: 'Opening' } },
+      { type: 'task', event: { kind: 'done', planId: 'p1', ok: true, text: 'Done.' } },
+    ]);
+    expect(said.chat.map((e) => [e.kind, e.text, e.kind === 'flow' ? Boolean(e.streaming) : null])).toEqual([
+      ['flow', 'Your screen shows Safari with two tabs.', false],
+      ['flow', 'Opening', false],
+      ['done', 'Done.', null],
+    ]);
+    expect(said.chat[0]!.key).toBe(typing.chat.find((e) => e.kind === 'flow')!.key);
+  });
+
   it("leaves other agents' questions to the approval queue", () => {
     const f = run([{ type: 'wake', plan: plan({}) }, { type: 'plan', plan: plan({ id: 'mcp-1', reply: 'Claude Code wants this.' }) }]);
     expect(f.chat.some((e) => e.text.includes('Claude Code'))).toBe(false);
@@ -928,6 +952,14 @@ describe('the notch view', () => {
       />,
     );
   };
+
+  it("shows the writing dot after Flow's line only while it streams", () => {
+    // RichText draws the dot while `streaming` is set, and not once the line is whole.
+    expect(renderToStaticMarkup(<RichText text="Your screen shows **Safari**" streaming />)).toContain('data-writing-dot');
+    expect(renderToStaticMarkup(<RichText text="Your screen shows Safari." />)).not.toContain('data-writing-dot');
+    // The notch's Flow line passes the entry's own flag through, so the dot follows the stream.
+    expect(viewSource).toMatch(/<RichText text=\{e\.text\} streaming=\{Boolean\(e\.streaming\)\}/);
+  });
 
   it('shows nothing but the shape when idle, and runs nothing that ticks', () => {
     const html = view('idle', false, emptyFeed);

@@ -22,7 +22,8 @@ export const CHAT_KEEP = 40;
 
 export type ChatEntry =
   | { kind: 'you'; key: string; text: string }
-  | { kind: 'flow'; key: string; text: string }
+  /** `streaming`: Flow is still writing this paragraph; its text grows in place under the same key. */
+  | { kind: 'flow'; key: string; text: string; streaming?: boolean }
   | { kind: 'step'; key: string; text: string; status: 'running' | 'done' | 'failed' | 'denied' }
   | { kind: 'ask'; key: string; text: string }
   /** The task's end; `sources`: the web pages its answer rests on, shown under it. */
@@ -221,6 +222,7 @@ function reduceTasks(before: NotchFeed, feed: NotchFeed, event: FeedEvent): Notc
       const e = event.event;
       switch (e.kind) {
         case 'say':
+        case 'typing':
           return { ...feed, tasks: withTask(feed.tasks, e.planId, (t) => ({ ...t, words: e.text })) };
         case 'step':
           return { ...feed, tasks: withTask(feed.tasks, e.planId, (t) => ({ ...t, words: e.status === 'running' ? e.title : t.words })) };
@@ -291,9 +293,14 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
     case 'task': {
       const e = event.event;
       let chat = feed.chat;
+      // The paragraph Flow is writing: one entry, its text growing in place, streaming until its whole text comes.
+      const writing = chat.find((entry): entry is Extract<ChatEntry, { kind: 'flow' }> => entry.kind === 'flow' && Boolean(entry.streaming) && entry.key.startsWith(`stream-${e.planId}-`));
       switch (e.kind) {
+        case 'typing':
+          chat = put(chat, { kind: 'flow', key: writing?.key ?? `stream-${e.planId}-${seq}`, text: e.text, streaming: true });
+          break;
         case 'say':
-          chat = put(chat, { kind: 'flow', key: `say-${e.planId}-${seq}`, text: e.text });
+          chat = put(chat, { kind: 'flow', key: writing?.key ?? `say-${e.planId}-${seq}`, text: e.text });
           break;
         case 'step':
           chat = put(chat, { kind: 'step', key: `step-${e.planId}-${e.id}`, text: e.title, status: e.status });
@@ -321,6 +328,8 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
           return { ...feed, chat, sources, seq };
         }
       }
+      // A step or the end: whatever was still being written is over.
+      if (writing && e.kind !== 'typing' && e.kind !== 'say') chat = put(chat, { ...writing, streaming: false });
       return { ...feed, chat, planId: feed.planId ?? e.planId, seq };
     }
     case 'converse':

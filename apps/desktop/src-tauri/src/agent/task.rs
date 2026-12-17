@@ -23,10 +23,11 @@
 
 use super::buddies::BuddyEvent;
 use crate::code::anthropic::AnthropicConversation;
-use crate::code::session::{Conversation, ModelTurn, Stop, TextSink, ToolCall, ToolResult};
+use crate::code::session::{CallSink, Conversation, Early, ModelTurn, Stop, TextSink, ToolCall, ToolResult};
 use crate::code::tools::ToolSpec;
+use crate::uia::pointer::{Button, PointerAct};
 use crate::uia::sight::{self, Line, SightOptions};
-use crate::uia::{Act, Direction, Permit, Sight, UiTarget, UiaError, UiaState};
+use crate::uia::{Act, Direction, Permit, Platform, Sight, UiTarget, UiaError, UiaState};
 use flowship_core::listen::Origin;
 use flowship_core::permissions::{CustomRules, PermissionMode, Verdict};
 use flowship_core::ui_risk::{RunningModes, UiAction, UiKind};
@@ -76,18 +77,17 @@ impl Drop for Timed {
 pub const MAX_ACTIONS: usize = 400;
 /// Turns, a safety net for a model that keeps talking without finishing.
 const MAX_TURNS: usize = 600;
-/// How long an action's effects may take to show before Flow reads the result.
-const SETTLE: Duration = Duration::from_secs(4);
-/// How often the screen is read while Flow waits for an action's effect to show.
-const SETTLE_POLL: Duration = Duration::from_millis(50);
-/// When nothing on screen changes after an action, how long Flow looks before going on.
-const QUIET: Duration = Duration::from_millis(300);
+// When Flow reads again after an action: `super::settle` (poll 25 ms, quiet 120 ms, at most 4 s).
+use super::settle::{SETTLE_POLL, Settle};
 /// What the model reads when its reply was cut at the length limit with nothing to run.
 const CUT_TEXT: &str = "Your last reply was cut off at the length limit. Go on from where it stopped, in shorter steps.";
 /// What the user reads when Flow stopped part way and carries on by itself.
 const GOES_ON: &str = "Not done yet, so Flow keeps going.";
 /// Lines of a difference shown before it says "and N more".
 const CHANGE_LINES: usize = 40;
+/// What the user reads once when the live view cannot run.
+const NO_SCREEN_RECORDING: &str =
+    "Screen Recording is off for FlowShip, so Flow works from the screen's text alone. Turn it on in System Settings, Privacy and Security, to let Flow see pictures too.";
 /// What `read_screen` says when the window is exactly as the model last read it.
 const UNCHANGED: &str = "The window is the same as your last reading; nothing changed since.";
 
@@ -128,6 +128,9 @@ pub enum TaskEvent {
     /// The user sent Flow a note while it works ("wait, undo that").
     #[serde(rename_all = "camelCase")]
     Note { plan_id: String, text: String },
+    /// The paragraph Flow is writing now, so far, as it streams (Agent speed); its `Say` follows.
+    #[serde(rename_all = "camelCase")]
+    Typing { plan_id: String, text: String },
     /// The task ended.
     #[serde(rename_all = "camelCase")]
     Done { plan_id: String, ok: bool, text: String },
@@ -176,6 +179,8 @@ struct NotesInner {
     /// Tasks running now, oldest first.
     running: Vec<String>,
     waiting: HashMap<String, Vec<String>>,
+    /// When each waiting note came, local time ("14:03:12"), in the same order.
+    times: HashMap<String, Vec<String>>,
     /// Tasks whose note box the user opened with Tell Flow: Flow holds its
     /// next action until the note comes (D89).
     writing: std::collections::HashSet<String>,
@@ -199,12 +204,14 @@ impl TaskNotes {
         inner.running.retain(|p| p != plan_id);
         inner.running.push(plan_id.to_string());
         inner.waiting.insert(plan_id.to_string(), Vec::new());
+        inner.times.insert(plan_id.to_string(), Vec::new());
     }
 
     fn close(&self, plan_id: &str) {
         let mut inner = self.lock();
         inner.running.retain(|p| p != plan_id);
         inner.waiting.remove(plan_id);
+        inner.times.remove(plan_id);
         inner.writing.remove(plan_id);
         inner.inline.remove(plan_id);
         inner.pacing.remove(plan_id);
@@ -281,6 +288,7 @@ impl TaskNotes {
             None => inner.running.last().cloned().ok_or_else(gone)?,
         };
         inner.waiting.entry(id.clone()).or_default().push(text);
+        inner.times.entry(id.clone()).or_default().push(crate::stats::clock_now());
         inner.writing.remove(&id);
         inner.inline.remove(&id);
         drop(inner);
@@ -288,8 +296,17 @@ impl TaskNotes {
         Ok(id)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn take(&self, plan_id: &str) -> Vec<String> {
-        self.lock().waiting.get_mut(plan_id).map(std::mem::take).unwrap_or_default()
+        self.take_timed(plan_id).into_iter().map(|(text, _)| text).collect()
+    }
+
+    /// The waiting notes with the local time each came, read once.
+    fn take_timed(&self, plan_id: &str) -> Vec<(String, String)> {
+        let mut inner = self.lock();
+        let texts = inner.waiting.get_mut(plan_id).map(std::mem::take).unwrap_or_default();
+        let times = inner.times.get_mut(plan_id).map(std::mem::take).unwrap_or_default();
+        texts.into_iter().enumerate().map(|(i, t)| (t, times.get(i).cloned().unwrap_or_default())).collect()
     }
 
     /// The task a note goes to now (the newest running), if any.
@@ -324,6 +341,22 @@ pub fn add_note(app: &AppHandle, plan_id: Option<&str>, text: &str) -> Result<St
 }
 
 /// What Claude reads when notes come in.
+/// Notes as the model reads them: each one's words, as typed or as Flow heard them (a spoken
+/// note arrives as its transcript, never as sound), with the local time it came.
+fn timed_notes_block(notes: &[(String, String)]) -> Value {
+    let at = |time: &str| if time.is_empty() { String::new() } else { format!(" at {time}") };
+    let said = if let [(one, time)] = notes {
+        format!("Note from the user{}, sent while you work: \"{one}\"", at(time))
+    } else {
+        format!(
+            "Notes from the user, sent while you work:\n{}",
+            notes.iter().map(|(n, time)| format!("- {}\"{n}\"", if time.is_empty() { String::new() } else { format!("{time}: ") })).collect::<Vec<_>>().join("\n")
+        )
+    };
+    json!({ "type": "text", "text": format!("{said}\nAct on this before anything else, then carry on with the task unless it says to stop.") })
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn notes_block(notes: &[String]) -> Value {
     let said = if let [one] = notes {
         format!("Note from the user, sent while you work: \"{one}\"")
@@ -405,9 +438,11 @@ How you see:
 - look shows you a picture of one element or the window, with the text found in it. Use it for graphs, diagrams, images, sheet music, and anything the text marks as an image or drawing; do not use it for plain text.
 - tabs lists a browser's tabs in every window, and tabs with show brings up the tab whose title matches. Use it to find the tab the user means instead of opening a new one.
 - find searches the window for elements by their words or role.
+- Readings are short: roles are abbreviated (btn button, field text field, chk checkbox, popup pop-up button, opt option, img image, item menu item, pwd password field), repeated text is said once, long lists show the rows on screen and a count, and what did not fit is counted at the end. A control on screen ends with its place in the window picture, @x,y wxh (its centre and size in pixels); the header says the picture's size.
 
 How you act:
 - Act on elements by id: click, type, set_value. Ids come from your latest reading and change when the page changes; if one is stale, read the screen again.
+- For what has no id (a canvas, a map, a game, a custom control), use click_at, drag, scroll_at or hover with pixels of the window picture. Flow acts there with its own cursor and never moves the user's pointer. Every point is judged by what is under it, like an action by id.
 - Answer boxes on math homework sites are usually math editors: type the answer with math true, written in LaTeX (\\frac{{3}}{{4}}, x^{{2}}+1, \\sqrt{{16}}, \\le, \\pi), and Flow presses the keys that build it. Write a mixed number as an improper fraction. After typing, check what the box shows.
 - For a dropdown (a pop-up button, a menu button, a web page's pop-up menu, a page's own dropdown list), use choose_option with the option's words: one step that opens it, picks, and checks. Do not click a dropdown open and then click its option. If it says there is no such option, it names the options there are; choose one of those.
 - When the next actions are clear (fill several fields, type and then press Return), call them together in one turn: they run in order, and the rest wait when one fails, needs the person's answer, or changes the screen a lot. Otherwise do one action at a time and check its result before the next. Use wait while a page loads or reacts.
@@ -481,7 +516,7 @@ fn screen_tool_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "type",
-            "Type text into a field (by id, or the focused one), key by key as a person types, so the page reacts to every key. Optionally press Return or Tab after. With math true, the text is math in LaTeX (\\frac{3}{4}, x^{2}, \\sqrt{16}, \\le, \\pi) and Flow types it the way a math editor takes it. Returns what changed.",
+            "Type text into a field (by id, or the focused one). Short text goes key by key, so the page reacts to every key; longer text goes in at once. Optionally press Return or Tab after. With math true, the text is math in LaTeX (\\frac{3}{4}, x^{2}, \\sqrt{16}, \\le, \\pi) and Flow types it the way a math editor takes it. Returns what changed.",
             json!({ "type": "object", "properties": {
                 "text": { "type": "string" },
                 "id": id,
@@ -508,6 +543,31 @@ fn screen_tool_specs() -> Vec<ToolSpec> {
             "scroll",
             "Scroll a window or an element by id up, down, left, or right. Returns what came into view.",
             json!({ "type": "object", "properties": { "direction": { "type": "string", "enum": ["up", "down", "left", "right"] }, "id": id, "amount": { "type": "integer", "minimum": 1, "maximum": 50 } }, "required": ["direction"] }),
+        ),
+        spec(
+            "click_at",
+            "Click at a point in the window picture with Flow's own cursor (the user's pointer never moves), for what has no id (a canvas, a map, a game, a custom control). x and y are pixels of the window picture: the live view, or the @x,y places in your readings. Prefer click by id when there is one. Returns what changed.",
+            json!({ "type": "object", "properties": {
+                "x": { "type": "number" },
+                "y": { "type": "number" },
+                "button": { "type": "string", "enum": ["left", "right", "middle"] },
+                "count": { "type": "integer", "minimum": 1, "maximum": 3, "description": "2 for a double click." }
+            }, "required": ["x", "y"] }),
+        ),
+        spec(
+            "drag",
+            "Drag from one point to another in the window picture (pixels, as click_at): move a slider, a file, a card, a selection. Returns what changed.",
+            json!({ "type": "object", "properties": { "from_x": { "type": "number" }, "from_y": { "type": "number" }, "to_x": { "type": "number" }, "to_y": { "type": "number" } }, "required": ["from_x", "from_y", "to_x", "to_y"] }),
+        ),
+        spec(
+            "scroll_at",
+            "Scroll at a point in the window picture (pixels, as click_at), by lines: dy positive scrolls down, dx positive scrolls right. Returns what came into view.",
+            json!({ "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "dy": { "type": "integer", "minimum": -50, "maximum": 50 }, "dx": { "type": "integer", "minimum": -50, "maximum": 50 } }, "required": ["x", "y"] }),
+        ),
+        spec(
+            "hover",
+            "Move the pointer over a point in the window picture (pixels, as click_at) to show a tooltip or a menu that opens on hover. Returns what changed.",
+            json!({ "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["x", "y"] }),
         ),
         spec(
             "choose_menu",
@@ -575,6 +635,36 @@ struct Run {
     asked: u32,
     /// The last action changed the screen a lot, or showed another window.
     big: bool,
+    /// The window of the latest reading: where the live view looks and what pointer coordinates mean.
+    seen: Option<Seen>,
+    /// The live view (Flow's own run; off for Buddies).
+    live: super::live::Live,
+}
+
+/// The window Flow read last, for the live view and the pointer tools.
+#[derive(Clone, Debug)]
+struct Seen {
+    pid: i32,
+    app: String,
+    bundle_id: String,
+    /// "Safari window \"Inbox\"".
+    title: String,
+    /// The window in screen points.
+    window: [f64; 4],
+    coverage: crate::uia::perceive::Coverage,
+}
+
+impl Seen {
+    fn of(sight: &Sight) -> Option<Seen> {
+        let w = sight.window.as_ref()?;
+        let title = if w.title.is_empty() { format!("{} window", sight.app.name) } else { format!("{} window \"{}\"", sight.app.name, w.title) };
+        Some(Seen { pid: sight.app.pid, app: sight.app.name.clone(), bundle_id: sight.app.bundle_id.clone(), title, window: w.frame, coverage: sight.coverage })
+    }
+
+    /// The window picture: its pixels are the pointer tools' coordinates.
+    fn view(&self) -> crate::uia::perceive::View {
+        crate::uia::perceive::View::of_window(self.window, crate::uia::perceive::LONG_EDGE)
+    }
 }
 
 type Reading = (String, String, Vec<Line>);
@@ -644,6 +734,39 @@ fn screen_text(shown: &mut Shown, now: &Option<Reading>, more: bool, trims: usiz
         }
         _ => full(),
     }
+}
+
+/// The perception test's comparison run only: the screen goes to the model in the old form (the
+/// whole outline, pictures only through look). Every task uses the compact form otherwise.
+static OLD_FORMAT: AtomicBool = AtomicBool::new(false);
+
+/// For `perception_test`: run the next tasks in the old form (true) or the compact one.
+pub(crate) fn use_old_format(old: bool) {
+    OLD_FORMAT.store(old, Ordering::SeqCst);
+}
+
+fn old_format() -> bool {
+    OLD_FORMAT.load(Ordering::SeqCst)
+}
+
+/// The perception test is running: every question a task would put to the person is answered no
+/// at once (nothing is sent, deleted, bought or changed), and Buddies are not started.
+static TEST_RUN: AtomicBool = AtomicBool::new(false);
+
+/// For `perception_test`: the next tasks answer every question no.
+pub(crate) fn test_run(on: bool) {
+    TEST_RUN.store(on, Ordering::SeqCst);
+}
+
+/// A whole reading as the model reads it: the compact screen state within the token budget
+/// (`uia::perceive`), or the old outline in the perception test's comparison run.
+fn full_text(seen: &Sight) -> String {
+    if old_format() { seen.render() } else { seen.render_compact(crate::uia::perceive::budget_tokens()) }
+}
+
+/// A change list as the model reads it: changed lines shortened the same way as a full reading.
+fn change_text(described: String, seen: &Sight) -> String {
+    if old_format() { described } else { crate::uia::perceive::compact_changes(&described, &seen.places, seen.view().filter(|_| seen.coverage.poor()).as_ref()) }
 }
 
 fn emit(app: &AppHandle, event: TaskEvent) {
@@ -747,16 +870,29 @@ impl Run {
     /// `settle`, after an action: it reads again until the change shows and
     /// holds still, never by a fixed wait (`settle_from`).
     async fn read(&mut self, app: Option<String>, settle: bool, options: SightOptions) -> Result<Sight, UiaError> {
+        self.read_as(app, if settle { Settle::Full } else { Settle::None }, options).await
+    }
+
+    /// `read`, waiting for the screen by `settle`'s rule.
+    async fn read_as(&mut self, app: Option<String>, settle: Settle, options: SightOptions) -> Result<Sight, UiaError> {
         let before = self.last.as_ref().map(|(_, _, lines)| lines.clone());
         let started = std::time::Instant::now();
         let first = self.sight_once(app.clone(), options).await?;
         self.record(|t| t.reading += started.elapsed());
-        let seen = if settle { self.settle_from(first, before, app, options).await? } else { first };
+        let seen = if settle == Settle::None { first } else { self.settle_as(settle, first, before, app, options).await? };
+        self.remember(&seen);
+        Ok(seen)
+    }
+
+    /// Keeps a reading as the latest: the app Flow works in, its lines for the next difference, and its window.
+    fn remember(&mut self, seen: &Sight) {
         let key = format!("pid:{}", seen.app.pid);
         self.current = Some(key.clone());
         let title = seen.window.as_ref().map(|w| w.title.clone()).unwrap_or_default();
         self.last = Some((key, title, seen.lines.clone()));
-        Ok(seen)
+        if let Some(window) = Seen::of(seen) {
+            self.seen = Some(window);
+        }
     }
 
     async fn sight_once(&self, app: Option<String>, options: SightOptions) -> Result<Sight, UiaError> {
@@ -767,18 +903,24 @@ impl Run {
     /// Waits for an action's effect: reads until the screen differs from
     /// `before` and two readings in a row agree (and the page is not busy),
     /// or, when nothing changes, for `QUIET`; never longer than `SETTLE`.
-    async fn settle_from(&mut self, mut last: Sight, before: Option<Vec<Line>>, app: Option<String>, options: SightOptions) -> Result<Sight, UiaError> {
+    async fn settle_from(&mut self, last: Sight, before: Option<Vec<Line>>, app: Option<String>, options: SightOptions) -> Result<Sight, UiaError> {
+        self.settle_as(Settle::Full, last, before, app, options).await
+    }
+
+    /// `settle_from` by the rule for this kind of result (`settle::settle_for`).
+    async fn settle_as(&mut self, settle: Settle, mut last: Sight, before: Option<Vec<Line>>, app: Option<String>, options: SightOptions) -> Result<Sight, UiaError> {
         let started = std::time::Instant::now();
         loop {
             let changed = before.as_ref().is_none_or(|b| *b != last.lines);
-            if self.stopped() || started.elapsed() >= SETTLE || (!changed && !last.busy && started.elapsed() >= QUIET) {
+            if self.stopped() || super::settle::done_waiting(settle, started.elapsed(), changed, last.busy) {
                 break;
             }
             tokio::time::sleep(SETTLE_POLL).await;
             let next = self.sight_once(app.clone(), options).await?;
-            let still = next.lines == last.lines && !next.busy;
+            let same = next.lines == last.lines;
+            let busy = next.busy;
             last = next;
-            if still && changed {
+            if super::settle::held_still(changed, same, busy) {
                 break;
             }
         }
@@ -786,11 +928,63 @@ impl Run {
         Ok(last)
     }
 
+    /// The live view after a turn's results (agent/live.rs): the newest frame of the window Flow
+    /// works in goes along only when it adds something. A frame is fetched only when one could go
+    /// (the text covers the window poorly, or a picture went before and this one may differ), so a
+    /// window the text covers well costs nothing. Returns a line for the user the first time Screen
+    /// Recording turns out to be off.
+    async fn attach_live(&mut self, blocks: &mut Vec<Value>, since: Duration) -> Option<String> {
+        if self.live.off {
+            return None;
+        }
+        let seen = self.seen.clone()?;
+        // A picture the model asked for (look) already goes with these results.
+        if blocks.iter().any(|b| b["content"].as_array().is_some_and(|c| c.iter().any(|p| p["type"] == "image"))) {
+            return None;
+        }
+        if !seen.coverage.poor() && self.live.last_sent.is_none() {
+            return None;
+        }
+        if super::live::private_now(self.uia().platform().secure_input(), &seen.app, &seen.bundle_id) {
+            return None;
+        }
+        let state = self.app.try_state::<crate::state::AppState>()?;
+        let started = std::time::Instant::now();
+        let got = self.live.frame(&state.engine, seen.pid, seen.window, since).await;
+        self.record(|t| t.reading += started.elapsed());
+        match got {
+            Ok(frame) => {
+                if let Some(why) = super::live::attach(false, seen.coverage, frame.hash, self.live.last_sent) {
+                    blocks.extend(super::live::blocks(&seen.title, &frame, why));
+                    self.live.last_sent = Some(frame.hash);
+                    self.record(|t| t.pictures += 1);
+                }
+                None
+            }
+            Err(code) if code == "screen_permission" => {
+                self.live.off = true;
+                (!std::mem::replace(&mut self.live.said, true)).then(|| NO_SCREEN_RECORDING.to_string())
+            }
+            // The window moved off screen, or no frame came in time: the text goes alone this turn.
+            Err(code) if code == "window_not_found" || code == "no_frame" => None,
+            Err(code) => {
+                log::info!("agent: the live view is off for this task ({code})");
+                self.live.off = true;
+                None
+            }
+        }
+    }
+
     /// After an action: what changed in the app since the last reading, or the whole new reading.
     async fn after_action(&mut self) -> String {
+        self.after_action_as(Settle::Full).await
+    }
+
+    /// `after_action`, waiting for the screen by `settle`'s rule (a hover reads once).
+    async fn after_action_as(&mut self, settle: Settle) -> String {
         let before = self.last.clone();
         let app = self.current.clone();
-        match self.read(app, true, SightOptions::default()).await {
+        match self.read_as(app, settle, SightOptions::default()).await {
             Ok(now) => {
                 let key = format!("pid:{}", now.app.pid);
                 let title = now.window.as_ref().map(|w| w.title.clone()).unwrap_or_default();
@@ -798,11 +992,11 @@ impl Run {
                     Some((k, t, lines)) if k == key && t == title => {
                         let changes = sight::changes(&lines, &now.lines);
                         self.big |= changes.is_big();
-                        if changes.is_big() { format!("The screen changed a lot. It now shows:\n{}", now.render()) } else { sight::describe(&changes, CHANGE_LINES) }
+                        if changes.is_big() { format!("The screen changed a lot. It now shows:\n{}", full_text(&now)) } else { change_text(sight::describe(&changes, CHANGE_LINES), &now) }
                     }
                     _ => {
                         self.big = true;
-                        format!("Now showing:\n{}", now.render())
+                        format!("Now showing:\n{}", full_text(&now))
                     }
                 }
             }
@@ -875,6 +1069,10 @@ impl Run {
     /// task's record). The card of a question about a field shows what the
     /// field holds; nothing else does (decision L37).
     async fn ask_card(&mut self, title: String, card: String, reason: String, app: Option<String>, allow_all: bool) -> bool {
+        if TEST_RUN.load(Ordering::SeqCst) {
+            log::info!("agent: perception test: \"{title}\" answered no");
+            return false;
+        }
         let request_id = format!("{}-ask-{}{}", self.plan_id, self.id_prefix(), self.steps);
         let queued = crate::approvals::task_request(&self.plan_id, self.origin, &request_id, &title, &card, app, allow_all);
         if crate::approvals::queue(&self.app).allowed_at_once(&queued) {
@@ -969,6 +1167,63 @@ impl Run {
         }
     }
 
+    /// Judges and runs a pointer action in app `pid`, then reports what changed. Each spot is judged
+    /// by the element under it, through the same `permitted` path as an action by id (L33, the queue,
+    /// Allow All); a drag is judged at both ends.
+    async fn pointer_act(&mut self, act: PointerAct, pid: i32, title: String, settle: Settle) -> (String, bool) {
+        let step = self.step(&title);
+        let uia = self.uia();
+        let described = act.clone();
+        let run = crate::uia::RunCtx::new(self.mode, &self.plan_id, self.stop.clone());
+        let started = std::time::Instant::now();
+        let targets = match Self::blocking(move || uia.in_run(run, || uia.describe_pointer(&described, pid))).await {
+            Ok(Ok(t)) => t,
+            Ok(Err(e)) => {
+                let (said, shown) = failure(&e);
+                self.end_step(&step, &title, "failed", Some(shown));
+                return (said, true);
+            }
+            Err(e) => return (e, true),
+        };
+        let mut permit = None;
+        for target in &targets {
+            match self.permitted(target, &title).await {
+                Ok(p) => permit = Some(p),
+                Err(why) => {
+                    self.end_step(&step, &title, "denied", Some(why.clone()));
+                    return (why, true);
+                }
+            }
+        }
+        let Some(permit) = permit else { return ("Nothing to act on there.".into(), true) };
+        let acting = started.elapsed();
+        let uia = self.uia();
+        let run = crate::uia::RunCtx::new(self.mode, &self.plan_id, self.stop.clone());
+        let started = std::time::Instant::now();
+        let done = Self::blocking(move || uia.in_run(run, || uia.pointer(&act, pid, &permit, None))).await;
+        let acting = acting + started.elapsed();
+        self.record(|t| t.acting += acting);
+        match done {
+            Ok(Ok(acted)) => {
+                let changes = self.after_action_as(settle).await;
+                self.end_step(&step, &title, "done", None);
+                // Flow's clicks go to the app, never through the person's pointer: some apps only take the real one.
+                let hint = if changes.starts_with("Nothing on screen changed") && acted.method != Some("accessibility") {
+                    "\nIf this app only takes clicks from the real pointer, Flow cannot click it there; use an element id or the keyboard instead."
+                } else {
+                    ""
+                };
+                (format!("{}\n{changes}{hint}", acted.message), false)
+            }
+            Ok(Err(e)) => {
+                let (said, shown) = failure(&e);
+                self.end_step(&step, &title, "failed", Some(shown));
+                (said, true)
+            }
+            Err(e) => (e, true),
+        }
+    }
+
     /// Runs one tool call and returns its result content (text, and pictures for `look`).
     async fn call(&mut self, call: &ToolCall) -> (Vec<Value>, bool) {
         // A task that came from a heard request does nothing while the screen
@@ -993,7 +1248,10 @@ impl Run {
                         // A full reading the model still has is not sent again, and a small change since it is sent as a change.
                         let last = self.last.clone();
                         let trims = self.trims;
-                        (text(screen_text(&mut self.shown, &last, more, trims, || seen.render())), false)
+                        let said = screen_text(&mut self.shown, &last, more, trims, || full_text(&seen));
+                        // A change list is shortened the same way as a full reading.
+                        let said = if said.starts_with("Changes since your last full reading:") { change_text(said, &seen) } else { said };
+                        (text(said), false)
                     }
                     Err(e) => {
                         // The model hears the error; the Agent screen shows the words meant for a person.
@@ -1051,7 +1309,7 @@ impl Run {
                             Ok(Ok(acted)) => {
                                 let now = self.read(Some(browser), true, SightOptions::default()).await;
                                 self.end_step(&step, &title, "done", None);
-                                let page = now.map(|s| s.render()).unwrap_or_else(|e| format!("(Reading it failed: {e})"));
+                                let page = now.map(|s| full_text(&s)).unwrap_or_else(|e| format!("(Reading it failed: {e})"));
                                 (text(format!("{}\n{page}", acted.message)), false)
                             }
                             Ok(Err(e)) => {
@@ -1142,6 +1400,26 @@ impl Run {
                 let (out, err) = self.act(Act::Scroll { direction, element, amount }, "Scrolling".into()).await;
                 (text(out), err)
             }
+            "click_at" | "drag" | "scroll_at" | "hover" => {
+                let Some(seen) = self.seen.clone() else {
+                    return (text("Read the screen first, so Flow knows which window the picture's pixels are in.".into()), true);
+                };
+                let act = match pointer_act_of(&call.name, &input, &seen.view()) {
+                    Ok(act) => act,
+                    Err(why) => return (text(why), true),
+                };
+                let title = match &act {
+                    PointerAct::Click { count: 2, .. } => "Double-clicking a point".to_string(),
+                    PointerAct::Click { button: Button::Right, .. } => "Right-clicking a point".to_string(),
+                    PointerAct::Click { .. } => "Clicking a point".to_string(),
+                    PointerAct::Drag { .. } => "Dragging".to_string(),
+                    PointerAct::Scroll { .. } => "Scrolling at a point".to_string(),
+                    PointerAct::Hover { .. } => "Pointing".to_string(),
+                };
+                let settle = super::settle::settle_for(&call.name);
+                let (out, err) = self.pointer_act(act, seen.pid, title, settle).await;
+                (text(out), err)
+            }
             "choose_menu" => {
                 let path: Vec<String> = input.get("path").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
                 if path.is_empty() {
@@ -1205,12 +1483,9 @@ impl Run {
                         self.end_step(&step, &format!("Opened {shown}"), "done", None);
                         match page {
                             Ok(seen) => {
-                                let key = format!("pid:{}", seen.app.pid);
-                                let title = seen.window.as_ref().map(|w| w.title.clone()).unwrap_or_default();
-                                self.current = Some(key.clone());
-                                self.last = Some((key, title, seen.lines.clone()));
+                                self.remember(&seen);
                                 self.big = true;
-                                (text(format!("{message} Now showing:\n{}", seen.render())), false)
+                                (text(format!("{message} Now showing:\n{}", full_text(&seen))), false)
                             }
                             Err(_) => (text(format!("{message} Read the screen (with the app's name) to see it.")), false),
                         }
@@ -1261,10 +1536,40 @@ impl Run {
             "look" => {
                 let step = self.step("Looking closely");
                 let element = str_arg(&input, "id").map(str::to_string);
+                let whole = element.is_none() && str_arg(&input, "app").is_none();
+                // The window Flow works in, when its text covers it: the live view's newest frame, with no
+                // capture and no text recognition (the text is in the model's readings already).
+                if whole
+                    && !self.live.off
+                    && let Some(seen) = self.seen.clone().filter(|s| !s.coverage.poor())
+                    && !super::live::private_now(self.uia().platform().secure_input(), &seen.app, &seen.bundle_id)
+                {
+                    let handle = self.app.clone();
+                    if let Some(state) = handle.try_state::<crate::state::AppState>()
+                        && let Ok(frame) = self.live.frame(&state.engine, seen.pid, seen.window, Duration::from_millis(400)).await
+                    {
+                        self.live.last_sent = Some(frame.hash);
+                        self.end_step(&step, "Looked", "done", None);
+                        return (
+                            vec![
+                                json!({ "type": "image", "source": { "type": "base64", "media_type": frame.mime, "data": frame.data } }),
+                                json!({ "type": "text", "text": format!("A live picture of {}, {}x{} pixels: its pixels are the coordinates of click_at, drag, scroll_at and hover. The window's words are in your readings.", seen.title, frame.width, frame.height) }),
+                            ],
+                            false,
+                        );
+                    }
+                }
                 let app = if element.is_some() { None } else { self.app_key(&input) };
+                // Text recognition only where the accessibility text does not reach: a picture or graph by id,
+                // or a window the text covers poorly. A whole window comes at the window picture's size.
+                let ocr = !whole || self.seen.as_ref().is_none_or(|s| s.coverage.poor());
+                let max_edge = match (&self.seen, whole) {
+                    (Some(seen), true) => seen.view().size.0.max(seen.view().size.1),
+                    _ => 1568,
+                };
                 let state = self.app.state::<UiaState>();
                 let _timed = Timed::acting(&self.timing);
-                match state.look(app, element, true).await {
+                match state.look_sized(app, element, ocr, max_edge).await {
                     Ok(result) => {
                         self.end_step(&step, "Looked", "done", None);
                         let mut content = Vec::new();
@@ -1368,6 +1673,36 @@ impl Run {
     }
 }
 
+/// A pointer tool's input as an action in screen points: x and y are pixels of the window picture
+/// (`view`), the live view and the @x,y places in the readings. A point outside the picture is refused.
+fn pointer_act_of(tool: &str, input: &Value, view: &crate::uia::perceive::View) -> Result<PointerAct, String> {
+    let (w, h) = view.size;
+    let point = |kx: &str, ky: &str| -> Result<(f64, f64), String> {
+        let (Some(x), Some(y)) = (input.get(kx).and_then(Value::as_f64), input.get(ky).and_then(Value::as_f64)) else {
+            return Err(format!("{tool} needs {kx} and {ky}, pixels of the window picture."));
+        };
+        view.to_screen(x, y).ok_or_else(|| format!("{x:.0}, {y:.0} is outside the window picture, which is {w}x{h} pixels."))
+    };
+    let lines = |key: &str| input.get(key).and_then(Value::as_i64).map_or(0, |n| n.clamp(-50, 50) as i32);
+    match tool {
+        "click_at" => {
+            let button = Button::parse(str_arg(input, "button").unwrap_or("left")).ok_or("button is left, right, or middle.")?;
+            let count = input.get("count").and_then(Value::as_u64).map_or(1, |n| n.clamp(1, 3) as u8);
+            Ok(PointerAct::Click { at: point("x", "y")?, button, count })
+        }
+        "drag" => Ok(PointerAct::Drag { from: point("from_x", "from_y")?, to: point("to_x", "to_y")? }),
+        "scroll_at" => {
+            let (dx, dy) = (lines("dx"), lines("dy"));
+            if dx == 0 && dy == 0 {
+                return Err("scroll_at needs dy or dx, in lines.".into());
+            }
+            Ok(PointerAct::Scroll { at: point("x", "y")?, dx, dy })
+        }
+        "hover" => Ok(PointerAct::Hover { at: point("x", "y")? }),
+        other => Err(format!("There is no tool called {other}.")),
+    }
+}
+
 /// The modes a judgment in a running task uses (lead decision L33): the mode and rules the task started with,
 /// and the mode and rules set now in Settings (`None`: no settings to read, so only the start counts). Every
 /// kind of step asks here: screen steps, browser steps, and Buddies' steps. `RunningModes::decide` takes the
@@ -1464,6 +1799,21 @@ impl ScreenModel {
         }
     }
 
+    /// Shows the paragraph being written as it streams (Claude streams it word by word).
+    fn set_partial(&mut self, sink: crate::code::anthropic::PartialSink) {
+        if let ScreenModel::Claude(c) = self {
+            c.set_partial(sink);
+        }
+    }
+
+    /// Whether pictures reach this model.
+    fn sees_pictures(&self) -> bool {
+        match self {
+            ScreenModel::Claude(_) => true,
+            ScreenModel::Other(c) => c.sees_pictures(),
+        }
+    }
+
     /// Goes on with another model of the same provider (a free one after a payment error).
     fn switch_model(&mut self, model: &str) {
         if let ScreenModel::Other(c) = self {
@@ -1487,7 +1837,7 @@ impl ScreenModel {
         }
     }
 
-    #[cfg(test)]
+    /// Trims old results in one batch, only when the history is large.
     fn tidy(&mut self) {
         match self {
             ScreenModel::Claude(c) => c.tidy(),
@@ -1498,6 +1848,17 @@ impl ScreenModel {
     async fn next(&mut self, on_text: &TextSink<'_>) -> Result<ModelTurn, String> {
         match self {
             ScreenModel::Claude(c) => c.next(on_text).await,
+            ScreenModel::Other(c) => c.next(on_text).await,
+        }
+    }
+
+    /// The next turn, with each tool call handed to `on_call` as soon as it is
+    /// whole while Claude's reply still streams (Agent speed). Other providers
+    /// give their calls at the end of the turn; the caller sends what
+    /// `on_call` did not get (`session::rest_of`), so every call runs once, in order.
+    async fn next_eager(&mut self, on_text: &TextSink<'_>, on_call: &CallSink<'_>) -> Result<ModelTurn, String> {
+        match self {
+            ScreenModel::Claude(c) => c.next_eager(on_text, on_call).await,
             ScreenModel::Other(c) => c.next(on_text).await,
         }
     }
@@ -1513,7 +1874,15 @@ impl ScreenModel {
                 let mut results = Vec::new();
                 let mut notes = Vec::new();
                 let mut pictures: Vec<(String, String)> = Vec::new();
+                // A picture the model asked for (look) is said so; a live view says what it is itself.
+                let mut asked = false;
                 for block in blocks {
+                    if block["type"] == "image" {
+                        if let (Some(mime), Some(data), true) = (block.pointer("/source/media_type").and_then(Value::as_str), block.pointer("/source/data").and_then(Value::as_str), sees) {
+                            pictures.push((mime.to_string(), data.to_string()));
+                        }
+                        continue;
+                    }
                     if block["type"] == "tool_result" {
                         let content = block["content"]
                             .as_array()
@@ -1525,6 +1894,7 @@ impl ScreenModel {
                                     let source = (part.pointer("/source/media_type").and_then(Value::as_str), part.pointer("/source/data").and_then(Value::as_str));
                                     match source {
                                         (Some(mime), Some(data)) if sees => {
+                                            asked = true;
                                             pictures.push((mime.to_string(), data.to_string()));
                                             Some("(The picture is in the next message.)".to_string())
                                         }
@@ -1546,7 +1916,12 @@ impl ScreenModel {
                 // One user message for the pictures and any notes, since some providers want turns to alternate.
                 let notes = notes.join("\n\n");
                 if !pictures.is_empty() {
-                    let caption = if notes.is_empty() { "The picture you asked for.".to_string() } else { format!("The picture you asked for.\n\n{notes}") };
+                    let caption = match (asked, notes.is_empty()) {
+                        (true, true) => "The picture you asked for.".to_string(),
+                        (true, false) => format!("The picture you asked for.\n\n{notes}"),
+                        // A live view: its own line comes first, so old ones can be found and dropped.
+                        (false, _) => notes.clone(),
+                    };
                     c.add_user_pictures(&caption, &pictures);
                 } else if !notes.is_empty() {
                     c.add_user_text(&notes);
@@ -1620,7 +1995,9 @@ async fn until_stopped(stop: &AtomicBool) {
 }
 
 /// The model's next turn, or None when Stop comes first: also while a
-/// Premium turn waits out a pacing answer, which ends at once.
+/// Premium turn waits out a pacing answer, which ends at once. The task loop
+/// races its own turn with Stop the same way (`run_task`).
+#[cfg(test)]
 async fn next_or_stop(conversation: &mut ScreenModel, on_text: &TextSink<'_>, stop: &AtomicBool) -> Option<Result<ModelTurn, String>> {
     tokio::select! {
         turn = conversation.next(on_text) => Some(turn),
@@ -1698,6 +2075,37 @@ fn go_on_free(choice: &mut crate::code::Choice, conversation: &mut ScreenModel, 
     choice.effort = None;
 }
 
+/// What the run's side of a turn did with the calls it was handed (Agent speed).
+#[derive(Default)]
+struct Ran {
+    /// One `tool_result` block per call, in the reply's order.
+    blocks: Vec<Value>,
+    /// The actions that ran, in order: true for one that worked.
+    outcomes: Vec<bool>,
+    /// The model called think_harder.
+    help: bool,
+    /// Why the rest of the turn waits, once something stopped it.
+    halted: Option<Halt>,
+    /// The task ends with this (Stop, or nobody at the computer).
+    ended: Option<String>,
+}
+
+/// The results to send back for a finished turn: one for each call the reply
+/// still holds, in order. A call that already ran while the reply streamed
+/// and was then dropped from it (a fallback model took the reply over, and
+/// the calls before it are not sent back) cannot get a result of its own:
+/// what it did is told in words after the results, so the model knows.
+fn answered_only(blocks: Vec<Value>, calls: &[ToolCall]) -> Vec<Value> {
+    let (kept, dropped): (Vec<Value>, Vec<Value>) = blocks.into_iter().partition(|b| calls.iter().any(|c| b["tool_use_id"].as_str() == Some(c.id.as_str())));
+    let mut out = kept;
+    if !dropped.is_empty() {
+        let done: Vec<String> =
+            dropped.iter().map(|b| b["content"].as_array().into_iter().flatten().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(" ")).filter(|t| !t.trim().is_empty()).collect();
+        out.push(json!({ "type": "text", "text": format!("Before another model took over your last reply, Flow had already run part of it. What happened:\n{}", done.join("\n")) }));
+    }
+    out
+}
+
 /// Why the rest of a turn's actions wait (Agent speed: several actions in one turn).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Halt {
@@ -1755,16 +2163,27 @@ pub(crate) async fn warm(http: &reqwest::Client, base_url: &str) {
 /// stopped. At the end, one line in the feed says where the time went, and
 /// the full record (numbers only) goes to the log.
 pub async fn run(app: AppHandle, start: TaskStart) -> Result<String, String> {
+    run_measured(app, start).await.0
+}
+
+/// `run`, also returning the task's timing record and its wall time (the perception test reads them).
+pub(crate) async fn run_measured(app: AppHandle, start: TaskStart) -> (Result<String, String>, Timing, Duration) {
     let started = std::time::Instant::now();
     let timing: Arc<Mutex<Timing>> = Arc::default();
     let plan_id = start.plan_id.clone();
     let out = run_task(app.clone(), start, timing.clone()).await;
+    // The live view ends with the task: the stream stops and its last frame is dropped.
+    if let Some(state) = app.try_state::<crate::state::AppState>() {
+        super::live::stop(&state.engine).await;
+    }
     let timing = timing.lock().unwrap_or_else(|p| p.into_inner()).clone();
     if !timing.turns.is_empty() {
         emit(&app, TaskEvent::Say { plan_id, text: timing.line(started.elapsed(), out.is_ok()) });
     }
     log::info!("agent: task timing {}", timing.record(started.elapsed()));
-    out
+    // Agent speed, one line a task: actions a minute and the median step latency.
+    log::info!("agent: task {}", timing.pace(started.elapsed()));
+    (out, timing, started.elapsed())
 }
 
 async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) -> Result<String, String> {
@@ -1784,11 +2203,26 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     let mut prompt = first_message(&start.goal, start.mode, &front.name, start.permission, &chrono_today());
     // What this Mac knows about the names in the task (D83): only those it mentions,
     // and to a cloud model only after the user says yes (idea 14).
-    let mentioned = state.knowledge.mentions(&start.goal);
-    let model = format!("{} on {}", choice.model, choice.name);
-    let target = crate::disclosure::Target { base_url: &choice.base_url, model: &model, scope: &start.plan_id, origin: start.origin };
-    for line in crate::disclosure::lines_for(&app, &mentioned, &target).await {
-        prompt.push_str(&format!("\n- {line}"));
+    // The perception test sends no personal details, and so asks nothing about them.
+    let mentioned = if TEST_RUN.load(Ordering::SeqCst) { Vec::new() } else { state.knowledge.mentions(&start.goal) };
+    // Agent speed: the question about them runs beside the task instead of before it. An answer that
+    // needs no question (an on-device model, a remembered answer, the Always or Never setting) comes at
+    // once and goes in the first message; otherwise the task starts without the items, and they join
+    // the next turn if the person allows them.
+    let mut disclosed = (!mentioned.is_empty()).then(|| {
+        let (app, base_url, model, scope, origin) = (app.clone(), choice.base_url.clone(), format!("{} on {}", choice.model, choice.name), start.plan_id.clone(), start.origin);
+        tauri::async_runtime::spawn(async move {
+            let target = crate::disclosure::Target { base_url: &base_url, model: &model, scope: &scope, origin };
+            crate::disclosure::lines_for(&app, &mentioned, &target).await
+        })
+    });
+    if let Some(handle) = disclosed.as_mut()
+        && let Ok(answered) = tokio::time::timeout(Duration::from_millis(50), handle).await
+    {
+        for line in answered.unwrap_or_default() {
+            prompt.push_str(&format!("\n- {line}"));
+        }
+        disclosed = None;
     }
     let settings = state.settings.get();
     // Drawing and web search are on unless turned off in Settings (draw.rs, web.rs); the tools stay listed so the cached prefix holds.
@@ -1810,7 +2244,47 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         pace_app.state::<TaskNotes>().pacing(&pace_plan, wait);
         emit(&pace_app, TaskEvent::Say { plan_id: pace_plan.clone(), text: crate::code::premium::pace_line(wait) });
     });
+    let mut run = Run {
+        app: app.clone(),
+        plan_id: start.plan_id.clone(),
+        label: String::new(),
+        mode: start.mode,
+        origin: start.origin,
+        permission: start.permission,
+        rules: start.rules,
+        stop: start.stop.clone(),
+        away: Arc::default(),
+        current: None,
+        last: None,
+        shown: Shown::on(),
+        trims: 0,
+        steps: 0,
+        timing: timing.clone(),
+        asked: 0,
+        big: false,
+        seen: None,
+        live: super::live::Live::default(),
+    };
+    // Agent speed: the front window's state goes with the request, so "what's on my screen?" is answered
+    // in the first turn instead of after a turn spent reading. Not FlowShip's own window, not a password
+    // app, and nothing while a password field has the keyboard; the same text read_screen would send.
+    if !front.name.is_empty()
+        && front.name != crate::brand::app_name()
+        && !super::live::private_now(run.uia().platform().secure_input(), &front.name, &front.id)
+        && let Ok(seen) = run.read(None, false, SightOptions::default()).await
+    {
+        let last = run.last.clone();
+        let now = screen_text(&mut run.shown, &last, false, 0, || full_text(&seen));
+        prompt.push_str(&format!("\n\nThe front window now (no need to read it again before acting):\n{now}"));
+    }
     let mut conversation = ScreenModel::open(http.clone(), key.clone(), &choice, &prompt).with_pace_notice(notice);
+    // Flow's words show in the notch as they are written, not a paragraph at a time.
+    {
+        let (typing_app, typing_plan) = (app.clone(), start.plan_id.clone());
+        conversation.set_partial(Arc::new(move |text: &str| emit(&typing_app, TaskEvent::Typing { plan_id: typing_plan.clone(), text: text.to_string() })));
+    }
+    // The live view goes to models that see pictures, and never in the perception test's old-form run.
+    run.live.off = !conversation.sees_pictures() || old_format();
     // What this task draws and finds on the web (draw.rs, web.rs).
     super::draw::begin(&start.plan_id, start.mode, &start.goal);
     let _web = super::web::Scope::begin(&start.plan_id, &start.goal);
@@ -1833,25 +2307,6 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
             }),
         );
     }
-    let mut run = Run {
-        app: app.clone(),
-        plan_id: start.plan_id.clone(),
-        label: String::new(),
-        mode: start.mode,
-        origin: start.origin,
-        permission: start.permission,
-        rules: start.rules,
-        stop: start.stop.clone(),
-        away: Arc::default(),
-        current: None,
-        last: None,
-        shown: Shown::on(),
-        trims: 0,
-        steps: 0,
-        timing: timing.clone(),
-        asked: 0,
-        big: false,
-    };
     // The Chrome extension's reading of each tab, and the addresses it has seen, belong to this task alone (idea 12).
     let _browser_task = crate::mcp::browser::TaskScope::begin(&start.plan_id, &start.goal);
 
@@ -1884,10 +2339,12 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     let mut answering = crate::code::declines::Answering::new(&choice.model);
     // A payment error asks once per task whether to go on with a free model (L21).
     let mut asked_free = false;
-    // A "no" to Buddies stands for the rest of the task.
-    let refused = AtomicBool::new(false);
+    // A "no" to Buddies stands for the rest of the task (and the perception test never starts them).
+    let refused = AtomicBool::new(TEST_RUN.load(Ordering::SeqCst));
     // Agent speed: step turns on the fast model, the strong one where it pays (flowship_core::model_pick::Steps).
-    let mut steps = Steps::start(flowship_core::model_pick::needs_plan(&start.goal));
+    // One model for the whole task, so the prompt cache hits from the second turn on; the strong model
+    // takes over after failures or think_harder, and keeps the task (Steps::one_model).
+    let mut steps = Steps::one_model();
     // Replies cut at the length limit with nothing to run, in a row.
     let mut cut = 0u32;
     // Replies that stopped before the task was done and were told to go on, in a row with no action between.
@@ -1905,14 +2362,124 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     };
     // Stopped by the person, or (a heard task) because nobody was at the computer.
     let stopped = |run: &Run| if run.away.load(Ordering::SeqCst) { super::runtime::AWAY.to_string() } else { "Stopped.".to_string() };
+    // Agent speed: the time from one action's end (or the task's start) to the next one's end.
+    let mut last_step = std::time::Instant::now();
     for _ in 0..MAX_TURNS {
         if run.stopped() {
             return Err(stopped(&run));
         }
         said.lock().unwrap_or_else(|p| p.into_inner()).1.clear();
+        // Trim the history before the turn, so calls that run while it streams know what the model still has.
+        conversation.tidy();
+        run.trims = conversation.trims();
         let tier = steps.tier();
         conversation.set_tier(&choice, tier);
-        let Some(turn) = next_or_stop(&mut conversation, &say, &start.stop).await else { return Err(stopped(&run)) };
+        let acted_before = calls > 0;
+        // Agent speed: each tool call runs as soon as its block is whole, while the rest of the reply
+        // still streams. The model's side hands calls over in the reply's order; the run's side runs
+        // them one by one in that order, under the same rules as before: the gate, a note first, the
+        // action limit, and the rest of the turn waits after a failure, a question, or a big change.
+        let (call_tx, mut call_rx) = tokio::sync::mpsc::unbounded_channel::<Early>();
+        let model_side = async {
+            let tx = call_tx;
+            let sent: Mutex<Vec<String>> = Mutex::default();
+            let sink = |early: Early| {
+                sent.lock().unwrap_or_else(|p| p.into_inner()).push(early.call.id.clone());
+                let _ = tx.send(early);
+            };
+            let turn = tokio::select! {
+                turn = conversation.next_eager(&say, &sink) => Some(turn),
+                () = until_stopped(&start.stop) => None,
+            };
+            if let Some(Ok(turn)) = &turn {
+                let sent = sent.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                for early in crate::code::session::rest_of(&turn.tool_calls, &turn.stop, &sent) {
+                    let _ = tx.send(early);
+                }
+            }
+            turn
+        };
+        let run_side = async {
+            let mut done = Ran::default();
+            while let Some(Early { call, stop, last }) = call_rx.recv().await {
+                if run.stopped() {
+                    done.ended = Some(stopped(&run));
+                    break;
+                }
+                // Tell Flow: the user is writing a note, which outranks this action (D89).
+                run.hold_for_note().await;
+                // Paused: the person is using the Mac (Watch mode) or said "wait" (`crate::converse`).
+                crate::converse::hold(&app, &task_id, &start.stop).await;
+                if run.stopped() {
+                    done.ended = Some(stopped(&run));
+                    break;
+                }
+                let (content, is_error) = if let Some(not_run) = gate(&stop, last, &call, done.halted) {
+                    (vec![json!({ "type": "text", "text": not_run })], true)
+                } else if crate::code::declines::declines_in(&call) {
+                    // The model wrote a decline into the call itself: it never runs, and the turn's judgement ends the task.
+                    done.halted = Some(Halt::Failed);
+                    (vec![json!({ "type": "text", "text": "Not run: this call reads as a refusal." })], true)
+                } else if notes.pending(&task_id) {
+                    // A note outranks what Flow planned before it read the note.
+                    (vec![json!({ "type": "text", "text": "Not run: the user sent a note before this ran. Read it first, then decide again." })], true)
+                } else if calls >= MAX_ACTIONS {
+                    (vec![json!({ "type": "text", "text": format!("Not run: this task reached its limit of {MAX_ACTIONS} actions. Say how far you got.") })], true)
+                } else if call.name == "think_harder" {
+                    done.help = true;
+                    (vec![json!({ "type": "text", "text": "Your next turn is thought out with more care." })], false)
+                } else if call.name == "call_buddies" {
+                    calls += 1;
+                    let parts = super::buddies::parts_of(call.input.as_ref().unwrap_or(&Value::Null));
+                    let measured = flowship_core::buddies::Measured { turns, input_tokens: usage.input_tokens, output_tokens: usage.output_tokens, first_turn_input: first_input };
+                    let verdict = flowship_core::buddies::plan(&parts, crate::device::buddy_limit(&settings), settings.buddies.enabled, Some(measured));
+                    let on_event = |e: BuddyEvent| emit_buddies(&app, &e);
+                    let note = || notes.pending(&task_id);
+                    let said = super::buddies::call(
+                        verdict,
+                        &start.plan_id,
+                        start.origin,
+                        &start.stop,
+                        &refused,
+                        &on_event,
+                        // Only the person's own Allow on this very question starts Buddies.
+                        |request| crate::approvals::ask_person(&app, request, crate::approvals::DEFAULT_WAIT),
+                        |split| buddies_work(&run, &choice, &key, &http, &prompt, split, &note, &buddy_usage),
+                    )
+                    .await;
+                    if run.stopped() {
+                        done.ended = Some(stopped(&run));
+                        break;
+                    }
+                    (vec![json!({ "type": "text", "text": said })], false)
+                } else {
+                    calls += 1;
+                    let asked = run.asked;
+                    run.big = false;
+                    let (content, is_error) = run.call(&call).await;
+                    run.record(|t| t.step(last_step.elapsed()));
+                    last_step = std::time::Instant::now();
+                    done.outcomes.push(!is_error);
+                    done.halted = halt_after(is_error, run.asked > asked, run.big);
+                    if run.away.load(Ordering::SeqCst) {
+                        done.ended = Some(stopped(&run));
+                        break;
+                    }
+                    (cap_content(content), is_error)
+                };
+                let mut block = json!({ "type": "tool_result", "tool_use_id": call.id, "content": content });
+                if is_error {
+                    block["is_error"] = json!(true);
+                }
+                done.blocks.push(block);
+            }
+            done
+        };
+        let (turn, ran) = tokio::join!(model_side, run_side);
+        if let Some(ended) = ran.ended {
+            return Err(ended);
+        }
+        let Some(turn) = turn else { return Err(stopped(&run)) };
         let turn = match turn {
             Ok(turn) => turn,
             // The person's own key could not pay for its model (L21): the task stops and says what they can do;
@@ -1948,6 +2515,16 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
             first_input = turn.usage.input_tokens;
         }
         run.record(|t| t.turn(turn.timing, if tier == Tier::Fast { "fast" } else { "strong" }, turn.usage, turn.tool_calls.len()));
+        log::info!(
+            "agent: turn {turns} on the {} model: first byte {} ms, {} ms in all, {} tokens in ({} from the cache, {} written to it), {} out",
+            if tier == Tier::Fast { "fast" } else { "strong" },
+            turn.timing.first_byte.as_millis(),
+            turn.timing.total.as_millis(),
+            turn.usage.input_tokens,
+            turn.usage.cache_read_tokens,
+            turn.usage.cache_write_tokens,
+            turn.usage.output_tokens
+        );
         // A reading sent before a trim is gone from the model's view (item 4).
         run.trims = conversation.trims();
         // Name the model that answered this turn; say so when the provider says its fallback answered.
@@ -1962,7 +2539,7 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         }
         // A decline ends the task plainly and is never sent again in other words (idea 5).
         let (last, whole) = said.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        match crate::code::declines::judge(&turn.stop, &turn.tool_calls, &whole, calls > 0, &choice.name, answering.model()) {
+        match crate::code::declines::judge(&turn.stop, &turn.tool_calls, &whole, acted_before, &choice.name, answering.model()) {
             crate::code::declines::Judgement::Declined(message) | crate::code::declines::Judgement::Nothing(message) => {
                 finish(usage);
                 return Err(message);
@@ -1978,12 +2555,12 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
             continue;
         }
         cut = 0;
-        if turn.tool_calls.is_empty() {
+        if turn.tool_calls.is_empty() && ran.blocks.is_empty() {
             // A note being written, or one that came in while Flow was wrapping up, gets its answer before the task ends.
             run.hold_for_note().await;
-            let late = notes.take(&task_id);
+            let late = notes.take_timed(&task_id);
             if !late.is_empty() {
-                conversation.add(vec![notes_block(&late)]);
+                conversation.add(vec![timed_notes_block(&late)]);
                 continue;
             }
             // "Tell me to keep going" is not an ending: the user asked for the whole task, so Flow goes on.
@@ -2001,79 +2578,24 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
             return Ok(if last.trim().is_empty() { "Done.".into() } else { last });
         }
         early = 0;
-        let mut blocks = Vec::with_capacity(turn.tool_calls.len());
-        // Several actions in one turn: they run in order until one fails, asks the person, or changes the screen a lot.
-        let mut halted: Option<Halt> = None;
-        let mut outcomes: Vec<bool> = Vec::new();
-        let mut help = false;
-        let count = turn.tool_calls.len();
-        for (index, call) in turn.tool_calls.iter().enumerate() {
-            if run.stopped() {
-                return Err(stopped(&run));
-            }
-            // Tell Flow: the user is writing a note, which outranks this action (D89).
-            run.hold_for_note().await;
-            // Paused: the person is using the Mac (Watch mode) or said "wait" (`crate::converse`).
-            crate::converse::hold(&app, &task_id, &start.stop).await;
-            if run.stopped() {
-                return Err(stopped(&run));
-            }
-            let (content, is_error) = if let Some(not_run) = gate(&turn.stop, index + 1 == count, call, halted) {
-                (vec![json!({ "type": "text", "text": not_run })], true)
-            } else if notes.pending(&task_id) {
-                // A note outranks what Flow planned before it read the note.
-                (vec![json!({ "type": "text", "text": "Not run: the user sent a note before this ran. Read it first, then decide again." })], true)
-            } else if calls >= MAX_ACTIONS {
-                (vec![json!({ "type": "text", "text": format!("Not run: this task reached its limit of {MAX_ACTIONS} actions. Say how far you got.") })], true)
-            } else if call.name == "think_harder" {
-                help = true;
-                (vec![json!({ "type": "text", "text": "Your next turn is thought out with more care." })], false)
-            } else if call.name == "call_buddies" {
-                calls += 1;
-                let parts = super::buddies::parts_of(call.input.as_ref().unwrap_or(&Value::Null));
-                let measured = flowship_core::buddies::Measured { turns, input_tokens: usage.input_tokens, output_tokens: usage.output_tokens, first_turn_input: first_input };
-                let verdict = flowship_core::buddies::plan(&parts, crate::device::buddy_limit(&settings), settings.buddies.enabled, Some(measured));
-                let on_event = |e: BuddyEvent| emit_buddies(&app, &e);
-                let note = || notes.pending(&task_id);
-                let said = super::buddies::call(
-                    verdict,
-                    &start.plan_id,
-                    start.origin,
-                    &start.stop,
-                    &refused,
-                    &on_event,
-                    // Only the person's own Allow on this very question starts Buddies.
-                    |request| crate::approvals::ask_person(&app, request, crate::approvals::DEFAULT_WAIT),
-                    |split| buddies_work(&run, &choice, &key, &http, &prompt, split, &note, &buddy_usage),
-                )
-                .await;
-                if run.stopped() {
-                    return Err(stopped(&run));
-                }
-                (vec![json!({ "type": "text", "text": said })], false)
-            } else {
-                calls += 1;
-                let asked = run.asked;
-                run.big = false;
-                let (content, is_error) = run.call(call).await;
-                outcomes.push(!is_error);
-                halted = halt_after(is_error, run.asked > asked, run.big);
-                if run.away.load(Ordering::SeqCst) {
-                    return Err(stopped(&run));
-                }
-                (cap_content(content), is_error)
-            };
-            let mut block = json!({ "type": "tool_result", "tool_use_id": call.id, "content": content });
-            if is_error {
-                block["is_error"] = json!(true);
-            }
-            blocks.push(block);
-        }
-        steps.after(&outcomes, help);
+        steps.after(&ran.outcomes, ran.help);
         run.record(|t| t.switches = steps.switches);
-        let came = notes.take(&task_id);
+        // Results only for the calls the reply still holds (a fallback model drops the ones before it).
+        let mut blocks = answered_only(ran.blocks, &turn.tool_calls);
+        if let Some(line) = run.attach_live(&mut blocks, last_step.elapsed()).await {
+            tell(&line);
+        }
+        let came = notes.take_timed(&task_id);
         if !came.is_empty() {
-            blocks.push(notes_block(&came));
+            blocks.push(timed_notes_block(&came));
+        }
+        // The person answered the question about what this Mac knows: what they allowed goes along now.
+        if let Some(answered) = disclosed.as_mut().and_then(futures_util::FutureExt::now_or_never) {
+            disclosed = None;
+            let lines = answered.unwrap_or_default();
+            if !lines.is_empty() {
+                blocks.push(json!({ "type": "text", "text": format!("What this Mac knows about names in the task (the user allowed sending it):\n{}", lines.iter().map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n")) }));
+            }
         }
         conversation.add(blocks);
     }
@@ -2115,6 +2637,9 @@ impl Run {
             timing: Arc::default(),
             asked: 0,
             big: false,
+            seen: None,
+            // Buddies share the screen; the live view is Flow's own.
+            live: super::live::Live { off: true, ..Default::default() },
         }
     }
 }
@@ -3592,6 +4117,94 @@ mod tests {
         assert!(asked && ran.is_err(), "the stricter mode set now decides");
     }
 
+    /// Skydive act: the pointer tools take pixels of the window picture and act at the screen points under them.
+    #[test]
+    fn skydive_act_coordinates_map_from_the_picture_to_the_screen() {
+        let view = crate::uia::perceive::View::of_window([200.0, 100.0, 1440.0, 900.0], crate::uia::perceive::LONG_EDGE);
+        let click = pointer_act_of("click_at", &json!({ "x": 512, "y": 320 }), &view).unwrap();
+        assert_eq!(click, PointerAct::Click { at: (920.0, 550.0), button: Button::Left, count: 1 }, "the picture's middle is the window's middle");
+        let double = pointer_act_of("click_at", &json!({ "x": 0, "y": 0, "count": 2, "button": "right" }), &view).unwrap();
+        assert_eq!(double, PointerAct::Click { at: (200.0, 100.0), button: Button::Right, count: 2 });
+        let drag = pointer_act_of("drag", &json!({ "from_x": 0, "from_y": 0, "to_x": 1024, "to_y": 640 }), &view).unwrap();
+        assert_eq!(drag, PointerAct::Drag { from: (200.0, 100.0), to: (1640.0, 1000.0) });
+        assert_eq!(
+            pointer_act_of("scroll_at", &json!({ "x": 10, "y": 10, "dy": 99 }), &view).unwrap(),
+            PointerAct::Scroll { at: (200.0 + 10.0 * 1440.0 / 1024.0, 100.0 + 10.0 * 1440.0 / 1024.0), dx: 0, dy: 50 }
+        );
+        assert!(pointer_act_of("scroll_at", &json!({ "x": 10, "y": 10 }), &view).is_err(), "a scroll needs lines");
+        assert!(pointer_act_of("click_at", &json!({ "x": 1100, "y": 10 }), &view).unwrap_err().contains("outside the window picture, which is 1024x640"));
+        assert!(pointer_act_of("hover", &json!({ "x": 5 }), &view).is_err());
+        assert!(pointer_act_of("click_at", &json!({ "x": 1, "y": 1, "button": "thumb" }), &view).is_err());
+    }
+
+    /// Skydive speed: calls handed over while the reply streams run one by one, in the reply's
+    /// order, and the gate still stops the rest of the turn after a failure; the last call of a
+    /// cut reply never runs. This is the run's side of `run_task`, driven by a scripted stream.
+    #[test]
+    fn skydive_speed_streamed_calls_run_in_order_and_stop_at_the_first_failure() {
+        let rt = runtime();
+        let call = |id: &str, ok: bool| ToolCall { id: id.into(), name: if ok { "click".into() } else { "fails".into() }, input: Ok(json!({ "id": id })) };
+        let run_script = |items: Vec<Early>| -> Vec<(String, String, Duration)> {
+            rt.block_on(async move {
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Early>();
+                let began = std::time::Instant::now();
+                // The model's side: one call every 30 ms, as a stream would hand them over.
+                let model = async move {
+                    for item in items {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        let _ = tx.send(item);
+                    }
+                };
+                // The run's side: runs each call when it comes, under the turn's gate.
+                let runs = async {
+                    let mut halted = None;
+                    let mut out = Vec::new();
+                    while let Some(Early { call, stop, last }) = rx.recv().await {
+                        let said = match gate(&stop, last, &call, halted) {
+                            Some(not_run) => not_run,
+                            None => {
+                                let failed = call.name == "fails";
+                                halted = halt_after(failed, false, false);
+                                if failed { "failed".to_string() } else { "ran".to_string() }
+                            }
+                        };
+                        out.push((call.id.clone(), said, began.elapsed()));
+                    }
+                    out
+                };
+                tokio::join!(model, runs).1
+            })
+        };
+        let early = |c: ToolCall, stop: Stop, last: bool| Early { call: c, stop, last };
+        let out = run_script(vec![early(call("a", true), Stop::ToolUse, false), early(call("b", true), Stop::ToolUse, false), early(call("c", true), Stop::ToolUse, true)]);
+        assert_eq!(out.iter().map(|o| (o.0.as_str(), o.1.as_str())).collect::<Vec<_>>(), [("a", "ran"), ("b", "ran"), ("c", "ran")]);
+        assert!(out[0].2 < Duration::from_millis(60), "the first call runs before the reply ends ({:?})", out[0].2);
+        let out = run_script(vec![early(call("a", true), Stop::ToolUse, false), early(call("b", false), Stop::ToolUse, false), early(call("c", true), Stop::ToolUse, true)]);
+        assert_eq!(out[1].1, "failed");
+        assert!(out[2].1.starts_with("Not run: an earlier action in this turn failed"), "{:?}", out[2].1);
+        let out = run_script(vec![early(call("a", true), Stop::ToolUse, false), early(call("b", true), Stop::MaxTokens, true)]);
+        assert_eq!(out[0].1, "ran");
+        assert!(out[1].1.starts_with("This call was cut off"), "{:?}", out[1].1);
+    }
+
+    /// A call that ran while the reply streamed and was then dropped by a fallback model gets no
+    /// result of its own (the API would refuse it); the model reads what it did in words instead.
+    #[test]
+    fn skydive_speed_a_call_dropped_by_a_fallback_is_told_in_words() {
+        let kept = ToolCall { id: "c".into(), name: "click".into(), input: Ok(json!({})) };
+        let blocks = vec![
+            json!({ "type": "tool_result", "tool_use_id": "a", "content": [{ "type": "text", "text": "Pressed \"Next\" in Safari." }] }),
+            json!({ "type": "tool_result", "tool_use_id": "c", "content": [{ "type": "text", "text": "ran" }] }),
+        ];
+        let out = answered_only(blocks.clone(), std::slice::from_ref(&kept));
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["tool_use_id"], "c", "results first, for the calls the reply holds");
+        assert_eq!(out[1]["type"], "text");
+        assert!(out[1]["text"].as_str().unwrap().contains("Pressed \"Next\" in Safari."));
+        let all = vec![ToolCall { id: "a".into(), ..kept.clone() }, kept];
+        assert_eq!(answered_only(blocks.clone(), &all), blocks, "nothing changes when every call is still there");
+    }
+
     /// Blocker 2: an action's result lists at most CHANGE_LINES changed lines
     /// and tells the model to read the screen for the rest; that reading must
     /// bring every changed line the model has not seen.
@@ -3946,6 +4559,15 @@ mod tests {
         assert_eq!(notes.take("p1"), vec!["wait, undo that".to_string(), "then do problem 4".to_string()]);
         assert!(!notes.pending("p1") && notes.take("p1").is_empty());
         let block = notes_block(&["wait, undo that".to_string()]);
+        // Notes reach the model as text with the local time each came, a spoken one as its transcript.
+        notes.add(None, "use the red one").unwrap();
+        let timed = notes.take_timed("p1");
+        assert_eq!(timed.len(), 1);
+        assert_eq!(timed[0].1.len(), 8, "hh:mm:ss: {:?}", timed[0].1);
+        let said = timed_notes_block(&timed)["text"].as_str().unwrap().to_string();
+        assert!(said.starts_with(&format!("Note from the user at {}, sent while you work: \"use the red one\"", timed[0].1)), "{said}");
+        let two = timed_notes_block(&[("a".into(), "10:00:01".into()), ("b".into(), "10:00:05".into())]);
+        assert!(two["text"].as_str().unwrap().contains("- 10:00:01: \"a\"\n- 10:00:05: \"b\""));
         assert!(block["text"].as_str().unwrap().starts_with("Note from the user, sent while you work: \"wait, undo that\""));
         notes.close("p1");
         assert!(notes.add(None, "anyone?").is_err());

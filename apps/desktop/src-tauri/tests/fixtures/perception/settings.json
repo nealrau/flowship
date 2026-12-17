@@ -1,0 +1,3626 @@
+{
+"synthetic": true,
+"note": "Synthetic tree shaped like a real one; no personal content.",
+"app": {
+"name": "System Settings",
+"bundle_id": "com.apple.systempreferences",
+"pid": 4242
+},
+"window": {
+"title": "Appearance",
+"frame": [
+300.0,
+100.0,
+780.0,
+640.0
+]
+},
+"nodes": [
+{
+"depth": 0,
+"role": "AXWindow",
+"subrole": "AXStandardWindow",
+"title": "Appearance",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300.0,
+100.0,
+780.0,
+640.0
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 1,
+"role": "AXButton",
+"subrole": "AXCloseButton",
+"title": "",
+"description": "close",
+"placeholder": "",
+"value": null,
+"frame": [
+310,
+112,
+14,
+14
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 1,
+"role": "AXButton",
+"subrole": "AXMinimizeButton",
+"title": "",
+"description": "minimize",
+"placeholder": "",
+"value": null,
+"frame": [
+330,
+112,
+14,
+14
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 1,
+"role": "AXButton",
+"subrole": "AXFullScreenButton",
+"title": "",
+"description": "zoom",
+"placeholder": "",
+"value": null,
+"frame": [
+350,
+112,
+14,
+14
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 1,
+"role": "AXSplitGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+100,
+780,
+640
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXTextField",
+"subrole": "AXSearchField",
+"title": "",
+"description": "",
+"placeholder": "Search",
+"value": "",
+"frame": [
+310,
+140,
+200,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXConfirm"
+],
+"selected": false,
+"value_settable": true
+},
+{
+"depth": 2,
+"role": "AXScrollArea",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+170,
+220,
+570
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 3,
+"role": "AXOutline",
+"subrole": "",
+"title": "",
+"description": "Sidebar",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+170,
+220,
+570
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+175,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+175,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Apple Account",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+179,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Apple Account",
+"frame": [
+330,
+175,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+203,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+203,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Family",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+207,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Family",
+"frame": [
+330,
+203,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+231,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+231,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Wi-Fi",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+235,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Wi-Fi",
+"frame": [
+330,
+231,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+259,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+259,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Bluetooth",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+263,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Bluetooth",
+"frame": [
+330,
+259,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+287,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+287,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Network",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+291,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Network",
+"frame": [
+330,
+287,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+315,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+315,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "VPN",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+319,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "VPN",
+"frame": [
+330,
+315,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+343,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+343,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Battery",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+347,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Battery",
+"frame": [
+330,
+343,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+371,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+371,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "General",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+375,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "General",
+"frame": [
+330,
+371,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+399,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+399,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Accessibility",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+403,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Accessibility",
+"frame": [
+330,
+399,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+427,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": true,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+427,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Appearance",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+431,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Appearance",
+"frame": [
+330,
+427,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+455,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+455,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Apple Intelligence & Siri",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+459,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Apple Intelligence & Siri",
+"frame": [
+330,
+455,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+483,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+483,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Control Center",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+487,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Control Center",
+"frame": [
+330,
+483,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+511,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+511,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Desktop & Dock",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+515,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Desktop & Dock",
+"frame": [
+330,
+511,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+539,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+539,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Displays",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+543,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Displays",
+"frame": [
+330,
+539,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+567,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+567,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Screen Saver",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+571,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Screen Saver",
+"frame": [
+330,
+567,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+595,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+595,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Spotlight",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+599,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Spotlight",
+"frame": [
+330,
+595,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+623,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+623,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Wallpaper",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+627,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Wallpaper",
+"frame": [
+330,
+623,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+651,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+651,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Notifications",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+655,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Notifications",
+"frame": [
+330,
+651,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+679,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+679,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Sound",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+683,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Sound",
+"frame": [
+330,
+679,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+707,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+707,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Focus",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+711,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Focus",
+"frame": [
+330,
+707,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+735,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+735,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Screen Time",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+739,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Screen Time",
+"frame": [
+330,
+735,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+763,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+763,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Lock Screen",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+767,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Lock Screen",
+"frame": [
+330,
+763,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+791,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+791,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Privacy & Security",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+795,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Privacy & Security",
+"frame": [
+330,
+791,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+819,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+819,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Touch ID & Password",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+823,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Touch ID & Password",
+"frame": [
+330,
+819,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+847,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+847,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Users & Groups",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+851,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Users & Groups",
+"frame": [
+330,
+847,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+875,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+875,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Internet Accounts",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+879,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Internet Accounts",
+"frame": [
+330,
+875,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+903,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+903,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Game Center",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+907,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Game Center",
+"frame": [
+330,
+903,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+931,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+931,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "iCloud",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+935,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "iCloud",
+"frame": [
+330,
+931,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+959,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+959,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Wallet & Apple Pay",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+963,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Wallet & Apple Pay",
+"frame": [
+330,
+959,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+987,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+987,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Keyboard",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+991,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Keyboard",
+"frame": [
+330,
+987,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+1015,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+1015,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Trackpad",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+1019,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Trackpad",
+"frame": [
+330,
+1015,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+1043,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+1043,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Printers & Scanners",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+1047,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Printers & Scanners",
+"frame": [
+330,
+1043,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+1071,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+1071,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Game Controllers",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+1075,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Game Controllers",
+"frame": [
+330,
+1071,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRow",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+1099,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXCell",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+300,
+1099,
+220,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXImage",
+"subrole": "",
+"title": "",
+"description": "Developer",
+"placeholder": "",
+"value": null,
+"frame": [
+306,
+1103,
+20,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Developer",
+"frame": [
+330,
+1099,
+180,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+520,
+100,
+560,
+640
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 3,
+"role": "AXHeading",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "1",
+"frame": [
+540,
+140,
+300,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Appearance",
+"frame": [
+540,
+140,
+300,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 3,
+"role": "AXScrollArea",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+520,
+180,
+560,
+560
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Appearance",
+"frame": [
+540,
+190,
+500,
+22
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "Light",
+"description": "",
+"placeholder": "",
+"value": "1",
+"frame": [
+540,
+218,
+480,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "Dark",
+"description": "",
+"placeholder": "",
+"value": "0",
+"frame": [
+540,
+248,
+480,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "Auto",
+"description": "",
+"placeholder": "",
+"value": "0",
+"frame": [
+540,
+278,
+480,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Accent color",
+"frame": [
+540,
+308,
+500,
+22
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXPopUpButton",
+"subrole": "",
+"title": "Highlight color",
+"description": "",
+"placeholder": "",
+"value": "Accent Color",
+"frame": [
+540,
+336,
+480,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": true
+},
+{
+"depth": 4,
+"role": "AXPopUpButton",
+"subrole": "",
+"title": "Sidebar icon size",
+"description": "",
+"placeholder": "",
+"value": "Medium",
+"frame": [
+540,
+366,
+480,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": true
+},
+{
+"depth": 4,
+"role": "AXCheckBox",
+"subrole": "",
+"title": "Allow wallpaper tinting in windows",
+"description": "",
+"placeholder": "",
+"value": "1",
+"frame": [
+540,
+396,
+480,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": true
+},
+{
+"depth": 4,
+"role": "AXPopUpButton",
+"subrole": "",
+"title": "Show scroll bars",
+"description": "",
+"placeholder": "",
+"value": "Automatically based on mouse or trackpad",
+"frame": [
+540,
+426,
+480,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": true
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Click in the scroll bar to",
+"frame": [
+540,
+456,
+500,
+22
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "Jump to the next page",
+"description": "",
+"placeholder": "",
+"value": "1",
+"frame": [
+540,
+484,
+480,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "Jump to the spot that's clicked",
+"description": "",
+"placeholder": "",
+"value": "0",
+"frame": [
+540,
+514,
+480,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "",
+"description": "Multicolor",
+"placeholder": "",
+"value": "1",
+"frame": [
+540,
+544,
+24,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "",
+"description": "Blue",
+"placeholder": "",
+"value": "0",
+"frame": [
+570,
+544,
+24,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "",
+"description": "Purple",
+"placeholder": "",
+"value": "0",
+"frame": [
+600,
+544,
+24,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "",
+"description": "Pink",
+"placeholder": "",
+"value": "0",
+"frame": [
+630,
+544,
+24,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "",
+"description": "Red",
+"placeholder": "",
+"value": "0",
+"frame": [
+660,
+544,
+24,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "",
+"description": "Orange",
+"placeholder": "",
+"value": "0",
+"frame": [
+690,
+544,
+24,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "",
+"description": "Yellow",
+"placeholder": "",
+"value": "0",
+"frame": [
+720,
+544,
+24,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "",
+"description": "Green",
+"placeholder": "",
+"value": "0",
+"frame": [
+750,
+544,
+24,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "",
+"description": "Graphite",
+"placeholder": "",
+"value": "0",
+"frame": [
+780,
+544,
+24,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Your Mac can change between light and dark appearance automatically during the day.",
+"frame": [
+540,
+584,
+500,
+40
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Your Mac can change between light and dark appearance automatically during the day.",
+"frame": [
+540,
+628,
+500,
+40
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Your Mac can change between light and dark appearance automatically during the day.",
+"frame": [
+540,
+672,
+500,
+40
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Your Mac can change between light and dark appearance automatically during the day.",
+"frame": [
+540,
+716,
+500,
+40
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Your Mac can change between light and dark appearance automatically during the day.",
+"frame": [
+540,
+760,
+500,
+40
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Your Mac can change between light and dark appearance automatically during the day.",
+"frame": [
+540,
+804,
+500,
+40
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Your Mac can change between light and dark appearance automatically during the day.",
+"frame": [
+540,
+848,
+500,
+40
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Your Mac can change between light and dark appearance automatically during the day.",
+"frame": [
+540,
+892,
+500,
+40
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXButton",
+"subrole": "AXHelpButton",
+"title": "Help",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+980,
+700,
+80,
+24
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+}
+]
+}

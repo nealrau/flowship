@@ -479,7 +479,8 @@ function Chat({ entries, open, hint, onOpenSource }: { entries: ChatEntry[]; ope
           case 'flow':
             return (
               <li key={e.key} className="max-w-[92%] text-[13px] leading-5 text-white">
-                <RichText text={e.text} reveal={e.key === last} />
+                {/* A line Flow is still writing grows in place, with the writing dot after its last word. */}
+                <RichText text={e.text} streaming={Boolean(e.streaming)} reveal={e.key === last || Boolean(e.streaming)} />
               </li>
             );
           case 'step':

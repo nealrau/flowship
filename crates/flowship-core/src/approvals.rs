@@ -93,6 +93,9 @@ pub enum Choice {
     Deny,
     /// Allow this request and every later one with the same `scope`.
     AllowAll,
+    /// Allow this request, and keep the answer: the asker saves it (a disclosure question:
+    /// "Always for Anthropic"). The queue settles it as one Allow.
+    AllowAlways,
 }
 
 impl Choice {
@@ -102,6 +105,7 @@ impl Choice {
             Choice::Allow => "allow",
             Choice::Deny => "deny",
             Choice::AllowAll => "allowAll",
+            Choice::AllowAlways => "allowAlways",
         }
     }
 
@@ -110,6 +114,7 @@ impl Choice {
             "allow" => Some(Choice::Allow),
             "deny" => Some(Choice::Deny),
             "allowAll" | "allow_all" => Some(Choice::AllowAll),
+            "allowAlways" => Some(Choice::AllowAlways),
             _ => None,
         }
     }
@@ -218,7 +223,8 @@ impl Queue {
         let request = self.waiting.remove(at);
         match choice {
             Choice::Deny => vec![(request.id, Outcome::Denied)],
-            Choice::Allow => vec![(request.id, Outcome::Allowed)],
+            // The asker keeps "always" itself, and only when it offered it; here it is one Allow.
+            Choice::Allow | Choice::AllowAlways => vec![(request.id, Outcome::Allowed)],
             // A request that does not offer Allow All, and every heard request
             // (it never offers it): one Allow, and nothing is kept.
             Choice::AllowAll if !request.offers_allow_all() || !request.scope.standing() => vec![(request.id, Outcome::Allowed)],
@@ -288,6 +294,20 @@ pub struct Pushed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Always for <provider>" settles one request, as Allow; the asker keeps the answer itself.
+    #[test]
+    fn notch_speed_allow_always_settles_only_its_own_request() {
+        assert_eq!(Choice::parse("allowAlways"), Some(Choice::AllowAlways));
+        assert_eq!(Choice::AllowAlways.id(), "allowAlways");
+        let mut q = Queue::default();
+        let mut a = req("a", "task-1");
+        a.choices = vec![Choice::Allow, Choice::Deny, Choice::AllowAlways];
+        q.push(a, 0);
+        q.push(req("b", "task-1"), 0);
+        assert_eq!(q.answer("a", Choice::AllowAlways, 1), vec![("a".to_string(), Outcome::Allowed)]);
+        assert_eq!(q.push(req("c", "task-1"), 2).outcome, None, "nothing else in the task is allowed by it");
+    }
 
     fn req(id: &str, scope: &str) -> Request {
         Request {

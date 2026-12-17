@@ -419,13 +419,32 @@ export interface ActionLogEntry {
   client?: string;
 }
 
+/** One move of the real pointer, as the sprite follows it (crates/flowship-core/src/motion.rs). */
+export interface CursorGlide {
+  fromX: number;
+  fromY: number;
+  /** How long it takes, in milliseconds. */
+  ms: number;
+  /** When it started, in milliseconds since 1970. */
+  startedAt: number;
+  /** The start velocity times the duration, in points (a new target mid-move). */
+  carryX: number;
+  carryY: number;
+}
+
 /** Drives the Agent overlay (route /overlay): Flow's pixel cursor and, in Watch mode, the yellow screen ring. Screen coordinates in points, origin top-left of the main display. */
 export interface AgentVisual {
   active: boolean;
   mode: AgentExecution;
   /** Short status near the cursor ("Opening the App Store"). */
   label?: string;
-  cursor?: { x: number; y: number; action: 'move' | 'point' | 'click' | 'think' };
+  cursor?: {
+    x: number;
+    y: number;
+    action: 'move' | 'point' | 'click' | 'think';
+    /** Flow moves the real pointer on this plan (Watch mode): the sprite follows it in lockstep, from the same point, on the same curve, from the same moment. */
+    glide?: CursorGlide;
+  };
   /** The window or element Flow is working on, when known. */
   target?: { x: number; y: number; width: number; height: number };
   /** Set when another agent is driving Flow through MCP; the ring's label names it ("Claude Code is using Flow"). */
@@ -585,6 +604,8 @@ export type AgentTaskEvent =
   | { kind: 'ask'; planId: string; requestId: string; title: string; reason: string }
   /** The user sent Flow a note while it works ("wait, undo that"). */
   | { kind: 'note'; planId: string; text: string }
+  /** The paragraph Flow is writing now, so far, as it streams; its 'say' follows with the whole of it. */
+  | { kind: 'typing'; planId: string; text: string }
   | { kind: 'done'; planId: string; ok: boolean; text: string }
   /** The web pages the answer rests on, sent just before it ends (src-tauri agent/web.rs). */
   | { kind: 'sources'; planId: string; sources: WebSource[] };

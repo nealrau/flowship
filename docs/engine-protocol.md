@@ -247,6 +247,25 @@ Captures one window with ScreenCaptureKit (only that window, so Flow's overlay i
 
 Result: `{ frame, image: { mime_type, width, height, data }, ocr?: [{ text, frame, confidence }], latencyMs }`. `frame` is the captured area in screen points; `data` is a base64 JPEG; OCR frames are in screen points (Vision's boxes are approximate). Errors: `screen_permission` (Screen Recording is missing), `window_not_found`, `look_failed`.
 
+### screen.liveStart, screen.liveFrame, screen.liveStop
+
+Flow's live view while a screen task runs (`agent/live.rs`): one window captured continuously with an SCStream at a low rate, already scaled to the picture the model sees, keeping only the newest frame in memory (never on disk). Only that window is captured, so Flow's overlay is never in it.
+
+`screen.liveStart` points the stream at a window, or keeps it when it already shows that window at that size.
+
+| Param | Type | Default |
+|---|---|---|
+| `pid` | int | required: the window's process |
+| `frame` | `[x, y, width, height]` | required: the window's frame in screen points, to pick the window |
+| `width`, `height` | int | `1024`, `640`: the picture's size in pixels (the window picture, long edge 1024 or less) |
+| `fps` | number | `3` (0.5 to 8) |
+
+Result: `{ running, changed }`; `changed` is true when the stream started or moved to another window. Errors: `screen_permission`, `window_not_found`.
+
+`screen.liveFrame` returns the newest frame, waiting up to `waitMs` (default 400) for one at most `maxAgeMs` old (default 60000); `quality` is the JPEG quality (default 0.6). Result: `{ mime_type, width, height, data, ageMs, hash, frame }`: `data` is a base64 JPEG, `hash` a 64-bit difference hash in hex (frames that look alike differ in few bits), `frame` the window in screen points. Error: `no_frame`.
+
+`screen.liveStop`: no params. Stops the stream and drops its frame. Result: `{ running: false }`.
+
 ### llm.status
 
 No params. Result: `{ availability, reason?, contextSize }` with `availability` as in `hello.appleIntelligence`.

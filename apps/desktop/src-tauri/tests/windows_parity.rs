@@ -228,6 +228,22 @@ const SEE_AND_ACT: &[Row] = &[
         "Ghost mode tells a window the run opened from one that was already open by the app's window list before and after File > New (builder-ghost, decision L36). The default answers that it cannot list them, so on Windows no window is taken as the run's own: a menu command that acts on a window is then refused unless the window holds a field the run typed into. It waits for the app's top-level windows to be returned here.",
     ),
     not_yet(
+        "element_at",
+        "Flow's own pointer (click_at, drag, scroll_at, hover) judges each point by the element under it. The default answers that it cannot tell, so on Windows every pointer action is refused before anything is asked, and Flow acts by element id as before. It waits for UI Automation's ElementFromPoint, limited to the target app's process, here.",
+    ),
+    not_yet(
+        "pointer",
+        "Flow's own cursor sends its clicks, drags and scrolls here, to the target app only: the person's pointer never moves. The default says Flow cannot use its own cursor on this system yet, and nothing reaches it on Windows because element_at refuses first. It waits for PostMessage of mouse messages to the target window, with FlowShip's own tag, here.",
+    ),
+    not_yet(
+        "pointer_location",
+        "Watch mode notices the person moving their own pointer while Flow's cursor is on its way, and then does not act. The default answers that it cannot tell, so that check is skipped; nothing reaches it on Windows yet because element_at refuses first. It waits for GetCursorPos here.",
+    ),
+    not_yet(
+        "reduce_motion",
+        "Flow's cursor jumps instead of gliding when the person asked the system to reduce motion. The default answers no, so on Windows the cursor glides on the overlay as before, which honours the setting itself in the page. It waits for SPI_GETCLIENTAREAANIMATION to be read here.",
+    ),
+    not_yet(
         "window_of",
         "Ghost mode's check that an element is in the window in front of its app (builder-ghost, idea 3). The default answers that it cannot tell, so the check passes; on Windows `focus` already refuses anything outside the window in front. It waits for the element's top-level window to be returned here.",
     ),

@@ -1,0 +1,8044 @@
+{
+"synthetic": true,
+"note": "Synthetic tree shaped like a real one; no personal content.",
+"app": {
+"name": "Safari",
+"bundle_id": "com.apple.Safari",
+"pid": 4242
+},
+"window": {
+"title": "Field Notes: Building Small Tools",
+"frame": [
+80.0,
+40.0,
+1400.0,
+860.0
+]
+},
+"nodes": [
+{
+"depth": 0,
+"role": "AXWindow",
+"subrole": "AXStandardWindow",
+"title": "Field Notes: Building Small Tools",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+80.0,
+40.0,
+1400.0,
+860.0
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 1,
+"role": "AXButton",
+"subrole": "AXCloseButton",
+"title": "",
+"description": "close",
+"placeholder": "",
+"value": null,
+"frame": [
+90,
+52,
+14,
+14
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 1,
+"role": "AXButton",
+"subrole": "AXMinimizeButton",
+"title": "",
+"description": "minimize",
+"placeholder": "",
+"value": null,
+"frame": [
+110,
+52,
+14,
+14
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 1,
+"role": "AXButton",
+"subrole": "AXFullScreenButton",
+"title": "",
+"description": "zoom",
+"placeholder": "",
+"value": null,
+"frame": [
+130,
+52,
+14,
+14
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 1,
+"role": "AXToolbar",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+80,
+40,
+1400,
+52
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXButton",
+"subrole": "",
+"title": "",
+"description": "Show Sidebar",
+"placeholder": "",
+"value": null,
+"frame": [
+160,
+52,
+30,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXButton",
+"subrole": "",
+"title": "",
+"description": "Back",
+"placeholder": "",
+"value": null,
+"frame": [
+200,
+52,
+30,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXButton",
+"subrole": "",
+"title": "",
+"description": "Forward",
+"placeholder": "",
+"value": null,
+"frame": [
+240,
+52,
+30,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXButton",
+"subrole": "",
+"title": "",
+"description": "Share",
+"placeholder": "",
+"value": null,
+"frame": [
+280,
+52,
+30,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXButton",
+"subrole": "",
+"title": "",
+"description": "New Tab",
+"placeholder": "",
+"value": null,
+"frame": [
+320,
+52,
+30,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXButton",
+"subrole": "",
+"title": "",
+"description": "Show Tab Overview",
+"placeholder": "",
+"value": null,
+"frame": [
+360,
+52,
+30,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXTextField",
+"subrole": "",
+"title": "",
+"description": "Smart Search Field",
+"placeholder": "",
+"value": "fieldnotes.example/small-tools",
+"frame": [
+500,
+52,
+520,
+28
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXConfirm"
+],
+"selected": false,
+"value_settable": true
+},
+{
+"depth": 1,
+"role": "AXTabGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+80,
+92,
+1400,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXRadioButton",
+"subrole": "AXTabButton",
+"title": "Field Notes: Building Small Tools",
+"description": "",
+"placeholder": "",
+"value": "true",
+"frame": [
+80,
+92,
+200,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 3,
+"role": "AXButton",
+"subrole": "",
+"title": "",
+"description": "Close Tab",
+"placeholder": "",
+"value": null,
+"frame": [
+84,
+98,
+16,
+16
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXRadioButton",
+"subrole": "AXTabButton",
+"title": "Tab page 2",
+"description": "",
+"placeholder": "",
+"value": "false",
+"frame": [
+280,
+92,
+200,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 3,
+"role": "AXButton",
+"subrole": "",
+"title": "",
+"description": "Close Tab",
+"placeholder": "",
+"value": null,
+"frame": [
+284,
+98,
+16,
+16
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXRadioButton",
+"subrole": "AXTabButton",
+"title": "Tab page 3",
+"description": "",
+"placeholder": "",
+"value": "false",
+"frame": [
+480,
+92,
+200,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 3,
+"role": "AXButton",
+"subrole": "",
+"title": "",
+"description": "Close Tab",
+"placeholder": "",
+"value": null,
+"frame": [
+484,
+98,
+16,
+16
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXRadioButton",
+"subrole": "AXTabButton",
+"title": "Tab page 4",
+"description": "",
+"placeholder": "",
+"value": "false",
+"frame": [
+680,
+92,
+200,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 3,
+"role": "AXButton",
+"subrole": "",
+"title": "",
+"description": "Close Tab",
+"placeholder": "",
+"value": null,
+"frame": [
+684,
+98,
+16,
+16
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXRadioButton",
+"subrole": "AXTabButton",
+"title": "Tab page 5",
+"description": "",
+"placeholder": "",
+"value": "false",
+"frame": [
+880,
+92,
+200,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 3,
+"role": "AXButton",
+"subrole": "",
+"title": "",
+"description": "Close Tab",
+"placeholder": "",
+"value": null,
+"frame": [
+884,
+98,
+16,
+16
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXRadioButton",
+"subrole": "AXTabButton",
+"title": "Tab page 6",
+"description": "",
+"placeholder": "",
+"value": "false",
+"frame": [
+1080,
+92,
+200,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 3,
+"role": "AXButton",
+"subrole": "",
+"title": "",
+"description": "Close Tab",
+"placeholder": "",
+"value": null,
+"frame": [
+1084,
+98,
+16,
+16
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXRadioButton",
+"subrole": "AXTabButton",
+"title": "Tab page 7",
+"description": "",
+"placeholder": "",
+"value": "false",
+"frame": [
+1280,
+92,
+200,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 3,
+"role": "AXButton",
+"subrole": "",
+"title": "",
+"description": "Close Tab",
+"placeholder": "",
+"value": null,
+"frame": [
+1284,
+98,
+16,
+16
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 1,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+80,
+122,
+1400,
+778
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXScrollArea",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+80,
+122,
+1400,
+778
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 3,
+"role": "AXWebArea",
+"subrole": "",
+"title": "",
+"description": "Field Notes: Building Small Tools",
+"placeholder": "",
+"value": null,
+"frame": [
+80,
+122,
+1400,
+6200
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "AXLandmarkNavigation",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+80,
+130,
+1400,
+40
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+130,
+100,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Home",
+"frame": [
+180,
+130,
+100,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+290,
+130,
+100,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive",
+"frame": [
+290,
+130,
+100,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+400,
+130,
+100,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Topics",
+"frame": [
+400,
+130,
+100,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+510,
+130,
+100,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "About",
+"frame": [
+510,
+130,
+100,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+620,
+130,
+100,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Newsletter",
+"frame": [
+620,
+130,
+100,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+730,
+130,
+100,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Search",
+"frame": [
+730,
+130,
+100,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXHeading",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "1",
+"frame": [
+180,
+180,
+900,
+40
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Building small tools that last",
+"frame": [
+180,
+180,
+900,
+40
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXHeading",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "2",
+"frame": [
+180,
+230,
+900,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Part 1: what the tool should do",
+"frame": [
+180,
+230,
+900,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+266,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 0: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+266,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+286,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 0",
+"frame": [
+180,
+286,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+286,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+336,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 1: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+336,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+356,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 1",
+"frame": [
+180,
+356,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+356,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+406,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 2: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+406,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+426,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 2",
+"frame": [
+180,
+426,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+426,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+476,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 3: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+476,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+496,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 3",
+"frame": [
+180,
+496,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+496,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+546,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 4: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+546,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+566,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 4",
+"frame": [
+180,
+566,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+566,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+616,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 5: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+616,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+636,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 5",
+"frame": [
+180,
+636,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+636,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXHeading",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "2",
+"frame": [
+180,
+686,
+900,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Part 2: what the tool should do",
+"frame": [
+180,
+686,
+900,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+722,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 6: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+722,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+742,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 6",
+"frame": [
+180,
+742,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+742,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+792,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 7: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+792,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+812,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 7",
+"frame": [
+180,
+812,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+812,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+862,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 8: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+862,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+882,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 8",
+"frame": [
+180,
+882,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+882,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+932,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 9: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+932,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+952,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 9",
+"frame": [
+180,
+952,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+952,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1002,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 10: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+1002,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1022,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 10",
+"frame": [
+180,
+1022,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+1022,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1072,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 11: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+1072,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1092,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 11",
+"frame": [
+180,
+1092,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+1092,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXHeading",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "2",
+"frame": [
+180,
+1142,
+900,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Part 3: what the tool should do",
+"frame": [
+180,
+1142,
+900,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1178,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 12: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+1178,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1198,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 12",
+"frame": [
+180,
+1198,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+1198,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1248,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 13: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+1248,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1268,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 13",
+"frame": [
+180,
+1268,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+1268,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1318,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 14: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+1318,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1338,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 14",
+"frame": [
+180,
+1338,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+1338,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1388,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 15: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+1388,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1408,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 15",
+"frame": [
+180,
+1408,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+1408,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1458,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 16: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+1458,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1478,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 16",
+"frame": [
+180,
+1478,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+1478,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1528,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 17: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+1528,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1548,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 17",
+"frame": [
+180,
+1548,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+1548,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXHeading",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "2",
+"frame": [
+180,
+1598,
+900,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Part 4: what the tool should do",
+"frame": [
+180,
+1598,
+900,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1634,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 18: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+1634,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1654,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 18",
+"frame": [
+180,
+1654,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+1654,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1704,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 19: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+1704,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1724,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 19",
+"frame": [
+180,
+1724,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+1724,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1774,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 20: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+1774,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1794,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 20",
+"frame": [
+180,
+1794,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+1794,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1844,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 21: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+1844,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1864,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 21",
+"frame": [
+180,
+1864,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+1864,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1914,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 22: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+1914,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1934,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 22",
+"frame": [
+180,
+1934,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+1934,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+1984,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 23: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+1984,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2004,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 23",
+"frame": [
+180,
+2004,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+2004,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXHeading",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "2",
+"frame": [
+180,
+2054,
+900,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Part 5: what the tool should do",
+"frame": [
+180,
+2054,
+900,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2090,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 24: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+2090,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2110,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 24",
+"frame": [
+180,
+2110,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+2110,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2160,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 25: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+2160,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2180,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 25",
+"frame": [
+180,
+2180,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+2180,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2230,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 26: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+2230,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2250,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 26",
+"frame": [
+180,
+2250,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+2250,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2300,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 27: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+2300,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2320,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 27",
+"frame": [
+180,
+2320,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+2320,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2370,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 28: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+2370,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2390,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 28",
+"frame": [
+180,
+2390,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+2390,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2440,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 29: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+2440,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2460,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 29",
+"frame": [
+180,
+2460,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+2460,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXHeading",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "2",
+"frame": [
+180,
+2510,
+900,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Part 6: what the tool should do",
+"frame": [
+180,
+2510,
+900,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2546,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 30: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+2546,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2566,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 30",
+"frame": [
+180,
+2566,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+2566,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2616,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 31: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+2616,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2636,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 31",
+"frame": [
+180,
+2636,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+2636,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2686,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 32: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+2686,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2706,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 32",
+"frame": [
+180,
+2706,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+2706,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2756,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 33: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+2756,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2776,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 33",
+"frame": [
+180,
+2776,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+2776,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2826,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 34: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+2826,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2846,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 34",
+"frame": [
+180,
+2846,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+2846,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2896,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 35: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+2896,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+2916,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 35",
+"frame": [
+180,
+2916,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+2916,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXHeading",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "2",
+"frame": [
+180,
+2966,
+900,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Part 7: what the tool should do",
+"frame": [
+180,
+2966,
+900,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3002,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 36: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+3002,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3022,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 36",
+"frame": [
+180,
+3022,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+3022,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3072,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 37: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+3072,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3092,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 37",
+"frame": [
+180,
+3092,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+3092,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3142,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 38: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+3142,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3162,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 38",
+"frame": [
+180,
+3162,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+3162,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3212,
+900,
+60
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Paragraph 39: a small tool does one job and does it well, so the reader can predict what it will do next and trust it with real work.",
+"frame": [
+180,
+3212,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3232,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "see note 39",
+"frame": [
+180,
+3232,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": " for the longer version of this argument, with examples from the archive.",
+"frame": [
+330,
+3232,
+700,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXGroup",
+"subrole": "AXLandmarkContentInfo",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3282,
+900,
+200
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXTextField",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "Your email",
+"value": "",
+"frame": [
+180,
+3282,
+400,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXConfirm"
+],
+"selected": false,
+"value_settable": true
+},
+{
+"depth": 5,
+"role": "AXButton",
+"subrole": "",
+"title": "Subscribe",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+600,
+3282,
+120,
+30
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3322,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 0",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+330,
+3322,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 1",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+480,
+3322,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 2",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+630,
+3322,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 3",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+780,
+3322,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 4",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+930,
+3322,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 5",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3344,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 6",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+330,
+3344,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 7",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+480,
+3344,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 8",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+630,
+3344,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 9",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+780,
+3344,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 10",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+930,
+3344,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 11",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3366,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 12",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+330,
+3366,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 13",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+480,
+3366,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 14",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+630,
+3366,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 15",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+780,
+3366,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 16",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+930,
+3366,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 17",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3388,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 18",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+330,
+3388,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 19",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+480,
+3388,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 20",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+630,
+3388,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 21",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+780,
+3388,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 22",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+930,
+3388,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 23",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3410,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 24",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+330,
+3410,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 25",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+480,
+3410,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 26",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+630,
+3410,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 27",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+780,
+3410,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 28",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+930,
+3410,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 29",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3432,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 30",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+330,
+3432,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 31",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+480,
+3432,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 32",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+630,
+3432,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 33",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+780,
+3432,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 34",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+930,
+3432,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 35",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3454,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 36",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+330,
+3454,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 37",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+480,
+3454,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 38",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+630,
+3454,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 39",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+780,
+3454,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 40",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+930,
+3454,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 41",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3476,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 42",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+330,
+3476,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 43",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+480,
+3476,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 44",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+630,
+3476,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 45",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+780,
+3476,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 46",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+930,
+3476,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 47",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3498,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 48",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+330,
+3498,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 49",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+480,
+3498,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 50",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+630,
+3498,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 51",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+780,
+3498,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 52",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+930,
+3498,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 53",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+180,
+3520,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 54",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+330,
+3520,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 55",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+480,
+3520,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 56",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+630,
+3520,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 57",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+780,
+3520,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 58",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 5,
+"role": "AXLink",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+930,
+3520,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 6,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Archive entry 59",
+"frame": [
+180,
+3282,
+140,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Copyright Field Notes. All rights reserved.",
+"frame": [
+180,
+7000,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Copyright Field Notes. All rights reserved.",
+"frame": [
+180,
+7020,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Copyright Field Notes. All rights reserved.",
+"frame": [
+180,
+7040,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Copyright Field Notes. All rights reserved.",
+"frame": [
+180,
+7060,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Copyright Field Notes. All rights reserved.",
+"frame": [
+180,
+7080,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 4,
+"role": "AXStaticText",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Copyright Field Notes. All rights reserved.",
+"frame": [
+180,
+7100,
+900,
+20
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+}
+]
+}
