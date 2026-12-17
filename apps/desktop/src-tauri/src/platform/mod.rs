@@ -398,6 +398,53 @@ pub struct Notch {
     pub height: f64,
 }
 
+/* --------------------------------------------------------------- haptics */
+
+/// One tap on a Force Touch trackpad: NSHapticFeedbackPattern's generic,
+/// alignment and level-change patterns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HapticTap {
+    Generic,
+    Alignment,
+    Level,
+}
+
+/// What the notch makes you feel. Each moment has its own shape, so they
+/// tell apart by feel alone (owner: "Make it feel dynamic").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Haptic {
+    /// The pointer lands on the notch: one crisp tick.
+    HoverOn,
+    /// The pointer leaves it: one soft tick.
+    HoverOff,
+    /// Flow starts listening: one firm tap.
+    Listening,
+    /// Flow finished and its answer shows: a rising double tap.
+    Done,
+    /// Flow stopped or could not finish: two soft taps, then a firm one.
+    Stopped,
+}
+
+/// The taps for a moment, each with its time in milliseconds from the first.
+pub fn haptic_taps(haptic: Haptic) -> &'static [(HapticTap, u64)] {
+    match haptic {
+        Haptic::HoverOn => &[(HapticTap::Alignment, 0)],
+        Haptic::HoverOff => &[(HapticTap::Generic, 0)],
+        Haptic::Listening => &[(HapticTap::Level, 0)],
+        Haptic::Done => &[(HapticTap::Alignment, 0), (HapticTap::Level, 90)],
+        Haptic::Stopped => &[(HapticTap::Generic, 0), (HapticTap::Generic, 70), (HapticTap::Level, 160)],
+    }
+}
+
+/// Plays a moment on the trackpad (macOS; nothing elsewhere, and nothing
+/// unless a finger is on a Force Touch trackpad). Returns at once.
+pub fn haptic(haptic: Haptic) {
+    #[cfg(target_os = "macos")]
+    imp::play_haptic(haptic_taps(haptic));
+    #[cfg(not(target_os = "macos"))]
+    let _ = haptic;
+}
+
 /// The main display's notch, when it has one.
 pub fn main_screen_notch() -> Option<Notch> {
     imp::main_screen_notch()

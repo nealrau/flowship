@@ -5,6 +5,7 @@
  */
 import { useEffect, useId, useState } from 'react';
 import { bridge } from '@/bridge';
+import { ghostDefaults } from '@/bridge/areas/ghost';
 import type { ProviderKeyStatus } from '@/bridge/types';
 import { PROVIDERS } from '@/lib/providers';
 import { Button } from '@ui/components/button';
@@ -68,9 +69,17 @@ function PermissionsPage() {
         <Switch
           checked={settings?.ghost?.companion ?? true}
           disabled={!settings}
-          onCheckedChange={(companion) => void updateSettings({ ghost: { ...(settings?.ghost ?? { companion: true }), companion } })}
+          onCheckedChange={(companion) => void updateSettings({ ghost: { ...(settings?.ghost ?? ghostDefaults), companion } })}
           label={`${FLOW} beside the pointer`}
           description={`While ${FLOW} listens, works or speaks, its mark sits beside your pointer with its short answers, and shows where it acts. It never takes a click.`}
+        />
+        <Rule />
+        <Switch
+          checked={settings?.ghost?.haptics ?? true}
+          disabled={!settings}
+          onCheckedChange={(haptics) => void updateSettings({ ghost: { ...(settings?.ghost ?? ghostDefaults), haptics } })}
+          label="Feel the notch"
+          description={`A tap on the trackpad when your pointer reaches or leaves the notch, a firmer one when ${FLOW} starts listening, and a double tap when its answer is ready.`}
         />
         <Rule />
         <div className="flex flex-col gap-2">

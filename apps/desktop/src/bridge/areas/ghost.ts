@@ -9,9 +9,11 @@ import { invoke } from '@tauri-apps/api/core';
 export interface GhostSettings {
   /** Flow's mark beside the pointer while Flow listens, works or speaks, with its short lines. On by default. */
   companion: boolean;
+  /** Taps on the trackpad when the pointer reaches or leaves the notch, Flow starts listening, and an answer shows. On by default. */
+  haptics: boolean;
 }
 
-export const ghostDefaults: GhostSettings = { companion: true };
+export const ghostDefaults: GhostSettings = { companion: true, haptics: true };
 
 /* ------------------------------------------------------ approval queue */
 

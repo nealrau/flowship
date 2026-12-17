@@ -8,11 +8,13 @@ use serde::{Deserialize, Serialize};
 pub struct GhostSettings {
     /// Flow's mark beside the pointer while Flow listens, works or speaks, with its short lines (companion.rs). On by default.
     pub companion: bool,
+    /// Taps on a Force Touch trackpad when the pointer reaches or leaves the notch, Flow starts listening, and an answer shows (notch.rs). On by default.
+    pub haptics: bool,
 }
 
 impl Default for GhostSettings {
     fn default() -> Self {
-        GhostSettings { companion: true }
+        GhostSettings { companion: true, haptics: true }
     }
 }
 
@@ -35,5 +37,13 @@ mod tests {
         let off: GhostSettings = serde_json::from_str(r#"{ "companion": false }"#).unwrap();
         assert!(!off.companion);
         assert_eq!(serde_json::to_value(GhostSettings::default()).unwrap()["companion"], true);
+    }
+
+    #[test]
+    fn haptics_are_on_unless_turned_off() {
+        let old: GhostSettings = serde_json::from_str(r#"{ "companion": false }"#).unwrap();
+        assert!(old.haptics, "settings saved before haptics keep them on");
+        let off: GhostSettings = serde_json::from_str(r#"{ "haptics": false }"#).unwrap();
+        assert!(!off.haptics && off.companion);
     }
 }

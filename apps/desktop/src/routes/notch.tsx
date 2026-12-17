@@ -232,7 +232,7 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
     void bridge.ghost.companionState(companion.shown, companion.line).catch(() => undefined);
   }, [companion.shown, companion.line]);
   // Every change of what the notch shows goes to the log once, with its time (src-tauri notch.rs notch_trace).
-  const trace = `${display}${display === 'wings' ? ` (${activity})` : ''}${result ? ' (result)' : ''}`;
+  const trace = `${display}${display === 'wings' ? ` (${activity})` : ''}${result ? (result.ok ? ' (result)' : ' (result, stopped)') : ''}`;
   useEffect(() => {
     void bridge.ghost.notchTrace(trace).catch(() => undefined);
   }, [trace]);

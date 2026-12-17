@@ -46,7 +46,7 @@
 //! notch, and the page sleeps until an event arrives.
 
 use crate::agent::Rect;
-use crate::platform::NotchScreen;
+use crate::platform::{Haptic, NotchScreen};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -271,6 +271,48 @@ pub fn hover_step(h: &mut Hover, at: Option<(f64, f64)>) -> (Option<bool>, bool)
 fn tell(app: &AppHandle, on: bool) {
     log::info!("notch: pointer {}", if on { "on" } else { "off" });
     let _ = app.emit("notch-hover", on);
+    feel(app, if on { Haptic::HoverOn } else { Haptic::HoverOff });
+}
+
+/* ------------------------------------------------------------- haptics */
+
+/// Hover taps closer together than this are skipped, so a pointer slipping
+/// along the edge never buzzes. Listening and results always play.
+const HOVER_TAP_GAP: Duration = Duration::from_millis(140);
+static LAST_TAP: Mutex<Option<Instant>> = Mutex::new(None);
+static LAST_TRACE: Mutex<String> = Mutex::new(String::new());
+
+/// The moment a change of what the notch shows is felt as, if any: Flow
+/// starting to listen, or an answer appearing (Done or Stopped). Pure, so
+/// the rules are tested.
+pub fn trace_haptic(previous: &str, next: &str) -> Option<Haptic> {
+    let listening = |t: &str| t.starts_with("wings (listening)");
+    if next.contains("(result") && !previous.contains("(result") {
+        return Some(if next.contains("stopped") { Haptic::Stopped } else { Haptic::Done });
+    }
+    (listening(next) && !listening(previous)).then_some(Haptic::Listening)
+}
+
+/// Whether a tap may play now: hover taps are spaced, every other moment plays.
+pub fn tap_allowed(haptic: Haptic, last: Option<Instant>, now: Instant) -> bool {
+    let hover = matches!(haptic, Haptic::HoverOn | Haptic::HoverOff);
+    !hover || last.is_none_or(|t| now.duration_since(t) >= HOVER_TAP_GAP)
+}
+
+/// Plays a moment on the trackpad when the setting is on (Settings, Agent).
+fn feel(app: &AppHandle, haptic: Haptic) {
+    let on = app.try_state::<crate::state::AppState>().is_none_or(|s| s.settings.get().ghost.haptics);
+    if !on {
+        return;
+    }
+    let now = Instant::now();
+    let mut last = lock(&LAST_TAP);
+    if !tap_allowed(haptic, *last, now) {
+        return;
+    }
+    *last = Some(now);
+    drop(last);
+    crate::platform::haptic(haptic);
 }
 
 /// Brings the window's click-through in line with the latest decision
@@ -814,9 +856,13 @@ pub fn notch_ready(app: AppHandle) {
 /// One line from the page for the log: what the notch shows changed. With
 /// the pointer's own lines, every open and close can be counted.
 #[tauri::command]
-pub fn notch_trace(line: String) {
+pub fn notch_trace(app: AppHandle, line: String) {
     let line: String = line.chars().filter(|c| !c.is_control()).take(TRACE_CHARS).collect();
     log::info!("notch: shows {line}");
+    let previous = std::mem::replace(&mut *lock(&LAST_TRACE), line.clone());
+    if let Some(haptic) = trace_haptic(&previous, &line) {
+        feel(&app, haptic);
+    }
 }
 
 /// The panel's Settings, pressed by the person: FlowShip's settings.
@@ -979,6 +1025,26 @@ mod tests {
     const MBP: NotchScreen = NotchScreen { x: 0.0, y: 0.0, width: 1512.0, height: 982.0, notch: Some(Notch { x: 664.0, width: 185.0, height: 32.0 }), menu_bar: 32.0 };
     /// A display without a notch, to the right of the main one.
     const PLAIN: NotchScreen = NotchScreen { x: 1512.0, y: -200.0, width: 1920.0, height: 1080.0, notch: None, menu_bar: 25.0 };
+
+    #[test]
+    fn haptics_mark_listening_and_each_answer_once() {
+        assert_eq!(trace_haptic("idle", "wings (listening)"), Some(Haptic::Listening));
+        assert_eq!(trace_haptic("wings (listening)", "wings (listening)"), None);
+        assert_eq!(trace_haptic("card", "card (result)"), Some(Haptic::Done));
+        assert_eq!(trace_haptic("card", "card (result, stopped)"), Some(Haptic::Stopped));
+        // Opening the panel over an answer already shown is not a second answer.
+        assert_eq!(trace_haptic("card (result)", "open (result)"), None);
+        assert_eq!(trace_haptic("open", "idle"), None);
+    }
+
+    #[test]
+    fn hover_taps_are_spaced_and_results_always_play() {
+        let t0 = Instant::now();
+        assert!(tap_allowed(Haptic::HoverOn, None, t0));
+        assert!(!tap_allowed(Haptic::HoverOff, Some(t0), t0 + Duration::from_millis(60)));
+        assert!(tap_allowed(Haptic::HoverOff, Some(t0), t0 + HOVER_TAP_GAP));
+        assert!(tap_allowed(Haptic::Done, Some(t0), t0 + Duration::from_millis(10)));
+    }
 
     fn args(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_string).collect()
