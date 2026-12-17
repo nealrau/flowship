@@ -47,6 +47,9 @@ pub enum SpeechEvent {
 
 pub type SpeechSink = Arc<dyn Fn(SpeechEvent) + Send + Sync>;
 
+/// Gets the level (0..1, about 30 per second) of one listener piece.
+pub type PieceMeter = Arc<dyn Fn(f32) + Send + Sync>;
+
 #[derive(Clone, Debug)]
 pub struct StartOptions {
     /// "auto" or a BCP 47 locale.
@@ -171,6 +174,8 @@ pub struct Speech {
     /// The live passes of the recording under way, and the flag that stops them.
     #[cfg_attr(not(feature = "open-asr"), allow(dead_code))]
     live_stop: Mutex<Option<(String, Arc<std::sync::atomic::AtomicBool>)>>,
+    /// The listener piece whose levels are wanted, and who gets them (Flow listening during a task, `crate::converse`).
+    piece_meter: Mutex<Option<(String, PieceMeter)>>,
     /// Tests only: the Swift engine reads this WAV at 1x speed instead of the microphone.
     #[cfg(test)]
     test_input: Mutex<Option<PathBuf>>,
@@ -276,6 +281,7 @@ impl Speech {
             #[cfg(all(target_os = "windows", feature = "open-asr"))]
             capture: Mutex::new(None),
             live_stop: Mutex::new(None),
+            piece_meter: Mutex::new(None),
             #[cfg(test)]
             test_input: Mutex::new(None),
         });
@@ -636,6 +642,12 @@ impl Speech {
         result.get("sessionId").and_then(Value::as_str).map(str::to_string).ok_or_else(|| SpeechError::User("The speech engine gave an unexpected answer.".into()))
     }
 
+    /// Sends the levels of the listener piece `id` to `meter`, or stops with None.
+    /// Only one piece is metered at a time; its words never go anywhere from here.
+    pub fn meter_piece(&self, piece: Option<(String, PieceMeter)>) {
+        *lock(&self.piece_meter) = piece;
+    }
+
     /// Ends one listener piece. The audio is always at `<audio dir>/<id>.wav`,
     /// even when the session was already ended by a dictation's start.
     pub async fn cancel_piece(&self, id: &str) -> PathBuf {
@@ -814,6 +826,14 @@ impl Speech {
             active
         };
         if !is_active {
+            if event.name == "level"
+                && let Some(id) = &session
+            {
+                let meter = lock(&self.piece_meter).as_ref().filter(|(piece, _)| piece == id).map(|(_, m)| m.clone());
+                if let Some(meter) = meter {
+                    meter(event.data.get("rms").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) as f32);
+                }
+            }
             return;
         }
         match event.name.as_str() {

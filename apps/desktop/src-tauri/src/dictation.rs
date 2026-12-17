@@ -320,7 +320,8 @@ impl Runtime {
             KeyEvent::Escape => match crate::escape::route() {
                 crate::escape::Route::Dictation => Event::Escape,
                 crate::escape::Route::StopAgent => {
-                    crate::escape::stop_agent_and_speech();
+                    // Twice within a second while Flow acts; once while it only speaks.
+                    crate::escape::pressed();
                     return;
                 }
                 crate::escape::Route::CloseNote => {
@@ -843,6 +844,13 @@ async fn deliver(app: &AppHandle, state: &AppState, mode: Mode, transcript: Tran
     if mode == Mode::Assistant {
         discard_audio();
         let code = CODE_TASK.swap(false, Ordering::SeqCst);
+        // While Flow works on a task, what was said is for that task (a note, or stop, wait, go on), never a second plan.
+        if !code && crate::converse::spoken_note(app, transcript.text.trim()) {
+            let words = vec![TranscriptStage::new("heard", transcript.text.trim())];
+            state.bubble.finish_with_transcript(BubbleState::Inserted, Some(format!("Told {}", crate::brand::assistant_name())), Duration::from_millis(1600), words);
+            play(state, "done");
+            return;
+        }
         // The live transcript shows the request as heard.
         let words = vec![TranscriptStage::new("heard", transcript.text.trim())];
         state.bubble.finish_with_transcript(BubbleState::Inserted, Some(format!("{} is on it", crate::brand::assistant_name())), Duration::from_millis(1600), words);

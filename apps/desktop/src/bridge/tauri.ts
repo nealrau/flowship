@@ -7,6 +7,7 @@ import { listen } from '@tauri-apps/api/event';
 import type { Bridge, BridgeEvents } from './types';
 import { browserTauri } from './areas/browser';
 import { buddyTauri } from './areas/buddies';
+import { converseTauri } from './areas/converse';
 import { deviceTauri } from './areas/device';
 import { ghostTauri } from './areas/ghost';
 import { planTauri } from './areas/plan';
@@ -138,6 +139,7 @@ export const tauriBridge: Bridge = {
   },
   triggers: triggerTauri,
   ghost: ghostTauri,
+  converse: converseTauri,
   providers: providerTauri,
   buddies: buddyTauri,
   plan: planTauri,

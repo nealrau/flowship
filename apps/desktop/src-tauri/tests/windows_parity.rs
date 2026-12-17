@@ -129,6 +129,10 @@ const PLATFORM: &[Row] = &[
         "Moves the pointer companion with the pointer; the companion is macOS only for now, so this waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL) while the companion shows.",
     ),
     not_yet(
+        "watch_user_input",
+        "Pauses Flow in Watch mode while the person moves the mouse, clicks, scrolls or types (converse.rs), only while a Watch task runs; on Windows it answers false and Flow does not pause for input. Waits for Step 10 (Windows), which can use low-level mouse and keyboard hooks (WH_MOUSE_LL, WH_KEYBOARD_LL) that skip FlowShip's own injected input (LLMHF_INJECTED with its tag).",
+    ),
+    not_yet(
         "watch_notch_clicks",
         "Closes the notch's panel on a mouse-down away from its shape, while the panel is open or its field has the keyboard. The surface is macOS only; waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL) for button-down messages while the panel is open.",
     ),

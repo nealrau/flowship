@@ -12,6 +12,7 @@ mod code;
 mod commands;
 mod companion;
 mod context;
+mod converse;
 mod db;
 mod device;
 mod dictation;
@@ -157,6 +158,9 @@ pub fn run() {
             agent::agent_stop,
             agent::task::agent_task_answer,
             agent::task::agent_task_note,
+            converse::converse_state,
+            converse::converse_mute,
+            converse::converse_resume,
             knowledge::context_status,
             knowledge::context_scan,
             knowledge::context_list,

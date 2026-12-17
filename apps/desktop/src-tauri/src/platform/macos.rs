@@ -21,6 +21,7 @@ mod ax;
 mod context;
 mod ffi;
 mod fixed_space;
+mod hands;
 mod haptics;
 mod insert;
 mod keys;
@@ -31,6 +32,7 @@ mod overlay;
 mod system;
 
 pub(super) use context::{capture_context, default_browser, frontmost_app, read_focused_text};
+pub(super) use hands::watch_user_input;
 pub(super) use insert::{copy_to_clipboard, insert_text, insert_text_only, replace_selection};
 pub(super) use keys::{accessibility_checks, refresh_key_layout, set_bound_keys, set_capture_escape, set_trigger, start_key_listener};
 pub(super) use layers::{front_app, main_display, window_list};

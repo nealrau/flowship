@@ -7,7 +7,7 @@ import { overlayScreen, overlaySurface } from '@/components/agent-overlay';
 import { demoFeed, voiceLevel } from '@/routes/notch';
 import { NotchController, type NotchPorts } from './controller';
 import { CLICK_AWAY_STEPS, onShape, runClickAwayCheck } from './click-away-check';
-import { emptyFeed, reduce, signalsOf, workLine, workSentence, type FeedEvent, type NotchFeed } from './feed';
+import { cardLine, emptyFeed, hintAt, pausedLine, reduce, signalsOf, workLine, workSentence, type FeedEvent, type NotchFeed } from './feed';
 import { BUBBLE_TOP, EDGE, IDLE_INSET, IDLE_LIP, OPEN_WIDTH, RADII, SLACK, WING, centreOf, holds, inside, layoutFor, outlineOf, outlinePath, outlinePolygon, surfaceFrame, variantOf, type NotchLayout, type Outline } from './geometry';
 import { GROW, SHRINK, ShapeMotion, WATCHDOG_MS, outlineAt, type MotionClock, type MotionReport } from './motion';
 import { CLOSE_DELAY_MS, HoverMachine, OPEN_DELAY_MS, RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from './machine';
@@ -1254,5 +1254,89 @@ describe('the notch window never moves or changes size when what it shows change
     const panel = viewSource.slice(viewSource.indexOf('function Panel('), viewSource.indexOf('const TASK_WORD'));
     expect(panel).not.toMatch(/scale\(/);
     expect(panel).toMatch(/transition: reduced \? 'none' : open \? 'opacity 200ms linear 90ms' : 'opacity 90ms linear'/);
+  });
+});
+
+describe('talking to Flow while it works (src-tauri converse.rs)', () => {
+  const working: NotchFeed = { ...emptyFeed, work: { active: true, mode: 'watch', since: 1, planId: 'p1' }, label: 'Opening Safari' };
+  const listening = { on: true, listening: true, muted: false };
+  const draw = (feed: NotchFeed, open: boolean, extra: { now?: number; onResume?: () => void; onMute?: (m: boolean) => void } = {}) => {
+    const layout = layoutFor(MBP, { activity: 'working', open });
+    return renderToStaticMarkup(
+      <NotchView
+        layout={layout}
+        box={{ width: layout.frame.width, height: layout.frame.height }}
+        still
+        compact={layoutFor(MBP, { activity: 'working', open: false })}
+        panel={layoutFor(MBP, { activity: 'working', open: true })}
+        feed={feed}
+        activity="working"
+        open={open}
+        micLevel={() => 0}
+        voiceLevel={() => 0}
+        listenLevel={() => 0.5}
+        onStop={() => {}}
+        onUseNow={() => {}}
+        onQuiet={() => {}}
+        onSettings={() => {}}
+        display={open ? 'open' : 'card'}
+        onResume={extra.onResume ?? (() => {})}
+        onMute={extra.onMute ?? (() => {})}
+        now={extra.now}
+        field={{ mode: 'note', draft: '', onDraft: () => {}, onDown: () => {}, onSubmit: () => {}, onKeyDown: () => {}, onBlur: () => {} }}
+      />,
+    );
+  };
+
+  it('keeps the listening state, the pause and the hint in the feed', () => {
+    let f = run([{ type: 'converse', state: { ...listening, heard: 'use the blue one' } }], working);
+    expect(f.converse.heard).toBe('use the blue one');
+    expect(cardLine(f, 0)).toBe('You: use the blue one');
+    f = run([{ type: 'converse', state: { ...listening, paused: 'input' } }], f);
+    expect(pausedLine(f)).toBe("Paused: you're using the Mac");
+    expect(cardLine(f, 0)).toBe("Paused: you're using the Mac");
+    f = run([{ type: 'hint', hint: { text: 'Press Esc again to stop', ms: 1000 }, at: 10_000 }], f);
+    expect(hintAt(f, 10_500)).toBe('Press Esc again to stop');
+    expect(cardLine(f, 10_500)).toBe('Press Esc again to stop');
+    expect(hintAt(f, 11_000)).toBeNull();
+    expect(cardLine(f, 11_000)).toBe("Paused: you're using the Mac");
+    f = run([{ type: 'converse', state: { ...listening, paused: 'voice' } }], f);
+    expect(pausedLine(f)).toContain('go on');
+    // Not listening and not paused: the card shows Flow's own words.
+    expect(cardLine({ ...working, converse: { on: false, listening: false, muted: false } }, 0)).toBeNull();
+  });
+
+  it('shows the microphone level on the card while Flow listens, and the pause in place of it', () => {
+    const live = draw({ ...working, converse: listening }, false);
+    expect(live).toContain('Flow is listening to you');
+    const muted = draw({ ...working, converse: { ...listening, listening: false, muted: true } }, false);
+    expect(muted).toContain('data-pixel-icon="mic-off"');
+    const paused = draw({ ...working, converse: { ...listening, paused: 'input' } }, false);
+    expect(paused).toContain("Paused: you&#x27;re using the Mac");
+    expect(paused).toContain('data-pixel-icon="pause"');
+    expect(paused).toContain('>Paused<');
+  });
+
+  it('offers Resume while paused and the mic toggle while listening, beside Stop', () => {
+    const open = draw({ ...working, converse: { ...listening, paused: 'input' } }, true);
+    expect(open).toContain('Resume');
+    expect(open).toContain('Let Flow go on now');
+    expect(open).toContain('Stop Flow listening');
+    expect(open).toContain('aria-pressed="false"');
+    expect(open).toContain('Stop Flow');
+    expect(open).toContain('Press Esc twice to stop');
+    const muted = draw({ ...working, converse: { ...listening, listening: false, muted: true } }, true);
+    expect(muted).toContain('Let Flow hear you again');
+    expect(muted).toContain('aria-pressed="true"');
+    expect(muted).not.toContain('Let Flow go on now');
+    // The hint replaces the Esc line for its moment.
+    const hinted = draw({ ...working, converse: listening, hint: { text: 'Press Esc again to stop', until: 2_000 } }, true, { now: 1_000 });
+    expect(hinted).toContain('Press Esc again to stop');
+    // No listening during tasks: no toggle.
+    expect(draw(working, true)).not.toContain('Stop Flow listening');
+  });
+
+  it('hears the app events for it on the notch page', () => {
+    for (const event of ["'converse'", "'listen-level'", "'notch-hint'"]) expect(routeSource).toContain(`bridge.on(${event}`);
   });
 });

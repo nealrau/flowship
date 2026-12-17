@@ -522,6 +522,25 @@ pub fn watch_notch_pointer(on_move: Option<Box<dyn Fn(f64, f64) + Send + Sync>>)
     let _ = on_move;
 }
 
+/// What `watch_user_input` calls with each piece of the person's own input.
+pub type InputHandler = Box<dyn Fn(flowship_core::converse::Input) + Send + Sync>;
+
+/// Calls `on_input` with the person's own pointer moves (with where the
+/// pointer is, in points), key presses, clicks and scrolls, whichever app is
+/// in front, or stops when None. Events FlowShip posts itself are never
+/// reported, and nothing says which key. Only while Flow drives the Mac in
+/// Watch mode (`crate::converse`); nothing watches while Flow is idle. True
+/// when a watch runs after the call (false where the system has none).
+pub fn watch_user_input(on_input: Option<InputHandler>) -> bool {
+    #[cfg(target_os = "macos")]
+    return imp::watch_user_input(on_input);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = on_input;
+        false
+    }
+}
+
 /// What `watch_notch_clicks` calls with each mouse-down's place.
 pub type ClickHandler = Box<dyn Fn(Option<(f64, f64)>) + Send + Sync>;
 

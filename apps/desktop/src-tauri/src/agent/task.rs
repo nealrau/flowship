@@ -292,6 +292,11 @@ impl TaskNotes {
         self.lock().waiting.get_mut(plan_id).map(std::mem::take).unwrap_or_default()
     }
 
+    /// The task a note goes to now (the newest running), if any.
+    pub fn current(&self) -> Option<String> {
+        self.lock().running.last().cloned()
+    }
+
     fn pending(&self, plan_id: &str) -> bool {
         self.lock().waiting.get(plan_id).is_some_and(|notes| !notes.is_empty())
     }
@@ -300,12 +305,19 @@ impl TaskNotes {
 /// Sends Flow a note while it works on a screen task. Without a plan id it
 /// goes to the task running now. Returns the plan id it went to.
 #[tauri::command(rename_all = "camelCase")]
-pub fn agent_task_note(app: AppHandle, notes: tauri::State<'_, TaskNotes>, plan_id: Option<String>, text: String) -> Result<String, String> {
-    let id = notes.add(plan_id.as_deref(), &text)?;
-    emit(&app, TaskEvent::Note { plan_id: id.clone(), text: text.trim().chars().take(NOTE_CHARS).collect() });
+pub fn agent_task_note(app: AppHandle, plan_id: Option<String>, text: String) -> Result<String, String> {
+    add_note(&app, plan_id.as_deref(), &text)
+}
+
+/// A note for the task `plan_id` (or the one running now), typed or spoken:
+/// shown in the task's feed, read before Flow's next action. Returns the plan it went to.
+pub fn add_note(app: &AppHandle, plan_id: Option<&str>, text: &str) -> Result<String, String> {
+    let notes = app.state::<TaskNotes>();
+    let id = notes.add(plan_id, text)?;
+    emit(app, TaskEvent::Note { plan_id: id.clone(), text: text.trim().chars().take(NOTE_CHARS).collect() });
     // Waiting out Premium's pacing, Flow reads the note only when it goes on: say so now.
     if let Some(line) = notes.note_while_pacing(&id) {
-        emit(&app, TaskEvent::Say { plan_id: id.clone(), text: line });
+        emit(app, TaskEvent::Say { plan_id: id.clone(), text: line });
     }
     log::info!("agent: a note for the task {id}");
     Ok(id)
@@ -624,6 +636,8 @@ fn screen_text(shown: &mut Shown, now: &Option<Reading>, more: bool, trims: usiz
 }
 
 fn emit(app: &AppHandle, event: TaskEvent) {
+    // Spoken progress, when it is on, picks its few moments from these (`crate::converse`).
+    crate::converse::task_event(app, &event);
     if let Err(e) = app.emit("agent-task", &event) {
         log::warn!("agent task: could not send an update to the window: {e}");
     }
@@ -1767,6 +1781,8 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     let notes = app.state::<TaskNotes>();
     notes.open(&start.plan_id);
     let _notes_open = NotesOpen { app: app.clone(), plan_id: start.plan_id.clone() };
+    // Flow listens to the person for the whole task, and in Watch mode pauses while they use the Mac (`crate::converse`).
+    let _listening = crate::converse::during_task(&app, &start.plan_id, start.mode);
     let task_id = start.plan_id.clone();
 
     let plan_id = start.plan_id.clone();
@@ -1917,6 +1933,8 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
             }
             // Tell Flow: the user is writing a note, which outranks this action (D89).
             run.hold_for_note().await;
+            // Paused: the person is using the Mac (Watch mode) or said "wait" (`crate::converse`).
+            crate::converse::hold(&app, &task_id, &start.stop).await;
             if run.stopped() {
                 return Err(stopped(&run));
             }

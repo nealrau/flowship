@@ -13,6 +13,7 @@ import { runsOnLine, shownName } from '@/lib/model-names';
 import { mockContext, mockContextSettings } from './mock-context';
 import { browserDefaults, browserMock } from './areas/browser';
 import { buddyDefaults, buddyMock } from './areas/buddies';
+import { converseMock } from './areas/converse';
 import { deviceDefaults, deviceMock } from './areas/device';
 import { ghostDefaults, ghostMock } from './areas/ghost';
 import { planDefaults, planMock } from './areas/plan';
@@ -32,6 +33,9 @@ const listeners = new Map<keyof BridgeEvents, Set<Handler<never>>>();
 function emit<K extends keyof BridgeEvents>(event: K, payload: BridgeEvents[K]) {
   listeners.get(event)?.forEach((h) => (h as Handler<K>)(payload));
 }
+
+/** Flow listening during the mock's task (bridge/areas/converse.ts). */
+const mockConverse = converseMock(emit);
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const id = () => Math.random().toString(36).slice(2, 10);
@@ -108,6 +112,8 @@ let settings: Settings = {
   mcpEnabled: false,
   mcpPermission: 'auto',
   speakReplies: true,
+  agentListenDuringTasks: true,
+  agentSpokenProgress: false,
   agentVoice: DEFAULT_VOICE,
   voicePace: 1.2,
   voicePaceV2: true,
@@ -195,6 +201,7 @@ async function runScreenTask(plan: AgentPlan, task: AgentPlan['steps'][number], 
   // "?worked=6" starts the clock six minutes ago, to see the rainbow ring.
   const worked = typeof location === 'undefined' ? NaN : Number.parseFloat(new URLSearchParams(location.search).get('worked') ?? '');
   emit('agent-working', { active: true, planId, mode, since: Date.now() - (Number.isFinite(worked) ? worked * 60_000 : 0) });
+  mockConverse.task(true);
   task.status = 'running';
   emit('agent-plan', { ...plan });
   const say = (text: string) => emit('agent-task', { kind: 'say', planId, text });
@@ -232,6 +239,7 @@ async function runScreenTask(plan: AgentPlan, task: AgentPlan['steps'][number], 
   task.result = stopped ? 'Stopped.' : 'Done with the assignment.';
   emit('agent-task', { kind: 'done', planId, ok: !stopped, text: task.result });
   emit('agent-working', { active: false, planId, mode, since: 0 });
+  mockConverse.task(false);
   runningTask = null;
   emit('agent-plan', { ...plan });
   return plan;
@@ -1072,6 +1080,7 @@ export const mockBridge: Bridge = {
     emit('agent-wake', { plan, running: plan.steps.length > 0 });
     if (plan.steps.length > 0) void mockBridge.agent.run(plan.id).catch(() => undefined);
   }),
+  converse: mockConverse,
   providers: providerMock(emit),
   buddies: buddyMock(emit),
   plan: planMock(emit),

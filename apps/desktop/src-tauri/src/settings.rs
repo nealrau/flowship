@@ -426,6 +426,13 @@ pub struct Settings {
     pub mcp_permission: AgentPermission,
     /// Agent says its replies out loud (D68); they are always shown too.
     pub speak_replies: bool,
+    /// While Flow works on a task it keeps listening: what the person says is a
+    /// note to the task, and "stop", "wait" and "go on" act at once
+    /// (`crate::converse`). The speech stays on this Mac. On by default.
+    pub agent_listen_during_tasks: bool,
+    /// Flow says a short word on how a task is going at a few moments (a new
+    /// app, now and then what it is doing). Off by default.
+    pub agent_spoken_progress: bool,
     /// A voice id from `voice_list`.
     pub agent_voice: String,
     /// The chosen voice's pace, 0.8 to 1.6 (1 is its natural pace; 1.2 by default: at 1,
@@ -607,6 +614,8 @@ impl Default for Settings {
             mcp_enabled: false,
             mcp_permission: AgentPermission::Auto,
             speak_replies: true,
+            agent_listen_during_tasks: true,
+            agent_spoken_progress: false,
             agent_voice: DEFAULT_VOICE.into(),
             voice_pace: 1.2,
             voice_pace_v2: true,
@@ -943,6 +952,8 @@ mod tests {
             "mcpEnabled",
             "mcpPermission",
             "speakReplies",
+            "agentListenDuringTasks",
+            "agentSpokenProgress",
             "agentVoice",
             "voicePace",
             "voicePaceV2",
@@ -1285,5 +1296,17 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{ "sounds": true }"#).unwrap();
         assert_eq!(old.agent_folders.len(), 3, "settings saved before folders existed get the defaults");
         assert!(old.speak_replies);
+    }
+
+    #[test]
+    fn listening_during_tasks_is_on_and_spoken_progress_off_by_default() {
+        let base = Settings::default();
+        assert!(base.agent_listen_during_tasks && !base.agent_spoken_progress);
+        let old: Settings = serde_json::from_str(r#"{ "sounds": true }"#).unwrap();
+        assert!(old.agent_listen_during_tasks && !old.agent_spoken_progress, "settings saved before these get the defaults");
+        let next = merge_patch(&base, &json!({ "agentListenDuringTasks": false, "agentSpokenProgress": true })).unwrap();
+        assert!(!next.agent_listen_during_tasks && next.agent_spoken_progress);
+        let json = serde_json::to_value(&base).unwrap();
+        assert_eq!((json["agentListenDuringTasks"].clone(), json["agentSpokenProgress"].clone()), (json!(true), json!(false)));
     }
 }

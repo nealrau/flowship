@@ -41,7 +41,7 @@ const feedStore = createStore<NotchFeed>(emptyFeed);
 const dispatch = (event: FeedEvent) => feedStore.set((feed) => reduce(feed, { ...event, at: event.at ?? Date.now() }));
 
 /** Levels change about 30 times a second: kept outside React, read by the meters as they draw. */
-const levels = { mic: 0, voice: 0, voiceAt: 0, word: 0 };
+const levels = { mic: 0, voice: 0, voiceAt: 0, word: 0, listen: 0 };
 
 /** Flow's voice level: the voice's own when it sends one, else a lift on each spoken word. */
 export function voiceLevel(now: number, l: { voice: number; voiceAt: number; word: number }): number {
@@ -73,6 +73,16 @@ function subscribe() {
   bridge.on('agent-wake', ({ plan }) => dispatch({ type: 'wake', plan }));
   bridge.on('agent-plan', (plan) => dispatch({ type: 'plan', plan }));
   bridge.on('agent-task', (event) => dispatch({ type: 'task', event }));
+  // Flow listening to the person during a task, its pauses, and the Esc hint (src-tauri converse.rs).
+  bridge.on('converse', (state) => dispatch({ type: 'converse', state }));
+  bridge.on('listen-level', (l) => {
+    levels.listen = l;
+  });
+  bridge.on('notch-hint', (hint) => dispatch({ type: 'hint', hint }));
+  void bridge.converse
+    .state()
+    .then((state) => dispatch({ type: 'converse', state }))
+    .catch(() => undefined);
 }
 
 /* ------------------------------------------------------------ the demo */
@@ -162,6 +172,8 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
   const demoState = test.active ? (test.on ? 'listening' : 'idle') : demo?.state;
   const feed = demoState ? demoFeed(live, demoState) : live;
   const now = useClockUntil(feed.result ? feed.result.at + RESULT_MS : null);
+  // The Esc hint goes by itself after its moment.
+  const hintNow = useClockUntil(feed.hint ? feed.hint.until : null);
   // A quick hand-over (you stop talking, Flow answers) keeps the shape instead of collapsing between the two.
   const activity: NotchActivity = useSettled(activityOf(signalsOf(feed)));
   const result = resultShows(feed.result, now) && activity !== 'working' ? feed.result : null;
@@ -298,6 +310,10 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
       }}
       onUseNow={() => void bridge.ghost.useAppNow(feed.wait.planId ?? '').catch(() => undefined)}
       onQuiet={() => void bridge.voice.stop().catch(() => undefined)}
+      listenLevel={() => levels.listen}
+      onResume={() => void bridge.converse.resume().catch(() => undefined)}
+      onMute={(muted) => void bridge.converse.mute(muted).catch(() => undefined)}
+      now={hintNow}
       field={{
         mode,
         draft,

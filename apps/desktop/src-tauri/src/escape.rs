@@ -2,11 +2,15 @@
 //! event tap). While dictating, Esc cancels dictation exactly as before.
 //! Otherwise, while an Agent run is on screen (Watch or Ghost), another agent
 //! is acting through Flow (the `uia` layer), or Flow is speaking, Esc stops
-//! all of it, system-wide. Esc is captured (kept from the front app) only
-//! while one of those is true.
+//! all of it, system-wide: Esc twice within a second while Flow acts (the
+//! first press quiets Flow's voice and the notch says "Press Esc again to
+//! stop"), once while Flow only speaks. Esc is captured (kept from the front
+//! app) only while one of those is true.
 
-use std::sync::OnceLock;
+use flowship_core::converse::{DoubleEsc, EscPress};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 use tauri::{AppHandle, Manager};
 
 static DICTATION: AtomicBool = AtomicBool::new(false);
@@ -19,6 +23,9 @@ static NOTE: AtomicBool = AtomicBool::new(false);
 /// The user is typing a request in the notch's field: Esc closes the panel and gives the keyboard back.
 static FIELD: AtomicBool = AtomicBool::new(false);
 static APP: OnceLock<AppHandle> = OnceLock::new();
+/// Esc presses while Flow acts: the first arms, the second within a second stops.
+static PRESSES: Mutex<DoubleEsc> = Mutex::new(DoubleEsc::new());
+static EPOCH: OnceLock<Instant> = OnceLock::new();
 
 /// Who an Escape press belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +162,43 @@ pub fn close_note() {
     }
 }
 
+/// What one Esc press does when it belongs to Agent and speech.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressed {
+    /// Flow only speaks: it stops at once.
+    Stop,
+    /// Flow acts: its voice goes quiet and the notch says "Press Esc again to stop" for a second.
+    Hint,
+}
+
+/// One press: Flow acting needs two within `DOUBLE_ESC_MS`, so a stray Esc meant for the app in front never ends a task.
+pub fn on_press(acting: bool, presses: &mut DoubleEsc, now_ms: u64) -> Pressed {
+    if !acting {
+        presses.reset();
+        return Pressed::Stop;
+    }
+    match presses.press(now_ms) {
+        EscPress::Armed => Pressed::Hint,
+        EscPress::Stop => Pressed::Stop,
+    }
+}
+
+/// Esc when it belongs to Agent and speech (not dictation, not a note box).
+pub fn pressed() {
+    let now = EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    let what = on_press(acting(), &mut PRESSES.lock().unwrap_or_else(|p| p.into_inner()), now);
+    match what {
+        Pressed::Stop => stop_agent_and_speech(),
+        Pressed::Hint => {
+            log::info!("escape: once while Flow acts; a second press within a second stops it");
+            if let Some(app) = APP.get() {
+                crate::voice::stop(app);
+                crate::converse::esc_hint(app);
+            }
+        }
+    }
+}
+
 /// Esc while Agent or speech has it: stop the run on screen and the speech.
 pub fn stop_agent_and_speech() {
     // The request the wake word listener heard, in its pause, being planned, or running (idea 1): first, and always.
@@ -214,6 +258,25 @@ mod tests {
         assert!(acting_for(true, false, true, true) && acting_for(false, true, false, false));
         assert!(!acting_for(false, false, false, false));
         assert_eq!(route_for(false, acting_for(false, false, true, false), false), Route::StopAgent);
+    }
+
+    #[test]
+    fn escape_twice_within_a_second_stops_flow_while_it_acts() {
+        let mut presses = DoubleEsc::default();
+        // Flow only speaks: one press stops it, every time.
+        assert_eq!(on_press(false, &mut presses, 0), Pressed::Stop);
+        assert_eq!(on_press(false, &mut presses, 10), Pressed::Stop);
+        // Flow acts: the first press only shows the hint, the second within a second stops.
+        assert_eq!(on_press(true, &mut presses, 1_000), Pressed::Hint);
+        assert_eq!(on_press(true, &mut presses, 1_800), Pressed::Stop);
+        // Slower than a second: each press is a first press.
+        assert_eq!(on_press(true, &mut presses, 5_000), Pressed::Hint);
+        assert_eq!(on_press(true, &mut presses, 6_200), Pressed::Hint);
+        assert_eq!(on_press(true, &mut presses, 6_900), Pressed::Stop);
+        // A press while Flow was only speaking never counts as the first of two.
+        assert_eq!(on_press(true, &mut presses, 9_000), Pressed::Hint);
+        assert_eq!(on_press(false, &mut presses, 9_100), Pressed::Stop);
+        assert_eq!(on_press(true, &mut presses, 9_200), Pressed::Hint, "the speech-only press cleared the first one");
     }
 
     #[test]

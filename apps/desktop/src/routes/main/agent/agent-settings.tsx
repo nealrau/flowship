@@ -1,6 +1,7 @@
 /*
  * Settings > Agent, in pages with tabs at the top: Permissions (how a plan
- * runs and when Flow pauses), Custom rules, Voice, Folders, and Remote model.
+ * runs, when Flow pauses, and listening while it works), Custom rules, Voice,
+ * Folders, and Remote model.
  * Each page fits the window on its own.
  */
 import { useEffect, useId, useState } from 'react';
@@ -17,6 +18,7 @@ import { LinkButton, MarkNote, Note, Panel, Rule } from '../kit';
 import { PagePanel, PageTabs, SettingsPage } from '../pages';
 import { sectionPages } from '../routes';
 import { RunsWhere, providerPhrase } from '../runs-where';
+import { ConverseSwitches } from './converse-settings';
 import { CustomRulesEditor } from './custom-rules';
 import { EXECUTION_LINE, ExecutionPicker } from './execution';
 import { FLOW } from './flow';
@@ -80,6 +82,14 @@ function PermissionsPage() {
           onCheckedChange={(haptics) => void updateSettings({ ghost: { ...(settings?.ghost ?? ghostDefaults), haptics } })}
           label="Feel the notch"
           description={`A tap on the trackpad when your pointer reaches or leaves the notch, a firmer one when ${FLOW} starts listening, and a double tap when its answer is ready.`}
+        />
+        <Rule />
+        <ConverseSwitches
+          listen={settings?.agentListenDuringTasks ?? true}
+          progress={settings?.agentSpokenProgress ?? false}
+          ready={Boolean(settings)}
+          onListen={(agentListenDuringTasks) => void updateSettings({ agentListenDuringTasks })}
+          onProgress={(agentSpokenProgress) => void updateSettings({ agentSpokenProgress })}
         />
         <Rule />
         <div className="flex flex-col gap-2">
