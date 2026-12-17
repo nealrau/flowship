@@ -223,11 +223,15 @@ const SEE_AND_ACT: &[Row] = &[
     ),
     not_yet(
         "pointer",
-        "Flow's own pointer posts its clicks, drags and scrolls here: to the app only in Ghost mode, at the input level in Watch mode. The default says Flow cannot use its own pointer on this system yet, and nothing reaches it on Windows because element_at refuses first. It waits for SendInput with FlowShip's own tag, and PostMessage to the target window for Ghost mode, here.",
+        "Flow's own cursor sends its clicks, drags and scrolls here, to the target app only: the person's pointer never moves. The default says Flow cannot use its own cursor on this system yet, and nothing reaches it on Windows because element_at refuses first. It waits for PostMessage of mouse messages to the target window, with FlowShip's own tag, here.",
     ),
     not_yet(
         "pointer_location",
-        "Watch mode glides the real pointer from where it is to the spot. The default answers that it cannot tell, so the pointer would jump straight to the spot; nothing reaches it on Windows yet because element_at refuses first. It waits for GetCursorPos here.",
+        "Watch mode notices the person moving their own pointer while Flow's cursor is on its way, and then does not act. The default answers that it cannot tell, so that check is skipped; nothing reaches it on Windows yet because element_at refuses first. It waits for GetCursorPos here.",
+    ),
+    not_yet(
+        "reduce_motion",
+        "Flow's cursor jumps instead of gliding when the person asked the system to reduce motion. The default answers no, so on Windows the cursor glides on the overlay as before, which honours the setting itself in the page. It waits for SPI_GETCLIENTAREAANIMATION to be read here.",
     ),
     not_yet(
         "window_of",

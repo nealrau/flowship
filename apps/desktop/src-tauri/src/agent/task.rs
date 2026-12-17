@@ -430,7 +430,7 @@ How you see:
 
 How you act:
 - Act on elements by id: click, type, set_value. Ids come from your latest reading and change when the page changes; if one is stale, read the screen again.
-- For what has no id (a canvas, a map, a game, a custom control), use click_at, drag, scroll_at or hover with pixels of the window picture. Every point is judged by what is under it, like an action by id.
+- For what has no id (a canvas, a map, a game, a custom control), use click_at, drag, scroll_at or hover with pixels of the window picture. Flow acts there with its own cursor and never moves the user's pointer. Every point is judged by what is under it, like an action by id.
 - Answer boxes on math homework sites are usually math editors: type the answer with math true, written in LaTeX (\\frac{{3}}{{4}}, x^{{2}}+1, \\sqrt{{16}}, \\le, \\pi), and Flow presses the keys that build it. Write a mixed number as an improper fraction. After typing, check what the box shows.
 - For a dropdown (a pop-up button, a menu button, a web page's pop-up menu, a page's own dropdown list), use choose_option with the option's words: one step that opens it, picks, and checks. Do not click a dropdown open and then click its option. If it says there is no such option, it names the options there are; choose one of those.
 - When the next actions are clear (fill several fields, type and then press Return), call them together in one turn: they run in order, and the rest wait when one fails, needs the person's answer, or changes the screen a lot. Otherwise do one action at a time and check its result before the next. Use wait while a page loads or reacts.
@@ -523,7 +523,7 @@ fn screen_tool_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "click_at",
-            "Click at a point in the window picture, for what has no id (a canvas, a map, a game, a custom control). x and y are pixels of the window picture: the live view, or the @x,y places in your readings. Prefer click by id when there is one. Returns what changed.",
+            "Click at a point in the window picture with Flow's own cursor (the user's pointer never moves), for what has no id (a canvas, a map, a game, a custom control). x and y are pixels of the window picture: the live view, or the @x,y places in your readings. Prefer click by id when there is one. Returns what changed.",
             json!({ "type": "object", "properties": {
                 "x": { "type": "number" },
                 "y": { "type": "number" },
@@ -1182,7 +1182,13 @@ impl Run {
             Ok(Ok(acted)) => {
                 let changes = self.after_action_as(settle).await;
                 self.end_step(&step, &title, "done", None);
-                (format!("{}\n{changes}", acted.message), false)
+                // Flow's clicks go to the app, never through the person's pointer: some apps only take the real one.
+                let hint = if changes.starts_with("Nothing on screen changed") && acted.method != Some("accessibility") {
+                    "\nIf this app only takes clicks from the real pointer, Flow cannot click it there; use an element id or the keyboard instead."
+                } else {
+                    ""
+                };
+                (format!("{}\n{changes}{hint}", acted.message), false)
             }
             Ok(Err(e)) => {
                 let (said, shown) = failure(&e);

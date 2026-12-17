@@ -142,8 +142,25 @@ export interface FadeTestReport {
   dropped: number;
 }
 
+/** `flowship --motion-test` (src-tauri motion_test.rs): begin or end, with the display's rate. */
+export interface MotionTestPhase {
+  phase: 'begin' | 'end';
+  hz: number;
+}
+
+/** One glide of Flow's cursor as the overlay drew it, for the motion test's table. */
+export interface MotionTestReport {
+  target: [number, number];
+  ended: [number, number];
+  frames: number;
+  worstMs: number;
+  durationMs: number;
+}
+
 /** Events this area sends to the webviews: name to payload. */
 export interface GhostEvents {
+  /** `flowship --motion-test`: Flow's cursor glides on the overlay while each frame is timed. */
+  'motion-test': MotionTestPhase;
   /** `flowship --fade-test N`: the Agent-mode fade, entered and left on the real overlays, its frames timed. */
   'fade-test': FadeTestPhase;
   /** What waits in the approval queue changed. An empty list: nothing waits. */
@@ -206,6 +223,8 @@ export interface GhostBridge {
   companionNow(): Promise<{ shown: boolean; line?: string } | null>;
   /** One fade's frame timing during `flowship --fade-test`. */
   fadeTestReport(report: FadeTestReport): Promise<void>;
+  /** One glide of Flow's cursor during `flowship --motion-test`. */
+  motionTestReport(report: MotionTestReport): Promise<void>;
 }
 
 /** Native: each method calls a Tauri command (snake_case) in src-tauri. */
@@ -227,6 +246,7 @@ export const ghostTauri: GhostBridge = {
   companionState: (shown, line) => call('companion_state', { shown, line: line ?? null }),
   companionNow: () => call('companion_now'),
   fadeTestReport: (report) => call('fade_test_report', { report }),
+  motionTestReport: (report) => call('motion_test_report', { report }),
 };
 
 /** The owner's 14-inch MacBook Pro, measured: 1512 by 982 points, a notch 185 wide and 32 tall. The preview's screen. */
@@ -317,6 +337,7 @@ export function ghostMock(emit: GhostEmit, ask: (text: string) => Promise<void> 
     companionState: async () => {},
     companionNow: async () => null,
     fadeTestReport: async () => {},
+    motionTestReport: async () => {},
     notchAsk: async (text) => {
       if (!text.trim()) throw new Error('Type what Flow should do.');
       await ask(text.trim());

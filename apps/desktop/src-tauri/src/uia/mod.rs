@@ -274,14 +274,18 @@ pub trait Platform: Send + Sync + 'static {
     fn element_at(&self, _x: f64, _y: f64, _pid: Option<i32>) -> Option<(Self::Handle, Info, AppRef)> {
         None
     }
-    /// Posts one pointer event: to app `pid` only (Ghost mode: the user's pointer does not move),
-    /// or with `None` at the HID level, moving the real pointer (Watch mode).
+    /// Posts one pointer event to app `pid` only: the person's pointer never moves (Flow acts with
+    /// its own cursor). `None` is refused.
     fn pointer(&self, _event: &pointer::PointerEvent, _pid: Option<i32>) -> Result<(), UiaError> {
         Err(UiaError::NotPossible("Flow cannot use its own pointer on this system yet.".into()))
     }
     /// Where the real pointer is, in screen points.
     fn pointer_location(&self) -> Option<(f64, f64)> {
         None
+    }
+    /// The person asked the system to reduce motion: Flow's real pointer jumps instead of gliding.
+    fn reduce_motion(&self) -> bool {
+        false
     }
 }
 
@@ -681,6 +685,8 @@ pub struct Uia<P: Platform> {
     /// Ghost mode: what each run wrote into each field, so a field that
     /// holds only that needs no question.
     wrote: Mutex<Vec<Wrote<P::Handle>>>,
+    /// Where Flow's own cursor is going, and since when (pointer tools glide from there).
+    sprite: Mutex<Option<(flowship_core::motion::Move, Instant)>>,
     /// Ghost mode: windows a run opened itself (File > New Window), by run
     /// and app. A menu command that acts on a window runs only in one of
     /// these, or in the window that holds the run's own element (decision L36).
@@ -1493,6 +1499,7 @@ impl<P: Platform> Uia<P> {
             own: Mutex::new(Vec::new()),
             allowed: Mutex::new(Vec::new()),
             wrote: Mutex::new(Vec::new()),
+            sprite: Mutex::new(None),
             held_first: Mutex::new(Vec::new()),
             seen_fields: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
@@ -2623,7 +2630,19 @@ impl<P: Platform> Uia<P> {
     /// Ghost mode it shows only where the target app can be seen.
     #[allow(clippy::too_many_arguments)]
     fn show(&self, label: &str, at: Option<(f64, f64)>, target: Option<Frame>, action: CursorAction, client: Option<&str>, pid: i32, linger: Duration) {
+        self.show_moving(label, at, target, action, client, pid, linger, None);
+    }
+
+    /// `show`, with the plan of a real pointer move the sprite follows in lockstep.
+    #[allow(clippy::too_many_arguments)]
+    fn show_moving(&self, label: &str, at: Option<(f64, f64)>, target: Option<Frame>, action: CursorAction, client: Option<&str>, pid: i32, linger: Duration, glide: Option<crate::agent::Glide>) {
         let mode = self.mode();
+        // An action by id moves Flow's cursor too: the next pointer move starts from there.
+        if glide.is_none()
+            && let Some(spot) = at
+        {
+            *lock(&self.sprite) = Some((flowship_core::motion::Move { from: spot, to: spot, ms: 0.0, v0: (0.0, 0.0) }, Instant::now()));
+        }
         let visible = at.is_none_or(|(x, y)| mode == Mode::Watch || self.platform.visible_at(x, y, pid));
         let (app_name, app_id) = self.app_tag(pid);
         let generation = self.visuals.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2636,7 +2655,7 @@ impl<P: Platform> Uia<P> {
             active: true,
             mode,
             label: Some(label),
-            cursor: at.filter(|_| visible).map(|(x, y)| Cursor { x, y, action }),
+            cursor: at.filter(|_| visible).map(|(x, y)| Cursor { x, y, action, glide }),
             target: target.filter(|_| visible).map(|f| Rect { x: f[0], y: f[1], width: f[2], height: f[3] }),
             client: client.map(str::to_string),
             app: app_name.clone(),
@@ -3249,7 +3268,7 @@ impl<P: Platform> Uia<P> {
                 Some(c) => format!("{c} is using Flow: {label}"),
                 None => label.clone(),
             }),
-            cursor: spot_visible.then_some(Cursor { x: spot.0, y: spot.1, action: CursorAction::Point }),
+            cursor: spot_visible.then_some(Cursor { x: spot.0, y: spot.1, action: CursorAction::Point, glide: None }),
             target: frame.filter(|_| spot_visible).map(|f| Rect { x: f[0], y: f[1], width: f[2], height: f[3] }),
             client: client.map(str::to_string),
             app: app_name.clone(),

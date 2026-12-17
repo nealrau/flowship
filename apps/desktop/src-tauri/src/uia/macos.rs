@@ -100,7 +100,7 @@ unsafe extern "C" {
     fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
     fn CGEventKeyboardSetUnicodeString(event: *mut c_void, length: c_ulong, string: *const u16);
     fn CGEventPostToPid(pid: i32, event: *mut c_void);
-    fn CGEventPost(tap: u32, event: *mut c_void);
+    fn CFPreferencesCopyAppValue(key: core_foundation::string::CFStringRef, application: core_foundation::string::CFStringRef) -> CFTypeRef;
     fn CGEventCreate(source: *mut c_void) -> *mut c_void;
     fn CGEventCreateMouseEvent(source: *mut c_void, kind: u32, point: Point, button: u32) -> *mut c_void;
     fn CGEventGetLocation(event: *mut c_void) -> Point;
@@ -1382,6 +1382,22 @@ impl Platform for Mac {
         post_pointer(event, pid)
     }
 
+    fn reduce_motion(&self) -> bool {
+        // The Accessibility setting "Reduce motion", as System Settings keeps it.
+        let key = CFString::new("reduceMotion");
+        let domain = CFString::new("com.apple.universalaccess");
+        // SAFETY: both strings live for the call; the result is +1 and released once.
+        unsafe {
+            let value = CFPreferencesCopyAppValue(key.as_concrete_TypeRef(), domain.as_concrete_TypeRef());
+            if value.is_null() {
+                return false;
+            }
+            let on = core_foundation::base::CFGetTypeID(value) == core_foundation::boolean::CFBooleanGetTypeID() && value == core_foundation::boolean::kCFBooleanTrue as CFTypeRef;
+            CFRelease(value);
+            on
+        }
+    }
+
     fn pointer_location(&self) -> Option<(f64, f64)> {
         // SAFETY: a null source makes an event that only carries the current location; released once.
         unsafe {
@@ -1407,12 +1423,14 @@ const OTHER_DOWN: u32 = 25;
 const OTHER_UP: u32 = 26;
 /// `kCGMouseEventClickState`: 1 for a click, 2 for the second click of a double click.
 const FIELD_CLICK_STATE: u32 = 1;
-/// `kCGHIDEventTap`: where a person's own input enters.
-const HID_TAP: u32 = 0;
 
-/// Posts one pointer event, tagged as FlowShip's own: to `pid` only, or at the HID level (the real pointer moves).
+/// Posts one pointer event to app `pid` only, tagged as FlowShip's own. Flow acts with its own cursor:
+/// nothing goes in at the HID level, so the person's pointer never moves.
 fn post_pointer(event: &super::pointer::PointerEvent, pid: Option<i32>) -> Result<(), UiaError> {
     use super::pointer::{Button, PointerEvent};
+    let Some(pid) = pid else {
+        return Err(UiaError::NotPossible("Flow acts with its own cursor and never moves your pointer.".into()));
+    };
     let button_code = |b: Button| match b {
         Button::Left => 0u32,
         Button::Right => 1,
@@ -1458,10 +1476,7 @@ fn post_pointer(event: &super::pointer::PointerEvent, pid: Option<i32>) -> Resul
             CGEventSetIntegerValueField(made, FIELD_CLICK_STATE, i64::from(count));
         }
         CGEventSetIntegerValueField(made, FIELD_SOURCE_USER_DATA, SYNTHETIC_EVENT_TAG);
-        match pid {
-            Some(pid) => CGEventPostToPid(pid, made),
-            None => CGEventPost(HID_TAP, made),
-        }
+        CGEventPostToPid(pid, made);
         CFRelease(made as CFTypeRef);
     }
     Ok(())

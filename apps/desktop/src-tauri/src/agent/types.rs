@@ -128,6 +128,22 @@ pub struct Cursor {
     pub x: f64,
     pub y: f64,
     pub action: CursorAction,
+    /// Flow moves the real pointer on this plan (Watch mode); the sprite follows it in lockstep.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glide: Option<Glide>,
+}
+
+/// One move of the real pointer (`CursorGlide` in bridge/types.ts; flowship_core::motion).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Glide {
+    pub from_x: f64,
+    pub from_y: f64,
+    pub ms: f64,
+    /// When it started, in milliseconds since 1970.
+    pub started_at: u64,
+    pub carry_x: f64,
+    pub carry_y: f64,
 }
 
 /// The 'agent-visual' event (`AgentVisual` in bridge/types.ts): Flow's own
@@ -208,7 +224,7 @@ mod tests {
             active: true,
             mode: Mode::Ghost,
             label: Some("Open the store page".into()),
-            cursor: Some(Cursor { x: 10.0, y: 20.5, action: CursorAction::Point }),
+            cursor: Some(Cursor { x: 10.0, y: 20.5, action: CursorAction::Point, glide: None }),
             target: Some(Rect { x: 0.0, y: 25.0, width: 800.0, height: 600.0 }),
             client: None,
             app: Some("Safari".into()),

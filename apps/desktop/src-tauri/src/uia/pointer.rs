@@ -5,12 +5,15 @@
 //! scroll) of that element, the same rules, the same questions. A drag is
 //! judged at both ends, so dropping onto the Trash counts as a delete.
 //!
-//! In Watch mode the real pointer moves along a short eased path and the
-//! events go in at the HID level, the way a person's would; Flow's cursor
-//! sprite glides to the same spot. In Ghost mode nothing moves: the events go
-//! to the target app only (`CGEventPostToPid`), and the user's pointer stays
-//! where it is. Every event carries FlowShip's tag, so the input watch never
-//! takes Flow's clicks for the user's.
+//! Flow acts with its own cursor, never the person's: Flow's cursor on the
+//! overlay glides to the spot like a skilled hand (flowship_core::motion, the
+//! same model the overlay draws), and only once it is there does the action
+//! land, as the system's press of the control under it when that is a
+//! control, else as mouse events sent to that app alone (`CGEventPostToPid`)
+//! at that point. The real pointer never moves, in Watch mode or Ghost mode.
+//! Every event carries FlowShip's tag, so the input watch never takes Flow's
+//! clicks for the person's. When the person moves their own pointer while
+//! Flow's cursor is on its way in Watch mode, Flow does not act.
 
 use super::*;
 
@@ -47,14 +50,6 @@ impl PointerAct {
         match self {
             PointerAct::Click { at, .. } | PointerAct::Scroll { at, .. } | PointerAct::Hover { at } => vec![*at],
             PointerAct::Drag { from, to } => vec![*from, *to],
-        }
-    }
-
-    /// Where Flow's cursor ends.
-    pub fn end(&self) -> (f64, f64) {
-        match self {
-            PointerAct::Click { at, .. } | PointerAct::Scroll { at, .. } | PointerAct::Hover { at } => *at,
-            PointerAct::Drag { to, .. } => *to,
         }
     }
 
@@ -103,9 +98,9 @@ impl PointerEvent {
     pub fn pause_after(&self) -> Duration {
         match self {
             PointerEvent::Move { .. } | PointerEvent::Dragged { .. } => Duration::from_millis(8),
-            PointerEvent::Down { .. } => Duration::from_millis(30),
-            PointerEvent::Up { .. } => Duration::from_millis(40),
-            PointerEvent::Scroll { .. } => Duration::ZERO,
+            PointerEvent::Down { .. } => PRESS,
+            PointerEvent::Up { .. } => BETWEEN_CLICKS,
+            PointerEvent::Scroll { .. } => Duration::from_millis(16),
         }
     }
 }
@@ -127,16 +122,10 @@ pub fn glide(from: (f64, f64), to: (f64, f64)) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// The events for one action. `pointer`: where the real pointer is (Watch mode); `watch`: the real
-/// pointer moves along the path first. In Ghost mode only the target app gets events, so a single
-/// move to the spot stands in for the path.
-pub fn events(act: &PointerAct, pointer: Option<(f64, f64)>, watch: bool) -> Vec<PointerEvent> {
-    let approach = |to: (f64, f64)| -> Vec<PointerEvent> {
-        match (watch, pointer) {
-            (true, Some(from)) => glide(from, to).into_iter().map(|at| PointerEvent::Move { at }).collect(),
-            _ => vec![PointerEvent::Move { at: to }],
-        }
-    };
+/// The events for one action in Ghost mode: only the target app gets them, so a single move to the
+/// spot stands in for the path (Watch mode moves the real pointer on the motion model, `Uia::reach`).
+pub fn events(act: &PointerAct) -> Vec<PointerEvent> {
+    let approach = |to: (f64, f64)| -> Vec<PointerEvent> { vec![PointerEvent::Move { at: to }] };
     let mut out = Vec::new();
     match *act {
         PointerAct::Click { at, button, count } => {
@@ -154,11 +143,26 @@ pub fn events(act: &PointerAct, pointer: Option<(f64, f64)>, watch: bool) -> Vec
         }
         PointerAct::Scroll { at, dx, dy } => {
             out.extend(approach(at));
-            out.push(PointerEvent::Scroll { at, dx, dy });
+            out.extend(flick(at, dx, dy));
         }
         PointerAct::Hover { at } => out.extend(approach(at)),
     }
     out
+}
+
+/// A scroll as a few wheel events that ease off, like a flick of the wheel (`motion::momentum`).
+pub fn flick(at: (f64, f64), dx: i32, dy: i32) -> Vec<PointerEvent> {
+    let (xs, ys) = (flowship_core::motion::momentum(dx), flowship_core::motion::momentum(dy));
+    (0..xs.len().max(ys.len())).map(|i| PointerEvent::Scroll { at, dx: xs.get(i).copied().unwrap_or(0), dy: ys.get(i).copied().unwrap_or(0) }).collect()
+}
+
+/// The dwell before a click lands, and the time between pressing and letting go.
+const DWELL: Duration = Duration::from_millis(45);
+const PRESS: Duration = Duration::from_millis(65);
+const BETWEEN_CLICKS: Duration = Duration::from_millis(60);
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 /// What `ui_risk` judges for one spot of a pointer action: the element under it, as an element
@@ -234,31 +238,73 @@ impl<P: Platform> Uia<P> {
         let app = self.platform.find_app(&format!("pid:{pid}"))?;
         let watch = self.mode() == Mode::Watch;
         if watch {
-            // The window comes forward, and the spot must show it: a click at the HID level lands on whatever is on top.
+            // The window comes forward, so the person sees where Flow acts.
             self.bring_forward(&app);
-            for (x, y) in act.spots() {
-                if !self.platform.visible_at(x, y, pid) {
-                    return Err(UiaError::NotPossible(format!("Another window covers {x:.0}, {y:.0}, so Flow did not click there. Bring {} forward or read the screen again.", app.name)));
-                }
-            }
         } else {
             // Ghost mode: wait while the user works in that app, as for keys.
             self.ghost_gate(&app, &stopped)?;
         }
         let first = act.spots()[0];
-        let under = self.platform.element_at(first.0, first.1, Some(pid)).map(|(_, info, _)| info);
+        let hit = self.platform.element_at(first.0, first.1, Some(pid));
+        let under = hit.as_ref().map(|(_, info, _)| info.clone());
         let what = spot_words(under.as_ref(), first);
-        let end = act.end();
-        self.show(&format!("{} {what}", act.verb()), Some(end), None, CursorAction::Click, client, pid, LINGER);
-        let pointer_at = if watch { self.platform.pointer_location() } else { None };
-        for event in events(act, pointer_at, watch) {
-            if stopped() {
-                return Err(UiaError::Stopped);
+        let label = format!("{} {what}", act.verb());
+        // The size of what is under the spot sets the time (Fitts's law).
+        let width = under.as_ref().and_then(|i| i.frame).map(|f| f[2].min(f[3])).filter(|w| *w >= 1.0).unwrap_or(flowship_core::motion::DEFAULT_WIDTH);
+        let real = self.platform.pointer_location();
+        let approach = if matches!(act, PointerAct::Click { .. }) { CursorAction::Click } else { CursorAction::Point };
+        // Flow's own cursor gets there first; the action lands when it arrives.
+        self.glide_sprite(first, width, &label, approach, client, pid, &stopped)?;
+        std::thread::sleep(DWELL);
+        if watch
+            && let (Some(before), Some(now)) = (real, self.platform.pointer_location())
+            && ((now.0 - before.0).powi(2) + (now.1 - before.1).powi(2)).sqrt() > 3.0
+        {
+            return Err(UiaError::interrupted("You moved your pointer while Flow was about to act, so Flow did nothing. Say when it may go on.".to_string()));
+        }
+        // A plain click on a control the system can press: pressed the system's way, as by id.
+        if let (PointerAct::Click { button: Button::Left, count: 1, .. }, Some((handle, info, _))) = (act, &hit)
+            && pressable(info)
+            && self.platform.perform(handle, "AXPress").is_ok()
+        {
+            return Ok(self.done(format!("{label} in {}.", app.name), Some("accessibility")));
+        }
+        match *act {
+            PointerAct::Drag { from, to } => {
+                self.platform.pointer(&PointerEvent::Move { at: from }, Some(pid))?;
+                self.platform.pointer(&PointerEvent::Down { at: from, button: Button::Left, count: 1 }, Some(pid))?;
+                std::thread::sleep(PRESS);
+                // The cursor holds on and moves with the drag; the app gets the same path, a frame at a time.
+                let plan = self.glide_plan(to, flowship_core::motion::DEFAULT_WIDTH);
+                self.show_glide(&plan, &label, CursorAction::Click, client, pid);
+                let began = Instant::now();
+                loop {
+                    if stopped() {
+                        let _ = self.platform.pointer(&PointerEvent::Up { at: to, button: Button::Left, count: 1 }, Some(pid));
+                        return Err(UiaError::Stopped);
+                    }
+                    let elapsed = began.elapsed().as_secs_f64() * 1000.0;
+                    let at = plan.at(elapsed);
+                    self.platform.pointer(&PointerEvent::Dragged { at, button: Button::Left }, Some(pid))?;
+                    if elapsed >= plan.ms {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+                std::thread::sleep(DWELL);
+                self.platform.pointer(&PointerEvent::Up { at: to, button: Button::Left, count: 1 }, Some(pid))?;
             }
-            self.platform.pointer(&event, (!watch).then_some(pid))?;
-            let pause = event.pause_after();
-            if !pause.is_zero() {
-                std::thread::sleep(pause);
+            _ => {
+                for event in events(act) {
+                    if stopped() {
+                        return Err(UiaError::Stopped);
+                    }
+                    self.platform.pointer(&event, Some(pid))?;
+                    let pause = event.pause_after();
+                    if !pause.is_zero() {
+                        std::thread::sleep(pause);
+                    }
+                }
             }
         }
         let place = match act {
@@ -266,8 +312,70 @@ impl<P: Platform> Uia<P> {
             PointerAct::Scroll { dx, dy, .. } => format!(" by {dx}, {dy} lines"),
             _ => String::new(),
         };
-        Ok(self.done(format!("{} {what}{place} in {}.", act.verb(), app.name), None))
+        Ok(self.done(format!("{label}{place} in {}.", app.name), None))
     }
+
+    /// The next move of Flow's own cursor to `to`: from where it is now, at the speed it has
+    /// (a move still under way bends toward the new spot), or a jump under Reduce Motion.
+    fn glide_plan(&self, to: (f64, f64), width: f64) -> flowship_core::motion::Move {
+        let now = lock(&self.sprite).as_ref().map(|(plan, began)| (*plan, began.elapsed().as_secs_f64() * 1000.0));
+        sprite_plan(now, to, width, self.platform.reduce_motion())
+    }
+
+    /// Tells the overlay to glide Flow's cursor on `plan` from this moment, and keeps it as where the cursor is going.
+    fn show_glide(&self, plan: &flowship_core::motion::Move, label: &str, action: CursorAction, client: Option<&str>, pid: i32) {
+        let carry = (plan.v0.0 * plan.ms, plan.v0.1 * plan.ms);
+        let glide = crate::agent::Glide { from_x: plan.from.0, from_y: plan.from.1, ms: plan.ms, started_at: epoch_ms(), carry_x: carry.0, carry_y: carry.1 };
+        self.show_moving(label, Some(plan.to), None, action, client, pid, LINGER, Some(glide));
+        *lock(&self.sprite) = Some((*plan, Instant::now()));
+    }
+
+    /// Glides Flow's own cursor to `to` and waits until it is there: the action never lands before it.
+    #[allow(clippy::too_many_arguments)]
+    fn glide_sprite(&self, to: (f64, f64), width: f64, label: &str, action: CursorAction, client: Option<&str>, pid: i32, stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
+        let known = lock(&self.sprite).is_some();
+        let wait = if known || self.platform.reduce_motion() {
+            let plan = self.glide_plan(to, width);
+            self.show_glide(&plan, label, action, client, pid);
+            plan.ms
+        } else {
+            // Flow does not know where its cursor is (the first move of a task): the overlay glides it
+            // from where it shows, and the action waits as long as the longest such glide takes.
+            self.show_moving(label, Some(to), None, action, client, pid, LINGER, None);
+            flowship_core::motion::fitts_ms(2_500.0, width, flowship_core::motion::Speed::Balanced)
+        };
+        let until = Instant::now() + Duration::from_secs_f64(wait.max(0.0) / 1000.0);
+        loop {
+            if stopped() {
+                return Err(UiaError::Stopped);
+            }
+            let now = Instant::now();
+            if now >= until {
+                return Ok(());
+            }
+            std::thread::sleep((until - now).min(Duration::from_millis(10)));
+        }
+    }
+}
+
+/// A control the system presses the way a click would: a click on it goes through the press.
+pub fn pressable(info: &Info) -> bool {
+    info.enabled
+        && info.actions.iter().any(|a| a == "AXPress")
+        && matches!(info.role.as_str(), "AXButton" | "AXLink" | "AXCheckBox" | "AXRadioButton" | "AXMenuItem" | "AXMenuBarItem" | "AXPopUpButton" | "AXMenuButton" | "AXDisclosureTriangle")
+}
+
+/// The next move of Flow's own cursor. `now`: the move it is on and how far in, in milliseconds;
+/// None when Flow does not know where its cursor is (the first move of a task: it starts on the spot).
+pub fn sprite_plan(now: Option<(flowship_core::motion::Move, f64)>, to: (f64, f64), width: f64, reduce_motion: bool) -> flowship_core::motion::Move {
+    use flowship_core::motion::{Move, Speed};
+    let still = Move { from: to, to, ms: 0.0, v0: (0.0, 0.0) };
+    let Some((plan, elapsed)) = now else { return still };
+    if reduce_motion {
+        return still;
+    }
+    let (from, v0) = if elapsed < plan.ms { (plan.at(elapsed), plan.velocity(elapsed)) } else { (plan.to, (0.0, 0.0)) };
+    Move::plan(from, to, width, Speed::Balanced, v0)
 }
 
 #[cfg(test)]
@@ -288,23 +396,46 @@ mod tests {
     }
 
     #[test]
-    fn skydive_act_watch_moves_the_pointer_and_ghost_never_does() {
+    fn skydive_act_ghost_events_never_move_the_real_pointer_and_scrolls_flick() {
         let click = PointerAct::Click { at: (300.0, 200.0), button: Button::Left, count: 2 };
-        let watch = events(&click, Some((100.0, 200.0)), true);
-        let moves = watch.iter().filter(|e| matches!(e, PointerEvent::Move { .. })).count();
-        assert!(moves >= 3, "Watch glides there");
-        assert_eq!(watch.iter().filter(|e| matches!(e, PointerEvent::Down { .. })).count(), 2, "a double click");
-        assert!(matches!(watch.last(), Some(PointerEvent::Up { count: 2, .. })));
-        let ghost = events(&click, None, false);
+        let ghost = events(&click);
         assert_eq!(ghost[0], PointerEvent::Move { at: (300.0, 200.0) }, "one move to the app, no path");
         assert_eq!(ghost.len(), 5);
-        let drag = events(&PointerAct::Drag { from: (10.0, 10.0), to: (210.0, 10.0) }, None, false);
+        assert!(matches!(ghost.last(), Some(PointerEvent::Up { count: 2, .. })));
+        let drag = events(&PointerAct::Drag { from: (10.0, 10.0), to: (210.0, 10.0) });
         assert!(matches!(drag[1], PointerEvent::Down { at: (10.0, 10.0), .. }));
         assert!(matches!(drag.last(), Some(PointerEvent::Up { at: (210.0, 10.0), .. })));
         assert!(drag.iter().filter(|e| matches!(e, PointerEvent::Dragged { .. })).count() >= 3);
-        assert_eq!(events(&PointerAct::Hover { at: (1.0, 2.0) }, None, false), vec![PointerEvent::Move { at: (1.0, 2.0) }]);
+        assert_eq!(events(&PointerAct::Hover { at: (1.0, 2.0) }), vec![PointerEvent::Move { at: (1.0, 2.0) }]);
+        let scroll = events(&PointerAct::Scroll { at: (5.0, 5.0), dx: 0, dy: 9 });
+        let lines: Vec<i32> = scroll.iter().filter_map(|e| if let PointerEvent::Scroll { dy, .. } = e { Some(*dy) } else { None }).collect();
+        assert!(lines.len() > 1 && lines.iter().sum::<i32>() == 9, "a flick, not one jump: {lines:?}");
         assert_eq!(Button::parse("right"), Some(Button::Right));
         assert_eq!(Button::parse("thumb"), None);
+        // A press and its release are 50 to 80 ms apart; a click rests 30 to 60 ms first.
+        assert!((50..=80).contains(&(PRESS.as_millis() as u64)) && (30..=60).contains(&(DWELL.as_millis() as u64)));
+    }
+
+    /// Flow's own cursor: the first move of a task starts on the spot; later ones glide from where it is,
+    /// bending toward a new spot mid-move at the speed it has; Reduce Motion jumps.
+    #[test]
+    fn skydive_act_flows_own_cursor_plans_each_move() {
+        use flowship_core::motion::{Move, Speed};
+        let first = sprite_plan(None, (300.0, 200.0), 24.0, false);
+        assert_eq!((first.from, first.ms), ((300.0, 200.0), 0.0));
+        let moving = Move::plan((0.0, 0.0), (800.0, 0.0), 24.0, Speed::Balanced, (0.0, 0.0));
+        let half = moving.ms / 2.0;
+        let bent = sprite_plan(Some((moving, half)), (400.0, 500.0), 24.0, false);
+        assert_eq!(bent.from, moving.at(half), "from where it is: no jump");
+        assert!(bent.v0.0 > 1.0, "at the speed it has: {:?}", bent.v0);
+        assert_eq!(bent.at(bent.ms), (400.0, 500.0), "exactly on the spot");
+        let after = sprite_plan(Some((moving, moving.ms + 10.0)), (900.0, 40.0), 8.0, false);
+        assert_eq!((after.from, after.v0), ((800.0, 0.0), (0.0, 0.0)));
+        assert_eq!(sprite_plan(Some((moving, half)), (1.0, 2.0), 24.0, true).ms, 0.0, "Reduce Motion");
+        let button = Info { role: "AXButton".into(), enabled: true, actions: vec!["AXPress".into()], ..Info::default() };
+        assert!(pressable(&button));
+        assert!(!pressable(&Info { role: "AXGroup".into(), ..button.clone() }), "a canvas or group gets the click itself");
+        assert!(!pressable(&Info { enabled: false, ..button }));
     }
 
     /// Coordinate actions are judged like element actions, by the element under the point.
