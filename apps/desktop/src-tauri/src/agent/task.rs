@@ -25,8 +25,8 @@ use super::buddies::BuddyEvent;
 use crate::code::anthropic::AnthropicConversation;
 use crate::code::session::{CallSink, Conversation, Early, ModelTurn, Stop, TextSink, ToolCall, ToolResult};
 use crate::code::tools::ToolSpec;
-use crate::uia::sight::{self, Line, SightOptions};
 use crate::uia::pointer::{Button, PointerAct};
+use crate::uia::sight::{self, Line, SightOptions};
 use crate::uia::{Act, Direction, Permit, Platform, Sight, UiTarget, UiaError, UiaState};
 use flowship_core::listen::Origin;
 use flowship_core::permissions::{CustomRules, PermissionMode, Verdict};
@@ -86,7 +86,8 @@ const GOES_ON: &str = "Not done yet, so Flow keeps going.";
 /// Lines of a difference shown before it says "and N more".
 const CHANGE_LINES: usize = 40;
 /// What the user reads once when the live view cannot run.
-const NO_SCREEN_RECORDING: &str = "Screen Recording is off for FlowShip, so Flow works from the screen's text alone. Turn it on in System Settings, Privacy and Security, to let Flow see pictures too.";
+const NO_SCREEN_RECORDING: &str =
+    "Screen Recording is off for FlowShip, so Flow works from the screen's text alone. Turn it on in System Settings, Privacy and Security, to let Flow see pictures too.";
 /// What `read_screen` says when the window is exactly as the model last read it.
 const UNCHANGED: &str = "The window is the same as your last reading; nothing changed since.";
 
@@ -295,6 +296,7 @@ impl TaskNotes {
         Ok(id)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn take(&self, plan_id: &str) -> Vec<String> {
         self.take_timed(plan_id).into_iter().map(|(text, _)| text).collect()
     }
@@ -334,7 +336,10 @@ fn timed_notes_block(notes: &[(String, String)]) -> Value {
     let said = if let [(one, time)] = notes {
         format!("Note from the user{}, sent while you work: \"{one}\"", at(time))
     } else {
-        format!("Notes from the user, sent while you work:\n{}", notes.iter().map(|(n, time)| format!("- {}\"{n}\"", if time.is_empty() { String::new() } else { format!("{time}: ") })).collect::<Vec<_>>().join("\n"))
+        format!(
+            "Notes from the user, sent while you work:\n{}",
+            notes.iter().map(|(n, time)| format!("- {}\"{n}\"", if time.is_empty() { String::new() } else { format!("{time}: ") })).collect::<Vec<_>>().join("\n")
+        )
     };
     json!({ "type": "text", "text": format!("{said}\nAct on this before anything else, then carry on with the task unless it says to stop.") })
 }
@@ -721,6 +726,15 @@ fn old_format() -> bool {
     OLD_FORMAT.load(Ordering::SeqCst)
 }
 
+/// The perception test is running: every question a task would put to the person is answered no
+/// at once (nothing is sent, deleted, bought or changed), and Buddies are not started.
+static TEST_RUN: AtomicBool = AtomicBool::new(false);
+
+/// For `perception_test`: the next tasks answer every question no.
+pub(crate) fn test_run(on: bool) {
+    TEST_RUN.store(on, Ordering::SeqCst);
+}
+
 /// A whole reading as the model reads it: the compact screen state within the token budget
 /// (`uia::perceive`), or the old outline in the perception test's comparison run.
 fn full_text(seen: &Sight) -> String {
@@ -729,7 +743,7 @@ fn full_text(seen: &Sight) -> String {
 
 /// A change list as the model reads it: changed lines shortened the same way as a full reading.
 fn change_text(described: String, seen: &Sight) -> String {
-    if old_format() { described } else { crate::uia::perceive::compact_changes(&described, &seen.places, seen.view().as_ref()) }
+    if old_format() { described } else { crate::uia::perceive::compact_changes(&described, &seen.places, seen.view().filter(|_| seen.coverage.poor()).as_ref()) }
 }
 
 fn emit(app: &AppHandle, event: TaskEvent) {
@@ -1030,6 +1044,10 @@ impl Run {
     /// task's record). The card of a question about a field shows what the
     /// field holds; nothing else does (decision L37).
     async fn ask_card(&mut self, title: String, card: String, reason: String, app: Option<String>, allow_all: bool) -> bool {
+        if TEST_RUN.load(Ordering::SeqCst) {
+            log::info!("agent: perception test: \"{title}\" answered no");
+            return false;
+        }
         let request_id = format!("{}-ask-{}{}", self.plan_id, self.id_prefix(), self.steps);
         let queued = crate::approvals::task_request(&self.plan_id, self.origin, &request_id, &title, &card, app, allow_all);
         if crate::approvals::queue(&self.app).allowed_at_once(&queued) {
@@ -2013,11 +2031,8 @@ fn answered_only(blocks: Vec<Value>, calls: &[ToolCall]) -> Vec<Value> {
     let (kept, dropped): (Vec<Value>, Vec<Value>) = blocks.into_iter().partition(|b| calls.iter().any(|c| b["tool_use_id"].as_str() == Some(c.id.as_str())));
     let mut out = kept;
     if !dropped.is_empty() {
-        let done: Vec<String> = dropped
-            .iter()
-            .map(|b| b["content"].as_array().into_iter().flatten().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(" "))
-            .filter(|t| !t.trim().is_empty())
-            .collect();
+        let done: Vec<String> =
+            dropped.iter().map(|b| b["content"].as_array().into_iter().flatten().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(" ")).filter(|t| !t.trim().is_empty()).collect();
         out.push(json!({ "type": "text", "text": format!("Before another model took over your last reply, Flow had already run part of it. What happened:\n{}", done.join("\n")) }));
     }
     out
@@ -2080,6 +2095,11 @@ pub(crate) async fn warm(http: &reqwest::Client, base_url: &str) {
 /// stopped. At the end, one line in the feed says where the time went, and
 /// the full record (numbers only) goes to the log.
 pub async fn run(app: AppHandle, start: TaskStart) -> Result<String, String> {
+    run_measured(app, start).await.0
+}
+
+/// `run`, also returning the task's timing record and its wall time (the perception test reads them).
+pub(crate) async fn run_measured(app: AppHandle, start: TaskStart) -> (Result<String, String>, Timing, Duration) {
     let started = std::time::Instant::now();
     let timing: Arc<Mutex<Timing>> = Arc::default();
     let plan_id = start.plan_id.clone();
@@ -2095,7 +2115,7 @@ pub async fn run(app: AppHandle, start: TaskStart) -> Result<String, String> {
     log::info!("agent: task timing {}", timing.record(started.elapsed()));
     // Agent speed, one line a task: actions a minute and the median step latency.
     log::info!("agent: task {}", timing.pace(started.elapsed()));
-    out
+    (out, timing, started.elapsed())
 }
 
 async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) -> Result<String, String> {
@@ -2115,7 +2135,8 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     let mut prompt = first_message(&start.goal, start.mode, &front.name, start.permission, &chrono_today());
     // What this Mac knows about the names in the task (D83): only those it mentions,
     // and to a cloud model only after the user says yes (idea 14).
-    let mentioned = state.knowledge.mentions(&start.goal);
+    // The perception test sends no personal details, and so asks nothing about them.
+    let mentioned = if TEST_RUN.load(Ordering::SeqCst) { Vec::new() } else { state.knowledge.mentions(&start.goal) };
     // Agent speed: the question about them runs beside the task instead of before it. An answer that
     // needs no question (an on-device model, a remembered answer, the Always or Never setting) comes at
     // once and goes in the first message; otherwise the task starts without the items, and they join
@@ -2219,8 +2240,8 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     let mut answering = crate::code::declines::Answering::new(&choice.model);
     // A payment error asks once per task whether to go on with a free model (L21).
     let mut asked_free = false;
-    // A "no" to Buddies stands for the rest of the task.
-    let refused = AtomicBool::new(false);
+    // A "no" to Buddies stands for the rest of the task (and the perception test never starts them).
+    let refused = AtomicBool::new(TEST_RUN.load(Ordering::SeqCst));
     // Agent speed: step turns on the fast model, the strong one where it pays (flowship_core::model_pick::Steps).
     // One model for the whole task, so the prompt cache hits from the second turn on; the strong model
     // takes over after failures or think_harder, and keeps the task (Steps::one_model).
@@ -2465,7 +2486,7 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
             blocks.push(timed_notes_block(&came));
         }
         // The person answered the question about what this Mac knows: what they allowed goes along now.
-        if let Some(answered) = disclosed.as_mut().and_then(|handle| futures_util::FutureExt::now_or_never(handle)) {
+        if let Some(answered) = disclosed.as_mut().and_then(futures_util::FutureExt::now_or_never) {
             disclosed = None;
             let lines = answered.unwrap_or_default();
             if !lines.is_empty() {
@@ -4002,7 +4023,10 @@ mod tests {
         assert_eq!(double, PointerAct::Click { at: (200.0, 100.0), button: Button::Right, count: 2 });
         let drag = pointer_act_of("drag", &json!({ "from_x": 0, "from_y": 0, "to_x": 1024, "to_y": 640 }), &view).unwrap();
         assert_eq!(drag, PointerAct::Drag { from: (200.0, 100.0), to: (1640.0, 1000.0) });
-        assert_eq!(pointer_act_of("scroll_at", &json!({ "x": 10, "y": 10, "dy": 99 }), &view).unwrap(), PointerAct::Scroll { at: (200.0 + 10.0 * 1440.0 / 1024.0, 100.0 + 10.0 * 1440.0 / 1024.0), dx: 0, dy: 50 });
+        assert_eq!(
+            pointer_act_of("scroll_at", &json!({ "x": 10, "y": 10, "dy": 99 }), &view).unwrap(),
+            PointerAct::Scroll { at: (200.0 + 10.0 * 1440.0 / 1024.0, 100.0 + 10.0 * 1440.0 / 1024.0), dx: 0, dy: 50 }
+        );
         assert!(pointer_act_of("scroll_at", &json!({ "x": 10, "y": 10 }), &view).is_err(), "a scroll needs lines");
         assert!(pointer_act_of("click_at", &json!({ "x": 1100, "y": 10 }), &view).unwrap_err().contains("outside the window picture, which is 1024x640"));
         assert!(pointer_act_of("hover", &json!({ "x": 5 }), &view).is_err());

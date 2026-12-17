@@ -24,12 +24,12 @@
 mod actionlog;
 pub mod buddies;
 mod files;
+mod live;
 mod music;
 pub mod obvious;
 mod overlay;
 mod plan;
 mod runtime;
-mod live;
 mod screen;
 mod settle;
 pub mod task;

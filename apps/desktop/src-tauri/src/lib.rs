@@ -30,6 +30,7 @@ mod mcp;
 mod models;
 mod notch;
 mod paths;
+mod perception_test;
 mod platform;
 mod scribe;
 mod settings;
@@ -64,6 +65,10 @@ pub fn run() {
     if let Some(code) = fade_test::from_args(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
     }
+    // `--perception-test`: the compact screen state against the old outline (fixtures here), then scripted tasks on the running app.
+    if let Some(code) = perception_test::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let paths = paths::Paths::detect();
     if let Err(e) = paths.ensure() {
         eprintln!("FlowShip could not create its folders: {e}");
@@ -78,7 +83,7 @@ pub fn run() {
         // `--notch <state>` or `--companion <what>` on a second launch shows that state (notch.rs, companion.rs), and
         // `--fade-test-run` runs the fade test (fade_test.rs); any other launch opens the window.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if !notch::demo_from_args(app, &args) && !companion::demo_from_args(app, &args) && !fade_test::start_from_args(app, &args, false) {
+            if !notch::demo_from_args(app, &args) && !companion::demo_from_args(app, &args) && !fade_test::start_from_args(app, &args, false) && !perception_test::start_from_args(app, &args, false) {
                 ui::reopen(app);
             }
         }))
@@ -311,6 +316,7 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     let first_args: Vec<String> = std::env::args().collect();
     // `--fade-test-run` on the launch that started FlowShip: the test runs once the windows are up.
     fade_test::start_from_args(&handle, &first_args, true);
+    perception_test::start_from_args(&handle, &first_args, true);
     if notch::parse_demo(&first_args).is_some() {
         let demo = handle.clone();
         tauri::async_runtime::spawn(async move {

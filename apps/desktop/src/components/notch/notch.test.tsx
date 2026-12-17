@@ -852,13 +852,14 @@ describe('the chat', () => {
     expect(f.chat[2]?.text).toBe('Waiting for your OK: Press Send in Mail');
   });
 
-  it('shows Flow words as they stream, then the whole paragraph in their place', () => {
+  it('shows Flow words as they stream, in one entry that grows in place and stops streaming at the end', () => {
     const typing = run([
       { type: 'working', work: { active: true, mode: 'watch', since: 1, planId: 'p1' } },
       { type: 'task', event: { kind: 'typing', planId: 'p1', text: 'Your screen shows' } },
       { type: 'task', event: { kind: 'typing', planId: 'p1', text: 'Your screen shows Safari with' } },
     ]);
-    expect(typing.chat.filter((e) => e.kind === 'flow').map((e) => e.text)).toEqual(['Your screen shows Safari with']);
+    const flow = typing.chat.filter((e) => e.kind === 'flow');
+    expect(flow.map((e) => [e.text, e.kind === 'flow' && e.streaming])).toEqual([['Your screen shows Safari with', true]]);
     const said = run([
       { type: 'working', work: { active: true, mode: 'watch', since: 1, planId: 'p1' } },
       { type: 'task', event: { kind: 'typing', planId: 'p1', text: 'Your screen shows' } },
@@ -866,10 +867,12 @@ describe('the chat', () => {
       { type: 'task', event: { kind: 'typing', planId: 'p1', text: 'Opening' } },
       { type: 'task', event: { kind: 'done', planId: 'p1', ok: true, text: 'Done.' } },
     ]);
-    expect(said.chat.map((e) => [e.kind, e.text])).toEqual([
-      ['flow', 'Your screen shows Safari with two tabs.'],
-      ['done', 'Done.'],
+    expect(said.chat.map((e) => [e.kind, e.text, e.kind === 'flow' ? Boolean(e.streaming) : null])).toEqual([
+      ['flow', 'Your screen shows Safari with two tabs.', false],
+      ['flow', 'Opening', false],
+      ['done', 'Done.', null],
     ]);
+    expect(said.chat[0]!.key).toBe(typing.chat.find((e) => e.kind === 'flow')!.key);
   });
 
   it("leaves other agents' questions to the approval queue", () => {

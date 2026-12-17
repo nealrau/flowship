@@ -106,12 +106,7 @@ pub type CallSink<'a> = dyn Fn(Early) + Send + Sync + 'a;
 /// the ones already sent, every call of the turn goes out once, in order.
 pub fn rest_of(calls: &[ToolCall], stop: &Stop, sent: &[String]) -> Vec<Early> {
     let count = calls.len();
-    calls
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| !sent.contains(&c.id))
-        .map(|(i, c)| Early { call: c.clone(), stop: stop.clone(), last: i + 1 == count })
-        .collect()
+    calls.iter().enumerate().filter(|(_, c)| !sent.contains(&c.id)).map(|(i, c)| Early { call: c.clone(), stop: stop.clone(), last: i + 1 == count }).collect()
 }
 
 pub trait Conversation: Send {

@@ -63,12 +63,12 @@ impl View {
     }
 
     /// A screen point as picture pixels.
-    pub fn to_picture(&self, x: f64, y: f64) -> (f64, f64) {
+    pub fn to_picture(self, x: f64, y: f64) -> (f64, f64) {
         ((x - self.origin.0) * self.scale, (y - self.origin.1) * self.scale)
     }
 
     /// Picture pixels as a screen point, or None when the point is outside the picture.
-    pub fn to_screen(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+    pub fn to_screen(self, x: f64, y: f64) -> Option<(f64, f64)> {
         if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 || x > f64::from(self.size.0) || y > f64::from(self.size.1) || self.scale <= 0.0 {
             return None;
         }
@@ -124,7 +124,8 @@ pub fn coverage(nodes: &[SightNode], window: Option<Frame>) -> Coverage {
         // An element with no readable children over at least 40% of the window.
         let leafish = nodes.get(i + 1).is_none_or(|next| next.depth <= node.depth);
         let big = node.info.frame.is_some_and(|f| area > 0.0 && f[2] * f[3] >= area * 0.4);
-        let opaque_role = matches!(node.info.role.as_str(), "AXImage" | "AXGroup" | "AXUnknown" | "AXLayoutArea" | "AXScrollArea" | "AXWebArea") || node.info.subrole.to_ascii_lowercase().contains("canvas");
+        let opaque_role =
+            matches!(node.info.role.as_str(), "AXImage" | "AXGroup" | "AXUnknown" | "AXLayoutArea" | "AXScrollArea" | "AXWebArea") || node.info.subrole.to_ascii_lowercase().contains("canvas");
         if big && leafish && opaque_role {
             out.opaque = true;
         }
@@ -212,9 +213,35 @@ pub fn ids_in(line: &str) -> Vec<String> {
     out
 }
 
+/// A label that only repeats the role says nothing: `[e1-1] close "close"` is `[e1-1] close`.
+fn drop_echo(text: String) -> String {
+    let Some(id_end) = text.find("] ") else { return text };
+    let rest = &text[id_end + 2..];
+    let Some(space) = rest.find(" \"") else { return text };
+    let (role, after) = rest.split_at(space);
+    let after = &after[1..];
+    let Some(close) = after[1..].find('"') else { return text };
+    let label = &after[1..close + 1];
+    let long = ROLES.iter().find(|(_, short)| *short == role).map(|(long, _)| *long).unwrap_or(role);
+    let echo = label.eq_ignore_ascii_case(role) || label.eq_ignore_ascii_case(long) || long.split(' ').next().is_some_and(|w| label.eq_ignore_ascii_case(w));
+    if echo { format!("{}{role}{}", &text[..id_end + 2], &after[close + 2..]) } else { text }
+}
+
+/// Sentences said again and again in a row within one line are said once.
+fn once(line: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for sentence in line.split_inclusive(['.', '!', '?']) {
+        if out.last().is_some_and(|last| last.trim() == sentence.trim()) && sentence.trim().len() > 12 {
+            continue;
+        }
+        out.push(sentence);
+    }
+    out.concat()
+}
+
 /// One line of the compact state: short roles, and the place of the control it starts with.
 pub fn compact_line(line: &str, places: &HashMap<String, Frame>, view: Option<&View>) -> String {
-    let mut text = abbreviate(line);
+    let mut text = drop_echo(abbreviate(&once(line)));
     if let (Some(id), Some(view)) = (leading_id(line), view)
         && let Some(frame) = places.get(id)
     {
@@ -244,6 +271,9 @@ pub struct State<'a> {
     pub places: &'a HashMap<String, Frame>,
     pub window: Option<Frame>,
     pub focused: Option<&'a str>,
+    /// Places in the window picture (`@x,y wxh`): when a picture goes along (the text covers the
+    /// window poorly) or the model works with points. Elsewhere the ids are enough, and cost less.
+    pub with_places: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -258,7 +288,7 @@ enum Tier {
 
 /// The compact state within `budget_chars`.
 pub fn render(state: &State, budget_chars: usize) -> String {
-    let view = state.window.map(|w| View::of_window(w, LONG_EDGE));
+    let view = state.window.filter(|_| state.with_places).map(|w| View::of_window(w, LONG_EDGE));
     let mut header = state.header.clone();
     if let Some(focus) = state.focused {
         header.push_str(&format!("\nfocus [{focus}]"));
@@ -315,7 +345,7 @@ pub fn render(state: &State, budget_chars: usize) -> String {
     let mut keep = vec![false; rows.len()];
     for tier in [Tier::Focus, Tier::Control, Tier::Says, Tier::Text, Tier::OffControl, Tier::OffText] {
         for (k, (text, t)) in rows.iter().enumerate() {
-            if *t == tier && used + text.len() + 1 <= budget_chars {
+            if *t == tier && used + text.len() < budget_chars {
                 used += text.len() + 1;
                 keep[k] = true;
             }
@@ -332,10 +362,7 @@ pub fn render(state: &State, budget_chars: usize) -> String {
     if !left.is_empty() {
         let controls = left.iter().filter(|(t, _)| !ids_in(t).is_empty()).count();
         let off = left.iter().filter(|(_, t)| matches!(t, Tier::OffControl | Tier::OffText)).count();
-        out.push_str(&format!(
-            "\n(Not shown to save space: {} lines, {controls} with ids, {off} off screen. Use find, scroll, or read_screen with more: true.)",
-            left.len()
-        ));
+        out.push_str(&format!("\n(Not shown to save space: {} lines, {controls} with ids, {off} off screen. Use find, scroll, or read_screen with more: true.)", left.len()));
     }
     out
 }
@@ -403,7 +430,7 @@ mod tests {
         }
         lines.push(line("[e1-3] button \"Delete account\"", false));
         let places: HashMap<String, Frame> = [("e1-1".to_string(), [10.0, 10.0, 200.0, 20.0]), ("e1-2".to_string(), [10.0, 40.0, 60.0, 20.0])].into_iter().collect();
-        let state = State { header: "Settings window \"General\"".into(), lines: &lines, places: &places, window: Some([0.0, 0.0, 800.0, 600.0]), focused: Some("e1-1") };
+        let state = State { header: "Settings window \"General\"".into(), lines: &lines, places: &places, window: Some([0.0, 0.0, 800.0, 600.0]), focused: Some("e1-1"), with_places: true };
         let out = render(&state, 1_200);
         assert!(out.len() <= 1_200 + 200, "the budget holds, with the one note after it ({} chars)", out.len());
         assert!(out.contains("[e1-1] field \"Name\" = \"Ada\" (focused) @110,20 200x20"), "{out}");
@@ -423,7 +450,7 @@ mod tests {
         }
         lines.push(line("Footer text", true));
         let places = HashMap::new();
-        let state = State { header: "Finder window \"Downloads\"".into(), lines: &lines, places: &places, window: None, focused: None };
+        let state = State { header: "Finder window \"Downloads\"".into(), lines: &lines, places: &places, window: None, focused: None, with_places: true };
         let out = render(&state, 50_000);
         assert_eq!(out.matches("Footer text").count(), 1, "repeated text is said once");
         assert!(out.contains("[e2-0] opt") && out.contains("[e2-10] opt"), "rows on screen with ids stay");
@@ -434,7 +461,11 @@ mod tests {
 
     #[test]
     fn skydive_see_coverage_says_when_a_picture_adds_something() {
-        let node = |depth: usize, role: &str, frame: Frame, id: Option<&str>| SightNode { id: id.map(str::to_string), depth, info: super::super::Info { role: role.into(), frame: Some(frame), ..Default::default() } };
+        let node = |depth: usize, role: &str, frame: Frame, id: Option<&str>| SightNode {
+            id: id.map(str::to_string),
+            depth,
+            info: super::super::Info { role: role.into(), frame: Some(frame), ..Default::default() },
+        };
         let window = Some([0.0, 0.0, 1000.0, 800.0]);
         // A game: one big canvas-like group with nothing inside.
         let game = vec![node(0, "AXWindow", [0.0, 0.0, 1000.0, 800.0], None), node(1, "AXGroup", [0.0, 30.0, 1000.0, 770.0], None)];
@@ -446,6 +477,20 @@ mod tests {
         }
         assert!(!coverage(&form, window).poor());
         assert_eq!(coverage(&form, window).controls, 6);
+    }
+
+    #[test]
+    fn skydive_see_echoes_repeats_and_places_cost_nothing_when_unneeded() {
+        let none = HashMap::new();
+        assert_eq!(compact_line("[e1-1] close button \"close\"", &none, None), "[e1-1] close");
+        assert_eq!(compact_line("[e1-4] button \"Button\" (off)", &none, None), "[e1-4] btn (off)");
+        assert_eq!(compact_line("[e1-5] button \"Save\"", &none, None), "[e1-5] btn \"Save\"", "a real label stays");
+        assert_eq!(compact_line("It can change during the day. It can change during the day. Done.", &none, None), "It can change during the day. Done.");
+        let lines = vec![line("[e1-2] button \"Save\"", true)];
+        let places: HashMap<String, Frame> = [("e1-2".to_string(), [10.0, 40.0, 60.0, 20.0])].into_iter().collect();
+        let state = |with_places| State { header: "W".into(), lines: &lines, places: &places, window: Some([0.0, 0.0, 800.0, 600.0]), focused: None, with_places };
+        assert_eq!(render(&state(false), 5_000), "W\n[e1-2] btn \"Save\"", "the text covers the window: ids alone");
+        assert_eq!(render(&state(true), 5_000), "W\npicture 800x600\n[e1-2] btn \"Save\" @40,50 60x20");
     }
 
     #[test]

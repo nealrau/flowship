@@ -20,7 +20,8 @@ export const CHAT_KEEP = 40;
 
 export type ChatEntry =
   | { kind: 'you'; key: string; text: string }
-  | { kind: 'flow'; key: string; text: string }
+  /** `streaming`: Flow is still writing this paragraph; its text grows in place under the same key. */
+  | { kind: 'flow'; key: string; text: string; streaming?: boolean }
   | { kind: 'step'; key: string; text: string; status: 'running' | 'done' | 'failed' | 'denied' }
   | { kind: 'ask'; key: string; text: string }
   | { kind: 'done'; key: string; text: string; ok: boolean };
@@ -272,14 +273,15 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
     }
     case 'task': {
       const e = event.event;
-      // The paragraph shown while it streamed gives way to what comes next: its whole text, a step, the end.
-      let chat = e.kind === 'typing' ? feed.chat : feed.chat.filter((entry) => entry.key !== `typing-${e.planId}`);
+      let chat = feed.chat;
+      // The paragraph Flow is writing: one entry, its text growing in place, streaming until its whole text comes.
+      const writing = chat.find((entry): entry is Extract<ChatEntry, { kind: 'flow' }> => entry.kind === 'flow' && Boolean(entry.streaming) && entry.key.startsWith(`stream-${e.planId}-`));
       switch (e.kind) {
         case 'typing':
-          chat = put(chat, { kind: 'flow', key: `typing-${e.planId}`, text: e.text });
+          chat = put(chat, { kind: 'flow', key: writing?.key ?? `stream-${e.planId}-${seq}`, text: e.text, streaming: true });
           break;
         case 'say':
-          chat = put(chat, { kind: 'flow', key: `say-${e.planId}-${seq}`, text: e.text });
+          chat = put(chat, { kind: 'flow', key: writing?.key ?? `say-${e.planId}-${seq}`, text: e.text });
           break;
         case 'step':
           chat = put(chat, { kind: 'step', key: `step-${e.planId}-${e.id}`, text: e.title, status: e.status });
@@ -296,6 +298,8 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
           chat = put(chat, { kind: 'done', key: `done-${e.planId}`, text: e.text, ok: e.ok });
           break;
       }
+      // A step or the end: whatever was still being written is over.
+      if (writing && e.kind !== 'typing' && e.kind !== 'say') chat = put(chat, { ...writing, streaming: false });
       return { ...feed, chat, planId: feed.planId ?? e.planId, seq };
     }
     case 'asked': {

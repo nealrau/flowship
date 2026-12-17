@@ -46,9 +46,9 @@
 //! by short timeouts); async callers run them on a blocking thread.
 
 mod keys;
-mod registry;
 pub mod perceive;
 pub mod pointer;
+mod registry;
 pub mod sight;
 pub mod typing;
 
@@ -3354,6 +3354,8 @@ impl Sight {
             places: &self.places,
             window: self.window.as_ref().map(|w| w.frame),
             focused: self.focused.as_deref(),
+            // Places only where a picture goes along: the text alone leaves the model blind there.
+            with_places: self.coverage.poor(),
         };
         let mut out = perceive::render(&state, budget_tokens * 4);
         if let Some(note) = &self.note {
