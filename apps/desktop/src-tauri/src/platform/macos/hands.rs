@@ -10,8 +10,8 @@
 //! Accessibility, the permission Flow already has to act; a listen-only tap
 //! would make macOS ask for Input Monitoring over the person's app. Its
 //! callback hands every event back unchanged on every path: it only looks.
-//! What it reports is the kind of input and, for the pointer, where it is;
-//! never which key.
+//! What it reports is the kind of input and where it happened (for keys,
+//! nowhere); never which key.
 
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -63,7 +63,7 @@ fn input_of(event_type: u32, tag: i64, at: impl FnOnce() -> (f64, f64)) -> Optio
     }
 }
 
-type Handler = Box<dyn Fn(Input) + Send + Sync>;
+type Handler = Box<dyn Fn(Input, Option<(f64, f64)>) + Send + Sync>;
 
 struct Context {
     handler: Handler,
@@ -164,7 +164,13 @@ unsafe extern "C" fn callback(_proxy: CGEventTapProxy, event_type: u32, event: C
             (p.x, p.y)
         };
         if let Some(input) = input_of(event_type, tag, at) {
-            (context.handler)(input);
+            // Where it happened, so only input on what Flow drives pauses it (converse.rs).
+            let place = match input {
+                Input::Pointer { x, y } => Some((x, y)),
+                Input::Click | Input::Scroll => Some(at()),
+                Input::Key => None,
+            };
+            (context.handler)(input, place);
         }
     }));
     event

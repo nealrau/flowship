@@ -29,6 +29,8 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ### Fixed
 
+- Talk in the room no longer slows Flow down or reaches its task. While Flow works it listens only for words addressed to it: words that name it ("Flow, use the blue one" or your wake word), a reply within 8 seconds of Flow speaking to you or asking you something, or anything you say while holding the Agent keys. Conversations, a television, a call or song lyrics are ignored: never a note to the task and never a pause. When you answer Flow, it waits at most about a second for your words. The notch's Stop, Esc twice and the Kill Switch always stop Flow.
+- Typing in another app no longer pauses Flow. In Watch mode Flow pauses only when you touch what it is working in: a key while its app is in front, or a click, a scroll or the pointer over its window. It goes on about a second after you stop, and the log says why it paused.
 - Video plays smoothly with FlowShip open. FlowShip no longer keeps a see-through window over the whole screen: Agent mode's overlay is on screen only while Flow shows something on it and leaves a moment after, and at rest the notch's window shrinks to the camera housing, which full-screen video never reaches, and grows back before your pointer reaches the notch, with nothing on it moving. Nothing in the notch or the overlay runs while they are at rest.
 - Flow's cursor, the notch and its ring move at your display's full frame rate (120 a second on a ProMotion Mac) instead of the 60 that web pages in apps get by default.
 - With Bluetooth headphones, Flow and dictation listen through the Mac's own microphone when you have not picked one, so your headphones keep their music quality instead of switching to call audio while Flow listens.

@@ -12,8 +12,15 @@
 //! pause it, "go on" and "continue" resume it, all without a model
 //! (`rules::command`); anything else is a note to the task, the same path as
 //! Tell Flow (`agent::task::add_note`), shown on the notch as the person's
-//! words. While the person is talking Flow holds its next action, so what
-//! they say comes first. Flow's own voice is never heard as the person: what
+//! words. Only words addressed to Flow count (`rules::route`): they name it
+//! ("Flow, use the blue one", the wake word), they come within
+//! `rules::REPLY_WINDOW_MS` of Flow speaking or asking, or the person held the
+//! Agent keys. Room talk, a television, a call or lyrics are ignored: never a
+//! note, never a hold (the perception test of 2026-12-17 lost minutes to them
+//! and took twelve stray notes). While Flow waits for a reply and the person
+//! talks, Flow holds its next action at most `rules::TALK_HOLD_MS`, enough to
+//! get the words. The notch's Stop, Esc twice and the Kill Switch always stop
+//! Flow whatever the room says. Flow's own voice is never heard as the person: what
 //! the microphone hears while Flow speaks is dropped (`rules::EchoGate`),
 //! unless the person clearly talks over it, which cuts Flow's voice off. The
 //! notch's mic toggle (`converse_mute`) closes the microphone for the rest
@@ -21,9 +28,12 @@
 //!
 //! Hands (Watch mode only, where Flow drives the app in front): while a Watch
 //! task runs, `platform::watch_user_input` sees the person's own pointer
-//! moves, keys, clicks and scrolls (Flow's tagged events never count), and
-//! Flow pauses before its next action until `rules::QUIET_MS` pass with no
-//! input, or at once on the notch's Resume (`converse_resume`). Nothing
+//! moves, keys, clicks and scrolls (Flow's tagged events never count). Only
+//! input on what Flow drives pauses it (`rules::touches`): a key while Flow's
+//! app is in front, a click, scroll or pointer move over Flow's window. Typing
+//! in another app or moving the pointer elsewhere never does. Flow pauses
+//! before its next action until `rules::QUIET_MS` pass with no such input, or
+//! at once on the notch's Resume (`converse_resume`), and logs why. Nothing
 //! watches the hands while Flow is idle or in Ghost mode, which keeps its own gate.
 //!
 //! Spoken progress (off by default, `Settings::agent_spoken_progress`): a
@@ -37,12 +47,12 @@ use crate::agent::Mode;
 use crate::agent::task::TaskEvent;
 use crate::listen::{self, Mic, Who};
 use crate::state::AppState;
-use flowship_core::converse::{self as rules, Command, Commentary, EchoGate, Gate, Hands, Hold, Input, Moment, Why};
+use flowship_core::converse::{self as rules, Command, Commentary, EchoGate, FlowsPlace, Gate, Hands, Heard, Hold, Input, Moment, Source, Why};
 use flowship_core::device::WakeListening;
 use flowship_core::listen::{self as lrules, MAX_UTTERANCE_MS, RATE};
 use serde::Serialize;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -56,8 +66,8 @@ const TICK: Duration = Duration::from_millis(50);
 const OVERLAP_SAMPLES: usize = RATE / 2;
 /// How long the person's words stay on the notch.
 const HEARD_MS: u64 = 4_000;
-/// Flow holds its next action while the person talks, for at most this long in one go.
-const TALK_HOLD_MS: u64 = 20_000;
+/// How often Flow's app, its window and the app in front are looked at during a Watch task.
+const PLACE_EVERY: Duration = Duration::from_millis(400);
 /// The person counts as still talking this long after speech was last heard.
 const TALK_LAST_MS: u64 = 2_000;
 /// How often the notch's state is looked at while a task runs (the end of a pause, words going stale).
@@ -83,19 +93,79 @@ struct Inner {
     /// What the notch was last told.
     shown: Option<ConverseState>,
     last_level: u64,
+    /// The app Flow acts in (from what it shows), and where it is.
+    flow_app: Option<String>,
+    place: FlowsPlace,
+    /// Flow last spoke to the person or asked them something, or the person opened the notch's microphone.
+    invited_at: Option<u64>,
+    /// What the person last did on Flow's app, for the log.
+    touched: &'static str,
 }
 
 impl Inner {
     const fn new() -> Inner {
-        Inner { tasks: Vec::new(), muted: false, hands: Hands::new(), gate: EchoGate::new(), commentary: Commentary::new(), heard: None, talking: None, listening: false, shown: None, last_level: 0 }
+        Inner {
+            tasks: Vec::new(),
+            muted: false,
+            hands: Hands::new(),
+            gate: EchoGate::new(),
+            commentary: Commentary::new(),
+            heard: None,
+            talking: None,
+            listening: false,
+            shown: None,
+            last_level: 0,
+            flow_app: None,
+            place: FlowsPlace { pid: None, window: None },
+            invited_at: None,
+            touched: "",
+        }
+    }
+
+    /// Flow spoke to the person or asked them something within `REPLY_WINDOW_MS`: their words count without its name.
+    fn invited(&self, now: u64) -> bool {
+        self.invited_at.is_some_and(|t| now.saturating_sub(t) < rules::REPLY_WINDOW_MS)
+    }
+
+    /// One piece of the person's input: it counts only on what Flow drives. True when it pauses Flow.
+    fn input(&mut self, input: Input, at: Option<(f64, f64)>, front_pid: Option<i32>, now: u64) -> bool {
+        if !rules::touches(input, at, front_pid, &self.place) {
+            self.hands.elsewhere();
+            return false;
+        }
+        let counts = self.hands.input(input, now);
+        if counts {
+            self.touched = match input {
+                Input::Key => "a key in Flow's app",
+                Input::Click => "a click on Flow's window",
+                Input::Scroll => "a scroll over Flow's window",
+                Input::Pointer { .. } => "the pointer moving over Flow's window",
+            };
+        }
+        counts
+    }
+
+    /// What an utterance does now (`rules::route`), with the words kept for the notch when it is for Flow.
+    fn utterance(&mut self, text: &str, source: Source, wake_word: &str, name: &str, now: u64) -> Heard {
+        let routed = rules::route(text, source, self.invited(now), wake_word, name);
+        self.talking = None;
+        if routed != Heard::Ignored {
+            let words: String = text.trim().chars().take(200).collect();
+            self.heard = Some((words, now));
+            // A reply invites the next one: the person and Flow are talking.
+            self.invited_at = Some(now);
+        }
+        routed
     }
 
     fn mode_of(&self, plan_id: &str) -> Option<Mode> {
         self.tasks.iter().find(|(id, _)| id == plan_id).map(|(_, m)| *m)
     }
 
+    /// The person is talking while Flow waits for their reply: Flow holds a moment for the words. Talking nobody
+    /// invited (the room) never holds Flow.
     fn talking(&self, now: u64) -> bool {
-        self.talking.is_some_and(|(since, last)| now.saturating_sub(last) < TALK_LAST_MS && now.saturating_sub(since) < TALK_HOLD_MS)
+        self.invited(now) && self.talking.is_some_and(|(since, last)| now.saturating_sub(last) < TALK_LAST_MS && now.saturating_sub(since) < rules::TALK_HOLD_MS)
     }
 
     /// Why the task `plan_id` must wait now, if it must.
@@ -229,7 +299,14 @@ pub fn converse_state(app: AppHandle) -> ConverseState {
 /// The notch's mic toggle: closes the microphone while Flow works (true), or opens it again.
 #[tauri::command]
 pub fn converse_mute(app: AppHandle, muted: bool) {
-    lock().muted = muted;
+    {
+        let mut inner = lock();
+        inner.muted = muted;
+        // Opening the microphone on the notch is talking to Flow: what comes next is for it.
+        if !muted {
+            inner.invited_at = Some(now_ms());
+        }
+    }
     log::info!("converse: the microphone is {} for tasks", if muted { "muted" } else { "on" });
     refresh(&app);
 }
@@ -271,6 +348,9 @@ pub fn during_task(app: &AppHandle, plan_id: &str, mode: Mode) -> TaskGuard {
             inner.heard = None;
             inner.talking = None;
             inner.shown = None;
+            inner.flow_app = None;
+            inner.place = FlowsPlace::default();
+            inner.invited_at = None;
         }
         let watch_before = inner.tasks.iter().any(|(_, m)| *m == Mode::Watch);
         inner.tasks.push((plan_id.to_string(), mode));
@@ -281,6 +361,10 @@ pub fn during_task(app: &AppHandle, plan_id: &str, mode: Mode) -> TaskGuard {
         let ticker = app.clone();
         tauri::async_runtime::spawn(async move {
             while GENERATION.load(Ordering::SeqCst) == generation {
+                // Flow speaking to the person invites their reply.
+                if crate::escape::speaking() {
+                    lock().invited_at = Some(now_ms());
+                }
                 refresh(&ticker);
                 tokio::time::sleep(VIEW_EVERY).await;
             }
@@ -322,13 +406,41 @@ fn watch_hands(on: bool) {
         crate::platform::watch_user_input(None);
         return;
     }
-    let runs = crate::platform::watch_user_input(Some(Box::new(|input: Input| {
-        lock().hands.input(input, now_ms());
+    let runs = crate::platform::watch_user_input(Some(Box::new(|input: Input, at: Option<(f64, f64)>| {
+        let front = FRONT_PID.load(Ordering::SeqCst);
+        lock().input(input, at, (front != 0).then_some(front as i32), now_ms());
     })));
     if !runs {
         log::info!("converse: the person's input cannot be watched here; Flow does not pause for it");
+        return;
     }
+    // Where Flow drives: its app's pid and front window, and the app in front, looked at while the watch runs.
+    let generation = GENERATION.load(Ordering::SeqCst);
+    tauri::async_runtime::spawn(async move {
+        while GENERATION.load(Ordering::SeqCst) == generation && lock().tasks.iter().any(|(_, m)| *m == Mode::Watch) {
+            let looked = tauri::async_runtime::spawn_blocking(|| {
+                let front = crate::platform::front_app();
+                let windows = crate::platform::window_list(true);
+                (front, windows)
+            })
+            .await;
+            if let Ok((front, windows)) = looked {
+                FRONT_PID.store(front.as_ref().map_or(0, |(_, pid)| i64::from(*pid)), Ordering::SeqCst);
+                let mut inner = lock();
+                if let (Some((name, pid)), Some(flow)) = (front, inner.flow_app.clone())
+                    && name == flow
+                {
+                    let window = windows.iter().find(|w| w.pid == pid && w.layer == 0 && w.width >= 50.0 && w.height >= 50.0).map(|w| [w.x, w.y, w.width, w.height]);
+                    inner.place = FlowsPlace { pid: Some(pid), window: window.or(inner.place.window.filter(|_| inner.place.pid == Some(pid))) };
+                }
+            }
+            tokio::time::sleep(PLACE_EVERY).await;
+        }
+    });
 }
+
+/// The app in front, as last looked at during a Watch task (0: not known).
+static FRONT_PID: AtomicI64 = AtomicI64::new(0);
 
 /// Before each action of a screen task: waits while the person uses the Mac
 /// (Watch mode), said "wait", or is talking to Flow. Returns at once
@@ -350,7 +462,12 @@ pub async fn hold(app: &AppHandle, plan_id: &str, stop: &AtomicBool) {
             }
             Some(h) => {
                 if waited != Some(h) {
-                    log::info!("converse: {plan_id} waits ({h:?})");
+                    let why = match h {
+                        Held::Paused(Why::Input) => lock().touched,
+                        Held::Paused(Why::Voice) => "the person said wait",
+                        Held::Talking => "the person is answering Flow",
+                    };
+                    log::info!("converse: {plan_id} waits ({h:?}: {why})");
                     waited = Some(h);
                     refresh(app);
                 }
@@ -366,40 +483,36 @@ pub fn spoken_note(app: &AppHandle, text: &str) -> bool {
     if app.try_state::<crate::agent::TaskNotes>().and_then(|n| n.current()).is_none() {
         return false;
     }
-    heard(app, text);
+    heard(app, text, Source::Keys);
     true
 }
 
 /* ------------------------------------------------------------ what was heard */
 
-/// An utterance from the person while Flow works: a command, or a note.
-fn heard(app: &AppHandle, text: &str) {
-    let text = text.trim();
-    // The speech model's word for a cough or a click ("." or "Hmm") is not a note.
-    if !text.chars().any(char::is_alphanumeric) {
-        return;
-    }
-    let words: String = text.chars().take(200).collect();
-    {
-        let mut inner = lock();
-        inner.heard = Some((words, now_ms()));
-        inner.talking = None;
-    }
-    match rules::command(text) {
-        Some(Command::Stop) => {
+/// An utterance from the person while Flow works: a command, a note, or (not addressed to Flow) nothing.
+fn heard(app: &AppHandle, text: &str, source: Source) {
+    let wake_word = app.try_state::<AppState>().map(|s| s.settings.get().wake_word).unwrap_or_default();
+    let name = crate::brand::assistant_name();
+    let routed = lock().utterance(text, source, &wake_word, name, now_ms());
+    match routed {
+        Heard::Ignored => {
+            log::info!("converse: heard talk not addressed to Flow; ignored");
+            return;
+        }
+        Heard::Command(Command::Stop) => {
             log::info!("converse: the person said to stop");
             let ids: Vec<String> = lock().tasks.iter().map(|(id, _)| id.clone()).collect();
             for id in ids {
                 crate::agent::stop_plan(app, &id);
             }
         }
-        Some(Command::Pause) => {
+        Heard::Command(Command::Pause) => {
             log::info!("converse: the person said to wait");
             lock().hands.pause_by_voice();
         }
-        Some(Command::Resume) => resume(app),
-        None => {
-            if let Err(e) = crate::agent::task::add_note(app, None, text) {
+        Heard::Command(Command::Resume) => resume(app),
+        Heard::Note(words) => {
+            if let Err(e) = crate::agent::task::add_note(app, None, &words) {
                 log::info!("converse: a note was not taken ({e})");
             }
         }
@@ -415,13 +528,22 @@ fn progress_wanted(app: &AppHandle) -> bool {
 
 /// A task event, for spoken progress.
 pub fn task_event(app: &AppHandle, event: &TaskEvent) {
-    if let TaskEvent::Say { text, .. } = event {
-        say_progress(app, Moment::Said(text.clone()));
+    match event {
+        TaskEvent::Say { text, .. } => say_progress(app, Moment::Said(text.clone())),
+        // Flow asked the person something: their words count as the answer for a while, without its name.
+        TaskEvent::Ask { .. } => lock().invited_at = Some(now_ms()),
+        _ => {}
     }
 }
 
 /// What Flow shows changed: a new app is a moment for spoken progress.
 pub fn visual(app: &AppHandle, visual: &crate::agent::AgentVisual) {
+    if visual.active
+        && visual.client.is_none()
+        && let Some(name) = &visual.app
+    {
+        lock().flow_app = Some(name.clone());
+    }
     if visual.active
         && visual.client.is_none()
         && let Some(name) = &visual.app
@@ -607,7 +729,7 @@ async fn listen_loop(app: AppHandle, generation: u64) {
             }
         }
         if let Some(words) = words {
-            heard(&app, &words);
+            heard(&app, &words, Source::Room);
         }
     }
     if let Some((mic, id, _)) = open.take() {
@@ -680,16 +802,103 @@ mod tests {
     }
 
     #[test]
-    fn talking_holds_for_a_while_not_forever() {
+    fn talking_holds_only_while_flow_waits_for_a_reply_and_only_a_moment() {
         let mut inner = Inner::new();
         inner.tasks.push(("p1".into(), Mode::Ghost));
         assert_eq!(inner.held("p1", 1_000), None);
+        // Room talk nobody invited never holds Flow.
         inner.talking = Some((1_000, 1_000));
+        assert_eq!(inner.held("p1", 1_500), None);
+        // Flow just asked something: the person answering holds Flow a moment, for the words.
+        inner.invited_at = Some(900);
         assert_eq!(inner.held("p1", 1_500), Some(Held::Talking));
         assert_eq!(inner.held("p1", 1_000 + TALK_LAST_MS), None, "nothing heard for a while: Flow goes on");
-        // Someone talking on and on (a television) holds Flow at most TALK_HOLD_MS.
-        inner.talking = Some((0, TALK_HOLD_MS + 10));
-        assert_eq!(inner.held("p1", TALK_HOLD_MS + 20), None);
+        // Someone talking on and on holds Flow at most TALK_HOLD_MS.
+        inner.talking = Some((1_000, 1_000 + rules::TALK_HOLD_MS + 50));
+        assert_eq!(inner.held("p1", 1_000 + rules::TALK_HOLD_MS + 60), None);
+        // The invitation runs out.
+        inner.talking = Some((9_000, 9_000));
+        assert_eq!(inner.held("p1", 9_000), None, "more than REPLY_WINDOW_MS after Flow asked");
+    }
+
+    /// The perception test of 2026-12-17 (the "find the Wi-Fi pane" task, 180 s for 14 s of model time and two
+    /// actions): twelve stretches of room talk and the person typing in another app the whole time. Now: no note,
+    /// no hold, and the task takes its model and action time.
+    #[test]
+    fn room_talk_and_typing_in_another_app_never_slow_flow_or_reach_the_task() {
+        let mut inner = Inner::new();
+        inner.tasks.push(("wifi".into(), Mode::Watch));
+        inner.flow_app = Some("System Settings".into());
+        inner.place = FlowsPlace { pid: Some(42), window: Some([200.0, 100.0, 700.0, 600.0]) };
+        let other_app = Some(7);
+        let room = [
+            "yeah I think we should go with the other one",
+            "no wait that's not what she said",
+            "stop it, come on",
+            "hold on, let me find my keys",
+            "and in sports tonight the home team won again",
+            "okay okay go ahead",
+            "can you send me the file later",
+            "I'll be there in five minutes",
+            "the forecast calls for rain",
+            "never mind, forget it",
+            "what time is the meeting",
+            "turn that down please",
+        ];
+        // The task: 14 s of model time and two actions, spread over the run, one step each second.
+        let model_and_actions_ms: u64 = 14_000 + 2 * 500;
+        let mut now: u64 = 0;
+        let mut waited: u64 = 0;
+        let mut longest_hold: u64 = 0;
+        let mut notes = 0;
+        let mut commands = 0;
+        let mut said = room.iter();
+        let mut next_talk = 500;
+        let mut worked: u64 = 0;
+        while worked < model_and_actions_ms {
+            // The person types in their own app the whole time, and moves the pointer over it.
+            for k in 0..10 {
+                let t = now + k * 100;
+                inner.input(Input::Key, None, other_app, t);
+                inner.input(Input::Pointer { x: 1_100.0 + k as f64 * 3.0, y: 500.0 }, None, other_app, t);
+                inner.input(Input::Click, Some((1_200.0, 400.0)), other_app, t);
+            }
+            // Room talk now and then: the listener sees speech, then the words.
+            if now >= next_talk
+                && let Some(words) = said.next()
+            {
+                inner.talking = Some((now, now + 900));
+                match inner.utterance(words, Source::Room, "Hey Flow", "flow", now + 1_000) {
+                    Heard::Note(_) => notes += 1,
+                    Heard::Command(_) => commands += 1,
+                    Heard::Ignored => {}
+                }
+                inner.talking = Some((now + 1_000, now + 1_000));
+                next_talk = now + 1_200;
+            }
+            // Flow's next action: it waits only while held, polling every 80 ms like `hold`.
+            let mut hold = 0;
+            while inner.held("wifi", now + hold).is_some() {
+                hold += 80;
+                assert!(hold < 60_000, "held forever");
+            }
+            longest_hold = longest_hold.max(hold);
+            waited += hold;
+            now += 1_000 + hold;
+            worked += 1_000;
+        }
+        assert_eq!(notes, 0, "room talk never becomes a note");
+        assert_eq!(commands, 0, "nor a command: stop words from the room are not for Flow");
+        assert_eq!(longest_hold, 0, "never held for room talk or typing in another app");
+        assert!(now <= model_and_actions_ms + 1_000, "the task takes its model and action time: {now} ms");
+        assert_eq!(waited, 0);
+        // The same person touching Flow's own window does pause it, for about a second.
+        assert!(inner.input(Input::Click, Some((300.0, 300.0)), other_app, now));
+        assert_eq!(inner.held("wifi", now + 10), Some(Held::Paused(Why::Input)));
+        assert_eq!(inner.held("wifi", now + rules::QUIET_MS), None);
+        assert_eq!(inner.touched, "a click on Flow's window");
+        // And "Flow, stop" from the room still stops it.
+        assert_eq!(inner.utterance("Flow, stop", Source::Room, "Hey Flow", "flow", now), Heard::Command(Command::Stop));
     }
 
     #[test]

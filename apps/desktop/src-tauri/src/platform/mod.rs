@@ -522,8 +522,9 @@ pub fn watch_notch_pointer(on_move: Option<Box<dyn Fn(f64, f64) + Send + Sync>>)
     let _ = on_move;
 }
 
-/// What `watch_user_input` calls with each piece of the person's own input.
-pub type InputHandler = Box<dyn Fn(flowship_core::converse::Input) + Send + Sync>;
+/// What `watch_user_input` calls with each piece of the person's own input,
+/// and where on screen it happened (points from the main display's top-left).
+pub type InputHandler = Box<dyn Fn(flowship_core::converse::Input, Option<(f64, f64)>) + Send + Sync>;
 
 /// Calls `on_input` with the person's own pointer moves (with where the
 /// pointer is, in points), key presses, clicks and scrolls, whichever app is

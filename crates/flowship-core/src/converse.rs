@@ -3,13 +3,18 @@
 //! like the rest of this crate; the app side is `src-tauri/src/converse.rs`.
 //!
 //! - `command`: the plain words that stop, pause or resume Flow, recognised
-//!   on this computer without a model. Anything else the person says while
-//!   Flow works is a note to the task.
+//!   on this computer without a model.
+//! - `route`: what an utterance heard while Flow works is for. Only words
+//!   addressed to Flow count (they name it, they answer it within
+//!   `REPLY_WINDOW_MS` of Flow speaking or asking, or the person held the
+//!   Agent keys): those are a command or a note. Room talk, a television, a
+//!   call or lyrics are ignored: never a note, never a hold.
 //! - `DoubleEsc`: Esc twice within `DOUBLE_ESC_MS` stops Flow; the first press
 //!   only says how.
-//! - `Hands`: in Watch mode Flow pauses while the person uses the Mac (the
-//!   pointer moved more than a few points, a key, a click, a scroll) and goes
-//!   on after `QUIET_MS` with no input, or at once on Resume. "Wait" and "hold
+//! - `Hands`: in Watch mode Flow pauses while the person touches what Flow
+//!   is driving (`touches`: a key in Flow's app, a click, scroll or pointer
+//!   move over its window) and goes on after `QUIET_MS` with no such input,
+//!   or at once on Resume. Typing or clicking in another app never pauses it. "Wait" and "hold
 //!   on" pause it until "go on" or Resume.
 //! - `EchoGate`: Flow's own voice is never heard as the person. While Flow
 //!   speaks nothing the microphone hears is used, except when the person
@@ -186,8 +191,8 @@ impl DoubleEsc {
 
 /* ------------------------------------------------------------ the person's hands */
 
-/// Flow goes on by itself after this long with no input from the person.
-pub const QUIET_MS: u64 = 1_500;
+/// Flow goes on by itself after this long with no input from the person in its app.
+pub const QUIET_MS: u64 = 1_000;
 /// The pointer counts as moved by the person after more than this many points of travel...
 pub const MOVE_POINTS: f64 = 6.0;
 /// ...within this long (a slow drift of the hand on a desk does not add up forever).
@@ -271,6 +276,13 @@ impl Hands {
         counts
     }
 
+    /// The person's input landed outside what Flow is driving: it never counts, and the pointer's travel starts
+    /// again from its next point inside Flow's window (a jump in from elsewhere is not a move).
+    pub fn elsewhere(&mut self) {
+        self.last_point = None;
+        self.travel = 0.0;
+    }
+
     /// "Wait", "hold on".
     pub fn pause_by_voice(&mut self) {
         self.voice = true;
@@ -293,6 +305,139 @@ impl Hands {
             _ => Hold::Go,
         }
     }
+}
+
+/* ------------------------------------------------------------ what Flow is driving */
+
+/// Where Flow is driving the Mac now (Watch mode): the app it acts in and that app's front window, in points from
+/// the main display's top-left. None until Flow has acted.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FlowsPlace {
+    pub pid: Option<i32>,
+    pub window: Option<[f64; 4]>,
+}
+
+/// Whether one piece of the person's input touches what Flow is driving, so Flow should pause for it: a key while
+/// Flow's app is in front, or a click, scroll or pointer move over Flow's window. Input anywhere else (typing in
+/// another app, the pointer elsewhere) never pauses Flow. `at` is where a click or scroll landed; `front_pid` the
+/// app in front when the key was pressed.
+pub fn touches(input: Input, at: Option<(f64, f64)>, front_pid: Option<i32>, place: &FlowsPlace) -> bool {
+    let Some(flow) = place.pid else { return false };
+    let inside = |p: Option<(f64, f64)>| match (p, place.window) {
+        (Some((x, y)), Some([wx, wy, ww, wh])) => x >= wx && x <= wx + ww && y >= wy && y <= wy + wh,
+        _ => false,
+    };
+    match input {
+        Input::Key => front_pid == Some(flow),
+        Input::Click | Input::Scroll => inside(at),
+        Input::Pointer { x, y } => inside(Some((x, y))),
+    }
+}
+
+/* ------------------------------------------------------------ words addressed to Flow */
+
+/// After Flow speaks to the person or asks them something, their words count as a reply this long.
+pub const REPLY_WINDOW_MS: u64 = 8_000;
+/// While Flow waits for a reply, the person talking holds Flow's next action at most this long in one go: enough
+/// to get the words, never a stall.
+pub const TALK_HOLD_MS: u64 = 1_200;
+
+/// Where an utterance came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The person held the Agent keys (fn + Control) while Flow worked: always for Flow.
+    Keys,
+    /// The open microphone during a task: the room.
+    Room,
+}
+
+/// What an utterance heard while Flow works is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Heard {
+    Command(Command),
+    /// Words for the task, with Flow's name taken off the front.
+    Note(String),
+    /// Not addressed to Flow (room talk, a television, a call, lyrics): nothing happens.
+    Ignored,
+}
+
+/// The utterance names Flow: the wake word ("Hey Flow") or Flow's name as a word anywhere in it. What is for Flow,
+/// with the wake word or name (and a leading "hey", "ok") taken off the front.
+pub fn named(utterance: &str, wake_word: &str, name: &str) -> Option<String> {
+    let name = name.trim().to_lowercase();
+    let wake: Vec<String> = words_of(wake_word);
+    let spans = word_spans(utterance);
+    let words: Vec<String> = spans.iter().map(|(_, _, w)| w.clone()).collect();
+    let has_wake = !wake.is_empty() && words.windows(wake.len()).any(|w| w == wake.as_slice());
+    let has_name = !name.is_empty() && words.contains(&name);
+    if !has_wake && !has_name {
+        return None;
+    }
+    // Take the name off the front: "Hey Flow, use the blue one" is "use the blue one".
+    let lead: &[&str] = &["hey", "ok", "okay", "hi", "yo", "so"];
+    let mut at = 0;
+    while at < spans.len() && (lead.contains(&spans[at].2.as_str()) || spans[at].2 == name || wake.contains(&spans[at].2)) {
+        at += 1;
+    }
+    let rest = if at == 0 {
+        utterance.trim()
+    } else if at < spans.len() {
+        utterance[spans[at].0..].trim()
+    } else {
+        ""
+    };
+    Some(rest.trim_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':' | '-' | '!' | '?')).to_string())
+}
+
+/// What an utterance heard during a task does. `invited`: Flow spoke to the person or asked them something within
+/// `REPLY_WINDOW_MS`, or the person opened the notch's microphone. Words held with the Agent keys are always for
+/// Flow; words from the room only when they name Flow or Flow invited them. Everything else is ignored.
+pub fn route(utterance: &str, source: Source, invited: bool, wake_word: &str, name: &str) -> Heard {
+    let text = utterance.trim();
+    // The speech model's word for a cough or a click ("." or "Hmm") is nothing.
+    if !text.chars().any(char::is_alphanumeric) {
+        return Heard::Ignored;
+    }
+    let words = match (source, named(text, wake_word, name)) {
+        (_, Some(rest)) => rest,
+        (Source::Keys, None) => text.to_string(),
+        (Source::Room, None) if invited => text.to_string(),
+        (Source::Room, None) => return Heard::Ignored,
+    };
+    if !words.chars().any(char::is_alphanumeric) {
+        // Only the name ("Flow?"): nothing to act on.
+        return Heard::Ignored;
+    }
+    match command(&words) {
+        Some(c) => Heard::Command(c),
+        None => Heard::Note(words),
+    }
+}
+
+/// Byte start, end and the lower-case word, for each word of `text`.
+fn word_spans(text: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    let is_word = |c: char| c.is_alphanumeric() || c == '\'' || c == '\u{2019}';
+    for (i, c) in text.char_indices() {
+        match (is_word(c), start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                out.push((s, i, clean_word(&text[s..i])));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        out.push((s, text.len(), clean_word(&text[s..])));
+    }
+    out.retain(|(_, _, w)| !w.is_empty());
+    out
+}
+
+fn clean_word(w: &str) -> String {
+    w.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'").trim_matches('\'').to_string()
 }
 
 /* ------------------------------------------------------------ Flow's own voice */
@@ -724,5 +869,62 @@ mod tests {
         assert!(short.ends_with('.'));
         assert_eq!(short_line("Done!").as_deref(), Some("Done!"));
         assert_eq!(short_line(""), None);
+    }
+
+    #[test]
+    fn only_input_on_what_flow_drives_pauses_it() {
+        let place = FlowsPlace { pid: Some(42), window: Some([100.0, 100.0, 800.0, 600.0]) };
+        // Typing in another app (the person chatting in their own app) never pauses Flow.
+        assert!(!touches(Input::Key, None, Some(7), &place));
+        assert!(touches(Input::Key, None, Some(42), &place), "a key in Flow's app");
+        // A click or scroll over Flow's window counts; anywhere else does not.
+        assert!(touches(Input::Click, Some((500.0, 400.0)), Some(7), &place));
+        assert!(!touches(Input::Click, Some((50.0, 50.0)), Some(42), &place));
+        assert!(touches(Input::Scroll, Some((150.0, 150.0)), None, &place));
+        assert!(!touches(Input::Click, None, Some(42), &place), "no place for the click: never a pause");
+        assert!(touches(Input::Pointer { x: 899.0, y: 699.0 }, None, None, &place));
+        assert!(!touches(Input::Pointer { x: 1000.0, y: 400.0 }, None, None, &place));
+        // Before Flow acts anywhere, nothing pauses it.
+        assert!(!touches(Input::Key, None, Some(42), &FlowsPlace::default()));
+        // And it goes on after about a second without input there.
+        assert_eq!(QUIET_MS, 1_000);
+    }
+
+    #[test]
+    fn a_pointer_coming_in_from_elsewhere_is_not_a_move() {
+        let mut h = Hands::new();
+        h.input(Input::Pointer { x: 0.0, y: 0.0 }, 0);
+        h.elsewhere();
+        // First point inside after being elsewhere: only a start, not 500 points of travel.
+        assert!(!h.input(Input::Pointer { x: 500.0, y: 0.0 }, 10));
+        assert_eq!(h.hold(20), Hold::Go);
+        assert!(h.input(Input::Pointer { x: 520.0, y: 0.0 }, 30));
+    }
+
+    #[test]
+    fn only_words_addressed_to_flow_count() {
+        let w = "Hey Flow";
+        let n = "flow";
+        // Room talk, a television, a call: ignored, however it sounds.
+        for said in ["so I told him we'd meet at six", "and now the weather for the weekend", "stop", "wait", "okay go ahead", "can you send me that file"] {
+            assert_eq!(route(said, Source::Room, false, w, n), Heard::Ignored, "{said}");
+        }
+        // Named: a command or a note, with the name taken off.
+        assert_eq!(route("Flow, stop", Source::Room, false, w, n), Heard::Command(Command::Stop));
+        assert_eq!(route("Hey Flow, wait a second", Source::Room, false, w, n), Heard::Command(Command::Pause));
+        assert_eq!(route("hey flow use the blue one", Source::Room, false, w, n), Heard::Note("use the blue one".into()));
+        assert_eq!(route("use the blue one, Flow", Source::Room, false, w, n), Heard::Note("use the blue one, Flow".into()));
+        assert_eq!(route("Flow?", Source::Room, false, w, n), Heard::Ignored);
+        assert_eq!(route("workflow is broken", Source::Room, false, w, n), Heard::Ignored, "the name as a word, not inside one");
+        // A reply right after Flow spoke or asked counts without the name.
+        assert_eq!(route("the second one", Source::Room, true, w, n), Heard::Note("the second one".into()));
+        assert_eq!(route("stop", Source::Room, true, w, n), Heard::Command(Command::Stop));
+        // Held with the Agent keys: always for Flow.
+        assert_eq!(route("stop", Source::Keys, false, w, n), Heard::Command(Command::Stop));
+        assert_eq!(route("use the blue one", Source::Keys, false, w, n), Heard::Note("use the blue one".into()));
+        assert_eq!(route(" . ", Source::Keys, false, w, n), Heard::Ignored);
+        // The person's own wake words.
+        assert_eq!(route("computer, cancel", Source::Room, false, "computer", n), Heard::Command(Command::Stop));
+        const { assert!(TALK_HOLD_MS <= 1_200 && REPLY_WINDOW_MS == 8_000) };
     }
 }
