@@ -54,6 +54,13 @@ pub enum KeyEvent {
     Escape,
     /// Any other key while the trigger is held: an accidental chord, usually a cancel.
     OtherWithTrigger,
+    /// Tab (allow) or Esc (deny) answered the approval queue's front request,
+    /// named by its ticket (`set_answer_front`). The key was swallowed.
+    /// macOS only for now.
+    Answer {
+        ticket: u64,
+        allow: bool,
+    },
     /// A key registered with `set_bound_keys` pressed while the trigger is
     /// held, by its identity: a letter `a`-`z` or a digit `0`-`9`, the one
     /// that key types on the user's keyboard layout (S35; a layout without
@@ -123,6 +130,33 @@ pub fn set_bound_keys(keys: &[char]) {
 /// While true, Esc is consumed (not passed to the front app) and reported as `KeyEvent::Escape`.
 pub fn set_capture_escape(on: bool) {
     imp::set_capture_escape(on)
+}
+
+/// The approval queue's front request, for Tab and Esc answers
+/// (`flowship_core::answer_keys`), or None when nothing waits or the setting
+/// is off. On macOS the key listener reads it on each key press; elsewhere
+/// keyboard answers are not built yet and this does nothing.
+pub fn set_answer_front(front: Option<flowship_core::answer_keys::Front>) {
+    #[cfg(target_os = "macos")]
+    imp::set_answer_front(front);
+    #[cfg(not(target_os = "macos"))]
+    let _ = front;
+}
+
+/// The person is talking to Flow or typing to it (dictation records, the
+/// note box or the notch's field has the keyboard): Tab and Esc are theirs.
+pub fn set_answer_typing(on: bool) {
+    #[cfg(target_os = "macos")]
+    imp::set_answer_typing(on);
+    #[cfg(not(target_os = "macos"))]
+    let _ = on;
+}
+
+/// Milliseconds on one steady clock shared by the key listener and the app
+/// (from the first call), for the answer keys' guard.
+pub fn clock_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
 
 /* -------------------------------------------------------------- context */
@@ -423,6 +457,8 @@ pub enum Haptic {
     Done,
     /// Flow stopped or could not finish: two soft taps, then a firm one.
     Stopped,
+    /// The person allowed a request: two quick crisp ticks.
+    Allowed,
 }
 
 /// The taps for a moment, each with its time in milliseconds from the first.
@@ -433,6 +469,7 @@ pub fn haptic_taps(haptic: Haptic) -> &'static [(HapticTap, u64)] {
         Haptic::Listening => &[(HapticTap::Level, 0)],
         Haptic::Done => &[(HapticTap::Alignment, 0), (HapticTap::Level, 90)],
         Haptic::Stopped => &[(HapticTap::Generic, 0), (HapticTap::Generic, 70), (HapticTap::Level, 160)],
+        Haptic::Allowed => &[(HapticTap::Alignment, 0), (HapticTap::Alignment, 45)],
     }
 }
 

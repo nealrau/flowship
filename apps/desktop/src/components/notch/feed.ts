@@ -2,7 +2,9 @@
  * What the notch knows, from the app's own events and nothing else: the
  * dictation popup's state, Flow speaking, Flow working (and in which app, and
  * on what), Ghost mode waiting, another agent driving Flow, and the chat: what
- * the person asked, what Flow said back, and the steps of the task. The chat
+ * the person asked, what Flow said back, and the steps of the task; the
+ * question on top of the approval queue (Tab allows it, Esc denies it) and,
+ * for a moment, how the person answered it. The chat
  * is the existing Agent conversation (the plan's reply and the task's events),
  * shown here; the notch sends nothing of its own except the person's request
  * and notes, through the same paths as the Agent screen and Tell Flow.
@@ -10,13 +12,14 @@
  * `reduce` is pure, for the tests; the page keeps the result in a store.
  */
 import type { AgentPlan, AgentTaskEvent, AgentVisual, AgentWorking, BubbleState, SpeechState } from '@/bridge/types';
-import type { GhostApp, GhostWait } from '@/bridge/areas/ghost';
+import type { ApprovalAnswered, ApprovalCard, GhostApp, GhostWait } from '@/bridge/areas/ghost';
 import { converseIdle, type ConverseState, type NotchHint } from '@/bridge/areas/converse';
 import type { WebSource } from '@/bridge/areas/abilities';
 import type { HearState } from '@/bridge/areas/hear';
 import { indicatorText } from '@/components/ghost-indicator';
 import { FLOW } from '@/routes/main/agent/flow';
 import type { NotchSignals } from './machine';
+import type { VoiceKind } from '../voice-mode';
 
 /** How many lines the chat keeps. */
 export const CHAT_KEEP = 40;
@@ -56,8 +59,13 @@ export interface NotchResult {
 /** How many recent tasks the panel lists. */
 export const TASKS_KEEP = 4;
 
+/** How long "Allowed" or "Denied" stays on the card after the person answers a question. */
+export const ANSWERED_MS = 1400;
+
 export interface NotchFeed {
   bubble: BubbleState;
+  /** What the person's voice is for while they talk: dictating, Flow, or editing (components/voice-mode.tsx). */
+  voice: VoiceKind;
   speaking: boolean;
   /** What Flow is saying, while it says it. */
   spoken?: string;
@@ -89,11 +97,17 @@ export interface NotchFeed {
   drawings: number;
   /** The web pages each task's answer rests on, by plan. */
   sources: Record<string, WebSource[]>;
+  /** The question on top of the approval queue (its top card), and how many wait in all. */
+  question: ApprovalCard | null;
+  waiting: number;
+  /** How the person last answered a question, until when (milliseconds since 1970). */
+  answered: { text: 'Allowed' | 'Denied'; title: string; until: number } | null;
   seq: number;
 }
 
 export const emptyFeed: NotchFeed = {
   bubble: 'hidden',
+  voice: 'dictation',
   speaking: false,
   work: { active: false, mode: 'watch', since: 0 },
   visual: { active: false },
@@ -109,12 +123,15 @@ export const emptyFeed: NotchFeed = {
   hint: null,
   drawings: 0,
   sources: {},
+  question: null,
+  waiting: 0,
+  answered: null,
   seq: 0,
 };
 
 /** `at`: when the app sent it, in milliseconds since 1970 (the page stamps it). */
 export type FeedEvent = (
-  | { type: 'bubble'; state: BubbleState }
+  | { type: 'bubble'; state: BubbleState; kind?: VoiceKind }
   | { type: 'speech'; speech: SpeechState }
   | { type: 'working'; work: AgentWorking & { rogue?: boolean } }
   | { type: 'visual'; visual: AgentVisual & GhostApp }
@@ -129,6 +146,10 @@ export type FeedEvent = (
   | { type: 'hint'; hint: NotchHint }
   /** Flow's drawings changed: how many are on screen now. */
   | { type: 'drawings'; count: number }
+  /** What waits in the approval queue, oldest (the top card) first. */
+  | { type: 'approvals'; cards: ApprovalCard[] }
+  /** The person answered a question (a click, Tab or Esc). */
+  | { type: 'answered'; answered: ApprovalAnswered }
 ) & { at?: number };
 
 const trim = (chat: ChatEntry[]) => (chat.length > CHAT_KEEP ? chat.slice(chat.length - CHAT_KEEP) : chat);
@@ -249,8 +270,10 @@ function reduceTasks(before: NotchFeed, feed: NotchFeed, event: FeedEvent): Notc
 function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
   const seq = feed.seq + 1;
   switch (event.type) {
-    case 'bubble':
-      return feed.bubble === event.state ? feed : { ...feed, bubble: event.state, seq };
+    case 'bubble': {
+      const voice = event.kind ?? 'dictation';
+      return feed.bubble === event.state && feed.voice === voice ? feed : { ...feed, bubble: event.state, voice, seq };
+    }
     case 'speech': {
       const speaking = event.speech.state === 'speaking';
       const spoken = speaking ? event.speech.text : undefined;
@@ -345,6 +368,10 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
       return { ...feed, hint: { text: event.hint.text, until: (event.at ?? Date.now()) + event.hint.ms }, seq };
     case 'drawings':
       return feed.drawings === event.count ? feed : { ...feed, drawings: event.count, seq };
+    case 'approvals':
+      return { ...feed, question: event.cards[0] ?? null, waiting: event.cards.length, seq };
+    case 'answered':
+      return { ...feed, answered: { text: event.answered.answer === 'allowed' ? 'Allowed' : 'Denied', title: event.answered.title, until: (event.at ?? Date.now()) + ANSWERED_MS }, seq };
     case 'asked': {
       const text = event.text.trim();
       if (!text) return feed;
@@ -380,9 +407,14 @@ export function cardLine(feed: NotchFeed, now: number): string | null {
   return null;
 }
 
-/** The three signals the activity is read from. */
+/** The three signals the activity is read from. A question waiting for the person keeps the card up, as work does. */
 export function signalsOf(feed: NotchFeed): NotchSignals {
-  return { bubble: feed.bubble, speaking: feed.speaking, working: feed.work.active || Boolean(feed.client) || feed.wait.active };
+  return { bubble: feed.bubble, speaking: feed.speaking, working: feed.work.active || Boolean(feed.client) || feed.wait.active || feed.question !== null };
+}
+
+/** "Allowed" or "Denied" while it shows at `now`. */
+export function answeredAt(feed: NotchFeed, now: number): { text: 'Allowed' | 'Denied'; title: string } | null {
+  return feed.answered && now < feed.answered.until ? { text: feed.answered.text, title: feed.answered.title } : null;
 }
 
 /** Flow's own task (not another agent's): Tell Flow and Stop act on it. */

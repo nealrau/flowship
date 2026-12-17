@@ -79,6 +79,7 @@ pub(crate) const kCGEventFilterMaskPermitSystemDefinedEvents: u32 = 0x4;
 pub(crate) const kCGEventSuppressionStateSuppressionInterval: u32 = 0;
 
 // CGEventFlags (IOLLEvent.h NX_* masks)
+pub(crate) const kCGEventFlagMaskShift: u64 = 0x0002_0000;
 pub(crate) const kCGEventFlagMaskControl: u64 = 0x0004_0000;
 pub(crate) const kCGEventFlagMaskAlternate: u64 = 0x0008_0000;
 pub(crate) const kCGEventFlagMaskCommand: u64 = 0x0010_0000;

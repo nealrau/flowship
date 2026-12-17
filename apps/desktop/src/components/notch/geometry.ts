@@ -27,6 +27,13 @@ export type NotchActivity = 'idle' | 'listening' | 'speaking' | 'working';
 
 /** A wing beside the camera: room for one 16 px icon or a short meter. */
 export const WING = 40;
+/**
+ * A wing while the person talks: the voice's mode icon and its label beside
+ * the camera (voice-mode.ts). "Dictating", the longest, is 49.5 pt in the
+ * 11 px pixel font; with the 16 pt icon, a 4 pt gap and the edges' room it
+ * needs 80 pt, so the label never runs under the camera housing.
+ */
+export const MODE_WING = 80;
 /** The card under the camera while Flow works or shows a result: a title row with its status, Flow's words, and progress. */
 export const CARD_BODY = 64;
 /** The open panel. */
@@ -131,7 +138,7 @@ export function layoutFor(screen: NotchScreen, { activity, open, bubble = false 
     width = Math.max(gap + WING * 2, CARD_WIDTH);
     height = band + CARD_BODY;
   } else {
-    width = gap + WING * 2;
+    width = gap + (activity === 'listening' ? MODE_WING : WING) * 2;
     height = band;
   }
   width = half(Math.min(width, room || width));

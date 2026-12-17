@@ -7,6 +7,7 @@
  * back the defaults. Keys are the letters the user sees on their own
  * keyboard. The rules match flowship_core::bindings.
  */
+import { ModeBadge, kindOfFunction } from '@/components/voice-mode';
 import { useState } from 'react';
 import { Button } from '@ui/components/button';
 import { Input, Select, type SelectOption } from '@ui/components/input';
@@ -74,7 +75,10 @@ export function TriggerBindings({ settings, update, talk, windows }: { settings:
               {i > 0 && <Rule />}
               <div className="flex flex-wrap items-center justify-between gap-3 py-2">
                 <span className="flex flex-col">
-                  <span className="font-pixel text-px-1 text-ink">{words}</span>
+                  <span className="flex items-center gap-2 font-pixel text-px-1 text-ink">
+                    {kindOfFunction(b.function) && <ModeBadge kind={kindOfFunction(b.function)!} showLabel={false} />}
+                    {words}
+                  </span>
                   {replaced && <span className="text-[12px] leading-4 text-ink-muted">Without FlowShip, it {replaced}.</span>}
                 </span>
                 <span className="flex items-center gap-2">

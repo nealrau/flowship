@@ -36,6 +36,8 @@ export type BubbleState =
 
 export interface BubbleSnapshot {
   state: BubbleState;
+  /** What the voice is for (src-tauri bubble.rs `VoiceKind`): left out for dictation; "flow" after fn + Control or "Hey Flow"; "editing" for a voice edit. */
+  kind?: 'dictation' | 'flow' | 'editing';
   /** Volatile live words while speaking, when the engine streams them. */
   partial?: string;
   /** Human message for error, copied, or blocked states. */

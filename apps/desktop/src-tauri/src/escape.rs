@@ -6,6 +6,14 @@
 //! first press quiets Flow's voice and the notch says "Press Esc again to
 //! stop"), once while Flow only speaks. Esc is captured (kept from the front
 //! app) only while one of those is true.
+//!
+//! A question waiting in the approval queue comes before Flow acting: once
+//! it has been on screen for its guard, the first Esc denies it (Tab allows
+//! it), and that Esc does not count toward the double-Esc stop. The key tap
+//! answers it before this router sees the key (`flowship_core::answer_keys`),
+//! so `owner` is the whole order and `route` is the part of it that reaches
+//! here. Dictation and typing to Flow (the note box, the notch's field) come
+//! first: while either has the keyboard, the tap takes neither key.
 
 use flowship_core::converse::{DoubleEsc, EscPress};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,7 +48,9 @@ pub enum Route {
     Ignore,
 }
 
-/// Dictation wins while it records; then Agent and speech.
+/// Dictation wins while it records; then Agent and speech. (The router before
+/// questions; `owner` keeps it, and the tests hold the two together.)
+#[cfg(test)]
 pub fn route_for(dictation: bool, agent: bool, speaking: bool) -> Route {
     if dictation {
         Route::Dictation
@@ -79,6 +89,59 @@ pub(crate) fn agent_flag() -> bool {
 
 fn apply() {
     crate::platform::set_capture_escape(capture_for(DICTATION.load(Ordering::SeqCst), acting(), SPEAKING.load(Ordering::SeqCst)));
+    publish_typing();
+}
+
+/// The person talks or types to Flow now: dictation records, or the note box or the notch's field has the keyboard.
+fn typing() -> bool {
+    NOTE.load(Ordering::SeqCst) || FIELD.load(Ordering::SeqCst)
+}
+
+/// Tells the key tap whether Tab and Esc may answer a question (`answer_keys_blocked`).
+fn publish_typing() {
+    crate::platform::set_answer_typing(answer_keys_blocked(DICTATION.load(Ordering::SeqCst), typing()));
+}
+
+/// Who one Esc press belongs to, in this order:
+/// 1. Dictation, while it records: Esc cancels the recording.
+/// 2. The note box or the notch's field, while it has the keyboard: Esc
+///    closes the box when Flow acts or speaks, and otherwise stays with the
+///    field (it is not captured).
+/// 3. A question in the approval queue, past its guard: Esc denies it.
+/// 4. Flow acting or speaking: Esc stops it (twice within a second while it acts).
+/// 5. Nobody: the key goes to the app in front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Dictation,
+    CloseNote,
+    Question,
+    StopAgent,
+    Nobody,
+}
+
+pub fn owner(dictation: bool, typing: bool, question: bool, acting: bool, speaking: bool) -> Owner {
+    if dictation {
+        Owner::Dictation
+    } else if typing {
+        if acting || speaking { Owner::CloseNote } else { Owner::Nobody }
+    } else if question {
+        Owner::Question
+    } else if acting || speaking {
+        Owner::StopAgent
+    } else {
+        Owner::Nobody
+    }
+}
+
+/// The key tap leaves Tab and Esc alone while dictation or typing comes first (`owner`, 1 and 2).
+pub fn answer_keys_blocked(dictation: bool, typing: bool) -> bool {
+    dictation || typing
+}
+
+/// Tab or Esc answered a question: the double-Esc count starts over, so
+/// that press never pairs with an Esc before or after it.
+pub fn question_answered() {
+    PRESSES.lock().unwrap_or_else(|p| p.into_inner()).reset();
 }
 
 /// Something that counts in `acting` changed outside this module (a heard
@@ -124,12 +187,19 @@ pub fn set_speaking(on: bool) {
     }
 }
 
+/// Where an Esc the key tap passed on goes. A question never reaches here:
+/// the tap answered it first (`owner`, 3), so it is left out.
 pub fn route() -> Route {
-    let route = route_for(DICTATION.load(Ordering::SeqCst), acting(), SPEAKING.load(Ordering::SeqCst));
-    note_route(route, NOTE.load(Ordering::SeqCst) || FIELD.load(Ordering::SeqCst))
+    match owner(DICTATION.load(Ordering::SeqCst), typing(), false, acting(), SPEAKING.load(Ordering::SeqCst)) {
+        Owner::Dictation => Route::Dictation,
+        Owner::CloseNote => Route::CloseNote,
+        Owner::StopAgent => Route::StopAgent,
+        Owner::Question | Owner::Nobody => Route::Ignore,
+    }
 }
 
 /// While the note box on the overlay or the notch's field has the keyboard, Esc closes it instead of stopping Flow.
+#[cfg(test)]
 pub fn note_route(route: Route, note: bool) -> Route {
     if note && route == Route::StopAgent { Route::CloseNote } else { route }
 }
@@ -137,6 +207,7 @@ pub fn note_route(route: Route, note: bool) -> Route {
 /// The note box on the overlay is open or closed.
 pub fn set_note(on: bool) {
     NOTE.store(on, Ordering::SeqCst);
+    publish_typing();
 }
 
 /// The note box on the overlay is open.
@@ -147,6 +218,7 @@ pub fn note_open() -> bool {
 /// The notch's request field has the keyboard (true) or let go.
 pub fn set_field(on: bool) {
     FIELD.store(on, Ordering::SeqCst);
+    publish_typing();
 }
 
 /// Esc while the note box or the notch's field is open: close it.
@@ -277,6 +349,46 @@ mod tests {
         assert_eq!(on_press(true, &mut presses, 9_000), Pressed::Hint);
         assert_eq!(on_press(false, &mut presses, 9_100), Pressed::Stop);
         assert_eq!(on_press(true, &mut presses, 9_200), Pressed::Hint, "the speech-only press cleared the first one");
+    }
+
+    #[test]
+    fn escape_order_puts_a_waiting_question_after_dictation_and_typing_and_before_a_running_task() {
+        // dictation, typing, question, acting, speaking
+        assert_eq!(owner(true, true, true, true, true), Owner::Dictation);
+        assert_eq!(owner(false, true, true, true, false), Owner::CloseNote, "the note box closes first");
+        assert_eq!(owner(false, true, true, false, false), Owner::Nobody, "the field keeps its own Esc");
+        assert_eq!(owner(false, false, true, true, true), Owner::Question, "a waiting question before the double-Esc stop");
+        assert_eq!(owner(false, false, true, false, false), Owner::Question);
+        assert_eq!(owner(false, false, false, true, false), Owner::StopAgent);
+        assert_eq!(owner(false, false, false, false, true), Owner::StopAgent);
+        assert_eq!(owner(false, false, false, false, false), Owner::Nobody);
+        // The key tap takes Esc for a question exactly where the order gives it to the question.
+        for bits in 0..32u8 {
+            let b = |i: u8| bits & (1 << i) != 0;
+            let (dictation, typing, acting, speaking) = (b(0), b(1), b(3), b(4));
+            assert_eq!(owner(dictation, typing, true, acting, speaking) == Owner::Question, !answer_keys_blocked(dictation, typing), "{bits:05b}");
+            // Without a question the order is the router's as it always was.
+            let old = note_route(route_for(dictation, acting, speaking), typing);
+            let new = match owner(dictation, typing, false, acting, speaking) {
+                Owner::Dictation => Route::Dictation,
+                Owner::CloseNote => Route::CloseNote,
+                Owner::StopAgent => Route::StopAgent,
+                Owner::Question | Owner::Nobody => Route::Ignore,
+            };
+            assert_eq!(new, old, "{bits:05b}");
+        }
+    }
+
+    #[test]
+    fn escape_that_answers_a_question_never_counts_toward_the_double_esc_stop() {
+        let press = |at: u64| on_press(true, &mut PRESSES.lock().unwrap_or_else(|p| p.into_inner()), at);
+        // Flow acts: one Esc arms the stop.
+        assert_eq!(press(1_000), Pressed::Hint);
+        // A question came up and the next Esc denied it: the tap took that Esc, and the count starts over.
+        question_answered();
+        // The Esc after it, still within the second, is a first press again: it does not stop Flow.
+        assert_eq!(press(1_600), Pressed::Hint);
+        assert_eq!(press(1_900), Pressed::Stop);
     }
 
     #[test]

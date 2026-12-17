@@ -118,6 +118,7 @@ pub fn intent_request(flow: &str, request: &str, id: &str) -> flowship_core::app
         app: None,
         scope: Scope::person(format!("intent:{id}")),
         choices: Request::choices(false),
+        click_only: false,
     }
 }
 
@@ -393,7 +394,7 @@ pub fn held_request(flow: &str, about: Held, request: &str, plan: Option<&HeardP
         }
         Held::Cannot => ("Open this request on the Agent screen?".to_string(), format!("{heard} {flow} cannot do it by itself. The Agent screen says why.")),
     };
-    Request { id: id.to_string(), source: Source::Agent, title, detail, app: None, scope: Scope::heard(format!("heard:{id}")), choices: Request::choices(false) }
+    Request { id: id.to_string(), source: Source::Agent, title, detail, app: None, scope: Scope::heard(format!("heard:{id}")), choices: Request::choices(false), click_only: false }
 }
 
 /// What a heard request needs from the app. The app's is `AppHeard`; tests use a fake.

@@ -11,9 +11,11 @@ export interface GhostSettings {
   companion: boolean;
   /** Taps on the trackpad when the pointer reaches or leaves the notch, Flow starts listening, and an answer shows. On by default. */
   haptics: boolean;
+  /** Tab allows and Esc denies the request on top of the approval queue (src-tauri approvals.rs). On by default. */
+  answerKeys: boolean;
 }
 
-export const ghostDefaults: GhostSettings = { companion: true, haptics: true };
+export const ghostDefaults: GhostSettings = { companion: true, haptics: true, answerKeys: true };
 
 /* ------------------------------------------------------ approval queue */
 
@@ -44,6 +46,17 @@ export interface ApprovalCard {
   expiresAt: number;
   /** True when Flow heard the request nearby and the person did not start it themselves. Left out otherwise. */
   heard?: boolean;
+  /**
+   * On the top card while keyboard answers are on: "tab" (Tab allows, Esc denies) or "click" (a payment or an install:
+   * allowing takes a click, Esc denies). Left out on every other card.
+   */
+  keys?: 'tab' | 'click';
+}
+
+/** The person answered a request, by a click or a key: the notch says so for a moment. */
+export interface ApprovalAnswered {
+  answer: 'allowed' | 'denied';
+  title: string;
 }
 
 /* ------------------------------------------------------------ Ghost mode */
@@ -167,6 +180,8 @@ export interface GhostEvents {
   'fade-test': FadeTestPhase;
   /** What waits in the approval queue changed. An empty list: nothing waits. */
   approvals: ApprovalCard[];
+  /** The person answered a request (a click, Tab or Esc). */
+  'approval-answered': ApprovalAnswered;
   /** Ghost mode waits for the app the user is in, or stopped waiting. */
   'ghost-wait': GhostWait;
   /** The pointer is on the notch's visible shape (true) or off it (false): decided by the app from the pointer's position, never by page events. */
@@ -201,6 +216,8 @@ export interface GhostBridge {
   answer(id: string, choice: ApprovalChoice): Promise<number>;
   /** The queue page's height after layout, so its window fits the cards. */
   fit(height: number): Promise<void>;
+  /** The queue page drew this request as its top card: Tab and Esc may answer it once their guard has passed. */
+  seen(id: string): Promise<void>;
   /** "Use it now" on the indicator: Flow may use the app the user is in, for this run only. True when that run was waiting. */
   useAppNow(planId: string): Promise<boolean>;
   /** The notch surface's screen and demo state; null where there is no notch window (Windows until Step 10). */
@@ -239,6 +256,7 @@ export const ghostTauri: GhostBridge = {
   approvals: () => call('approvals_list'),
   answer: (id, choice) => call('approvals_answer', { id, choice }),
   fit: (height) => call('approvals_fit', { height }),
+  seen: (id) => call('approvals_seen', { id }),
   useAppNow: (planId) => call('ghost_use_app_now', { planId }),
   notchSurface: () => call('notch_surface'),
   notchRegion: (shape) => call('notch_region', { shape }),
@@ -274,6 +292,7 @@ export function sampleApprovals(now = Date.now()): ApprovalCard[] {
       scope: 'task:demo',
       choices: ['allow', 'deny', 'allowAll'],
       expiresAt: now + 5 * 60_000,
+      keys: 'tab',
     },
     {
       id: 'demo-2',
@@ -298,6 +317,17 @@ export function sampleApprovals(now = Date.now()): ApprovalCard[] {
   ];
 }
 
+/** The preview's stand-in for `Request::click_only`: a payment or an install. */
+const clickOnly = (card: ApprovalCard) => /^(Spending money|Installing software)/.test(card.detail);
+
+/** Only the top card says how the keyboard answers it, as the queue does (src-tauri `Approvals::cards`). */
+export function withFrontKeys(cards: readonly ApprovalCard[], on = true): ApprovalCard[] {
+  return cards.map((card, i) => {
+    const { keys: _old, ...rest } = card;
+    return i === 0 && on ? { ...rest, keys: clickOnly(card) ? 'click' : 'tab' } : rest;
+  });
+}
+
 /** Applies an answer to a list the way the queue does (core `Queue::answer`): returns what is left and how many it settled. */
 export function applyAnswer(cards: readonly ApprovalCard[], id: string, choice: ApprovalChoice): { left: ApprovalCard[]; settled: number } {
   const card = cards.find((c) => c.id === id);
@@ -312,6 +342,7 @@ export function applyAnswer(cards: readonly ApprovalCard[], id: string, choice: 
 /** How the mock sends this area's events (one signature per event, so the shared emit fits). */
 export interface GhostEmit {
   (event: 'approvals', payload: ApprovalCard[]): void;
+  (event: 'approval-answered', payload: ApprovalAnswered): void;
   (event: 'ghost-wait', payload: GhostWait): void;
 }
 
@@ -321,13 +352,16 @@ export function ghostMock(emit: GhostEmit, ask: (text: string) => Promise<void> 
   return {
     approvals: async () => cards,
     answer: async (id, choice) => {
+      const card = cards.find((c) => c.id === id);
       const { left, settled } = applyAnswer(cards, id, choice);
       if (!settled) throw new Error('That request is no longer waiting.');
-      cards = left;
+      cards = withFrontKeys(left);
       emit('approvals', cards);
+      emit('approval-answered', { answer: choice === 'deny' ? 'denied' : 'allowed', title: card?.title ?? '' });
       return settled;
     },
     fit: async () => {},
+    seen: async () => {},
     useAppNow: async (planId) => {
       emit('ghost-wait', { active: false, planId });
       return true;

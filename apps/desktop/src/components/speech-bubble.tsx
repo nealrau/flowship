@@ -7,6 +7,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { VoiceOrb, type VoiceOrbState } from '@ui/components/orb/voice-orb';
 import { Waveform } from '@ui/components/waveform';
+import { CallHint, ModeBadge, waveStyle } from './voice-mode';
 import { DotLoader, DOT_FRAMES } from '@ui/components/dot-flow';
 import { cn } from '@ui/lib/utils';
 import type { BubbleSnapshot, BubbleState } from '@/bridge/types';
@@ -28,6 +29,10 @@ export interface SpeechBubbleProps {
    * Used only when the snapshot says the live transcript is on.
    */
   renderTranscript?: (text?: string) => ReactNode;
+  /** This recording is one of the first few: show how to call dictation and Flow under it. */
+  callHint?: boolean;
+  /** Reduce Motion: the mode badge changes at once instead of cross-fading. */
+  reduced?: boolean;
   className?: string;
 }
 
@@ -102,7 +107,7 @@ function KeyButton({ children, onClick, label }: { children: ReactNode; onClick?
   );
 }
 
-export function SpeechBubble({ snapshot, getLevel, showPartial, onStop, onCancel, onUndo, onCopy, onAction, renderTranscript, className }: SpeechBubbleProps) {
+export function SpeechBubble({ snapshot, getLevel, showPartial, onStop, onCancel, onUndo, onCopy, onAction, renderTranscript, callHint = false, reduced = false, className }: SpeechBubbleProps) {
   const { state } = snapshot;
   const [undoLeft, setUndoLeft] = useState(3);
 
@@ -123,8 +128,11 @@ export function SpeechBubble({ snapshot, getLevel, showPartial, onStop, onCancel
     body = (
       <div className="flex h-12 items-center gap-3 px-2.5">
         <VoiceOrb state="listen" shape="drop" getLevel={getLevel} grid={16} scale={2} label={SPOKEN[state]} />
-        {state === 'command' && <span className="font-pixel text-px-1 text-ink-muted">edit</span>}
-        <Waveform level={getLevel} className="h-6 w-28 text-live" label="Microphone level" />
+        {/* What the voice is for: Dictating, Flow (yellow) or Editing; it cross-fades when "Hey Flow" turns a dictation into a request. */}
+        <ModeBadge kind={snapshot.kind} reduced={reduced} />
+        <span style={waveStyle(snapshot.kind)} className="flex text-ink" data-voice-wave={snapshot.kind ?? 'dictation'}>
+          <Waveform key={snapshot.kind ?? 'dictation'} level={getLevel} className="h-6 w-20" label="Microphone level" />
+        </span>
         <span className="font-pixel text-px-1 w-10 text-right tabular-nums text-ink-muted">{formatElapsed(snapshot.elapsedMs)}</span>
         {state === 'handsfree' && (
           <span className="flex items-center gap-1.5">
@@ -136,6 +144,14 @@ export function SpeechBubble({ snapshot, getLevel, showPartial, onStop, onCancel
         )}
       </div>
     );
+    if (callHint) {
+      body = (
+        <div className="flex flex-col">
+          {body}
+          <CallHint className="px-2.5 pb-2 text-ink-muted" />
+        </div>
+      );
+    }
   } else if (state === 'processing') {
     body = (
       <div className="flex h-12 items-center gap-3 px-2.5">

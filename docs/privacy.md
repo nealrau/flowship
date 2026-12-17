@@ -41,6 +41,8 @@ If you turn on "Let other agents use Flow" and allow an agent app such as Claude
 
 Microphone (to hear you), Accessibility (to type into other apps and to read and operate them for Agent and Flow MCP), and Screen Recording (so Flow can see the window a task works in). The setup asks for all three in one pass, so a task never stops to ask; macOS applies Screen Recording only after FlowShip restarts, and the setup offers that restart. Input Monitoring is optional. If you allow What Flow knows, macOS also asks for Contacts and for your Desktop, Documents, and Downloads folders, and Safari's history needs Full Disk Access, which is up to you. You can change each one in System Settings, Privacy and Security.
 
+Accessibility also lets FlowShip watch the keyboard for the keys it answers to. Besides your talk key and its combinations, and Esc while Flow works or speaks, that is Tab and Esc while Flow waits for your OK in the approval queue: Tab allows the question on top and Esc denies it, and only those two keys are kept from the app in front. FlowShip only checks which key it is, keeps no key press, and sends none anywhere. You can turn this off in Settings, Permissions ("Answer Flow's questions with Tab and Esc").
+
 ## Data map
 
 Every source of personal data, what FlowShip reads from it, where it keeps it, and whether it can leave your computer. The app shows the same map on the What Flow knows page; the database is `~/Library/Application Support/FlowShip/flowship.sqlite` on a Mac.

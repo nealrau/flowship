@@ -340,6 +340,7 @@ pub fn approval_request(client: &str, changes: &[String]) -> flowship_core::appr
         app: None,
         scope: flowship_core::approvals::Scope::person(format!("interview:{client}")),
         choices: vec![flowship_core::approvals::Choice::Allow, flowship_core::approvals::Choice::Deny],
+        click_only: false,
     }
 }
 

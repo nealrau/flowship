@@ -13,8 +13,16 @@
 //! display under the menu bar. It shows while something waits and hides when
 //! nothing does. Nothing here brings a FlowShip window forward
 //! (`scripts/check-no-focus-steal.mjs`).
+//!
+//! Keyboard answers (`flowship_core::answer_keys`): the front request, the
+//! top card, is answered by Tab (Allow) and Esc (Deny) once its card has
+//! been on screen for the guard, unless Settings turns this off. The key tap
+//! takes the key from the app in front without activating FlowShip or the
+//! panel, which stays non-activating. A payment or an install stays a click
+//! to allow (`Request::click_only`); Esc still denies it.
 
 use crate::agent::Rect;
+use flowship_core::answer_keys::{Front, FrontTracker, Keyboard};
 use flowship_core::approvals::{Choice, Outcome, Queue, Request, Scope, Source};
 use flowship_core::listen::Origin;
 use serde::Serialize;
@@ -74,6 +82,10 @@ pub struct Card {
     pub choices: Vec<&'static str>,
     /// When the wait runs out, in milliseconds since 1970.
     pub expires_at: u64,
+    /// On the front card while keyboard answers are on: "tab" (Tab allows,
+    /// Esc denies) or "click" (allowing takes a click, Esc denies).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keys: Option<&'static str>,
 }
 
 fn card(request: &Request, expires_at: u64) -> Card {
@@ -91,6 +103,7 @@ fn card(request: &Request, expires_at: u64) -> Card {
         heard: request.scope.origin.heard(),
         choices: request.choices.iter().map(|c| c.id()).collect(),
         expires_at,
+        keys: None,
     }
 }
 
@@ -98,6 +111,14 @@ fn card(request: &Request, expires_at: u64) -> Card {
 pub trait Shell: Send + Sync + 'static {
     /// What waits changed; an empty list hides the queue.
     fn changed(&self, cards: &[Card]);
+    /// Tab and Esc answer the front request (Settings, on by default).
+    fn answer_keys(&self) -> bool {
+        true
+    }
+    /// The front request the key tap may answer now, or None.
+    fn front(&self, _front: Option<Front>) {}
+    /// The person answered a request (`title`), by a click or a key.
+    fn answered(&self, _title: &str, _allowed: bool) {}
 }
 
 /// How a request ended for one asker, and whether the user gave that answer.
@@ -129,6 +150,8 @@ struct Inner {
     queue: Queue,
     waiters: HashMap<String, Waiting>,
     next_token: u64,
+    /// The front request for Tab and Esc, and whether its card was seen.
+    front: FrontTracker,
 }
 
 impl Inner {
@@ -259,6 +282,7 @@ impl Approvals {
             let extra = always.len().saturating_sub(32);
             always.drain(..extra);
         }
+        let title = lock(&self.inner).queue.get(id).map(|r| r.title.clone());
         let settled = {
             let mut inner = lock(&self.inner);
             let settled = inner.queue.answer(id, choice, now_ms());
@@ -272,7 +296,40 @@ impl Approvals {
         }
         log::info!("approvals: answered {} ({} settled)", choice.id(), settled.len());
         self.refresh();
+        self.shell.answered(title.as_deref().unwrap_or_default(), choice != Choice::Deny);
         Ok(settled.len())
+    }
+
+    /// Tab (`allow`) or Esc answered the request the key tap knew as
+    /// `ticket`. Refused when that request is no longer the front one, when
+    /// keyboard answers were turned off, and for Tab on a request that must
+    /// stay a click (the tap never sends that; this holds the line anyway).
+    pub fn answer_key(&self, ticket: u64, allow: bool) -> Result<usize, String> {
+        if !self.shell.answer_keys() {
+            return Err("Keyboard answers are off.".into());
+        }
+        let (id, front) = {
+            let inner = lock(&self.inner);
+            let (id, front) = inner.front.id_for(ticket).ok_or("That request is no longer the one on top.")?;
+            (id.to_string(), front)
+        };
+        if allow && front.keyboard == Keyboard::ClickOnly {
+            return Err("This request needs a click to allow.".into());
+        }
+        log::info!("approvals: {} from the keyboard", if allow { "Tab" } else { "Esc" });
+        self.answer(&id, if allow { Choice::Allow } else { Choice::Deny })
+    }
+
+    /// The queue page drew `id` as its top card: its guard starts now.
+    pub fn seen(&self, id: &str) {
+        let front = {
+            let mut inner = lock(&self.inner);
+            if !self.shell.answer_keys() {
+                return;
+            }
+            inner.front.seen(id, crate::platform::clock_ms())
+        };
+        self.shell.front(front);
     }
 
     /// Takes a request out without an answer; its askers get a "no" nobody said.
@@ -322,12 +379,26 @@ impl Approvals {
     }
 
     pub fn cards(&self) -> Vec<Card> {
+        let keys = self.shell.answer_keys();
         let inner = lock(&self.inner);
-        inner.queue.waiting().iter().map(|r| card(r, inner.waiters.get(&r.id).map(|w| w.expires).unwrap_or(0))).collect()
+        let mut cards: Vec<Card> = inner.queue.waiting().iter().map(|r| card(r, inner.waiters.get(&r.id).map(|w| w.expires).unwrap_or(0))).collect();
+        // Only the front card answers to the keyboard, and says how.
+        if keys && let (Some(first), Some(request)) = (cards.first_mut(), inner.queue.waiting().first()) {
+            first.keys = Some(Keyboard::of(request).id());
+        }
+        cards
     }
 
-    fn refresh(&self) {
+    /// The cards to the page and the front request to the key tap.
+    pub(crate) fn refresh(&self) {
         let cards = self.cards();
+        let keys = self.shell.answer_keys();
+        let front = {
+            let mut inner = lock(&self.inner);
+            let first = inner.queue.waiting().first().filter(|_| keys).map(|r| (r.id.clone(), Keyboard::of(r)));
+            inner.front.update(first.as_ref().map(|(id, k)| (id.as_str(), *k)))
+        };
+        self.shell.front(front);
         self.shell.changed(&cards);
     }
 }
@@ -346,6 +417,8 @@ pub fn task_request(plan_id: &str, origin: Origin, request_id: &str, title: &str
         app: app.filter(|a| !a.is_empty()),
         scope: Scope::of(origin, format!("task:{plan_id}")),
         choices: Request::choices(allow_all),
+        // The asker's verdict said it spends money or installs software: only a click allows it.
+        click_only: !allow_all && flowship_core::ui_risk::always_asks_reason(reason),
     }
 }
 
@@ -361,6 +434,7 @@ pub fn plan_step_request(plan_id: &str, origin: Origin, step: &crate::agent::Pla
         app: None,
         scope: Scope::of(origin, format!("task:{plan_id}")),
         choices: Request::choices(!always),
+        click_only: always,
     }
 }
 
@@ -397,6 +471,7 @@ pub fn mcp_action_request(plan_id: &str, client_id: &str, client_name: &str, tit
         app: None,
         scope: Scope::person(mcp_scope(client_id)),
         choices: Request::choices(!flowship_core::ui_risk::always_asks_reason(reason)),
+        click_only: flowship_core::ui_risk::always_asks_reason(reason),
     }
 }
 
@@ -413,6 +488,7 @@ pub fn mcp_field_request(plan_id: &str, client_id: &str, client_name: &str, titl
         app: None,
         scope: Scope::person(mcp_scope(client_id)),
         choices: Request::choices(false),
+        click_only: false,
     }
 }
 
@@ -428,6 +504,7 @@ pub fn mcp_client_request(client_id: &str, client_name: &str) -> Request {
         app: None,
         scope: Scope::person(format!("mcp-client:{client_id}")),
         choices: Request::choices(false),
+        click_only: false,
     }
 }
 
@@ -618,6 +695,22 @@ impl TauriShell {
 }
 
 impl Shell for TauriShell {
+    fn answer_keys(&self) -> bool {
+        self.app.try_state::<crate::state::AppState>().is_none_or(|s| s.settings.get().ghost.answer_keys)
+    }
+
+    fn front(&self, front: Option<Front>) {
+        crate::platform::set_answer_front(front);
+    }
+
+    fn answered(&self, title: &str, allowed: bool) {
+        // The notch says "Allowed" or "Denied" for a moment; an allow is felt on the trackpad too.
+        let _ = self.app.emit("approval-answered", serde_json::json!({ "answer": if allowed { "allowed" } else { "denied" }, "title": title }));
+        if allowed {
+            crate::notch::feel_allowed(&self.app);
+        }
+    }
+
     fn changed(&self, cards: &[Card]) {
         if let Err(e) = self.app.emit("approvals", cards) {
             log::warn!("approvals: could not send the queue: {e}");
@@ -684,6 +777,32 @@ pub fn approvals_list(app: AppHandle) -> Vec<Card> {
 pub fn approvals_answer(app: AppHandle, id: String, choice: String) -> Result<usize, String> {
     let choice = Choice::parse(&choice).ok_or("Unknown answer.")?;
     queue(&app).answer(&id, choice)
+}
+
+/// The queue page drew `id` as its top card (Tab and Esc wait out their guard from now).
+#[tauri::command]
+pub fn approvals_seen(app: AppHandle, id: String) {
+    queue(&app).seen(&id);
+}
+
+/// Tab or Esc from the key tap (`KeyEvent::Answer`).
+pub fn answer_key(app: &AppHandle, ticket: u64, allow: bool) {
+    // A key answer never pairs with an Esc before or after it for the double-Esc stop.
+    crate::escape::question_answered();
+    if let Err(e) = queue(app).answer_key(ticket, allow) {
+        log::info!("approvals: a {} press answered nothing: {e}", if allow { "Tab" } else { "Esc" });
+    }
+}
+
+/// Settings turned keyboard answers on or off: the cards and the key tap follow.
+pub fn answer_keys_changed(app: &AppHandle) {
+    if let Some(queue) = existing() {
+        queue.refresh();
+    } else {
+        // Nothing has asked yet; the key tap has nothing to answer either way.
+        let _ = app;
+        crate::platform::set_answer_front(None);
+    }
 }
 
 /// The queue page's height after layout, so the window fits its cards.
@@ -1045,6 +1164,7 @@ mod tests {
                 app: None,
                 scope: Scope::heard("p30"),
                 choices: Request::choices(false),
+                click_only: false,
             };
             // Nobody answers.
             assert_eq!(person_answer(&q, ask("b1"), Duration::from_millis(60)).await, Outcome::TimedOut);
@@ -1212,5 +1332,100 @@ mod tests {
         assert_eq!(plain.frame.x, 1512.0 + 1920.0 - WIDTH - MARGIN);
         assert!(plain.frame.y + plain.frame.height <= 1080.0 - 80.0, "never past the screen");
         assert_eq!(guess_height(6), VISIBLE_CARDS as f64 * CARD_GUESS + 32.0);
+    }
+
+    /// A shell that records what the key tap is told and what the person answered, with the setting.
+    struct KeyShell {
+        on: AtomicBool,
+        fronts: Mutex<Vec<Option<Front>>>,
+        answered: Mutex<Vec<(String, bool)>>,
+    }
+
+    impl Shell for KeyShell {
+        fn changed(&self, _: &[Card]) {}
+        fn answer_keys(&self) -> bool {
+            self.on.load(Ordering::SeqCst)
+        }
+        fn front(&self, front: Option<Front>) {
+            lock(&self.fronts).push(front);
+        }
+        fn answered(&self, title: &str, allowed: bool) {
+            lock(&self.answered).push((title.to_string(), allowed));
+        }
+    }
+
+    #[test]
+    fn approval_queue_answers_the_top_card_from_the_keyboard() {
+        let shell = Arc::new(KeyShell { on: AtomicBool::new(true), fronts: Mutex::default(), answered: Mutex::default() });
+        let q = Arc::new(Approvals::new(shell.clone()));
+        let last_front = || *lock(&shell.fronts).last().unwrap();
+        run(async {
+            let send = task_request("p40", Origin::Person, "p40-ask-1", "Press \"Send\" in Mail", "Sending reaches other people.", None, true);
+            let buy = task_request("p40", Origin::Person, "p40-ask-2", "Press \"Buy\" in Safari", flowship_core::ui_risk::SPEND_REASON, None, false);
+            let plain = task_request("p40", Origin::Person, "p40-ask-3", "Press \"Archive\"", "", None, false);
+            let (qa, qb, qc) = (q.clone(), q.clone(), q.clone());
+            let a = tokio::spawn(async move { qa.ask(send, TEST_WAIT).await });
+            settle().await;
+            let b = tokio::spawn(async move { qb.ask(buy, TEST_WAIT).await });
+            settle().await;
+            let c = tokio::spawn(async move { qc.ask(plain, TEST_WAIT).await });
+            settle().await;
+            // Only the top card says how the keyboard answers it.
+            let keys: Vec<_> = q.cards().iter().map(|c| c.keys).collect();
+            assert_eq!(keys, [Some("tab"), None, None]);
+            // Until the page has drawn the top card, the key tap has nothing to answer.
+            assert_eq!(last_front(), None);
+            assert!(q.answer_key(1, true).is_err());
+            q.seen("p40-ask-1");
+            let front = last_front().expect("the top card was drawn");
+            assert_eq!(front.keyboard, Keyboard::Tab);
+            // An old or unknown ticket answers nothing.
+            assert!(q.answer_key(front.ticket + 1, true).is_err());
+            // Tab allows the top card, once.
+            assert_eq!(q.answer_key(front.ticket, true), Ok(1));
+            assert!(q.answer_key(front.ticket, true).is_err(), "the next Tab is for the next card, after its own guard");
+            assert_eq!(a.await.unwrap(), Outcome::Allowed);
+            // The payment is on top now: click only. It waits to be drawn, then Tab cannot allow it and Esc denies it.
+            assert_eq!(q.cards()[0].keys, Some("click"));
+            assert_eq!(last_front(), None, "a new top card starts unseen");
+            q.seen("p40-ask-2");
+            let buying = last_front().unwrap();
+            assert!(buying.ticket > front.ticket && buying.keyboard == Keyboard::ClickOnly);
+            assert!(q.answer_key(buying.ticket, true).is_err(), "Tab never allows a payment");
+            assert_eq!(q.cards().len(), 2, "still waiting");
+            assert_eq!(q.answer_key(buying.ticket, false), Ok(1));
+            assert_eq!(b.await.unwrap(), Outcome::Denied);
+            // Turned off in Settings: no hint on the card, nothing for the key tap, a stale ticket answers nothing.
+            shell.on.store(false, Ordering::SeqCst);
+            q.refresh();
+            q.seen("p40-ask-3");
+            assert_eq!(q.cards()[0].keys, None);
+            assert_eq!(last_front(), None);
+            assert!(q.answer_key(buying.ticket + 1, true).is_err());
+            // A click still answers, and is heard as the person's answer.
+            q.answer("p40-ask-3", Choice::Allow).unwrap();
+            assert_eq!(c.await.unwrap(), Outcome::Allowed);
+        });
+        let answered = lock(&shell.answered).clone();
+        assert_eq!(answered, [("Press \"Send\" in Mail".to_string(), true), ("Press \"Buy\" in Safari".to_string(), false), ("Press \"Archive\"".to_string(), true)]);
+        assert_eq!(lock(&shell.fronts).last().copied().flatten(), None, "nothing waits: nothing for the key tap");
+    }
+
+    #[test]
+    fn approval_queue_keeps_payments_and_installs_a_click_to_allow() {
+        use flowship_core::ui_risk::{INSTALL_REASON, SPEND_REASON};
+        assert!(task_request("p", Origin::Person, "1", "Buy", SPEND_REASON, None, false).click_only);
+        assert!(task_request("p", Origin::Person, "2", "Install", INSTALL_REASON, None, false).click_only);
+        assert!(task_request("p", Origin::Heard, "3", "Install", "Installing software changes your Mac.", None, false).click_only);
+        assert!(!task_request("p", Origin::Person, "4", "Send", "Sending reaches other people.", None, true).click_only);
+        assert!(!task_request("p", Origin::Person, "5", "Ask", "Flow needs your OK for this address.", None, false).click_only);
+        assert!(mcp_action_request("m", "c", "C", "Buy", SPEND_REASON).click_only);
+        assert!(!mcp_action_request("m", "c", "C", "Export", "Flow cannot tell what this does.").click_only);
+        assert!(!mcp_field_request("m", "c", "C", "Type", "The field holds text.").click_only);
+        assert!(!mcp_client_request("c", "C").click_only);
+        // The allow tap has its own shape, unlike every other moment on the trackpad.
+        use crate::platform::{Haptic, haptic_taps};
+        let others = [Haptic::HoverOn, Haptic::HoverOff, Haptic::Listening, Haptic::Done, Haptic::Stopped];
+        assert!(others.iter().all(|h| haptic_taps(*h) != haptic_taps(Haptic::Allowed)));
     }
 }
