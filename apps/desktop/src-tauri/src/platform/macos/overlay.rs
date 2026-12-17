@@ -355,6 +355,44 @@ pub(crate) fn on_resign_key(window: &tauri::WebviewWindow, callback: Box<dyn Fn(
     })
 }
 
+/// Lets the overlay's page draw at the display's full rate (120 frames a second
+/// on a ProMotion screen). WebKit holds pages in apps near 60 by default, so
+/// Flow's cursor glided at about 64 frames a second on the owner's MacBook Pro
+/// (`flowship --motion-test`, 2026-12-17: every gap 2.16 frames at 120 Hz).
+/// The switch is WKPreferences' `_preferPageRenderingUpdatesNear60FPSEnabled`;
+/// where a WebKit lacks it, nothing changes and the page keeps 60.
+fn full_frame_rate(window: &tauri::WebviewWindow) {
+    let label = window.label().to_string();
+    let _ = window.with_webview(move |webview| {
+        let view = webview.inner();
+        if view.is_null() {
+            return;
+        }
+        // SAFETY: `view` is the live WKWebView Tauri owns, used on the main thread;
+        // -configuration and -preferences exist on every WKWebView, and the private
+        // setter is only sent after -respondsToSelector: says the object has it.
+        unsafe {
+            let view: &AnyObject = &*view.cast::<AnyObject>();
+            let config: *mut AnyObject = msg_send![view, configuration];
+            if config.is_null() {
+                return;
+            }
+            let prefs: *mut AnyObject = msg_send![&*config, preferences];
+            if prefs.is_null() {
+                return;
+            }
+            let setter = objc2::sel!(_setPreferPageRenderingUpdatesNear60FPSEnabled:);
+            let has: bool = msg_send![&*prefs, respondsToSelector: setter];
+            if has {
+                let _: () = msg_send![&*prefs, _setPreferPageRenderingUpdatesNear60FPSEnabled: false];
+                log::info!("overlay {label}: draws at the display's full frame rate");
+            } else {
+                log::info!("overlay {label}: this WebKit keeps pages near 60 frames a second");
+            }
+        }
+    });
+}
+
 /// Makes the page's web view the first responder, so a field it focuses gets the keys.
 fn focus_webview(window: &tauri::WebviewWindow) {
     let _ = window.with_webview(|webview| {
@@ -462,6 +500,7 @@ fn configure(window: &tauri::WebviewWindow, interactive: bool) -> Result<(), Pla
     let panel = panel_for(window)?;
     apply_layer(&panel);
     panel.set_ignores_mouse_events(!interactive);
+    full_frame_rate(window);
     let drift = layer_drift(&layer_of(panel.as_panel()));
     keep_layer();
     if drift.is_empty() { Ok(()) } else { Err(PlatformError::Other(format!("the overlay {} did not take its layer: {}", window.label(), drift.join(", ")))) }
