@@ -46,6 +46,11 @@
 //! by short timeouts); async callers run them on a blocking thread.
 
 mod keys;
+pub mod locate;
+/// The modifier flags a held key adds to Flow's own events (a shift-click, a command-click).
+pub mod keys_flags {
+    pub use super::keys::{COMMAND, CONTROL, OPTION, SHIFT};
+}
 pub mod perceive;
 pub mod pointer;
 mod registry;
@@ -3444,6 +3449,12 @@ impl<P: Platform> Uia<P> {
 
     /// The window frame and process an outline of `app` would read, and the
     /// frame of `element` if one is named, for capturing it.
+    /// An element's current role, value and frame by id (set_slider reads the value it reached).
+    pub fn element_info(&self, id: &str) -> Result<Info, UiaError> {
+        self.ready()?;
+        Ok(self.resolve(id)?.1)
+    }
+
     pub fn capture_target(&self, app: Option<&str>, element: Option<&str>) -> Result<(AppRef, WindowRef, Option<Frame>), UiaError> {
         self.ready()?;
         if let Some(id) = element {
@@ -3828,6 +3839,12 @@ impl UiaState {
     /// `look` with the picture at most `max_edge` pixels on its long side (a screen task asks for
     /// the window picture's size, so its pixels are the pointer tools' coordinates).
     pub async fn look_sized(&self, app: Option<String>, element: Option<String>, ocr: bool, max_edge: u32) -> Result<serde_json::Value, UiaError> {
+        self.look_with(app, element, None, ocr, max_edge, serde_json::json!({})).await
+    }
+
+    /// `look_sized` of `area` (screen points) when given, else of the element or the window, with
+    /// more of the engine's options in `extra` (`gray`, `ocrLevel`, `grid`: Flow's zoom and locate).
+    pub async fn look_with(&self, app: Option<String>, element: Option<String>, area: Option<Frame>, ocr: bool, max_edge: u32, extra: serde_json::Value) -> Result<serde_json::Value, UiaError> {
         let uia = self.uia.clone();
         let (app_ref, window, region) =
             tauri::async_runtime::spawn_blocking(move || uia.capture_target(app.as_deref(), element.as_deref())).await.map_err(|_| UiaError::Failed("Reading the window failed.".into()))??;
@@ -3850,7 +3867,11 @@ impl UiaState {
         if !ok {
             return Err(UiaError::NoScreenRecording);
         }
-        let params = serde_json::json!({ "pid": app_ref.pid, "frame": window.frame, "region": region, "ocr": ocr, "maxEdge": max_edge.max(64) });
+        let region = area.or(region);
+        let mut params = serde_json::json!({ "pid": app_ref.pid, "frame": window.frame, "region": region, "ocr": ocr, "maxEdge": max_edge.max(64) });
+        if let (Some(p), Some(more)) = (params.as_object_mut(), extra.as_object()) {
+            p.extend(more.clone());
+        }
         let mut result = state.engine.request("screen.look", params, Duration::from_secs(15)).await.map_err(|e| match e.code() {
             "screen_permission" => UiaError::NoScreenRecording,
             "window_not_found" => UiaError::NotFound("That window is not on screen.".into()),

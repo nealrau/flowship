@@ -461,6 +461,8 @@ Notes while you work:
 - \"Undo that\" means put back what your last action changed: the app's Undo (press_keys \"{undo}\") or setting it back by hand, then check the screen. \"Wait\" or \"hold on\" means call wait_for_user. \"Stop\" means stop and say how far you got.
 - An action that comes back \"Not run: the user sent a note\" did not happen; read the note and decide again.
 
+{visual}
+
 {draw}
 
 {web}
@@ -472,6 +474,7 @@ Show your work:
 
 {}",
         crate::code::rules::flow_rules(crate::code::rules::Sender::Screen),
+        visual = super::visual::PROMPT,
         draw = super::draw::PROMPT,
         web = super::web::PROMPT,
     )
@@ -484,6 +487,8 @@ fn spec(name: &'static str, description: &'static str, schema: Value) -> ToolSpe
 /// The tools Claude gets for screen tasks, and the `browser_*` tools while the Chrome extension is connected (idea 12).
 pub fn tool_specs() -> Vec<ToolSpec> {
     let mut specs = screen_tool_specs();
+    // Visual controls: zoom, locate, set_slider (visual.rs).
+    specs.extend(super::visual::tool_specs());
     // Drawing on the screen and the web (draw.rs, web.rs).
     specs.extend(super::draw::tool_specs());
     specs.extend(super::web::tool_specs());
@@ -512,8 +517,8 @@ fn screen_tool_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "click",
-            "Press a button, link, tab, checkbox, or other control by id. For a dropdown, use choose_option instead. Returns what changed.",
-            json!({ "type": "object", "properties": { "id": id, "action": { "type": "string", "enum": ["press", "show_menu", "increment", "decrement", "confirm", "cancel", "pick", "focus"], "description": "Leave it out for a plain press. \"focus\" puts the keyboard focus in a text field, for keys or an editing menu command after it." } }, "required": ["id"] }),
+            "Click a control by id the way a person would: a button, link, tab or checkbox is pressed, a row or item of a list, table or sidebar is selected, and anything else is clicked at its centre; Flow picks the right way for the element. For a dropdown, use choose_option instead. Returns what changed.",
+            json!({ "type": "object", "properties": { "id": id, "action": { "type": "string", "enum": ["press", "select", "open", "show_menu", "increment", "decrement", "confirm", "cancel", "pick", "focus"], "description": "Leave it out for a plain click. \"open\" opens an item as a double click does; \"focus\" puts the keyboard focus in a field, for keys after it." } }, "required": ["id"] }),
         ),
         spec(
             "type",
@@ -537,7 +542,7 @@ fn screen_tool_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "press_keys",
-            "Press keys or shortcuts in an app, such as \"return\", \"tab\", \"right\", \"cmd+a\", \"backspace\". Several separated by spaces. Returns what changed.",
+            "Press keys or shortcuts in an app, such as \"return\", \"tab\", \"right\", \"cmd+a\", \"shift+down\", \"backspace\". Several separated by spaces, in order; a key with *N is pressed N times (\"down*5\"). Returns what changed.",
             json!({ "type": "object", "properties": { "keys": { "type": "string" }, "repeat": { "type": "integer", "minimum": 1, "maximum": 50 }, "app": app }, "required": ["keys"] }),
         ),
         spec(
@@ -552,7 +557,8 @@ fn screen_tool_specs() -> Vec<ToolSpec> {
                 "x": { "type": "number" },
                 "y": { "type": "number" },
                 "button": { "type": "string", "enum": ["left", "right", "middle"] },
-                "count": { "type": "integer", "minimum": 1, "maximum": 3, "description": "2 for a double click." }
+                "count": { "type": "integer", "minimum": 1, "maximum": 3, "description": "2 for a double click." },
+                "modifiers": { "type": "array", "items": { "type": "string", "enum": ["shift", "cmd", "option", "ctrl"] }, "description": "Keys held during the click, such as [\"shift\"] to extend a selection or [\"cmd\"] to add to it." }
             }, "required": ["x", "y"] }),
         ),
         spec(
@@ -1172,7 +1178,7 @@ impl Run {
     /// Judges and runs a pointer action in app `pid`, then reports what changed. Each spot is judged
     /// by the element under it, through the same `permitted` path as an action by id (L33, the queue,
     /// Allow All); a drag is judged at both ends.
-    async fn pointer_act(&mut self, act: PointerAct, pid: i32, title: String, settle: Settle) -> (String, bool) {
+    async fn pointer_act(&mut self, act: PointerAct, pid: i32, title: String, settle: Settle, flags: u64) -> (String, bool) {
         let step = self.step(&title);
         let uia = self.uia();
         let described = act.clone();
@@ -1199,23 +1205,40 @@ impl Run {
         }
         let Some(permit) = permit else { return ("Nothing to act on there.".into(), true) };
         let acting = started.elapsed();
+        // The live view's picture before, so a change the text does not show is still seen.
+        let before = self.live_hash(Duration::from_millis(400)).await;
         let uia = self.uia();
         let run = crate::uia::RunCtx::new(self.mode, &self.plan_id, self.stop.clone());
         let started = std::time::Instant::now();
-        let done = Self::blocking(move || uia.in_run(run, || uia.pointer(&act, pid, &permit, None))).await;
+        let done = Self::blocking(move || {
+            // Keys held for a shift-click or a command-click ride on Flow's own events only.
+            uia.platform().hold_modifiers(flags);
+            let done = uia.in_run(run, || uia.pointer(&act, pid, &permit, None));
+            uia.platform().hold_modifiers(0);
+            done
+        })
+        .await;
         let acting = acting + started.elapsed();
         self.record(|t| t.acting += acting);
         match done {
             Ok(Ok(acted)) => {
                 let changes = self.after_action_as(settle).await;
                 self.end_step(&step, &title, "done", None);
+                // Every visual action is checked: when the text shows no change, the picture says whether one happened.
+                let quiet = changes.starts_with("Nothing on screen changed");
+                let picture = if quiet || self.seen.as_ref().is_some_and(|s| s.coverage.poor()) {
+                    let after = self.live_hash(Duration::from_millis(150)).await;
+                    self.seen.as_ref().and_then(|s| super::visual::picture_line(before, after, s.view().size)).map(|l| format!("\n{l}")).unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 // Flow's clicks go to the app, never through the person's pointer: some apps only take the real one.
-                let hint = if changes.starts_with("Nothing on screen changed") && acted.method != Some("accessibility") {
+                let hint = if quiet && !picture.contains("changed around") && acted.method != Some("accessibility") {
                     "\nIf this app only takes clicks from the real pointer, Flow cannot click it there; use an element id or the keyboard instead."
                 } else {
                     ""
                 };
-                (format!("{}\n{changes}{hint}", acted.message), false)
+                (format!("{}\n{changes}{picture}{hint}", acted.message), false)
             }
             Ok(Err(e)) => {
                 let (said, shown) = failure(&e);
@@ -1390,6 +1413,11 @@ impl Run {
             }
             "press_keys" => {
                 let Some(keys) = str_arg(&input, "keys").map(str::to_string) else { return (text("press_keys needs keys.".into()), true) };
+                // "down*3" is three presses: written out, so each is judged and pressed like any key.
+                let keys = match super::visual::expand_repeats(&keys) {
+                    Ok(k) => k,
+                    Err(why) => return (text(why), true),
+                };
                 let repeat = input.get("repeat").and_then(Value::as_u64).map_or(1, |n| n.clamp(1, 50) as u32);
                 let app = self.app_key(&input);
                 let (out, err) = self.act(Act::Key { keys: keys.clone(), repeat, app }, format!("Pressing {keys}")).await;
@@ -1419,9 +1447,18 @@ impl Run {
                     PointerAct::Hover { .. } => "Pointing".to_string(),
                 };
                 let settle = super::settle::settle_for(&call.name);
-                let (out, err) = self.pointer_act(act, seen.pid, title, settle).await;
+                let held: Vec<String> = input.get("modifiers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                let flags = match super::visual::modifier_flags(&held) {
+                    Ok(f) => f,
+                    Err(why) => return (text(why), true),
+                };
+                let title = if held.is_empty() { title } else { format!("{title} with {} held", held.join("+")) };
+                let (out, err) = self.pointer_act(act, seen.pid, title, settle, flags).await;
                 (text(out), err)
             }
+            "zoom" => self.zoom(&input).await,
+            "locate" => self.locate(&input).await,
+            "set_slider" => self.set_slider(&input).await,
             "choose_menu" => {
                 let path: Vec<String> = input.get("path").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
                 if path.is_empty() {
@@ -1705,6 +1742,246 @@ impl Run {
             }
             other => (text(format!("There is no tool called {other}.")), true),
         }
+    }
+}
+
+/// Visual controls (visual.rs): the live view's hash, zoom, locate and set_slider.
+impl Run {
+    /// The hash of the live view's newest frame of the window Flow works in, taken at most `since`
+    /// ago, or None (no live view, a password field has the keyboard, no frame in time).
+    async fn live_hash(&mut self, since: Duration) -> Option<u64> {
+        if self.live.off {
+            return None;
+        }
+        let seen = self.seen.clone()?;
+        if super::live::private_now(self.uia().platform().secure_input(), &seen.app, &seen.bundle_id) {
+            return None;
+        }
+        let handle = self.app.clone();
+        let state = handle.try_state::<crate::state::AppState>()?;
+        self.live.frame(&state.engine, seen.pid, seen.window, since).await.ok().map(|f| f.hash)
+    }
+
+    /// The window the visual tools work in, and its picture's mapping; or why there is none.
+    fn visual_window(&self) -> Result<(Seen, crate::uia::perceive::View), String> {
+        let seen = self.seen.clone().ok_or("Read the screen first, so Flow knows which window the picture's pixels are in.")?;
+        if super::live::private_now(self.uia().platform().secure_input(), &seen.app, &seen.bundle_id) {
+            return Err("Flow does not take pictures while a password field has the keyboard or a password app is in front.".into());
+        }
+        let view = seen.view();
+        Ok((seen, view))
+    }
+
+    /// An area given as [x, y, width, height] (or x, y, width, height) of the window picture, as screen points.
+    fn picture_area(input: &Value, view: &crate::uia::perceive::View) -> Result<Option<[f64; 4]>, String> {
+        let nums: Vec<f64> = match input.get("area").and_then(Value::as_array) {
+            Some(a) => a.iter().filter_map(Value::as_f64).collect(),
+            None => ["x", "y", "width", "height"].iter().filter_map(|k| input.get(*k).and_then(Value::as_f64)).collect(),
+        };
+        match nums[..] {
+            [] => Ok(None),
+            [x, y, w, h] => super::visual::area_points(view, x, y, w, h)
+                .map(Some)
+                .ok_or_else(|| format!("That area is outside the window picture, which is {}x{} pixels.", view.size.0, view.size.1)),
+            _ => Err("Give the area as x, y, width and height in window picture pixels.".into()),
+        }
+    }
+
+    async fn zoom(&mut self, input: &Value) -> (Vec<Value>, bool) {
+        let text = |t: String| vec![json!({ "type": "text", "text": t })];
+        let (seen, view) = match self.visual_window() {
+            Ok(w) => w,
+            Err(why) => return (text(why), true),
+        };
+        let element = str_arg(input, "id").map(str::to_string);
+        let area = match Self::picture_area(input, &view) {
+            Ok(a) => a,
+            Err(why) => return (text(why), true),
+        };
+        if area.is_none() && element.is_none() {
+            return (text("zoom needs an area (x, y, width, height in window picture pixels) or an element id.".into()), true);
+        }
+        // The grid's step from the area's width in picture pixels (an element's from its frame).
+        let width_points = match (&area, &element) {
+            (Some(a), _) => a[2],
+            (None, Some(id)) => {
+                let (uia, id) = (self.uia(), id.clone());
+                Self::blocking(move || uia.element_info(&id)).await.ok().and_then(Result::ok).and_then(|i| i.frame).map_or(400.0, |f| f[2])
+            }
+            (None, None) => 400.0,
+        };
+        let step = super::visual::grid_step(width_points * view.scale);
+        let grid = json!({ "step": step, "scale": view.scale, "origin": [view.origin.0, view.origin.1] });
+        let title = "Looking closer";
+        let id = self.step(title);
+        let state = self.app.state::<UiaState>();
+        let _timed = Timed::acting(&self.timing);
+        match state.look_with(Some(format!("pid:{}", seen.pid)), element, area, false, 1200, json!({ "grid": grid })).await {
+            Ok(result) => {
+                self.end_step(&id, "Looked closer", "done", None);
+                let mut content = Vec::new();
+                if let (Some(data), Some(mime)) = (result.pointer("/image/data").and_then(Value::as_str), result.pointer("/image/mime_type").and_then(Value::as_str)) {
+                    content.push(json!({ "type": "image", "source": { "type": "base64", "media_type": mime, "data": data } }));
+                }
+                let shown: Vec<f64> = result.get("frame").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+                let place = match shown[..] {
+                    [x, y, w, h] => {
+                        let (px, py) = view.to_picture(x, y);
+                        let width = result.pointer("/image/width").and_then(Value::as_f64).unwrap_or(0.0);
+                        format!(
+                            "x {px:.0} to {:.0}, y {py:.0} to {:.0} of the window picture, {:.1} times larger",
+                            px + w * view.scale,
+                            py + h * view.scale,
+                            width / (w * view.scale).max(1.0)
+                        )
+                    }
+                    _ => "the area".into(),
+                };
+                content.push(json!({ "type": "text", "text": format!("A close-up of {place}. The magenta lines are labelled every {step} window picture pixels: read a point off them for click_at and drag (decimals are fine).") }));
+                (content, false)
+            }
+            Err(e) => {
+                let (said, shown) = failure(&e);
+                self.end_step(&id, title, "failed", Some(shown));
+                (text(said), true)
+            }
+        }
+    }
+
+    async fn locate(&mut self, input: &Value) -> (Vec<Value>, bool) {
+        let text = |t: String| vec![json!({ "type": "text", "text": t })];
+        let what = str_arg(input, "what").unwrap_or_default().to_lowercase();
+        if !matches!(what.as_str(), "staff" | "graph" | "piano") {
+            return (text("locate measures a staff, a graph, or a piano: say which in what.".into()), true);
+        }
+        let (seen, view) = match self.visual_window() {
+            Ok(w) => w,
+            Err(why) => return (text(why), true),
+        };
+        let area = match Self::picture_area(input, &view) {
+            Ok(a) => a,
+            Err(why) => return (text(why), true),
+        };
+        let element = str_arg(input, "id").map(str::to_string);
+        let title = format!("Measuring the {what}");
+        let id = self.step(&title);
+        // The grey pixels at up to 1600 across, and the text read carefully (axis numbers, key labels).
+        let extra = json!({ "gray": true, "grayMaxEdge": 1600, "ocrLevel": "accurate" });
+        let state = self.app.state::<UiaState>();
+        let _timed = Timed::acting(&self.timing);
+        match state.look_with(Some(format!("pid:{}", seen.pid)), element, area, what != "staff", 64, extra).await {
+            Ok(result) => match super::visual::Capture::parse(&result) {
+                Some(cap) => {
+                    let said = super::visual::report(&what, &cap, &view, input);
+                    let failed = said.starts_with("Flow found no") || said.contains("is not a note");
+                    self.end_step(&id, &title, if failed { "failed" } else { "done" }, None);
+                    (text(said), failed)
+                }
+                None => {
+                    self.end_step(&id, &title, "failed", None);
+                    (text("The picture came back without its pixels, so Flow could not measure it. Use zoom to look instead.".into()), true)
+                }
+            },
+            Err(e) => {
+                let (said, shown) = failure(&e);
+                self.end_step(&id, &title, "failed", Some(shown));
+                (text(said), true)
+            }
+        }
+    }
+
+    /// The number a control shows now, by id.
+    async fn value_of(&self, id: &str) -> Option<f64> {
+        let (uia, id) = (self.uia(), id.to_string());
+        let info = Self::blocking(move || uia.element_info(&id)).await.ok()?.ok()?;
+        info.value.as_deref().and_then(super::visual::number_in)
+    }
+
+    /// A slider to an exact value: set directly when it takes a value, else focused and moved with
+    /// arrow keys by the step one press is measured to make; the value it ends at is checked.
+    async fn set_slider(&mut self, input: &Value) -> (Vec<Value>, bool) {
+        let text = |t: String| vec![json!({ "type": "text", "text": t })];
+        let (Some(id), Some(target)) = (str_arg(input, "id").map(str::to_string), input.get("value").and_then(Value::as_f64).filter(|v| v.is_finite())) else {
+            return (text("set_slider needs an id and a value (a number).".into()), true);
+        };
+        let shown = super::visual::number_text(target);
+        let info = {
+            let (uia, id) = (self.uia(), id.clone());
+            match Self::blocking(move || uia.element_info(&id)).await {
+                Ok(Ok(i)) => i,
+                Ok(Err(e)) => return (text(failure(&e).0), true),
+                Err(e) => return (text(e), true),
+            }
+        };
+        let mut said = Vec::new();
+        // The value set directly, where the control takes one.
+        if info.value_settable {
+            let (out, err) = self.act_then(Act::SetValue { element: id.clone(), value: shown.clone() }, format!("Setting the slider to {shown}"), false).await;
+            if !err && self.value_of(&id).await.is_some_and(|v| super::visual::same_value(v, target)) {
+                let changes = self.after_action().await;
+                return (text(format!("Set it to {shown}, and it shows {shown}.\n{changes}")), false);
+            }
+            if err {
+                said.push(out);
+            }
+        }
+        // Else its keys: focus it, measure one press, press the rest, and check.
+        let (out, err) = self.act_then(Act::Press { element: id.clone(), action: "focus".into() }, "Focusing the slider".into(), false).await;
+        if err {
+            said.push(out);
+            return (text(said.join("\n")), true);
+        }
+        let Some(mut now) = self.value_of(&id).await.or_else(|| info.value.as_deref().and_then(super::visual::number_in)) else {
+            return (text("The slider does not say its value, so Flow cannot set it by keys. Drag its thumb instead (its @x,y place and width are in your reading), then read the value.".into()), true);
+        };
+        let mut step = 0.0;
+        for (up, down) in [("right", "left"), ("up", "down")] {
+            if super::visual::same_value(now, target) {
+                break;
+            }
+            let key = if target > now { up } else { down };
+            let app = self.current.clone();
+            let (out, err) = self.act_then(Act::Key { keys: key.into(), repeat: 1, app }, format!("Pressing {key}"), false).await;
+            if err {
+                said.push(out);
+                return (text(said.join("\n")), true);
+            }
+            let after = self.value_of(&id).await.unwrap_or(now);
+            step = (after - now).abs();
+            now = after;
+            if step > 0.0 {
+                break;
+            }
+        }
+        if step <= 0.0 && !super::visual::same_value(now, target) {
+            return (text(format!("The arrow keys did not move it from {}. Drag its thumb instead (its @x,y place and width are in your reading), then read the value.", super::visual::number_text(now))), true);
+        }
+        for _ in 0..4 {
+            let (key, n) = super::visual::slider_presses(now, target, step);
+            if n == 0 {
+                break;
+            }
+            let app = self.current.clone();
+            let (out, err) = self.act_then(Act::Key { keys: key.into(), repeat: n, app }, format!("Pressing {key} {n} times"), false).await;
+            if err {
+                said.push(out);
+                break;
+            }
+            match self.value_of(&id).await {
+                Some(v) => now = v,
+                None => break,
+            }
+        }
+        let changes = self.after_action().await;
+        let ok = super::visual::same_value(now, target);
+        let line = if ok {
+            format!("It shows {shown} now (one arrow press moves it by {}).", super::visual::number_text(step))
+        } else {
+            format!("It stopped at {}, not {shown}: one arrow press moves it by {}, so {shown} may not be a value it takes.", super::visual::number_text(now), super::visual::number_text(step))
+        };
+        said.push(line);
+        said.push(changes);
+        (text(said.join("\n")), !ok)
     }
 }
 

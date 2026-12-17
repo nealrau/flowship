@@ -37,6 +37,7 @@ mod settle;
 pub mod task;
 mod tools;
 mod types;
+pub mod visual;
 pub mod web;
 
 use crate::db::{Db, new_id, now_iso};
