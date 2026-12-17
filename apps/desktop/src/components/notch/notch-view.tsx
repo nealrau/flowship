@@ -32,6 +32,7 @@ import { Waveform } from '@ui/components/waveform';
 import { appIconFor } from '@ui/icons/apps';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from '@/routes/main/agent/flow';
+import { RichText } from '../rich-text';
 import { WING, outlineOf, outlinePath, type NotchActivity, type NotchLayout, type NotchVariant, type Outline } from './geometry';
 import { ShapeMotion, type MotionReport } from './motion';
 import { cardLine, ownWork, pausedLine, workLine, workSentence, type ChatEntry, type NotchFeed, type NotchResult, type NotchTask } from './feed';
@@ -294,7 +295,7 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
             </span>
           </p>
           <p role="status" className="truncate text-[12px] leading-4 text-white/70" data-notch-line>
-            {words}
+            <RichText key={result ? `r-${result.planId}` : 'work'} text={words} inline reveal={Boolean(result)} />
           </p>
           <ProgressBar value={progress} running={!result && drawn} reduced={reduced} />
         </div>
@@ -463,7 +464,7 @@ function Chat({ entries, open, hint }: { entries: ChatEntry[]; open: boolean; hi
           case 'flow':
             return (
               <li key={e.key} className="max-w-[92%] text-[13px] leading-5 text-white">
-                {e.text}
+                <RichText text={e.text} reveal={e.key === last} />
               </li>
             );
           case 'step':
@@ -484,7 +485,7 @@ function Chat({ entries, open, hint }: { entries: ChatEntry[]; open: boolean; hi
             return (
               <li key={e.key} className="flex items-start gap-1.5 text-[13px] leading-5 text-white">
                 <PixelIcon name={e.ok ? 'check' : 'warning'} className="mt-0.5 shrink-0" />
-                <span>{e.text}</span>
+                <RichText text={e.text} reveal={e.key === last} className="min-w-0" />
               </li>
             );
         }

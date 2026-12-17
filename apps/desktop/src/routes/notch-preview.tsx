@@ -74,7 +74,8 @@ const chat: NotchFeed = {
   chat: [
     { kind: 'you', key: 'y1', text: 'Play some Christmas music' },
     { kind: 'flow', key: 'f1', text: 'Playing a Christmas playlist in Music.' },
-    { kind: 'done', key: 'd1', text: 'Done.', ok: true },
+    { kind: 'you', key: 'y2', text: 'Which songs are up next?' },
+    { kind: 'done', key: 'd1', text: "**Up next** in *Christmas Classics*:\n\n1. Last Christmas\n2. `Jingle Bell Rock`\n3. It's Beginning to Look a Lot Like Christmas", ok: true },
   ],
 };
 

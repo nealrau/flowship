@@ -17,6 +17,7 @@ import { cn } from '@ui/components/cn';
 import { FrameLayer } from '@ui/components/pixel';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FadeBox } from '../fade';
+import { RichText } from '../rich-text';
 
 /** The mark sits this far right of and below the pointer's tip, in points. */
 export const COMPANION_OFFSET = { x: 14, y: 18 } as const;
@@ -156,7 +157,9 @@ export function CompanionMark({ at, bubble, pointing, flying, reduced, fixed = t
       {bubble && (
         <div className={cn('absolute top-0 isolate max-w-[260px] px-2 py-1 text-[13px] leading-5 text-ink')} style={{ left: MARK + 6 }} data-companion-bubble>
           <FrameLayer shadow className="[--frame-fill:var(--paper)]" />
-          <p className="line-clamp-2 w-max max-w-[244px]">{bubble}</p>
+          <p className="line-clamp-2 w-max max-w-[244px]">
+            <RichText key={bubble} text={bubble} inline reveal />
+          </p>
         </div>
       )}
     </div>
