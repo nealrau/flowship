@@ -432,7 +432,12 @@ impl Platform for Fake {
             pointer::PointerEvent::Up { at, count, .. } => {
                 w.done.push(format!("up {pid} {:.0},{:.0} x{count}", at.0, at.1));
                 // A click on a row selects it, as in a real table.
-                let hit: Vec<u32> = w.nodes.iter().filter(|(_, (i, _))| i.role == "AXRow" && i.frame.is_some_and(|f| at.0 >= f[0] && at.0 <= f[0] + f[2] && at.1 >= f[1] && at.1 <= f[1] + f[3])).map(|(id, _)| *id).collect();
+                let hit: Vec<u32> = w
+                    .nodes
+                    .iter()
+                    .filter(|(_, (i, _))| i.role == "AXRow" && i.frame.is_some_and(|f| at.0 >= f[0] && at.0 <= f[0] + f[2] && at.1 >= f[1] && at.1 <= f[1] + f[3]))
+                    .map(|(id, _)| *id)
+                    .collect();
                 for id in hit {
                     if let Some((i, _)) = w.nodes.get_mut(&id) {
                         i.selected = true;

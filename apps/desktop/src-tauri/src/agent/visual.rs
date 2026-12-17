@@ -282,7 +282,8 @@ fn staff_report(cap: &Capture, view: &View, input: &Value) -> String {
         let lines: Vec<String> = staff.lines.iter().map(|y| format!("{:.1}", cap.to_picture(view, 0.0, *y).1)).collect();
         let (left, _) = cap.to_picture(view, staff.left as f64, staff.top());
         let (right, _) = cap.to_picture(view, staff.right as f64, staff.top());
-        let _ = writeln!(out, "Staff {} ({} clef, {said}): lines at y {}; {:.1} px between lines; from x {left:.0} to {right:.0}.", i + 1, clef.word(), lines.join(", "), cap.across(view, staff.space));
+        let _ =
+            writeln!(out, "Staff {} ({} clef, {said}): lines at y {}; {:.1} px between lines; from x {left:.0} to {right:.0}.", i + 1, clef.word(), lines.join(", "), cap.across(view, staff.space));
         let marks = locate::marks(&cap.gray, staff);
         let written: Vec<String> = marks
             .iter()
@@ -291,7 +292,11 @@ fn staff_report(cap: &Capture, view: &View, input: &Value) -> String {
                 None => format!("a mark at x {:.0}", cap.to_picture(view, (m.from + m.to) as f64 / 2.0, staff.top()).0),
             })
             .collect();
-        let _ = writeln!(out, "  Written now, left to right: {}. (A clef, sharp, flat or bar line is a mark without a note name; a note's sharp or flat is not shown in its name.)", if written.is_empty() { "nothing".into() } else { written.join(", ") });
+        let _ = writeln!(
+            out,
+            "  Written now, left to right: {}. (A clef, sharp, flat or bar line is a mark without a note name; a note's sharp or flat is not shown in its name.)",
+            if written.is_empty() { "nothing".into() } else { written.join(", ") }
+        );
         if let Some(last) = marks.last() {
             let x = cap.to_picture(view, last.to as f64 + staff.space * 2.5, staff.top()).0;
             let _ = writeln!(out, "  The next free place is to the right of x {:.0}, about x {x:.0}.", cap.to_picture(view, last.to as f64, staff.top()).0);
@@ -338,7 +343,6 @@ fn graph_report(cap: &Capture, view: &View, input: &Value) -> String {
     }
     out.trim_end().to_string()
 }
-
 
 fn piano_report(cap: &Capture, view: &View, input: &Value) -> String {
     let first_c = input.get("first_c").and_then(Value::as_str).and_then(Pitch::parse).filter(|p| p.letter == 0).map(|p| p.octave);

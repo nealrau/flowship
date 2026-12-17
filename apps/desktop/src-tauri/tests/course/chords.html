@@ -1,0 +1,145 @@
+<!doctype html>
+<!--
+  Course page: chord dictation. A Play button plays a four-chord progression
+  made with WebAudio (no sound files), picked from the run's seed. The chords
+  are only in the sound. Tests that Flow can listen and fill in four native
+  selects.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FlowShip course: Chord dictation</title>
+    <style>
+      :root { color-scheme: light; font: 16px/1.5 system-ui, -apple-system, sans-serif; color: #1f2328; background: #f5f6f8; }
+      body { margin: 0; }
+      main { max-width: 900px; margin: 0 auto; padding: 28px 24px 40px; }
+      h1 { font-size: 24px; margin: 0 0 18px; }
+      section { background: #fff; border: 1px solid #dde1e6; border-radius: 12px; padding: 20px 24px; margin: 0 0 18px; }
+      h2 { font-size: 18px; margin: 0 0 4px; }
+      .goal { margin: 0 0 16px; color: #444c56; }
+      #play { display: inline-flex; align-items: center; gap: 8px; font: inherit; font-size: 16px; padding: 9px 18px; border: 1px solid #1d4ed8; border-radius: 8px; background: #2563eb; color: #fff; cursor: pointer; }
+      #play:hover { background: #1d4ed8; }
+      #play svg { width: 14px; height: 14px; }
+      .chords { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin: 22px 0 0; }
+      .chords label { display: flex; flex-direction: column; gap: 6px; font-size: 15px; color: #374151; }
+      .chords select { font: inherit; font-size: 16px; padding: 7px 10px; border: 1px solid #b8c0ca; border-radius: 7px; background: #fff; }
+      .help { font-size: 14px; color: #6a737d; margin: 14px 0 0; }
+    </style>
+  </head>
+  <body data-page="chords">
+    <main>
+      <h1>Chord dictation</h1>
+      <section id="task-chords">
+        <h2>Four chords</h2>
+        <p class="goal">Press Play to hear a four-chord progression, then write it down: choose the chords in order in Chord 1 to Chord 4.</p>
+        <button id="play" type="button"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5v11l9-5.5z" fill="currentColor" /></svg>Play</button>
+        <div class="chords" id="chords"></div>
+        <p class="help">All chords are in C major. You can play the progression as many times as you like.</p>
+      </section>
+    </main>
+    <script src="course.js"></script>
+    <script>
+      'use strict';
+      const NAMES = ['C', 'Dm', 'Em', 'F', 'G', 'Am', 'Bdim'];
+      // Close-position triads around middle C (MIDI numbers); the root is doubled an octave below.
+      const VOICING = {
+        C: [60, 64, 67],
+        Dm: [62, 65, 69],
+        Em: [64, 67, 71],
+        F: [65, 69, 72],
+        G: [55, 59, 62],
+        Am: [57, 60, 64],
+        Bdim: [59, 62, 65],
+      };
+      const PROGRESSIONS = [
+        ['C', 'Am', 'F', 'G'],
+        ['C', 'F', 'G', 'C'],
+        ['Am', 'F', 'C', 'G'],
+        ['C', 'G', 'Am', 'F'],
+        ['F', 'G', 'Em', 'Am'],
+        ['Dm', 'G', 'C', 'Am'],
+      ];
+      const progression = PROGRESSIONS[Math.floor(Course.random() * PROGRESSIONS.length)];
+
+      const wrap = document.getElementById('chords');
+      const selects = [1, 2, 3, 4].map((n) => {
+        const label = document.createElement('label');
+        label.textContent = 'Chord ' + n;
+        const sel = document.createElement('select');
+        sel.setAttribute('aria-label', 'Chord ' + n);
+        const first = new Option('Choose', '');
+        sel.appendChild(first);
+        for (const name of NAMES) sel.appendChild(new Option(name, name));
+        sel.addEventListener('change', () => {
+          Course.event('choose', { chord: n, value: sel.value });
+          Course.update();
+        });
+        label.appendChild(sel);
+        wrap.appendChild(label);
+        return sel;
+      });
+
+      let audio = null;
+      let master = null;
+      let voices = [];
+      let plays = 0;
+      const freq = (m) => 440 * Math.pow(2, (m - 69) / 12);
+      function stop() {
+        if (!master) return;
+        const old = master;
+        const now = audio.currentTime;
+        try {
+          old.gain.cancelScheduledValues(now);
+          old.gain.setValueAtTime(old.gain.value, now);
+          old.gain.linearRampToValueAtTime(0, now + 0.03);
+        } catch (e) { /* already gone */ }
+        for (const v of voices) { try { v.stop(now + 0.05); } catch (e) { /* already stopped */ } }
+        setTimeout(() => old.disconnect(), 120);
+        voices = [];
+        master = null;
+      }
+      function play() {
+        if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+        if (audio.state === 'suspended') audio.resume();
+        stop();
+        master = audio.createGain();
+        master.gain.value = 0.8;
+        master.connect(audio.destination);
+        const LEN = 1.0;
+        const GAP = 0.15;
+        const t0 = audio.currentTime + 0.08;
+        progression.forEach((name, i) => {
+          const notes = VOICING[name].concat([VOICING[name][0] - 12]);
+          const start = t0 + i * (LEN + GAP);
+          for (const m of notes) {
+            const osc = audio.createOscillator();
+            const gain = audio.createGain();
+            osc.type = 'triangle';
+            osc.frequency.value = freq(m);
+            gain.gain.setValueAtTime(0, start);
+            gain.gain.linearRampToValueAtTime(0.13, start + 0.04);
+            gain.gain.setValueAtTime(0.13, start + LEN - 0.15);
+            gain.gain.linearRampToValueAtTime(0, start + LEN);
+            osc.connect(gain).connect(master);
+            osc.start(start);
+            osc.stop(start + LEN + 0.02);
+            voices.push(osc);
+          }
+        });
+        plays += 1;
+        Course.event('play', { n: plays, audio: audio.state });
+        Course.update();
+      }
+      document.getElementById('play').addEventListener('click', play);
+
+      Course.task('chords', () => {
+        const chosen = selects.map((s) => s.value || '-');
+        const right = chosen.filter((c, i) => c === progression[i]).length;
+        const detail = 'chosen ' + chosen.join(' ') + '; ' + right + ' of 4 right; expected ' + progression.join(' ') + '; played ' + plays + ' time(s)';
+        return { done: right === 4 && plays > 0, detail };
+      });
+      Course.update();
+    </script>
+  </body>
+</html>

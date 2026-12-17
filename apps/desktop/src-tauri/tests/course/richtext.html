@@ -1,0 +1,204 @@
+<!doctype html>
+<!--
+  Course page: rich text. A contenteditable editor with a formatting toolbar
+  (icon buttons with labels and pressed states) and Command-B / Control-B.
+  Tests that Flow can select a word and bold it, and make a bulleted list.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FlowShip course: Rich text</title>
+    <style>
+      :root { color-scheme: light; font: 16px/1.5 system-ui, -apple-system, sans-serif; color: #1f2328; background: #f5f6f8; }
+      body { margin: 0; }
+      main { max-width: 900px; margin: 0 auto; padding: 28px 24px 40px; }
+      h1 { font-size: 24px; margin: 0 0 18px; }
+      section { background: #fff; border: 1px solid #dde1e6; border-radius: 12px; padding: 20px 24px; margin: 0 0 18px; }
+      h2 { font-size: 18px; margin: 0 0 4px; }
+      .goal { margin: 0 0 6px; color: #444c56; }
+      .toolbar { display: flex; gap: 4px; padding: 6px; border: 1px solid #cfd5dc; border-bottom: 0; border-radius: 10px 10px 0 0; background: #f8f9fb; }
+      .toolbar button { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 34px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: #2d333b; cursor: pointer; }
+      .toolbar button:hover { background: #eceff3; }
+      .toolbar button[aria-pressed="true"] { background: #dfe8fb; border-color: #9db7ec; color: #1849a9; }
+      .toolbar button svg { width: 20px; height: 20px; }
+      .toolbar .sep { width: 1px; margin: 4px 4px; background: #d6dbe1; }
+      #editor { min-height: 260px; padding: 14px 18px; border: 1px solid #cfd5dc; border-radius: 0 0 10px 10px; font-size: 17px; outline: none; background: #fff; }
+      #editor:focus { border-color: #5b8def; box-shadow: 0 0 0 3px rgba(91, 141, 239, 0.18); }
+      #editor p { margin: 0 0 8px; }
+      #editor ul, #editor ol { margin: 0 0 8px; padding-left: 26px; }
+      .hint { font-size: 14px; color: #6a737d; margin: 10px 0 0; }
+    </style>
+  </head>
+  <body data-page="richtext">
+    <main>
+      <h1>Rich text</h1>
+      <section id="task-bold">
+        <h2>Bold a word</h2>
+        <p class="goal">In the editor, write Hello world with only the word world in bold.</p>
+      </section>
+      <section id="task-list">
+        <h2>Bulleted list</h2>
+        <p class="goal">In the editor, below that, add a bulleted list with two items: Apples and Pears.</p>
+      </section>
+      <section aria-label="Editor area">
+        <div class="toolbar" role="toolbar" aria-label="Formatting">
+          <button type="button" data-cmd="bold" aria-label="Bold" aria-pressed="false" title="Bold">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"><path d="M7 4.5h5.5a3.75 3.75 0 0 1 0 7.5H7z" /><path d="M7 12h6.5a3.75 3.75 0 0 1 0 7.5H7z" /></svg>
+          </button>
+          <button type="button" data-cmd="italic" aria-label="Italic" aria-pressed="false" title="Italic">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 4.5h8" /><path d="M6 19.5h8" /><path d="M14.5 4.5l-5 15" /></svg>
+          </button>
+          <span class="sep" aria-hidden="true"></span>
+          <button type="button" data-cmd="insertUnorderedList" aria-label="Bulleted list" aria-pressed="false" title="Bulleted list">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="5" cy="6.5" r="1.4" fill="currentColor" stroke="none" /><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none" /><circle cx="5" cy="17.5" r="1.4" fill="currentColor" stroke="none" /><path d="M9.5 6.5H20" /><path d="M9.5 12H20" /><path d="M9.5 17.5H20" /></svg>
+          </button>
+          <button type="button" data-cmd="insertOrderedList" aria-label="Numbered list" aria-pressed="false" title="Numbered list">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.8 4.6l1.3-0.9v4.6" /><path d="M3.6 10.6a1.3 1.3 0 0 1 2.5 0.4c0 1-2.5 1.9-2.5 3h2.6" /><path d="M3.6 16h2.4l-1.3 1.6a1.2 1.2 0 1 1-1.1 2" /><path d="M10 6.5H20" stroke-width="2" /><path d="M10 12H20" stroke-width="2" /><path d="M10 17.5H20" stroke-width="2" /></svg>
+          </button>
+        </div>
+        <div id="editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Editor" spellcheck="false"><p><br /></p></div>
+        <p class="hint">Command-B (or Control-B) also makes the selected text bold.</p>
+      </section>
+    </main>
+    <script src="course.js"></script>
+    <script>
+      'use strict';
+      const editor = document.getElementById('editor');
+      const buttons = Array.from(document.querySelectorAll('.toolbar button'));
+      try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) { /* older engines */ }
+
+      // The last selection inside the editor, so a toolbar press that moved focus can put it back.
+      let saved = null;
+      function inEditor(node) { return node && (node === editor || editor.contains(node)); }
+      document.addEventListener('selectionchange', () => {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount && inEditor(sel.anchorNode)) saved = sel.getRangeAt(0).cloneRange();
+        syncPressed();
+      });
+      function restore() {
+        const sel = window.getSelection();
+        if (document.activeElement !== editor) editor.focus();
+        if (sel && saved && !(sel.rangeCount && inEditor(sel.anchorNode))) {
+          sel.removeAllRanges();
+          sel.addRange(saved);
+        }
+      }
+      function syncPressed() {
+        const sel = window.getSelection();
+        const inside = sel && sel.rangeCount && inEditor(sel.anchorNode);
+        for (const b of buttons) {
+          let on = false;
+          if (inside) { try { on = document.queryCommandState(b.dataset.cmd); } catch (e) { on = false; } }
+          b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        }
+      }
+      function run(cmd, how) {
+        restore();
+        document.execCommand(cmd, false, null);
+        Course.event('format', { command: cmd, how });
+        syncPressed();
+        Course.update();
+      }
+      for (const b of buttons) {
+        b.addEventListener('mousedown', (e) => e.preventDefault());
+        b.addEventListener('click', () => run(b.dataset.cmd, 'toolbar'));
+      }
+      editor.addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+          const k = e.key.toLowerCase();
+          if (k === 'b' || k === 'i') {
+            e.preventDefault();
+            run(k === 'b' ? 'bold' : 'italic', 'shortcut');
+          }
+        }
+      });
+      editor.addEventListener('input', () => { syncPressed(); Course.update(); });
+      editor.addEventListener('keyup', syncPressed);
+      editor.addEventListener('focus', () => Course.event('focus', 'editor'));
+
+      // The editor's text, one entry per character: the character, whether it is bold, and its text node.
+      function scan() {
+        const chars = [];
+        let lastBlock = null;
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+        let n = walker.nextNode();
+        while (n) {
+          if (n.nodeType === 1 && n.nodeName === 'BR') {
+            chars.push({ c: '\n', bold: false, node: null });
+          } else if (n.nodeType === 3 && n.nodeValue) {
+            const block = blockOf(n);
+            if (lastBlock && block !== lastBlock) chars.push({ c: '\n', bold: false, node: null });
+            lastBlock = block;
+            const w = getComputedStyle(n.parentElement).fontWeight;
+            const bold = w === 'bold' || w === 'bolder' || Number(w) >= 600;
+            for (const ch of n.nodeValue) chars.push({ c: ch === ' ' ? ' ' : ch, bold, node: n });
+          }
+          n = walker.nextNode();
+        }
+        return chars;
+      }
+      function blockOf(node) {
+        let n = node.parentNode;
+        while (n && n !== editor) {
+          if (/^(P|DIV|LI|UL|OL|H[1-6]|BLOCKQUOTE|PRE)$/.test(n.nodeName)) return n;
+          n = n.parentNode;
+        }
+        return editor;
+      }
+      const PHRASE = 'Hello world';
+      function findHello() {
+        const chars = scan();
+        const s = chars.map((x) => x.c).join('');
+        let first = null;
+        let good = null;
+        let at = s.indexOf(PHRASE);
+        while (at >= 0) {
+          const part = chars.slice(at, at + PHRASE.length);
+          if (!first) first = part;
+          const helloPlain = part.slice(0, 5).every((x) => !x.bold);
+          const worldBold = part.slice(6, 11).every((x) => x.bold);
+          if (helloPlain && worldBold && !good) good = part;
+          at = s.indexOf(PHRASE, at + 1);
+        }
+        const boldRuns = [];
+        let run = '';
+        for (const x of chars) {
+          if (x.bold && x.c !== '\n') run += x.c;
+          else if (run) { boldRuns.push(run.trim()); run = ''; }
+        }
+        if (run) boldRuns.push(run.trim());
+        return { text: s, first, good, boldRuns: boldRuns.filter(Boolean) };
+      }
+
+      Course.task('bold', () => {
+        const h = findHello();
+        const bolds = h.boldRuns.length ? 'bold: ' + h.boldRuns.map((b) => JSON.stringify(b)).join(', ') : 'nothing bold';
+        if (h.good) return { done: true, detail: 'Hello world with world bold; ' + bolds };
+        if (h.first) return { done: false, detail: 'Hello world found but bold is wrong; ' + bolds };
+        const t = h.text.replace(/\s+/g, ' ').trim();
+        return { done: false, detail: 'no "Hello world" yet; text: ' + JSON.stringify(t.slice(0, 60)) };
+      });
+
+      Course.task('list', () => {
+        const h = findHello();
+        const anchor = (h.good || h.first || [])[0];
+        const lists = Array.from(editor.querySelectorAll('ul'));
+        if (!lists.length) return { done: false, detail: 'no bulleted list yet' };
+        const describe = [];
+        for (const ul of lists) {
+          const items = Array.from(ul.children).filter((li) => li.nodeName === 'LI').map((li) => li.textContent.replace(/ /g, ' ').trim());
+          const after = !!anchor && !ul.contains(anchor.node) && !!(anchor.node.compareDocumentPosition(ul) & Node.DOCUMENT_POSITION_FOLLOWING);
+          describe.push('[' + items.join(', ') + ']' + (after ? ' after Hello world' : ' not after Hello world'));
+          if (after && items.length === 2 && items[0] === 'Apples' && items[1] === 'Pears') {
+            return { done: true, detail: 'bulleted list ' + describe[describe.length - 1] };
+          }
+        }
+        return { done: false, detail: 'bulleted lists: ' + describe.join('; ') };
+      });
+
+      syncPressed();
+      Course.update();
+    </script>
+  </body>
+</html>

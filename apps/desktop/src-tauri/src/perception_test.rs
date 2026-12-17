@@ -267,16 +267,16 @@ pub fn from_args(args: &[String]) -> Option<i32> {
     Some(if pass && code == 0 { 0 } else { 1 })
 }
 
-fn handoff_id() -> String {
+pub(crate) fn handoff_id() -> String {
     format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0))
 }
 
-fn result_file(kind: &str, id: &str) -> std::path::PathBuf {
+pub(crate) fn result_file(kind: &str, id: &str) -> std::path::PathBuf {
     crate::paths::Paths::detect().logs().join(format!("{kind}-{id}.txt"))
 }
 
 /// Hands `args` to the running FlowShip and prints the result file when it ends with a RESULT line.
-fn hand_over(args: &[&str], file: &std::path::Path, limit: Duration) -> i32 {
+pub(crate) fn hand_over(args: &[&str], file: &std::path::Path, limit: Duration) -> i32 {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => {
