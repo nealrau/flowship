@@ -10,7 +10,8 @@ import { PLANS, PlanBadge } from '@ui/PlanBadge';
 import { bridge } from '@/bridge';
 import { useMain } from '../context';
 import { CopyButton, MarkNote, Note, Panel, Rule, copyText } from '../kit';
-import { SettingsPage } from '../pages';
+import { SettingsPageBody } from '../pages';
+import { pageTitleId } from '../routes';
 import { RunsWhere } from '../runs-where';
 import { usePlan } from './use-plan';
 import { PREMIUM, PREMIUM_ROUTE, PREMIUM_ROUTE_WORDS, premiumRunsOn } from '@/lib/model-names';
@@ -58,6 +59,11 @@ function PlanCard({ which, current, children }: { which: 'free' | 'premium'; cur
   );
 }
 
+/** Where the Account and plan page runs, after the General heading. */
+export function AccountMarker() {
+  return <RunsWhere where="cloud" what={`Premium sends Agent and Flow requests ${PREMIUM_ROUTE_WORDS}`} />;
+}
+
 export function AccountSection() {
   const { settings } = useMain();
   const { view, setView } = usePlan();
@@ -88,10 +94,9 @@ export function AccountSection() {
   };
 
   return (
-    <SettingsPage
-      section="account"
+    <SettingsPageBody
+      titleId={pageTitleId('account')}
       title="Account and plan"
-      marker={<RunsWhere where="cloud" what={`Premium sends Agent and Flow requests ${PREMIUM_ROUTE_WORDS}`} />}
       description="Free needs no account. An account is only for buying Premium."
     >
       <Panel tone="quiet" className="flex flex-col gap-3 px-4 py-4">
@@ -179,6 +184,6 @@ export function AccountSection() {
       <Note>
         Premium covers Agent and Flow; Code mode stays on your own key. It never bills more than its price, plus tax where it applies. Heavy use means more than about 170 Agent steps a day, and one step can carry up to 200 KB of text and 6 images. The Pricing part of the FlowShip site shows how pacing works.
       </Note>
-    </SettingsPage>
+    </SettingsPageBody>
   );
 }
