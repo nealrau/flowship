@@ -87,6 +87,8 @@ pub fn hand_request(app: &AppHandle, request: &str, code: Option<bool>, dictated
     if request.is_empty() {
         return;
     }
+    // Agent speed: the task measures its latency from here (agent/task.rs `request_sent`).
+    crate::agent::task::request_sent();
     let mut wake = prepare(app, Wake { before: String::new(), request: request.to_string(), mode: None, code: false });
     if let Some(code) = code {
         wake.code = code;

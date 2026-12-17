@@ -493,6 +493,17 @@ Show your work:
     )
 }
 
+/// The size of the cached prefix every task sends first (the rules and the tools), in characters, with
+/// the largest tools named, for the log (Agent speed: what the first request carries).
+pub fn prefix_size() -> String {
+    let tools = tool_specs();
+    let mut sizes: Vec<(&str, usize)> = tools.iter().map(|t| (t.name, t.name.len() + t.description.len() + t.schema.to_string().len())).collect();
+    let all: usize = sizes.iter().map(|(_, n)| n).sum();
+    sizes.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let largest = sizes.iter().take(3).map(|(name, n)| format!("{name} {n}")).collect::<Vec<_>>().join(", ");
+    format!("{} characters of rules and {all} of {} tools (largest: {largest})", system_prompt().len(), tools.len())
+}
+
 fn spec(name: &'static str, description: &'static str, schema: Value) -> ToolSpec {
     ToolSpec { name, description, schema }
 }
@@ -2539,6 +2550,19 @@ fn halt_after(failed: bool, asked: bool, big: bool) -> Option<Halt> {
     }
 }
 
+/// When the latest request was sent (typed in the notch or heard), for the next task's latency.
+static REQUEST_SENT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// A request was sent (`wake::hand_request`): the task it becomes measures its latency from now.
+pub fn request_sent() {
+    *REQUEST_SENT.lock().unwrap_or_else(|p| p.into_inner()) = Some(std::time::Instant::now());
+}
+
+/// The moment the request was sent, once; None when it is old (a plan that waited, a task started another way).
+fn take_request_sent() -> Option<std::time::Instant> {
+    REQUEST_SENT.lock().unwrap_or_else(|p| p.into_inner()).take().filter(|at| at.elapsed() < Duration::from_secs(20))
+}
+
 /// Opens the connection to the provider while the task gets ready (Agent
 /// speed): a bare HEAD request to the service's address, with no key and
 /// nothing of the task, so the TLS connection is ready for the first turn.
@@ -2580,10 +2604,13 @@ pub(crate) async fn run_measured(app: AppHandle, start: TaskStart) -> (Result<St
     log::info!("agent: task timing {}", timing.record(started.elapsed()));
     // Agent speed, one line a task: actions a minute and the median step latency.
     log::info!("agent: task {}", timing.pace(started.elapsed()));
+    log::info!("agent: task {}", timing.latency());
     (out, timing, started.elapsed())
 }
 
 async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) -> Result<String, String> {
+    // Agent speed: latency counts from the request being sent (typed or heard), or from here.
+    let sent = take_request_sent().unwrap_or_else(std::time::Instant::now);
     let state = app.state::<crate::state::AppState>();
     let keys = state.db.keys_list().unwrap_or_default();
     let premium = crate::account::premium_access(&app);
@@ -2594,9 +2621,22 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         let (http, base) = (http.clone(), choice.base_url.clone());
         tauri::async_runtime::spawn(async move { warm(&http, &base).await })
     };
-    let (mut choice, key) = crate::code::picks::credentials(&app, choice).await?;
-
+    // Agent speed: the window in front is read while the key is read and the connection opens, not after.
+    // Not FlowShip's own window, not a password app, and nothing while a password field has the keyboard.
     let front = crate::platform::frontmost_app();
+    let front_read = {
+        let uia = app.state::<UiaState>().uia();
+        (!front.name.is_empty() && front.name != crate::brand::app_name() && !super::live::private_now(uia.platform().secure_input(), &front.name, &front.id)).then(|| {
+            tauri::async_runtime::spawn_blocking(move || {
+                let t = std::time::Instant::now();
+                (uia.sight(None, SightOptions::default()), t.elapsed())
+            })
+        })
+    };
+    let key_at = std::time::Instant::now();
+    let (mut choice, key) = crate::code::picks::credentials(&app, choice).await?;
+    let key_ms = key_at.elapsed().as_millis();
+
     let mut prompt = first_message(&start.goal, start.mode, &front.name, start.permission, &chrono_today());
     // What this Mac knows about the names in the task (D83): only those it mentions,
     // and to a cloud model only after the user says yes (idea 14).
@@ -2670,13 +2710,16 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         work: work.clone(),
     };
     // Agent speed: the front window's state goes with the request, so "what's on my screen?" is answered
-    // in the first turn instead of after a turn spent reading. Not FlowShip's own window, not a password
-    // app, and nothing while a password field has the keyboard; the same text read_screen would send.
-    if !front.name.is_empty()
-        && front.name != crate::brand::app_name()
-        && !super::live::private_now(run.uia().platform().secure_input(), &front.name, &front.id)
-        && let Ok(seen) = run.read(None, false, SightOptions::default()).await
+    // in the first turn instead of after a turn spent reading; the same text read_screen would send.
+    // It was read beside the key and the connection (above).
+    let screen_at = std::time::Instant::now();
+    let mut screen_ms = None;
+    if let Some(reading) = front_read
+        && let Ok((Ok(seen), took)) = reading.await
     {
+        screen_ms = Some(took.as_millis());
+        run.record(|t| t.reading += took);
+        run.remember(&seen);
         let last = run.last.clone();
         let now = screen_text(&mut run.shown, &last, false, 0, || full_text(&seen));
         prompt.push_str(&format!("\n\nThe front window now (no need to read it again before acting):\n{now}"));
@@ -2761,8 +2804,20 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     let mut cut = 0u32;
     // Replies that stopped before the task was done and were told to go on, in a row with no action between.
     let mut early = 0u32;
+    let screen_waited = screen_at.elapsed().as_millis();
     // The warm-up waits at most until Stop.
+    let warm_at = std::time::Instant::now();
     let _ = unless_stopped(&start.stop, warming).await;
+    // Agent speed: from the request being sent to the model request going out, and what of it was waited for.
+    let setup = sent.elapsed();
+    run.record(|t| t.setup_ms = Some(setup.as_millis() as u64));
+    log::info!(
+        "agent: set-up {} ms from the request (key {key_ms} ms; front window {} read beside it, {screen_waited} ms waited after; connection {} ms waited)",
+        setup.as_millis(),
+        screen_ms.map_or_else(|| "not".to_string(), |ms| format!("{ms} ms")),
+        warm_at.elapsed().as_millis()
+    );
+    log::info!("agent: first request {}, then {} characters of task", prefix_size(), prompt.len());
     // What Buddies used, added to the task's total; Some once they ran.
     let buddy_usage: Mutex<Option<crate::code::events::Usage>> = Mutex::new(None);
     let finish = |mut usage: crate::code::events::Usage| {
@@ -2798,6 +2853,7 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         let tier = steps.tier();
         conversation.set_tier(&choice, tier);
         let acted_before = calls > 0;
+        let turn_at = std::time::Instant::now();
         // Agent speed: each tool call runs as soon as its block is whole, while the rest of the reply
         // still streams. The model's side hands calls over in the reply's order; the run's side runs
         // them one by one in that order, under the same rules as before: the gate, a note first, the
@@ -2904,6 +2960,12 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
                     calls += 1;
                     if !goal::is_reading(&call.name) {
                         talk.acted();
+                        let first = run.timing.lock().unwrap_or_else(|p| p.into_inner()).first_action_ms.is_none();
+                        if first {
+                            let ms = sent.elapsed().as_millis();
+                            run.record(|t| t.first_action_ms = Some(ms as u64));
+                            log::info!("agent: first action {} ms after the request", ms);
+                        }
                     }
                     let asked = run.asked;
                     run.big = false;
@@ -3008,6 +3070,9 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         turns += 1;
         if turns == 1 {
             first_input = turn.usage.input_tokens;
+            let first_byte = turn_at.duration_since(sent) + turn.timing.first_byte;
+            run.record(|t| t.first_byte_ms = Some(first_byte.as_millis() as u64));
+            log::info!("agent: first byte {} ms after the request", first_byte.as_millis());
         }
         run.record(|t| t.turn(turn.timing, if tier == Tier::Fast { "fast" } else { "strong" }, turn.usage, turn.tool_calls.len()));
         log::info!(
@@ -3884,6 +3949,16 @@ mod tests {
 
     fn choice(provider: &str, name: &str, base_url: &str, model: &str) -> crate::code::Choice {
         crate::code::Choice { provider: provider.into(), name: name.into(), base_url: base_url.into(), model: model.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn speed_the_first_request_size_is_logged_with_its_largest_tools() {
+        let line = prefix_size();
+        assert!(line.contains(" characters of rules and ") && line.contains(" tools (largest: "), "{line}");
+        // The cached prefix stays about where it is (30.5k characters on 2026-12-17): a large new tool doc shows here first.
+        let rules = system_prompt_for(false).len();
+        let tools: usize = tool_specs().iter().map(|t| t.name.len() + t.description.len() + t.schema.to_string().len()).sum();
+        assert!(rules + tools < 36_000, "{rules} + {tools}");
     }
 
     #[test]
