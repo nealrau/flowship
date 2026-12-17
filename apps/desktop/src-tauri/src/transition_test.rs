@@ -165,7 +165,7 @@ async fn run(app: &AppHandle) -> String {
         active: true,
         mode: crate::agent::Mode::Watch,
         label: Some("Transition check".into()),
-        cursor: Some(crate::agent::Cursor { x: screen.width / 2.0, y: screen.height / 2.0, action: crate::agent::CursorAction::Point, glide: None }),
+        cursor: Some(crate::agent::Cursor { x: screen.width / 2.0, y: screen.height / 2.0, action: crate::agent::CursorAction::Point, kind: None, glide: None }),
         ..crate::agent::AgentVisual::off(crate::agent::Mode::Watch)
     };
     agent.show_visual(&cursor);

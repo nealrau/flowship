@@ -412,7 +412,7 @@ mod tests {
         });
         observe(&TaskEvent::Say { plan_id: "p1".into(), text: "Problem 3: 3x + 5 = 20, so x = 5.".into() });
         observe(&TaskEvent::Say { plan_id: "p1".into(), text: "The key is sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH".into() });
-        observe(&TaskEvent::Step { plan_id: "p1".into(), id: "t1".into(), title: "Typing the answer".into(), status: "done", detail: None });
+        observe(&TaskEvent::Step { plan_id: "p1".into(), id: "t1".into(), title: "Typing the answer".into(), status: "done", detail: None, action: None });
         observe(&TaskEvent::Say { plan_id: "other".into(), text: "another task".into() });
         s = lock(&SNAPSHOT).clone().unwrap();
         let c = record_of(&s, 1_000);

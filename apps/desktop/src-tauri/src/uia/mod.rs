@@ -3295,7 +3295,7 @@ impl<P: Platform> Uia<P> {
         }
         self.bring_forward(app);
         let shown = if row_info.frame.is_some() { &row_info } else { info };
-        self.point_at(shown, &format!("{} {what}", if open { "Opening" } else { "Selecting" }), CursorAction::Click, client, app.pid);
+        self.point_at(shown, &format!("{} {what}", if open { "Opening" } else { "Selecting" }), CursorAction::Click, if open { ActionKind::DoubleClick } else { ActionKind::Click }, client, app.pid);
         if stopped() {
             return Err(UiaError::Stopped);
         }
@@ -3341,7 +3341,7 @@ impl<P: Platform> Uia<P> {
             self.ghost_gate(app, stopped)?;
         }
         self.bring_forward(app);
-        self.point_at(info, &format!("Clicking {what}"), CursorAction::Click, client, app.pid);
+        self.point_at(info, &format!("Clicking {what}"), CursorAction::Click, ActionKind::Click, client, app.pid);
         if stopped() {
             return Err(UiaError::Stopped);
         }

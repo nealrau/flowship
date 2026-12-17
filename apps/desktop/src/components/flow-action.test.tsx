@@ -96,8 +96,10 @@ describe('nothing animates while idle', () => {
 
   it('never uses a frame loop for the action animations', () => {
     expect(actionSource).not.toMatch(/requestAnimationFrame/);
-    // The overlay's only frame loop is the cursor's glide, which runs only while the cursor moves.
-    expect(overlaySource.match(/requestAnimationFrame\(/g)).toHaveLength(2);
+    // The overlay's only frame loops are the cursor's two glides (to a target, and home into the notch after a task),
+    // each started once and continued while t < 1, so they run only while the cursor moves.
+    expect(overlaySource.match(/requestAnimationFrame\(/g)).toHaveLength(4);
+    expect(overlaySource.match(/if \(t < 1\) frame = requestAnimationFrame\(step\)/g)).toHaveLength(2);
   });
 });
 
