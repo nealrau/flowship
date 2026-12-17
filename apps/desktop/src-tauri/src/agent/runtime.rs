@@ -1195,7 +1195,8 @@ pub mod tests {
         });
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 3);
-        let send = UiAction { kind: UiKind::Press, role: "AXButton", label: "Send", app: "Mail", bundle_id: "com.apple.mail", ..UiAction::default() };
+        // Share: a send-type step that Rogue runs (Send itself always asks, in every mode).
+        let send = UiAction { kind: UiKind::Press, role: "AXButton", label: "Share", app: "Mail", bundle_id: "com.apple.mail", ..UiAction::default() };
         // Heard, with Rogue in Settings: Auto, and Send waits.
         assert_eq!((seen[0].0, &seen[0].1), (Origin::Heard, &Policy { mode: PermissionMode::Auto, rules: CustomRules::default() }));
         assert!(decide_ui(&send, seen[0].1.mode, &seen[0].1.rules).pauses(), "every Send inside a heard screen task asks");

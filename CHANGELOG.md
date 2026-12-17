@@ -43,6 +43,7 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ### Changed
 
+- Submitting always asks. Any action that hands work in or makes something public or final for other people (submit, turn in, send, post, publish, check out, an answer that locks once given) now waits for your OK in every permission mode, Rogue and Custom included. When your own request says to submit it ("and submit it"), a single submit runs under your mode's usual rule, but handing in a whole assignment, test or quiz still asks once.
 - Flow gets on with it. A task no longer starts with "On it. I'll work in your open apps", and Flow is told never to hand you a step it can take itself or open with "Got it" or "Sure": its first words are what it is doing.
 - Esc stops a task when you press it twice within a second. The first press quiets Flow's voice and the notch says "Press Esc again to stop", so a stray Esc meant for your app never ends a task. While Flow only speaks, one Esc still stops it, and Esc still cancels a dictation and closes the note field. The Stop button on the notch is unchanged.
 - On a Mac, FlowShip stays on top of everything: the notch, Flow's ring and cursor, Flow beside the pointer, the dictation popup and the approval queue now sit above full-screen apps, the Dock, the menu bar and other apps' floating panels, on every Space. macOS 27's own menu bar window could cover the notch before. The screen saver and the lock screen still cover FlowShip, and nothing takes focus from your app.

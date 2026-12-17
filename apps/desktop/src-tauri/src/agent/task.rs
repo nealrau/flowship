@@ -2821,7 +2821,11 @@ mod tests {
         // A click on Send.
         let send = mail(UiKind::Press, "AXButton", "Send");
         assert!(heard.decide(&send).pauses(), "a Send click asks");
-        assert!(matches!(own.decide(&send), Verdict::Run(_)), "the person's own Rogue would run it");
+        assert!(own.decide(&send).pauses(), "sending always asks, the person's own Rogue included");
+        // A send-type step Rogue runs (Share): asks in a heard task, runs in the person's own Rogue.
+        let share = mail(UiKind::Press, "AXButton", "Share");
+        assert!(heard.decide(&share).pauses(), "a Share click asks");
+        assert!(matches!(own.decide(&share), Verdict::Run(_)), "the person's own Rogue would run it");
         // Typing a message with a line break into Messages (the line break sends it).
         let text = UiAction { kind: UiKind::Type, role: "AXTextArea", label: "Message", app: "Messages", bundle_id: "com.apple.MobileSMS", text: "yes\n", ..UiAction::default() };
         assert!(heard.decide(&text).pauses(), "typing that sends asks");
@@ -3033,7 +3037,7 @@ mod tests {
                     self.log.lock().unwrap().push(format!("{buddy} {} away", call.name));
                     return said(super::super::runtime::AWAY, true);
                 }
-                let label = if call.name == "send" { "Send" } else { "Next page" };
+                let label = if call.name == "send" { "Share" } else { "Next page" };
                 let action = UiAction { kind: UiKind::Press, role: "AXButton", label, app: "Mail", bundle_id: "com.apple.mail", ..UiAction::default() };
                 // As `Run::permitted` judges: `permit` with the run's modes; a pause asks the person (here: no answer).
                 let asked = AtomicBool::new(false);
