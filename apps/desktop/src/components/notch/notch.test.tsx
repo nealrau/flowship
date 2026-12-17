@@ -8,7 +8,7 @@ import { demoFeed, voiceLevel } from '@/routes/notch';
 import { NotchController, type NotchPorts } from './controller';
 import { CLICK_AWAY_STEPS, onShape, runClickAwayCheck } from './click-away-check';
 import { ANSWERED_MS, answeredAt, cardLine, emptyFeed, hintAt, pausedLine, reduce, signalsOf, workLine, workSentence, type FeedEvent, type NotchFeed } from './feed';
-import { BUBBLE_TOP, EDGE, IDLE_INSET, IDLE_LIP, OPEN_WIDTH, RADII, SLACK, WING, centreOf, holds, inside, layoutFor, outlineOf, outlinePath, outlinePolygon, surfaceFrame, variantOf, type NotchLayout, type Outline } from './geometry';
+import { BUBBLE_TOP, EDGE, IDLE_INSET, IDLE_LIP, MODE_WING, OPEN_WIDTH, RADII, SLACK, WING, centreOf, holds, inside, layoutFor, outlineOf, outlinePath, outlinePolygon, surfaceFrame, variantOf, type NotchLayout, type Outline } from './geometry';
 import { GROW, SHRINK, ShapeMotion, WATCHDOG_MS, outlineAt, type MotionClock, type MotionReport } from './motion';
 import { CLOSE_DELAY_MS, HoverMachine, OPEN_DELAY_MS, RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from './machine';
 import { NotchView, statusWord } from './notch-view';
@@ -19,6 +19,9 @@ import overlaySource from '../agent-overlay.tsx?raw';
 import controllerSource from './controller.ts?raw';
 import viewSource from './notch-view.tsx?raw';
 import { RichText } from '../rich-text';
+import { CALL_HINT, CALL_HINT_USES, MODE_FADE_MS, ModeBadge, VOICE_KINDS, callHintFor, tintClass, voiceVisual, waveStyle } from '../voice-mode';
+import { SpeechBubble } from '../speech-bubble';
+import { takeCallHint } from '@/routes/bubble';
 import routeSource from '../../routes/notch.tsx?raw';
 import bridgeSource from '../../bridge/areas/ghost.ts?raw';
 import notchRustSource from '../../../src-tauri/src/notch.rs?raw';
@@ -972,7 +975,11 @@ describe('the notch view', () => {
   });
 
   it('shows the microphone, the voice, and the work in the closed notch', () => {
-    expect(view('listening', false, { ...emptyFeed, bubble: 'listening' })).toContain('data-pixel-icon="mic"');
+    // Listening: the voice's mode in the left wing (the plain mic used to stand there), its meter in the right.
+    const listening = view('listening', false, { ...emptyFeed, bubble: 'listening' });
+    expect(listening).toContain('data-voice-kind="dictation"');
+    expect(listening).toContain('data-pixel-icon="dictate"');
+    expect(listening).toContain('Microphone level');
     expect(view('speaking', false, { ...emptyFeed, speaking: true })).toContain('data-pixel-icon="sound-on"');
     const working = view('working', false, { ...emptyFeed, work: { active: true, mode: 'watch', since: 1, planId: 'p1' }, label: 'Opening Safari', app: { app: 'Safari', appId: 'com.apple.Safari' } });
     expect(working).toContain('Opening Safari');
@@ -1469,4 +1476,95 @@ describe('the notch while a question waits for the person', () => {
   it('hears the queue and the answers on the notch page', () => {
     for (const event of ["'approvals'", "'approval-answered'"]) expect(routeSource).toContain(`bridge.on(${event}`);
   });
+});
+
+describe('the mode of the voice, unmistakable', () => {
+  it('maps each kind to its own icon, label and tint, with dictation as the default', () => {
+    expect(voiceVisual('dictation')).toEqual({ kind: 'dictation', icon: 'dictate', label: 'Dictating', tint: 'ink' });
+    expect(voiceVisual('flow')).toEqual({ kind: 'flow', icon: 'agent', label: 'Flow', tint: 'mark' });
+    expect(voiceVisual('editing')).toEqual({ kind: 'editing', icon: 'voice-edit', label: 'Editing', tint: 'ink' });
+    expect(voiceVisual(undefined).kind).toBe('dictation');
+    expect(new Set(VOICE_KINDS.map((k) => voiceVisual(k).icon)).size).toBe(3);
+    expect(tintClass('mark', true)).toBe('text-mark');
+    expect(tintClass('ink', true)).toBe('text-white');
+    expect(waveStyle('flow')).toMatchObject({ color: 'var(--mark)' });
+    expect(waveStyle('dictation')).toBeUndefined();
+    expect(waveStyle('editing')).toBeUndefined();
+  });
+
+  it('cross-fades the badge when Hey Flow turns a dictation into a request, and switches at once with Reduce Motion', () => {
+    const flow = renderToStaticMarkup(<ModeBadge kind="flow" onBlack />);
+    expect(flow).toContain('aria-label="Flow"');
+    expect(flow).toMatch(/opacity:1[^"]*" data-voice-layer="flow"/);
+    expect(flow).toMatch(/opacity:0[^"]*" data-voice-layer="dictation"/);
+    expect(flow).toContain(`opacity ${MODE_FADE_MS}ms linear`);
+    expect(flow).toContain('text-mark');
+    expect(renderToStaticMarkup(<ModeBadge kind="flow" reduced />)).not.toContain('ms linear');
+    // The feed follows the kind the app sends with each bubble update.
+    const said = run([{ type: 'bubble', state: 'listening' }, { type: 'bubble', state: 'listening', kind: 'flow' }]);
+    expect(said.voice).toBe('flow');
+    expect(run([{ type: 'bubble', state: 'command', kind: 'editing' }]).voice).toBe('editing');
+    expect(routeSource).toContain("dispatch({ type: 'bubble', state: s.state, kind: s.kind })");
+  });
+
+  it('gives the listening wings room for the icon and the longest label, clear of the camera on the 14-inch MacBook Pro', () => {
+    // "Dictating" is 49.5 pt in the 11 px pixel font (measured in the preview); the icon is 16, the gap 4.
+    expect(MODE_WING).toBeGreaterThanOrEqual(16 + 4 + 49.5 + 6);
+    const l = layoutFor(MBP, { activity: 'listening', open: false });
+    expect(l.shape.width).toBe(MBP.notch!.width + MODE_WING * 2);
+    // Speaking keeps the small wings; the open panel stays the widest shape, so the window does not change.
+    expect(layoutFor(MBP, { activity: 'speaking', open: false }).shape.width).toBe(MBP.notch!.width + WING * 2);
+    expect(l.frame.width).toBeLessThan(layoutFor(MBP, { activity: 'idle', open: true }).frame.width);
+    expect(notchRustSource).toContain('const MODE_WING: f64 = 80.0;');
+    expect(notchRustSource).toContain('1 => (gap + MODE_WING * 2.0, band),');
+    const html = view('listening', { ...emptyFeed, bubble: 'listening', voice: 'flow' });
+    expect(html).toContain(`width:${MODE_WING}px`);
+    expect(html).toContain('data-voice-wave="flow"');
+  });
+
+  it('says how to call each in the open panel, in key caps', () => {
+    expect(CALL_HINT).toBe('Hold fn to dictate · fn + Control for Flow');
+    const open = view('idle', emptyFeed, true);
+    expect(open).toContain(`aria-label="${CALL_HINT}"`);
+    expect(open).toContain('<kbd');
+  });
+
+  it('shows the call hint in the popup on the first five recordings only, then never', () => {
+    const store = new Map<string, string>();
+    const local = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+    const shown = Array.from({ length: 8 }, () => takeCallHint(local));
+    expect(shown).toEqual([true, true, true, true, true, false, false, false]);
+    expect(CALL_HINT_USES).toBe(5);
+    expect(callHintFor(-1)).toBe(false);
+    expect(takeCallHint(undefined)).toBe(false);
+    const popup = renderToStaticMarkup(<SpeechBubble snapshot={{ state: 'listening', kind: 'flow' }} callHint />);
+    expect(popup).toContain(`aria-label="${CALL_HINT}"`);
+    expect(popup).toContain('data-voice-kind="flow"');
+    expect(renderToStaticMarkup(<SpeechBubble snapshot={{ state: 'listening' }} />)).not.toContain('data-call-hint');
+    expect(renderToStaticMarkup(<SpeechBubble snapshot={{ state: 'command', kind: 'editing' }} />)).toContain('aria-label="Editing"');
+  });
+
+  function view(activity: 'idle' | 'listening', feed: NotchFeed, open = false) {
+    const layout = layoutFor(MBP, { activity, open });
+    return renderToStaticMarkup(
+      <NotchView
+        layout={layout}
+        box={{ width: layout.frame.width, height: layout.frame.height }}
+        still
+        compact={layoutFor(MBP, { activity: 'listening', open: false })}
+        panel={layoutFor(MBP, { activity, open: true })}
+        feed={feed}
+        activity={activity}
+        open={open}
+        micLevel={() => 0}
+        voiceLevel={() => 0}
+        onStop={() => {}}
+        onUseNow={() => {}}
+        onQuiet={() => {}}
+        onSettings={() => {}}
+        display={open ? 'open' : activity === 'idle' ? 'idle' : 'wings'}
+        field={{ mode: 'ask', draft: '', onDraft: () => {}, onDown: () => {}, onSubmit: () => {}, onKeyDown: () => {}, onBlur: () => {} }}
+      />,
+    );
+  }
 });

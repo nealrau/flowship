@@ -37,7 +37,8 @@ import { appIconFor } from '@ui/icons/apps';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from '@/routes/main/agent/flow';
 import { RichText } from '../rich-text';
-import { WING, outlineOf, outlinePath, type NotchActivity, type NotchLayout, type NotchVariant, type Outline } from './geometry';
+import { CallHint, ModeBadge, waveStyle } from '../voice-mode';
+import { MODE_WING, WING, outlineOf, outlinePath, type NotchActivity, type NotchLayout, type NotchVariant, type Outline } from './geometry';
 import { ShapeMotion, type MotionReport } from './motion';
 import { cardLine, ownWork, pausedLine, workLine, workSentence, type ChatEntry, type NotchFeed, type NotchResult, type NotchTask } from './feed';
 import type { NotchDisplay } from './machine';
@@ -256,9 +257,19 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
   const card = display === 'card';
   let left: ReactNode = null;
   let right: ReactNode = null;
+  // While the person talks, the left wing says what their voice is for (Dictating, Flow, Editing) and the meter takes its tint.
+  const wing = display === 'wings' && activity === 'listening' ? MODE_WING : WING;
   if (display === 'wings' && activity === 'listening') {
-    left = <PixelIcon name="mic" />;
-    right = feed.bubble === 'processing' ? <PixelSpinner label="Writing what you said" /> : <Waveform level={micLevel} className="h-4 w-[26px]" label="Microphone level" reducedMotion={reduced} />;
+    left = <ModeBadge kind={feed.voice} onBlack reduced={reduced} />;
+    right =
+      feed.bubble === 'processing' ? (
+        <PixelSpinner label="Writing what you said" />
+      ) : (
+        <span style={waveStyle(feed.voice)} className="flex text-white" data-voice-wave={feed.voice}>
+          {/* Remounted per kind: the meter reads its colors once. */}
+          <Waveform key={feed.voice} level={micLevel} className="h-4 w-[26px]" label="Microphone level" reducedMotion={reduced} />
+        </span>
+      );
   } else if (display === 'wings' && activity === 'speaking') {
     left = <PixelIcon name="sound-on" />;
     right = <Waveform level={voiceLevel} className="h-4 w-[26px]" label={`${FLOW} is speaking`} reducedMotion={reduced} />;
@@ -303,10 +314,10 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
       data-fade="notch"
       data-fade-on={shown ? 'true' : 'false'}
     >
-      <div className="absolute top-0 left-0 flex items-center justify-center" style={{ width: WING, height: band }}>
+      <div className="absolute top-0 left-0 flex items-center justify-center" style={{ width: wing, height: band }}>
         {drawn && left}
       </div>
-      <div className="absolute top-0 right-0 flex items-center justify-center" style={{ width: WING, height: band }}>
+      <div className="absolute top-0 right-0 flex items-center justify-center" style={{ width: wing, height: band }}>
         {drawn && right}
       </div>
       {card && (
@@ -523,7 +534,12 @@ function Chat({ entries, open, hint, onOpenSource }: { entries: ChatEntry[]; ope
     if (node && open) node.scrollTop = node.scrollHeight;
   }, [last, entries.length, open]);
   if (entries.length === 0) {
-    return <p className="min-h-0 flex-1 text-[13px] leading-5 text-white/55">{hint ? `Type to ${FLOW}. It does it on your Mac and answers here. Return sends.` : ''}</p>;
+    return (
+      <div className="flex min-h-0 flex-1 flex-col gap-2 text-[13px] leading-5 text-white/55">
+        {hint && <p>Type to {FLOW}. It does it on your Mac and answers here. Return sends.</p>}
+        {hint && <CallHint onBlack className="text-white/55" />}
+      </div>
+    );
   }
   return (
     <ol ref={list} className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-1" aria-label={`Your conversation with ${FLOW}`} aria-live="polite" data-notch-chat>

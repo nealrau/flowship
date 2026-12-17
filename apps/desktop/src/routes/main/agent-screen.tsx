@@ -17,6 +17,7 @@ import { useCloudProvider } from './agent-remote';
 import { AgentLog } from './agent/agent-log';
 import { CapabilityNote } from './agent/capability-note';
 import { FLOW } from './agent/flow';
+import { CallHint } from '@/components/voice-mode';
 import { TalkButton, TalkStatus, useHoldToTalk } from './agent/hold-to-talk';
 import { ScreenHeading } from './agent/panel';
 import { PlanCard, PlanningCard, StepApproval } from './agent/plan-card';
@@ -208,6 +209,8 @@ function AskPage({ agent, marker }: { agent: AgentController; marker: ReactNode 
           </Button>
         </div>
         {(hint || talk.state !== 'idle' || talk.notice) && <TalkStatus talk={talk} id={hintId} idleHint={hint} />}
+        {/* How to call each from any app: dictation and Flow, in key caps. */}
+        <CallHint className="text-ink-muted" />
       </form>
       )}
 

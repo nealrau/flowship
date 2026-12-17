@@ -104,6 +104,8 @@ const answered: NotchFeed = {
 const CASES: Case[] = [
   { name: 'Idle', activity: 'idle', open: false, feed: emptyFeed },
   { name: 'Listening', activity: 'listening', open: false, feed: { ...emptyFeed, bubble: 'listening' } },
+  { name: 'Listening for Flow', activity: 'listening', open: false, feed: { ...emptyFeed, bubble: 'listening', voice: 'flow' } },
+  { name: 'Editing by voice', activity: 'listening', open: false, feed: { ...emptyFeed, bubble: 'command', voice: 'editing' } },
   { name: 'Speaking', activity: 'speaking', open: false, feed: { ...emptyFeed, speaking: true } },
   { name: 'Working', activity: 'working', open: false, feed: working },
   { name: 'Working, Ghost mode waits for an app', activity: 'working', open: false, feed: ghost },

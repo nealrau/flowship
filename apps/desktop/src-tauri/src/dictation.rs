@@ -270,6 +270,10 @@ impl Runtime {
         log::info!("the wake word switched the dictation to Agent mode");
         let hands_free = self.machine.mode() == Some(Mode::HandsFree);
         self.feed(Event::WakeWord, Instant::now());
+        // The popup and the notch turn from Dictating to Flow.
+        if let Some(state) = self.app.try_state::<AppState>() {
+            state.bubble.set_kind(crate::bubble::VoiceKind::Flow);
+        }
         if hands_free {
             // Hands-free stays hands-free (a tap ends it); the popup says Flow is listening.
             if let Some(state) = self.app.try_state::<AppState>() {
@@ -444,6 +448,7 @@ impl Runtime {
                 };
                 state.bubble.set_state(bubble_state);
                 if mode == Mode::Assistant {
+                    state.bubble.set_kind(crate::bubble::VoiceKind::Flow);
                     state.bubble.set_message(format!("{} is listening", crate::brand::assistant_name()));
                 }
                 if mode != Mode::Hold {

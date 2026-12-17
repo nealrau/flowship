@@ -6,7 +6,7 @@ FlowShip draws every icon itself, by hand, on a pixel grid. There is no icon fon
 
 | Path | What it is |
 |---|---|
-| `packages/ui/src/icons/icons.ts` | The 167 icon grids: a typed record of name to 16 strings of 16 characters. |
+| `packages/ui/src/icons/icons.ts` | The 169 icon grids: a typed record of name to 16 strings of 16 characters. |
 | `packages/ui/src/icons/PixelIcon.tsx` | `PixelIcon`, the React component. |
 | `packages/ui/src/icons/paths.ts` | Grid to SVG path data (pixel runs merged into rectangles). Shared by the component and the scripts. |
 | `packages/ui/src/icons/app-icon.ts` | The app icon: the white ship marks, the black plate, and each size's grid. |
@@ -52,7 +52,7 @@ mic: [
 | 1 | `1` | `currentColor` |
 | 2 | `2` | `var(--pixel-icon-2, currentColor)` |
 
-Two tones at most. Without the variable, tone 2 falls back to `currentColor`, so every icon is correct in one color. The app icons are the one exception: they carry their own colors (see The ghost and the app icons below). Thirteen icons use tone 2:
+Two tones at most. Without the variable, tone 2 falls back to `currentColor`, so every icon is correct in one color. The app icons are the one exception: they carry their own colors (see The ghost and the app icons below). Fourteen icons use tone 2:
 
 - `mic-live` (the capsule) and `record` (the dot) take `live`, and only while the microphone is open. That follows rule 1 of `color.md`: if something is vermilion, the mic is open.
 - `mode-watch` (the screen ring) can take `mark`, matching the yellow ring drawn around the screen in Watch mode.
@@ -60,6 +60,7 @@ Two tones at most. Without the variable, tone 2 falls back to `currentColor`, so
 - `scribe` (the shaded vane), `agent` (the cursor's bevel) and `code` (the computer's top and side faces) take their mode's accent where a page sets it: sepia, moss and slate, with tone 1 in ink. The site's mode tabs do this. The desktop `ModeMark` colors the whole mark in the pigment instead.
 - `runs-local` (the check on the screen) and `runs-cloud` (the arrow) can take a quiet pigment. See Where it runs below.
 - `client-claude` and `client-openai` (the tile and the bubble) take `ember`, and `client-other` (the back window) takes `ink-muted`. See Connection marks below.
+- `dictate` (the waveform beside the text caret) takes white on the notch and the neutral ink elsewhere, as the rest of the glyph does: dictation never takes a pigment. See Voice modes below.
 - `ship` (the shaded half of each sail) follows `currentColor` by default, which makes the shaded halves solid. Set `--pixel-icon-2: var(--ink-muted)` to get the logo's light and shade.
 
 ```css
@@ -68,7 +69,19 @@ Two tones at most. Without the variable, tone 2 falls back to `currentColor`, so
 }
 ```
 
-## Using PixelIcon
+## Voice modes
+
+What the person's voice is for shows everywhere it can be seen (the notch's listening wings, the dictation popup, Settings > Keyboard, Home > How to dictate), always as an icon with a short label, mapped in one place (`apps/desktop/src/components/voice-mode.tsx`, `voiceVisual`):
+
+| Mode | Icon | Label | Tint |
+|---|---|---|---|
+| Dictation (hold fn) | `dictate`: a text caret with a waveform | Dictating | neutral ink, white on the notch |
+| Flow (fn + Control, "Hey Flow") | `agent`: Flow's own cursor mark | Flow | `mark` yellow, the waveform too |
+| Edit by voice (fn + Option) | `voice-edit`: a pen over a line of text | Editing | neutral ink |
+
+When "Hey Flow" turns a dictation into a request mid-utterance the badge cross-fades from Dictating to Flow in 180 ms (at once with Reduce Motion). On the notch the listening wings are 80 pt (`MODE_WING`), room for the icon and "Dictating" without running under the camera housing.
+
+
 
 ```tsx
 import { PixelIcon } from '@flowship/ui';

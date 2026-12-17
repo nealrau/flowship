@@ -19,6 +19,7 @@ import type { HearState } from '@/bridge/areas/hear';
 import { indicatorText } from '@/components/ghost-indicator';
 import { FLOW } from '@/routes/main/agent/flow';
 import type { NotchSignals } from './machine';
+import type { VoiceKind } from '../voice-mode';
 
 /** How many lines the chat keeps. */
 export const CHAT_KEEP = 40;
@@ -63,6 +64,8 @@ export const ANSWERED_MS = 1400;
 
 export interface NotchFeed {
   bubble: BubbleState;
+  /** What the person's voice is for while they talk: dictating, Flow, or editing (components/voice-mode.tsx). */
+  voice: VoiceKind;
   speaking: boolean;
   /** What Flow is saying, while it says it. */
   spoken?: string;
@@ -104,6 +107,7 @@ export interface NotchFeed {
 
 export const emptyFeed: NotchFeed = {
   bubble: 'hidden',
+  voice: 'dictation',
   speaking: false,
   work: { active: false, mode: 'watch', since: 0 },
   visual: { active: false },
@@ -127,7 +131,7 @@ export const emptyFeed: NotchFeed = {
 
 /** `at`: when the app sent it, in milliseconds since 1970 (the page stamps it). */
 export type FeedEvent = (
-  | { type: 'bubble'; state: BubbleState }
+  | { type: 'bubble'; state: BubbleState; kind?: VoiceKind }
   | { type: 'speech'; speech: SpeechState }
   | { type: 'working'; work: AgentWorking & { rogue?: boolean } }
   | { type: 'visual'; visual: AgentVisual & GhostApp }
@@ -266,8 +270,10 @@ function reduceTasks(before: NotchFeed, feed: NotchFeed, event: FeedEvent): Notc
 function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
   const seq = feed.seq + 1;
   switch (event.type) {
-    case 'bubble':
-      return feed.bubble === event.state ? feed : { ...feed, bubble: event.state, seq };
+    case 'bubble': {
+      const voice = event.kind ?? 'dictation';
+      return feed.bubble === event.state && feed.voice === voice ? feed : { ...feed, bubble: event.state, voice, seq };
+    }
     case 'speech': {
       const speaking = event.speech.state === 'speaking';
       const spoken = speaking ? event.speech.text : undefined;

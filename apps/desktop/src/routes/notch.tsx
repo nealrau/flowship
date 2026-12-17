@@ -55,7 +55,7 @@ let subscribed = false;
 function subscribe() {
   if (subscribed) return;
   subscribed = true;
-  bridge.on('bubble', (s) => dispatch({ type: 'bubble', state: s.state }));
+  bridge.on('bubble', (s) => dispatch({ type: 'bubble', state: s.state, kind: s.kind }));
   bridge.on('level', (l) => {
     levels.mic = l;
   });

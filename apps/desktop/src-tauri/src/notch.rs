@@ -592,6 +592,8 @@ pub fn window_config(spec: &WindowSpec, title: &str) -> tauri::utils::config::Wi
  * same names there). `surface_frame` is `surfaceFrame` there: both tests
  * check the same numbers, so the window always holds every shape. */
 const WING: f64 = 40.0;
+/// A listening wing: the voice's mode icon and its label ("Dictating", "Flow", "Editing").
+const MODE_WING: f64 = 80.0;
 const CARD_BODY: f64 = 64.0;
 const CARD_WIDTH: f64 = 340.0;
 const OPEN_WIDTH: f64 = 480.0;
@@ -627,7 +629,8 @@ fn shape_bounds(screen: &NotchScreen, kind: usize, bubble: bool) -> (f64, f64) {
     let (width, height): (f64, f64) = match kind {
         0 if notch.is_some() => (gap - IDLE_INSET * 2.0, band - IDLE_INSET),
         0 => IDLE_LIP,
-        1 => (gap + WING * 2.0, band),
+        // The widest wings: listening, with the mode's label.
+        1 => (gap + MODE_WING * 2.0, band),
         2 => ((gap + WING * 2.0).max(CARD_WIDTH), band + CARD_BODY),
         _ => ((gap + WING * 2.0).max(OPEN_WIDTH), band + OPEN_BODY),
     };
