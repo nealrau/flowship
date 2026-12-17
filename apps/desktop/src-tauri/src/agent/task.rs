@@ -1313,6 +1313,8 @@ impl Run {
             Err(raw) => return (vec![json!({ "type": "text", "text": json!({ "INVALID_JSON": raw }).to_string() })], true),
         };
         let text = |t: String| vec![json!({ "type": "text", "text": t })];
+        // Pictures the model drew from are stale after anything that may change the screen (draw.rs).
+        super::draw::tool_called(&self.plan_id, &call.name);
         match call.name.as_str() {
             "read_screen" => {
                 let step = self.step("Reading the screen");
@@ -1676,7 +1678,7 @@ impl Run {
                             (result.get("frame").and_then(Value::as_array), result.pointer("/image/width").and_then(Value::as_f64), result.pointer("/image/height").and_then(Value::as_f64))
                             && let [x, y, fw, fh] = f.iter().filter_map(Value::as_f64).collect::<Vec<_>>()[..]
                         {
-                            super::draw::note_picture(&self.plan_id, [x, y, fw, fh], w, h);
+                            super::draw::note_picture(&self.plan_id, [x, y, fw, fh], w, h, self.seen.as_ref().map(|s| s.window));
                         }
                         content.push(json!({ "type": "text", "text": format!("A picture of the area at {frame} (screen points). Text found in it: {}", if words.is_empty() { "none".to_string() } else { words.join(" | ") }) }));
                         (content, false)
@@ -1788,7 +1790,12 @@ impl Run {
                 let draws = call.name == "draw" || call.name == "clear_drawings";
                 let title = if draws { super::draw::step_title(&call.name).to_string() } else { super::web::step_title(&call.name, &input) };
                 let step = self.step(&title);
-                let (said, failed) = if draws { super::draw::call(&self.app, &self.plan_id, &call.name, &input).await } else { super::web::call(&self.app, &self.plan_id, &call.name, &input).await };
+                // draw's "window" coordinates are pixels of the window picture of the latest reading.
+                let window = self.seen.as_ref().map(|s| {
+                    let v = s.view();
+                    (v.origin, v.scale, v.size, s.window)
+                });
+                let (said, failed) = if draws { super::draw::call(&self.app, &self.plan_id, &call.name, &input, window).await } else { super::web::call(&self.app, &self.plan_id, &call.name, &input).await };
                 self.end_step(&step, &title, if failed { "failed" } else { "done" }, failed.then(|| said.clone()));
                 (text(said), failed)
             }
@@ -2584,6 +2591,9 @@ pub(crate) async fn run_measured(app: AppHandle, start: TaskStart) -> (Result<St
 }
 
 async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) -> Result<String, String> {
+    // What this task draws (draw.rs): what an earlier task drew goes now, and everything this one draws goes
+    // however it ends (a return, an error, Stop, Kill, a panic), as this scope drops.
+    let _drawings = super::draw::Scope::begin(&app, &start.plan_id, start.mode, &start.goal);
     let state = app.state::<crate::state::AppState>();
     let keys = state.db.keys_list().unwrap_or_default();
     let premium = crate::account::premium_access(&app);
@@ -2689,8 +2699,7 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     }
     // The live view goes to models that see pictures, and never in the perception test's old-form run.
     run.live.off = !conversation.sees_pictures() || old_format();
-    // What this task draws and finds on the web (draw.rs, web.rs).
-    super::draw::begin(&start.plan_id, start.mode, &start.goal);
+    // What this task finds on the web (web.rs); what it draws is in `_drawings` above.
     let _web = super::web::Scope::begin(&start.plan_id, &start.goal);
     if settings.abilities.web_search {
         let (search_app, search_plan) = (app.clone(), start.plan_id.clone());

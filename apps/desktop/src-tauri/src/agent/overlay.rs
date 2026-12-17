@@ -23,7 +23,10 @@
 //! below everywhere except over the banner's buttons: the page reports where
 //! those are, and a pointer watcher lets the window take clicks only there.
 //! On a Mac the banner and Ghost mode's indicator are drawn by the notch
-//! surface instead (notch.rs), so nothing here takes clicks there.
+//! surface instead (notch.rs), so nothing here takes clicks there. Flow's
+//! drawings (draw.rs) have small close buttons and a Clear all control: the
+//! window takes clicks only while the pointer is inside one of those
+//! (`takes_clicks`), never becomes key, and never activates FlowShip.
 
 use super::types::{AgentVisual, Mode, Rect};
 use serde::Serialize;
@@ -77,6 +80,10 @@ pub struct Overlay {
     working: Arc<Mutex<Option<AgentWorking>>>,
     /// The banner's buttons, in screen points, as the page last reported them.
     hits: Arc<Mutex<Vec<Rect>>>,
+    /// The drawings' close buttons and Clear all, in screen points (draw.rs).
+    draw_hits: Arc<Mutex<Vec<Rect>>>,
+    /// The window takes clicks now (the pointer is over one of the above).
+    taking: Arc<AtomicBool>,
     /// The pointer watcher runs while the overlay is shown.
     watching: Arc<AtomicBool>,
     /// Flow's pointer companion is drawn on this overlay (companion.rs): it stays up for it.
@@ -103,6 +110,25 @@ impl Wants {
     /// Something is drawn on the overlay: it is on screen.
     pub fn on_screen(&self) -> bool {
         self.acting || self.working || self.companion || self.drawings || self.testing
+    }
+}
+
+/// Whether the overlay takes clicks with the pointer at `at` (screen points): only inside a button
+/// (the banner's, or a drawing's close button or Clear all). Everywhere else clicks pass through.
+pub fn takes_clicks(hits: &[Rect], draw_hits: &[Rect], at: Option<(f64, f64)>) -> bool {
+    let Some((x, y)) = at else { return false };
+    hits.iter().chain(draw_hits).any(|r| x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height)
+}
+
+/// Lets the overlay take clicks or pass them through, when that changes.
+fn set_taking(app: &AppHandle, taking: &AtomicBool, on: bool) {
+    if taking.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    if let Some(window) = app.get_webview_window(LABEL)
+        && let Err(e) = crate::platform::set_overlay_interactive(&window, on)
+    {
+        log::warn!("agent: could not change the overlay's clicks: {e}");
     }
 }
 
@@ -136,6 +162,8 @@ impl Overlay {
             acting: AtomicBool::new(false),
             working: Arc::default(),
             hits: Arc::default(),
+            draw_hits: Arc::default(),
+            taking: Arc::default(),
             watching: Arc::default(),
             companion: AtomicBool::new(false),
             testing: AtomicBool::new(false),
@@ -246,6 +274,19 @@ impl Overlay {
         *lock(&self.hits) = rects.into_iter().filter(|r| r.width > 0.0 && r.height > 0.0).take(8).collect();
     }
 
+    /// Where the drawings' close buttons and Clear all are (screen points); the window takes clicks
+    /// there only. Decided again at once, so a button that went never leaves the window taking clicks.
+    pub fn set_drawing_hits(&self, rects: Vec<Rect>) {
+        *lock(&self.draw_hits) = rects.into_iter().filter(|r| r.width > 0.0 && r.height > 0.0).take(32).collect();
+        self.pointer_at(crate::platform::pointer_location());
+    }
+
+    /// The pointer moved (screen points): the window takes clicks only while it is over a button.
+    pub fn pointer_at(&self, at: Option<(f64, f64)>) {
+        let on = self.shown.load(Ordering::SeqCst) && takes_clicks(&lock(&self.hits), &lock(&self.draw_hits), at);
+        set_taking(&self.app, &self.taking, on);
+    }
+
     /// The pointer companion came on screen or went: the overlay shows for it,
     /// and hides after it unless Flow is working or acting.
     pub fn set_companion(&self, on: bool) {
@@ -317,6 +358,8 @@ impl Overlay {
             return;
         }
         self.watching.store(false, Ordering::SeqCst);
+        // Off the screen it takes no clicks, and comes back taking none.
+        set_taking(&self.app, &self.taking, false);
         if let Some(window) = self.app.get_webview_window(LABEL)
             && let Err(e) = crate::platform::hide_overlay(&window)
         {
@@ -337,27 +380,16 @@ impl Overlay {
         }
         let app = self.app.clone();
         let hits = self.hits.clone();
+        let draw_hits = self.draw_hits.clone();
+        let taking = self.taking.clone();
         let watching = self.watching.clone();
         let spawned = std::thread::Builder::new().name("overlay-pointer".into()).spawn(move || {
-            let mut inside = false;
-            let set = |on: bool| {
-                if let Some(window) = app.get_webview_window(LABEL)
-                    && let Err(e) = crate::platform::set_overlay_interactive(&window, on)
-                {
-                    log::warn!("agent: could not change the overlay's clicks: {e}");
-                }
-            };
             while watching.load(Ordering::SeqCst) {
                 std::thread::sleep(POINTER_POLL);
-                let over = crate::platform::pointer_location().is_some_and(|(x, y)| lock(&hits).iter().any(|r| x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height));
-                if over != inside {
-                    inside = over;
-                    set(over);
-                }
+                let over = takes_clicks(&lock(&hits), &lock(&draw_hits), crate::platform::pointer_location());
+                set_taking(&app, &taking, over);
             }
-            if inside {
-                set(false);
-            }
+            set_taking(&app, &taking, false);
         });
         if let Err(e) = spawned {
             self.watching.store(false, Ordering::SeqCst);
@@ -442,10 +474,11 @@ impl Overlay {
         Ok(window)
     }
 
-    /// The overlay's page was loaded again (macOS ended its process): it gets what it shows again.
+    /// The overlay's page was loaded again (macOS ended its process): it gets what it shows again,
+    /// but Flow's drawings go (they never outlive the overlay that showed them).
     pub fn page_loaded(&self) {
         resend(&self.app, &self.last, &self.working);
-        super::draw::resend(&self.app);
+        super::draw::clear(&self.app, "the overlay restarted");
     }
 }
 
@@ -464,6 +497,22 @@ fn resend(app: &AppHandle, last: &Mutex<Option<AgentVisual>>, working: &Mutex<Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicks_reach_the_overlay_only_inside_a_button() {
+        let close = Rect { x: 100.0, y: 100.0, width: 22.0, height: 22.0 };
+        let clear_all = Rect { x: 700.0, y: 900.0, width: 96.0, height: 28.0 };
+        assert!(takes_clicks(&[], &[close, clear_all], Some((111.0, 111.0))), "inside a close button");
+        assert!(takes_clicks(&[], &[close, clear_all], Some((750.0, 910.0))), "inside Clear all");
+        assert!(!takes_clicks(&[], &[close, clear_all], Some((99.0, 111.0))), "just outside: the click passes through");
+        assert!(!takes_clicks(&[], &[close, clear_all], Some((400.0, 400.0))), "anywhere else: passes through");
+        assert!(!takes_clicks(&[], &[close], None), "no pointer: passes through");
+        assert!(!takes_clicks(&[], &[], Some((111.0, 111.0))), "the buttons went: nothing takes clicks");
+        assert!(takes_clicks(&[close], &[], Some((111.0, 111.0))), "the banner's buttons still work");
+        // The window gives up clicks when it leaves the screen.
+        let code = include_str!("overlay.rs");
+        assert!(code.split("pub fn order_out(").nth(1).unwrap().split("\n    }\n").next().unwrap().contains("set_taking(&self.app, &self.taking, false)"));
+    }
 
     #[test]
     fn the_overlay_is_on_screen_only_while_something_is_drawn_on_it() {

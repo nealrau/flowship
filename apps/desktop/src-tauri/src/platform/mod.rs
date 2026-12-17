@@ -593,14 +593,36 @@ pub fn watch_user_input(on_input: Option<InputHandler>) -> bool {
     }
 }
 
-/// Calls `on_escape` for each Esc press, whichever app is in front, or stops
-/// when None. It only listens: the key still reaches the app in front. Flow's
-/// drawings use it while they are on screen (agent/draw.rs), so Esc clears them.
-pub fn watch_escape_key(on_escape: Option<Box<dyn Fn() + Send + Sync>>) {
+/// Calls `on_key(is_escape)` for each key the person presses, whichever app
+/// is in front, or stops when None. Keys FlowShip posts itself and held-key
+/// repeats are never reported, and nothing says which key but Esc. It only
+/// listens: the key still reaches the app in front. Flow's drawings use it
+/// while they are on screen (agent/draw.rs), so typing or Esc clears them.
+pub fn watch_person_keys(on_key: Option<Box<dyn Fn(bool) + Send + Sync>>) {
     #[cfg(target_os = "macos")]
-    imp::watch_escape(on_escape);
+    imp::watch_keys(on_key);
     #[cfg(not(target_os = "macos"))]
-    let _ = on_escape;
+    let _ = on_key;
+}
+
+/// Calls `on_click` with the place of each mouse-down the person makes (never
+/// one FlowShip posts), whichever app it lands on, or stops when None. It only
+/// listens. Flow's drawings use it while they are on screen (agent/draw.rs).
+pub fn watch_person_clicks(on_click: Option<ClickHandler>) {
+    #[cfg(target_os = "macos")]
+    imp::watch_person_clicks("drawings", on_click);
+    #[cfg(not(target_os = "macos"))]
+    let _ = on_click;
+}
+
+/// The same as `watch_pointer_moves`, for Flow's drawings (agent/draw.rs):
+/// its own monitors, so the pointer coming near a drawing shows its close
+/// button and over that button lets the overlay take the click.
+pub fn watch_drawings_pointer(on_move: Option<Box<dyn Fn(f64, f64) + Send + Sync>>) {
+    #[cfg(target_os = "macos")]
+    imp::watch_moves("drawings", on_move);
+    #[cfg(not(target_os = "macos"))]
+    let _ = on_move;
 }
 
 /// What `watch_notch_clicks` calls with each mouse-down's place.
