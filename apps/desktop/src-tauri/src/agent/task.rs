@@ -2682,10 +2682,16 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         prompt.push_str(&format!("\n\nThe front window now (no need to read it again before acting):\n{now}"));
     }
     let mut conversation = ScreenModel::open(http.clone(), key.clone(), &choice, &prompt).with_pace_notice(notice);
+    // Agent speed: Flow starts speaking at the first whole sentence, while the rest is still written,
+    // until its first action that changes something; the closing reply is said after (voice/stream.rs).
+    let talk = Talk::open(&app, &start.plan_id, start.origin);
     // Flow's words show in the notch as they are written, not a paragraph at a time.
     {
-        let (typing_app, typing_plan) = (app.clone(), start.plan_id.clone());
-        conversation.set_partial(Arc::new(move |text: &str| emit(&typing_app, TaskEvent::Typing { plan_id: typing_plan.clone(), text: text.to_string() })));
+        let (typing_app, typing_plan, talk) = (app.clone(), start.plan_id.clone(), talk.clone());
+        conversation.set_partial(Arc::new(move |text: &str| {
+            talk.partial(text);
+            emit(&typing_app, TaskEvent::Typing { plan_id: typing_plan.clone(), text: text.to_string() });
+        }));
     }
     // The live view goes to models that see pictures, and never in the perception test's old-form run.
     run.live.off = !conversation.sees_pictures() || old_format();
@@ -2726,7 +2732,9 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     // The last paragraph (the closing words) and everything said this turn (to spot a decline).
     let said = Arc::new(Mutex::new((String::new(), String::new())));
     let said_sink = said.clone();
+    let talk_said = talk.clone();
     let say = move |text: &str| {
+        talk_said.whole(text);
         let mut said = said_sink.lock().unwrap_or_else(|p| p.into_inner());
         said.0 = text.to_string();
         said.1.push_str(text);
@@ -2860,6 +2868,7 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
                     (vec![json!({ "type": "text", "text": "Your next turn is thought out with more care." })], false)
                 } else if call.name == "call_buddies" {
                     calls += 1;
+                    talk.acted();
                     let parts = super::buddies::parts_of(call.input.as_ref().unwrap_or(&Value::Null));
                     let measured = flowship_core::buddies::Measured { turns, input_tokens: usage.input_tokens, output_tokens: usage.output_tokens, first_turn_input: first_input };
                     let verdict = flowship_core::buddies::plan(&parts, crate::device::buddy_limit(&settings), settings.buddies.enabled, Some(measured));
@@ -2893,6 +2902,9 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
                         }
                     }
                     calls += 1;
+                    if !goal::is_reading(&call.name) {
+                        talk.acted();
+                    }
                     let asked = run.asked;
                     run.big = false;
                     let (mut content, is_error) = run.call(&call).await;
@@ -3127,6 +3139,62 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         conversation.add(blocks);
     }
     Err("The task went on for a very long time without finishing, so it was stopped.".into())
+}
+
+/// Speaking the task's words as they are written (Agent speed): each whole sentence goes to the voice
+/// (voice/stream.rs) until the first action that changes something, about one breath in all. Nothing is
+/// said for a request heard while nobody is at the computer.
+#[derive(Clone)]
+struct Talk {
+    app: AppHandle,
+    plan_id: String,
+    origin: Origin,
+    sentences: Arc<Mutex<flowship_core::spoken::Sentences>>,
+    acted: Arc<AtomicBool>,
+}
+
+impl Talk {
+    fn open(app: &AppHandle, plan_id: &str, origin: Origin) -> Talk {
+        crate::voice::stream_open(plan_id);
+        Talk {
+            app: app.clone(),
+            plan_id: plan_id.to_string(),
+            origin,
+            sentences: Arc::new(Mutex::new(flowship_core::spoken::Sentences::new(crate::voice::STREAM_BUDGET))),
+            acted: Arc::default(),
+        }
+    }
+
+    /// The paragraph being written, so far.
+    fn partial(&self, paragraph: &str) {
+        self.feed(paragraph, false);
+    }
+
+    /// A whole paragraph.
+    fn whole(&self, paragraph: &str) {
+        self.feed(paragraph, true);
+    }
+
+    /// An action that changes something ran: what Flow writes from now on shows, and the closing reply is said.
+    fn acted(&self) {
+        self.acted.store(true, Ordering::SeqCst);
+    }
+
+    fn feed(&self, paragraph: &str, whole: bool) {
+        if self.acted.load(Ordering::SeqCst) {
+            return;
+        }
+        let ready = {
+            let mut s = self.sentences.lock().unwrap_or_else(|p| p.into_inner());
+            if whole { s.whole(paragraph) } else { s.partial(paragraph) }
+        };
+        if ready.is_empty() || !self.origin.may_act(crate::platform::user_present()) {
+            return;
+        }
+        for sentence in ready {
+            crate::voice::stream_sentence(&self.app, &self.plan_id, &sentence);
+        }
+    }
 }
 
 /// A turn that wrote its answer and called nothing but set_goal, for a goal with no checks:

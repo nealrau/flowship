@@ -196,7 +196,11 @@ pub fn start(app: &AppHandle) {
         let warmed = if roomy && settings.speak_replies { crate::voice::warm_worker(&models).await } else { None };
         match warmed {
             Some(result) => parts.push(Part { name: "voice", ms: Some(t.elapsed().as_millis()), note: result.err() }),
-            None => parts.push(Part { name: "voice", ms: None, note: Some("on first reply".into()) }),
+            // Flow's own voices are not here: the Mac voice that stands in is made ready instead of on the first reply.
+            None => match if settings.speak_replies { crate::voice::warm_mac_voice(&app).await } else { None } {
+                Some(ms) => parts.push(Part { name: "voice", ms: Some(ms), note: Some("Mac voice".into()) }),
+                None => parts.push(Part { name: "voice", ms: None, note: Some("on first reply".into()) }),
+            },
         }
         log::info!("{}", ready_line(began.elapsed().as_millis(), &parts));
         refresh_loop(app).await;

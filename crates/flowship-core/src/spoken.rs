@@ -107,6 +107,124 @@ pub fn one_breath(text: &str, max_chars: usize) -> String {
     format!("{words}.")
 }
 
+/// Splits a reply into whole sentences while it is still being written, so
+/// Flow starts speaking at the first one instead of after the whole reply
+/// (Agent speed). Each sentence comes out once, in order, up to about
+/// `budget` characters in all (one breath); the first always comes, cut to
+/// the budget when it is longer. Code is never read aloud, so a paragraph
+/// with a fenced block ends the stream.
+#[derive(Clone, Debug)]
+pub struct Sentences {
+    budget: usize,
+    used: usize,
+    /// Bytes of the paragraph being written already handed out (from its first non-space character).
+    done: usize,
+    spent: bool,
+}
+
+impl Sentences {
+    pub fn new(budget: usize) -> Sentences {
+        Sentences { budget, used: 0, done: 0, spent: false }
+    }
+
+    /// The paragraph being written, so far: the sentences in it that are now whole.
+    pub fn partial(&mut self, paragraph: &str) -> Vec<String> {
+        self.take(paragraph, false)
+    }
+
+    /// The paragraph is whole: the rest of it. The next text starts a new paragraph.
+    pub fn whole(&mut self, paragraph: &str) -> Vec<String> {
+        let out = self.take(paragraph, true);
+        self.done = 0;
+        out
+    }
+
+    /// The budget is used up (or code came): nothing more comes out.
+    pub fn spent(&self) -> bool {
+        self.spent
+    }
+
+    fn take(&mut self, paragraph: &str, all: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        let p = paragraph.trim_start();
+        if self.spent || self.done > p.len() || !p.is_char_boundary(self.done) {
+            return out;
+        }
+        let rest = &p[self.done..];
+        if rest.contains("```") {
+            self.spent = true;
+            return out;
+        }
+        let mut from = 0;
+        while let Some(end) = sentence_end(&rest[from..]).map(|e| from + e) {
+            from = end;
+            let piece = rest[self.done_in(rest, p)..end].trim();
+            // "1." or "-" alone is not a sentence: it goes with what follows.
+            if piece.chars().filter(|c| c.is_alphabetic()).count() < 2 {
+                continue;
+            }
+            self.give(piece, &mut out);
+            self.done = p.len() - rest.len() + end;
+        }
+        if all {
+            let piece = rest[self.done_in(rest, p)..].trim();
+            if !piece.is_empty() {
+                self.give(piece, &mut out);
+            }
+            self.done = p.len();
+        }
+        out
+    }
+
+    /// Where the part of `rest` not yet handed out starts.
+    fn done_in(&self, rest: &str, p: &str) -> usize {
+        self.done - (p.len() - rest.len())
+    }
+
+    fn give(&mut self, piece: &str, out: &mut Vec<String>) {
+        if self.spent {
+            return;
+        }
+        let n = piece.chars().count();
+        if self.used == 0 && n > self.budget {
+            out.push(one_breath(piece, self.budget));
+            self.spent = true;
+        } else if self.used + n > self.budget {
+            self.spent = true;
+        } else {
+            out.push(piece.to_string());
+            self.used += n + 1;
+        }
+    }
+}
+
+/// The byte just after the first sentence end in `text`: ".", "!" or "?" (and any closing quote,
+/// bracket or emphasis mark) followed by a space, or the end of a line.
+fn sentence_end(text: &str) -> Option<usize> {
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '\n' {
+            return Some(i + 1);
+        }
+        if !matches!(c, '.' | '!' | '?') {
+            continue;
+        }
+        let mut end = i + c.len_utf8();
+        while let Some(&(j, d)) = chars.peek() {
+            if matches!(d, '"' | '\'' | ')' | ']' | '*' | '_' | '\u{201d}' | '\u{2019}') {
+                end = j + d.len_utf8();
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        if chars.peek().is_some_and(|&(_, d)| d.is_whitespace()) {
+            return Some(end);
+        }
+    }
+    None
+}
+
 /// "Open the store page" becomes "open the store page", for use mid-sentence.
 /// Words in capitals (an acronym, "I") keep their capital.
 pub fn lower_first(text: &str) -> String {
@@ -151,6 +269,45 @@ mod tests {
         assert_eq!(one_breath("one two three four five six seven", 18), "one two three four.");
         assert_eq!(one_breath("A list, with commas, and more words after it", 21), "A list, with commas.");
         assert!(one_breath(&"word ".repeat(100), 120).chars().count() <= 121);
+    }
+
+    #[test]
+    fn sentences_come_out_as_they_are_written_once_each() {
+        let mut s = Sentences::new(300);
+        assert!(s.partial("The capital").is_empty());
+        assert!(s.partial("The capital of France is Paris.").is_empty(), "not whole until the next word starts");
+        assert_eq!(s.partial("The capital of France is Paris. It has"), vec!["The capital of France is Paris."]);
+        assert!(s.partial("The capital of France is Paris. It has about two").is_empty());
+        assert_eq!(s.whole("The capital of France is Paris. It has about two million people."), vec!["It has about two million people."]);
+        // A new paragraph, which the model's side sends with a line break before it.
+        assert_eq!(s.partial("**Fun fact:** it was Lutetia! Then"), vec!["**Fun fact:** it was Lutetia!"]);
+        assert_eq!(s.whole("\n**Fun fact:** it was Lutetia! Then the name changed."), vec!["Then the name changed."]);
+    }
+
+    #[test]
+    fn a_list_number_goes_with_its_words_and_lines_end_sentences() {
+        let mut s = Sentences::new(300);
+        assert_eq!(s.partial("1. Open Safari\n2. Search"), vec!["1. Open Safari"]);
+        assert_eq!(s.whole("1. Open Safari\n2. Search for flights"), vec!["2. Search for flights"]);
+        let mut q = Sentences::new(300);
+        assert_eq!(q.partial("He said \"stop.\" Then left"), vec!["He said \"stop.\""]);
+        assert!(q.partial("He said \"stop.\" Then left at 3.5 km").is_empty(), "a decimal point is not an end");
+    }
+
+    #[test]
+    fn about_one_breath_then_quiet_and_never_code() {
+        let mut s = Sentences::new(40);
+        assert_eq!(s.partial("Short one. Another short one here. And"), vec!["Short one.", "Another short one here."]);
+        assert!(s.whole("Short one. Another short one here. And a third that does not fit.").is_empty());
+        assert!(s.spent());
+        assert!(s.whole("More.").is_empty(), "spent stays spent");
+        // A first sentence longer than the budget is cut to it, and nothing follows.
+        let mut long = Sentences::new(20);
+        assert_eq!(long.partial("This first sentence runs far past the budget. Next"), vec!["This first sentence."]);
+        assert!(long.spent());
+        let mut code = Sentences::new(300);
+        assert!(code.whole("Run this:\n```sh\nls -la\n```").is_empty() || code.spent());
+        assert!(code.spent());
     }
 
     #[test]
