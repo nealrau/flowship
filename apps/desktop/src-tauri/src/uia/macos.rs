@@ -1382,6 +1382,36 @@ impl Platform for Mac {
         post_pointer(event, pid)
     }
 
+    fn hold_modifiers(&self, flags: u64) {
+        HELD_MODIFIERS.store(flags, Ordering::SeqCst);
+    }
+
+    fn select(&self, row: &Ax) -> Result<(), UiaError> {
+        // The row's own selected state, where the app lets it be set.
+        if row.settable("AXSelected") && row.set("AXSelected", &CFBoolean::true_value().as_CFType()) == kAXErrorSuccess {
+            return Ok(());
+        }
+        // Else its table, outline or list: its selected rows become this one.
+        let mut current = row.element("AXParent");
+        for _ in 0..4 {
+            let Some(container) = current else { break };
+            if matches!(container.string("AXRole").as_deref(), Some("AXTable" | "AXOutline" | "AXList" | "AXBrowser")) && container.settable("AXSelectedRows") {
+                // SAFETY: one live AXUIElement, retained by the array (kCFTypeArrayCallBacks) and released with it.
+                let rows: CFArray<CFType> = unsafe {
+                    let values = [row.0 as *const c_void];
+                    let array = core_foundation::array::CFArrayCreate(ptr::null(), values.as_ptr(), 1, &core_foundation::array::kCFTypeArrayCallBacks);
+                    CFArray::wrap_under_create_rule(array)
+                };
+                return match container.set("AXSelectedRows", &rows.as_CFType()) {
+                    e if e == kAXErrorSuccess => Ok(()),
+                    e => Err(ax_error(e, "select that row")),
+                };
+            }
+            current = container.element("AXParent");
+        }
+        Err(UiaError::NotPossible("That row cannot be selected through Accessibility.".into()))
+    }
+
     fn reduce_motion(&self) -> bool {
         // The Accessibility setting "Reduce motion", as System Settings keeps it.
         let key = CFString::new("reduceMotion");
@@ -1423,6 +1453,9 @@ const OTHER_DOWN: u32 = 25;
 const OTHER_UP: u32 = 26;
 /// `kCGMouseEventClickState`: 1 for a click, 2 for the second click of a double click.
 const FIELD_CLICK_STATE: u32 = 1;
+/// Modifier flags Flow's next pointer events carry (`Platform::hold_modifiers`): a shift-click or a
+/// command-click in the app, with nothing pressed on the person's keyboard.
+static HELD_MODIFIERS: AtomicU64 = AtomicU64::new(0);
 
 /// Posts one pointer event to app `pid` only, tagged as FlowShip's own. Flow acts with its own cursor:
 /// nothing goes in at the HID level, so the person's pointer never moves.
@@ -1474,6 +1507,10 @@ fn post_pointer(event: &super::pointer::PointerEvent, pid: Option<i32>) -> Resul
         }
         if let PointerEvent::Down { count, .. } | PointerEvent::Up { count, .. } = *event {
             CGEventSetIntegerValueField(made, FIELD_CLICK_STATE, i64::from(count));
+        }
+        let held = HELD_MODIFIERS.load(Ordering::SeqCst);
+        if held != 0 {
+            CGEventSetFlags(made, held);
         }
         CGEventSetIntegerValueField(made, FIELD_SOURCE_USER_DATA, SYNTHETIC_EVENT_TAG);
         CGEventPostToPid(pid, made);

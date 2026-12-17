@@ -46,6 +46,11 @@
 //! by short timeouts); async callers run them on a blocking thread.
 
 mod keys;
+pub mod locate;
+/// The modifier flags a held key adds to Flow's own events (a shift-click, a command-click).
+pub mod keys_flags {
+    pub use super::keys::{COMMAND, CONTROL, OPTION, SHIFT};
+}
 pub mod perceive;
 pub mod pointer;
 mod registry;
@@ -287,6 +292,15 @@ pub trait Platform: Send + Sync + 'static {
     fn reduce_motion(&self) -> bool {
         false
     }
+    /// Selects a row of a table, an outline or a source list (a sidebar) the system's way: the
+    /// row's own selected state, else its table's selected rows. Rows select; they do not press.
+    fn select(&self, _row: &Self::Handle) -> Result<(), UiaError> {
+        Err(UiaError::NotPossible("Flow cannot select rows this way on this system.".into()))
+    }
+    /// Modifier keys (`keys::COMMAND`, `keys::SHIFT`, ...) held for the pointer events Flow posts
+    /// next, for a shift-click or a command-click; 0 lets them go. Only Flow's own events carry
+    /// them: nothing is pressed on the person's keyboard.
+    fn hold_modifiers(&self, _flags: u64) {}
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -1312,6 +1326,21 @@ pub fn role_matches(query: &str, plain: &str, ax_role: &str) -> bool {
     let compact = q.replace(' ', "");
     let ax = ax_role.to_lowercase();
     q == plain || compact == ax || compact == ax.trim_start_matches("ax") || plain.ends_with(&format!(" {q}")) || plain == q.trim_end_matches('s')
+}
+
+/// The element has a press of its own (AXPress, or AXPick or AXConfirm where that is how it is pressed).
+fn has_press(info: &Info) -> bool {
+    info.actions.iter().any(|a| matches!(a.as_str(), "AXPress" | "AXPick" | "AXConfirm"))
+}
+
+/// A row of a table, an outline or a source list.
+fn is_row(info: &Info) -> bool {
+    info.role == "AXRow" || info.subrole == "AXOutlineRow" || info.subrole == "AXTableRow"
+}
+
+/// A row, a cell, or an outline item: what selects when clicked.
+fn row_like(info: &Info) -> bool {
+    is_row(info) || info.role == "AXCell"
 }
 
 /// What callers may do with an element.
@@ -2506,7 +2535,9 @@ impl<P: Platform> Uia<P> {
                     });
                 }
                 let person = if takes_text(&info) && matches!(action.as_str(), "confirm" | "cancel") { self.persons_field(&app, &handle, &info, Would::Keys) } else { None };
-                UiTarget { action: if action == "press" { String::new() } else { action.clone() }, person, ..from(&handle, &info, &app) }
+                // Selecting or opening a row is judged as pressing it.
+                let judged = if matches!(action.as_str(), "press" | "select" | "open") { String::new() } else { action.clone() };
+                UiTarget { action: judged, person, ..from(&handle, &info, &app) }
             }
             Act::SetValue { element, value } => {
                 let (handle, info, app) = self.resolve(element)?;
@@ -2708,6 +2739,19 @@ impl<P: Platform> Uia<P> {
                 // another name and would send what is in the field.
                 if action == "focus" || (matches!(action.as_str(), "press" | "") && takes_text(&info)) {
                     return self.focus_step(&handle, &info, &app, permit, &stopped, client);
+                }
+                // Rows and cells of tables, outlines and sidebars select; they have no press. A plain
+                // press on one selects it (never show_menu), and "open" opens it as a double click does.
+                let plain = matches!(action.as_str(), "press" | "");
+                if action == "select" || action == "open" || (plain && self.press_selects(&handle, &info)) {
+                    permit.check()?;
+                    return self.select_step(&handle, &info, &app, action == "open", &stopped, client);
+                }
+                // Something with no press of its own (a picture, a label, a custom control): a click
+                // at its centre with Flow's own cursor, to that app only, as a person would click it.
+                if plain && !has_press(&info) && info.frame.is_some() {
+                    permit.check()?;
+                    return self.click_centre(&info, &app, &stopped, client);
                 }
                 permit.check()?;
                 let ax = self.press_action(&info, action)?;
@@ -3195,6 +3239,116 @@ impl<P: Platform> Uia<P> {
         Ok(())
     }
 
+    /// A plain press on this element selects: a row, a cell or an outline item, or a label or
+    /// picture inside a row, when it has no press of its own.
+    fn press_selects(&self, handle: &P::Handle, info: &Info) -> bool {
+        if has_press(info) {
+            return false;
+        }
+        row_like(info) || (matches!(info.role.as_str(), "AXStaticText" | "AXImage" | "AXGroup" | "AXTextField") && !info.value_settable && self.row_of(handle, info).is_some())
+    }
+
+    /// The row an element is in: itself, or the first row above it (a cell, or the text in a cell).
+    fn row_of(&self, handle: &P::Handle, info: &Info) -> Option<(P::Handle, Info)> {
+        if is_row(info) {
+            return Some((handle.clone(), info.clone()));
+        }
+        let mut current = handle.clone();
+        for _ in 0..4 {
+            current = self.platform.parent(&current)?;
+            let up = self.platform.read(&current)?;
+            if is_row(&up) {
+                return Some((current, up));
+            }
+            if matches!(up.role.as_str(), "AXTable" | "AXOutline" | "AXList" | "AXWindow" | "AXScrollArea") {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Selects a row (or the row a cell or its text is in), and opens it when `open`: the row's
+    /// selected state, else its table's selected rows, else a click at its centre with Flow's own
+    /// cursor (to that app only); opening is AXOpen, else a double click there. Checks that it took.
+    fn select_step(&self, handle: &P::Handle, info: &Info, app: &AppRef, open: bool, stopped: &dyn Fn() -> bool, client: Option<&str>) -> Result<Acted, UiaError> {
+        let what = quoted(&label_of(info), &plain_role(&info.role, &info.subrole));
+        if !info.enabled {
+            return Err(UiaError::NotPossible(format!("{what} is turned off right now.")));
+        }
+        let (row, row_info) = self.row_of(handle, info).unwrap_or_else(|| (handle.clone(), info.clone()));
+        if self.mode() == Mode::Ghost {
+            // Selecting changes what the window shows: like a pop-up, it waits while the user works there.
+            self.ghost_gate(app, stopped)?;
+            self.ghost_same_window(app, handle)?;
+        }
+        self.bring_forward(app);
+        let shown = if row_info.frame.is_some() { &row_info } else { info };
+        self.point_at(shown, &format!("{} {what}", if open { "Opening" } else { "Selecting" }), CursorAction::Click, client, app.pid);
+        if stopped() {
+            return Err(UiaError::Stopped);
+        }
+        let at = row_info.frame.or(info.frame).map(center);
+        let mut clicked = false;
+        if !row_info.selected {
+            let took = self.platform.select(&row).is_ok() && self.platform.read(&row).is_some_and(|i| i.selected);
+            if !took {
+                let at = at.ok_or_else(|| UiaError::NotPossible(format!("Flow could not select {what}, and it has no place on screen to click.")))?;
+                self.click_events(at, 1, app.pid, stopped)?;
+                clicked = true;
+            }
+        }
+        if open {
+            let has = |i: &Info| i.actions.iter().any(|a| a == "AXOpen");
+            if has(info) {
+                self.platform.perform(handle, "AXOpen")?;
+            } else if has(&row_info) {
+                self.platform.perform(&row, "AXOpen")?;
+            } else {
+                let at = at.ok_or_else(|| UiaError::NotPossible(format!("Flow could not open {what}: it has no place on screen to double-click.")))?;
+                self.click_events(at, 2, app.pid, stopped)?;
+            }
+            return Ok(self.done(format!("Opened {what} in {}.", app.name), None));
+        }
+        let message = match self.platform.read(&row).map(|i| i.selected) {
+            Some(true) if row_info.selected => format!("{what} was already selected in {}.", app.name),
+            Some(true) => format!("Selected {what} in {}.", app.name),
+            Some(false) => format!("Clicked {what} in {}, but it does not show as selected; read the screen to see what it shows.", app.name),
+            None => format!("Clicked {what} in {}.", app.name),
+        };
+        Ok(self.done(message, clicked.then_some("pointer")))
+    }
+
+    /// A click at an element's centre with Flow's own cursor, for what has no press of its own.
+    fn click_centre(&self, info: &Info, app: &AppRef, stopped: &dyn Fn() -> bool, client: Option<&str>) -> Result<Acted, UiaError> {
+        let what = quoted(&label_of(info), &plain_role(&info.role, &info.subrole));
+        if !info.enabled {
+            return Err(UiaError::NotPossible(format!("{what} is turned off right now.")));
+        }
+        let at = info.frame.map(center).ok_or_else(|| UiaError::NotPossible(format!("{what} has no place on screen to click.")))?;
+        if self.mode() == Mode::Ghost {
+            self.ghost_gate(app, stopped)?;
+        }
+        self.bring_forward(app);
+        self.point_at(info, &format!("Clicking {what}"), CursorAction::Click, client, app.pid);
+        if stopped() {
+            return Err(UiaError::Stopped);
+        }
+        self.click_events(at, 1, app.pid, stopped)?;
+        Ok(self.done(format!("Clicked {what} in {}.", app.name), Some("pointer")))
+    }
+
+    /// Posts a click (`count` 2 for a double click) at `at` to app `pid` only: Flow's own events.
+    fn click_events(&self, at: (f64, f64), count: u8, pid: i32, stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
+        for event in pointer::events(&pointer::PointerAct::Click { at, button: pointer::Button::Left, count }) {
+            if stopped() {
+                return Err(UiaError::Stopped);
+            }
+            self.platform.pointer(&event, Some(pid))?;
+            std::thread::sleep(event.pause_after());
+        }
+        Ok(())
+    }
+
     /// The accessibility action for a press: the one asked for, or AXPick or
     /// AXConfirm where that is how the element is pressed.
     fn press_action(&self, info: &Info, action: &str) -> Result<&'static str, UiaError> {
@@ -3295,6 +3449,12 @@ impl<P: Platform> Uia<P> {
 
     /// The window frame and process an outline of `app` would read, and the
     /// frame of `element` if one is named, for capturing it.
+    /// An element's current role, value and frame by id (set_slider reads the value it reached).
+    pub fn element_info(&self, id: &str) -> Result<Info, UiaError> {
+        self.ready()?;
+        Ok(self.resolve(id)?.1)
+    }
+
     pub fn capture_target(&self, app: Option<&str>, element: Option<&str>) -> Result<(AppRef, WindowRef, Option<Frame>), UiaError> {
         self.ready()?;
         if let Some(id) = element {
@@ -3679,6 +3839,12 @@ impl UiaState {
     /// `look` with the picture at most `max_edge` pixels on its long side (a screen task asks for
     /// the window picture's size, so its pixels are the pointer tools' coordinates).
     pub async fn look_sized(&self, app: Option<String>, element: Option<String>, ocr: bool, max_edge: u32) -> Result<serde_json::Value, UiaError> {
+        self.look_with(app, element, None, ocr, max_edge, serde_json::json!({})).await
+    }
+
+    /// `look_sized` of `area` (screen points) when given, else of the element or the window, with
+    /// more of the engine's options in `extra` (`gray`, `ocrLevel`, `grid`: Flow's zoom and locate).
+    pub async fn look_with(&self, app: Option<String>, element: Option<String>, area: Option<Frame>, ocr: bool, max_edge: u32, extra: serde_json::Value) -> Result<serde_json::Value, UiaError> {
         let uia = self.uia.clone();
         let (app_ref, window, region) =
             tauri::async_runtime::spawn_blocking(move || uia.capture_target(app.as_deref(), element.as_deref())).await.map_err(|_| UiaError::Failed("Reading the window failed.".into()))??;
@@ -3701,7 +3867,11 @@ impl UiaState {
         if !ok {
             return Err(UiaError::NoScreenRecording);
         }
-        let params = serde_json::json!({ "pid": app_ref.pid, "frame": window.frame, "region": region, "ocr": ocr, "maxEdge": max_edge.max(64) });
+        let region = area.or(region);
+        let mut params = serde_json::json!({ "pid": app_ref.pid, "frame": window.frame, "region": region, "ocr": ocr, "maxEdge": max_edge.max(64) });
+        if let (Some(p), Some(more)) = (params.as_object_mut(), extra.as_object()) {
+            p.extend(more.clone());
+        }
         let mut result = state.engine.request("screen.look", params, Duration::from_secs(15)).await.map_err(|e| match e.code() {
             "screen_permission" => UiaError::NoScreenRecording,
             "window_not_found" => UiaError::NotFound("That window is not on screen.".into()),
