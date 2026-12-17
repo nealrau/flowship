@@ -77,6 +77,7 @@ impl AgentState {
         let run_overlay = overlay.clone();
         let screen_app = app.clone();
         let say_app = app.clone();
+        let visual_app = app.clone();
         let hooks = Hooks {
             emit: Arc::new(move |plan: &AgentPlan| {
                 if let Err(e) = plan_app.emit("agent-plan", plan) {
@@ -90,6 +91,8 @@ impl AgentState {
                 // Watch mode for the whole task, not only during each action.
                 crate::escape::set_agent(visual.active || run_overlay.working_in_watch());
                 run_overlay.apply(visual);
+                // A new app is a moment for spoken progress, when it is on.
+                crate::converse::visual(&visual_app, visual);
             }),
             screen: Arc::new(move || overlay::main_screen(&screen_app)),
             say: Arc::new(move |plan_id: &str, reply: &str| crate::voice::say_reply(&say_app, plan_id, reply)),

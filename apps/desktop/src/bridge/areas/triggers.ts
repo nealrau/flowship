@@ -200,6 +200,8 @@ export function resetBindings(): BindingSetting[] {
 export interface MicState {
   dictation: boolean;
   listening: boolean;
+  /** Flow listens to the person while it works on a task. */
+  task: boolean;
 }
 
 /** Events this area sends to the webviews: name to payload. */
@@ -245,7 +247,7 @@ export function triggerMock(_emit: <K extends keyof TriggerEvents>(event: K, pay
     async micState() {
       const { bridge } = await import('../index');
       const settings = await bridge.settings.get();
-      return { dictation: false, listening: settings.triggers.listen };
+      return { dictation: false, listening: settings.triggers.listen, task: false };
     },
     async availability() {
       return { available: true, reason: null };

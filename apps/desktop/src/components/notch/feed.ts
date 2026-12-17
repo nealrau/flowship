@@ -11,6 +11,7 @@
  */
 import type { AgentPlan, AgentTaskEvent, AgentVisual, AgentWorking, BubbleState, SpeechState } from '@/bridge/types';
 import type { GhostApp, GhostWait } from '@/bridge/areas/ghost';
+import { converseIdle, type ConverseState, type NotchHint } from '@/bridge/areas/converse';
 import { indicatorText } from '@/components/ghost-indicator';
 import { FLOW } from '@/routes/main/agent/flow';
 import type { NotchSignals } from './machine';
@@ -74,6 +75,10 @@ export interface NotchFeed {
   tasks: NotchTask[];
   /** The last task's end, while it shows. */
   result: NotchResult | null;
+  /** Flow listening to the person during a task, and pausing for them (src-tauri converse.rs). */
+  converse: ConverseState;
+  /** A short line for a moment ("Press Esc again to stop"), and until when (milliseconds since 1970). */
+  hint: { text: string; until: number } | null;
   seq: number;
 }
 
@@ -89,6 +94,8 @@ export const emptyFeed: NotchFeed = {
   echo: null,
   tasks: [],
   result: null,
+  converse: converseIdle,
+  hint: null,
   seq: 0,
 };
 
@@ -104,6 +111,8 @@ export type FeedEvent = (
   | { type: 'task'; event: AgentTaskEvent }
   /** The person typed a request or a note here. */
   | { type: 'asked'; text: string; note: boolean }
+  | { type: 'converse'; state: ConverseState }
+  | { type: 'hint'; hint: NotchHint }
 ) & { at?: number };
 
 const trim = (chat: ChatEntry[]) => (chat.length > CHAT_KEEP ? chat.slice(chat.length - CHAT_KEEP) : chat);
@@ -293,12 +302,39 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
       }
       return { ...feed, chat, planId: feed.planId ?? e.planId, seq };
     }
+    case 'converse':
+      return { ...feed, converse: event.state, seq };
+    case 'hint':
+      return { ...feed, hint: { text: event.hint.text, until: (event.at ?? Date.now()) + event.hint.ms }, seq };
     case 'asked': {
       const text = event.text.trim();
       if (!text) return feed;
       return { ...feed, chat: put(feed.chat, { kind: 'you', key: `asked-${seq}`, text }), echo: event.note ? feed.echo : text, seq };
     }
   }
+}
+
+/** The hint, while it shows at `now`. */
+export function hintAt(feed: NotchFeed, now: number): string | null {
+  return feed.hint && now < feed.hint.until ? feed.hint.text : null;
+}
+
+/** Why Flow waits for the person, in a line, or null. */
+export function pausedLine(feed: NotchFeed): string | null {
+  if (!feed.converse.on && !feed.converse.paused) return null;
+  if (feed.converse.paused === 'input') return "Paused: you're using the Mac";
+  if (feed.converse.paused === 'voice') return `Paused: ${FLOW} waits until you say go on`;
+  return null;
+}
+
+/** What the card's line says first: a hint, then a pause, then the person's own words, else null (Flow's words). */
+export function cardLine(feed: NotchFeed, now: number): string | null {
+  const hint = hintAt(feed, now);
+  if (hint) return hint;
+  const paused = pausedLine(feed);
+  if (paused) return paused;
+  if (feed.converse.heard) return `You: ${feed.converse.heard}`;
+  return null;
 }
 
 /** The three signals the activity is read from. */

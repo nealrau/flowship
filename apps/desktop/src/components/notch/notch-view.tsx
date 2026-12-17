@@ -6,8 +6,10 @@
  * - Closed and idle: the camera housing itself on a Mac with a notch, a small
  *   lip on a display without one.
  * - Closed with something to show: wings beside the camera. Listening: the
- *   microphone and its level. Speaking: Flow's voice. Working: a spinner, the
- *   app Flow uses, and a short line under the camera on what it is doing.
+ *   microphone and its level. Speaking: Flow's voice. Working: a spinner (the
+ *   microphone's level instead while Flow listens to the person during the
+ *   task), the app Flow uses, and a short line under the camera on what it is
+ *   doing, or why it is paused, or what the person just said to it.
  * - Open (the pointer is on it): the panel, with what Flow is doing, the chat
  *   (the Agent conversation and the task's steps) and a field to type to Flow.
  *
@@ -32,7 +34,7 @@ import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from '@/routes/main/agent/flow';
 import { WING, outlineOf, outlinePath, type NotchActivity, type NotchLayout, type NotchVariant, type Outline } from './geometry';
 import { ShapeMotion, type MotionReport } from './motion';
-import { ownWork, workLine, workSentence, type ChatEntry, type NotchFeed, type NotchResult, type NotchTask } from './feed';
+import { cardLine, ownWork, pausedLine, workLine, workSentence, type ChatEntry, type NotchFeed, type NotchResult, type NotchTask } from './feed';
 import type { NotchDisplay } from './machine';
 
 export interface NotchFieldProps {
@@ -82,6 +84,14 @@ export interface NotchViewProps {
   onStop: () => void;
   onUseNow: () => void;
   onQuiet: () => void;
+  /** The microphone's level while Flow listens during a task (src-tauri converse.rs). */
+  listenLevel?: () => number;
+  /** Resume after a pause for the person. */
+  onResume?: () => void;
+  /** The mic toggle while Flow listens during a task. */
+  onMute?: (muted: boolean) => void;
+  /** Now, in milliseconds since 1970, for the hint's moment. */
+  now?: number;
   reduced?: boolean;
   /** The preview's frozen frame (/fade-preview): the wings' opacity there, from the shared timing (agent-fade.ts). */
   frozenOpacity?: number;
@@ -96,7 +106,7 @@ const NOTCH_VARS = {
 export function statusWord(activity: NotchActivity, feed: NotchFeed): string {
   if (activity === 'listening') return feed.bubble === 'processing' ? 'Writing' : 'Listening';
   if (activity === 'speaking') return 'Speaking';
-  if (activity === 'working') return feed.wait.active ? 'Waiting' : 'Working';
+  if (activity === 'working') return feed.converse.paused ? 'Paused' : feed.wait.active ? 'Waiting' : 'Working';
   return 'Ready';
 }
 
@@ -215,12 +225,13 @@ export function NotchView(props: NotchViewProps) {
 /** The status chip on the card. */
 export function chipOf(task: NotchTask | undefined, result: NotchResult | null | undefined, feed: NotchFeed): string {
   if (result) return result.ok ? 'Done' : 'Stopped';
+  if (feed.converse.paused) return 'Paused';
   if (feed.wait.active || task?.status === 'waiting') return 'Waiting';
   return 'Running';
 }
 
 function Compact(props: NotchViewProps & { shown: boolean }) {
-  const { compact, feed, activity, micLevel, voiceLevel, shown, reduced, display, result } = props;
+  const { compact, feed, activity, micLevel, voiceLevel, shown, reduced, display, result, listenLevel } = props;
   const { shape, band } = compact;
   const app = feed.wait.active ? feed.wait.app : feed.app.app;
   const appId = (feed.wait.active ? feed.wait.appId : feed.app.appId) ?? '';
@@ -234,12 +245,24 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
     left = <PixelIcon name="sound-on" />;
     right = <Waveform level={voiceLevel} className="h-4 w-[26px]" label={`${FLOW} is speaking`} reducedMotion={reduced} />;
   } else if (card) {
-    left = result ? <PixelIcon name={result.ok ? 'check' : 'stop'} title={result.ok ? 'Done' : 'Stopped'} /> : <PixelSpinner label={`${FLOW} is working`} />;
+    // While Flow listens to the person during the task, the left wing is the microphone's level (or the mic, off).
+    const listening = feed.converse.on && feed.converse.listening && !feed.converse.muted;
+    left = result ? (
+      <PixelIcon name={result.ok ? 'check' : 'stop'} title={result.ok ? 'Done' : 'Stopped'} />
+    ) : feed.converse.paused ? (
+      <PixelIcon name="pause" title="Paused" />
+    ) : listening && listenLevel ? (
+      <Waveform level={listenLevel} className="h-4 w-[26px]" label={`${FLOW} is listening to you`} reducedMotion={reduced} />
+    ) : feed.converse.on && feed.converse.muted ? (
+      <PixelIcon name="mic-off" title="Microphone off" />
+    ) : (
+      <PixelSpinner label={`${FLOW} is working`} />
+    );
     right = app ? <PixelIcon name={appIconFor(appId, app)} title={app} /> : <PixelIcon name={feed.work.mode === 'ghost' ? 'mode-ghost' : 'agent'} />;
   }
   const task = result ? feed.tasks.find((t) => t.planId === result.planId) : (feed.tasks.find((t) => t.planId === feed.work.planId) ?? feed.tasks.find((t) => t.status === 'running' || t.status === 'waiting'));
   const title = result?.title ?? (feed.client ? `${feed.client} is using ${FLOW}` : (task?.title ?? `${FLOW} is working`));
-  const words = result ? result.text : (task?.words?.trim() || workLine(feed));
+  const words = result ? result.text : (cardLine(feed, props.now ?? Date.now()) ?? (task?.words?.trim() || workLine(feed)));
   const progress = !result && task && task.total > 0 ? Math.min(1, task.done / task.total) : null;
   const fade = useFade('notch', shown, Boolean(reduced));
   const frozen = props.frozenOpacity;
@@ -305,6 +328,11 @@ function Panel(props: NotchViewProps) {
   const side = Math.max(0, (shape.width - gap) / 2);
   const working = activity === 'working' || ownWork(feed) || Boolean(feed.client);
   const speaking = feed.speaking;
+  const converse = feed.converse;
+  const paused = pausedLine(feed);
+  const hint = props.now !== undefined && feed.hint && props.now < feed.hint.until ? feed.hint.text : null;
+  // Under the status: why Flow waits, the hint where the line above does not carry it, or the person's last words.
+  const converseLine = paused ?? (feed.work.mode !== 'watch' ? hint : null) ?? (converse.heard ? `You: ${converse.heard}` : null);
   return (
     <div
       className={cn('absolute top-0 left-1/2', !open && 'pointer-events-none')}
@@ -348,8 +376,20 @@ function Panel(props: NotchViewProps) {
             <p className="flex min-w-0 items-center gap-1.5 text-[13px] leading-5">
               {feed.app.app || feed.wait.app ? <PixelIcon name={appIconFor((feed.wait.active ? feed.wait.appId : feed.app.appId) ?? '', (feed.wait.active ? feed.wait.app : feed.app.app) ?? '')} className="shrink-0" /> : null}
               <span className="min-w-0 truncate">{workSentence(feed)}</span>
-              {feed.work.mode === 'watch' && ownWork(feed) && <span className="shrink-0 text-white/55">Press Esc to stop</span>}
+              {feed.work.mode === 'watch' && ownWork(feed) && <span className="shrink-0 text-white/55">{hint ?? 'Press Esc twice to stop'}</span>}
             </p>
+            {converseLine && (
+              <p className="flex min-w-0 items-center gap-2" data-notch-converse>
+                <span role="status" className="min-w-0 flex-1 truncate text-[12px] leading-4 text-white/75">
+                  {converseLine}
+                </span>
+                {converse.paused && open && props.onResume && (
+                  <NotchButton icon="play" label={`Let ${FLOW} go on now`} onClick={props.onResume}>
+                    Resume
+                  </NotchButton>
+                )}
+              </p>
+            )}
             {feed.wait.active && open && (
               <span className="flex">
                 <NotchButton label={`Let ${FLOW} use ${feed.wait.app ?? 'it'} now`} onClick={props.onUseNow}>
@@ -367,7 +407,15 @@ function Panel(props: NotchViewProps) {
         )}
         <Tasks tasks={feed.tasks} current={feed.work.active ? (feed.work.planId ?? null) : null} />
         <Chat entries={feed.chat} open={open} hint={!working && feed.tasks.length === 0} />
-        <Field {...field} open={open} />
+        {/* The mic toggle sits beside the field, where you talk to Flow: the band has room for Quiet and Stop only. */}
+        <div className="flex shrink-0 items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <Field {...field} open={open} />
+          </div>
+          {working && open && converse.on && props.onMute && (
+            <NotchButton icon={converse.muted ? 'mic-off' : 'mic'} label={converse.muted ? `Let ${FLOW} hear you again` : `Stop ${FLOW} listening`} pressed={converse.muted} onClick={() => props.onMute?.(!converse.muted)} />
+          )}
+        </div>
       </div>
     </div>
   );
@@ -493,10 +541,12 @@ function NotchButton({
   disabled,
   type = 'button',
   keys,
+  pressed,
 }: {
   icon?: Parameters<typeof PixelIcon>[0]['name'];
   label: string;
-  children: ReactNode;
+  children?: ReactNode;
+  pressed?: boolean;
   onClick?: () => void;
   disabled?: boolean;
   type?: 'button' | 'submit';
@@ -507,6 +557,7 @@ function NotchButton({
       type={type}
       aria-label={label}
       aria-keyshortcuts={keys}
+      aria-pressed={pressed}
       title={label}
       disabled={disabled}
       onClick={onClick}

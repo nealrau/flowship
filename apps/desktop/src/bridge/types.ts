@@ -7,6 +7,7 @@
 
 import type { BrowserBridge, BrowserEvents, BrowserSettings } from './areas/browser';
 import type { BuddyBridge, BuddyEvents, BuddySettings } from './areas/buddies';
+import type { ConverseBridge, ConverseEvents } from './areas/converse';
 import type { DeviceBridge, DeviceEvents, DeviceSettings } from './areas/device';
 import type { GhostBridge, GhostEvents, GhostSettings } from './areas/ghost';
 import type { PlanBridge, PlanEvents, PlanSettings } from './areas/plan';
@@ -204,6 +205,10 @@ export interface Settings {
   mcpPermission: AgentPermission;
   /** Agent says its replies out loud. Replies are always shown on screen as text too. */
   speakReplies: boolean;
+  /** While Flow works on a task it keeps listening: what you say is a note to the task; "stop", "wait" and "go on" act at once. On by default. */
+  agentListenDuringTasks: boolean;
+  /** Flow says a short word on how a task is going at a few moments. Off by default. */
+  agentSpokenProgress: boolean;
   /** Voice id from voice.list(). */
   agentVoice: string;
   /** The chosen voice's pace, 0.8 to 1.6, as earlier builds read it. Each voice's own tuning is in `voices`. */
@@ -581,7 +586,7 @@ export type AgentTaskEvent =
 
 /* ---------- Events pushed from native ---------- */
 
-export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents {
+export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents, ConverseEvents {
   bubble: BubbleSnapshot;
   /** The popup's own snapshot, with the live transcript's stages; only the popup listens (the others get "bubble" without them). */
   'bubble-popup': BubbleSnapshot;
@@ -774,6 +779,8 @@ export interface Bridge {
   /* Flow upgrade areas: one file per area under ./areas (docs/flow-upgrade/contracts.md). */
   triggers: TriggerBridge;
   ghost: GhostBridge;
+  /** Talking to Flow while it works, and pausing it (src-tauri converse.rs). */
+  converse: ConverseBridge;
   providers: ProviderBridge;
   buddies: BuddyBridge;
   plan: PlanBridge;

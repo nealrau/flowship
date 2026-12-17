@@ -13,7 +13,7 @@ import { MainContext } from '../context';
 import { FLOW } from './flow';
 
 export const EXECUTION_LINE: Record<AgentExecution, string> = {
-  watch: `Watch: apps come forward, ${FLOW}'s cursor shows each step, and a yellow ring marks the screen. Press Esc to stop.`,
+  watch: `Watch: apps come forward, ${FLOW}'s cursor shows each step, and a yellow ring marks the screen. Press Esc twice to stop, or move the mouse to pause it.`,
   ghost: `Ghost: steps run in the background while you keep working. ${FLOW}'s own cursor shows where it is; your mouse and keyboard stay yours.`,
 };
 

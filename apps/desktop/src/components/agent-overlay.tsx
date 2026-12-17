@@ -1008,7 +1008,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
                       ? `${FLOW} is working: ${label}.`
                       : `${FLOW} is working.`}
               </span>
-              {watch && <span className="shrink-0">Press Esc to stop</span>}
+              {watch && <span className="shrink-0">Press Esc twice to stop</span>}
             </p>
             {ownWork && !noteOpen && (
               <Button

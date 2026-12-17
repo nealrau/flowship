@@ -7,6 +7,7 @@ pub mod agent;
 pub mod approvals;
 pub mod bindings;
 pub mod buddies;
+pub mod converse;
 pub mod device;
 pub mod dictation;
 pub mod diff;

@@ -6,7 +6,7 @@ Flow can work in two ways, and it can ask your OK in one place. This page says w
 
 Choose how Flow works in Settings, Agent.
 
-- **Watch.** Apps come forward, Flow's cursor shows each step, and a yellow ring marks the screen. Press Esc to stop.
+- **Watch.** Apps come forward, Flow's cursor shows each step, and a yellow ring marks the screen. Press Esc twice to stop; moving the mouse or typing pauses Flow until you stop.
 - **Ghost.** Steps run in the background while you keep working. Your mouse and keyboard stay yours. The only sign on screen is the notch at the top of the screen. It says that Flow is working and in which app.
 
 ## The notch
