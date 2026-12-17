@@ -29,12 +29,27 @@ export {
   type MarkRows,
 } from './app-icon';
 export {
+  FlowActionSprite,
   FlowCursor,
+  flowActionFrameIndex,
+  flowActionHotspot,
+  flowActionPaths,
   flowCursorFrameIndex,
   flowCursorHotspot,
   flowCursorPaths,
+  type FlowActionSpriteProps,
   type FlowCursorProps,
 } from './FlowCursor';
+export {
+  FLOW_ACTION_LOOP_MS,
+  FLOW_ACTION_ONE_SHOT_MS,
+  flowActionSpriteMs,
+  flowActionSpriteNames,
+  flowActionSprites,
+  type FlowActionSprite as FlowActionSpriteData,
+  type FlowActionSpriteName,
+} from './cursor-actions';
+export { FLOW_ACTION_KINDS, flowActionKind, flowActionOfCursor, flowActions, type FlowAction, type FlowActionKind } from './flow-actions';
 export {
   FLOW_CURSOR_FRAME_COUNTS,
   FLOW_CURSOR_HOTSPOT,

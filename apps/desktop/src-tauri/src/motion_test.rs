@@ -113,6 +113,7 @@ fn show(app: &AppHandle, plan: &Move) {
             x: plan.to.0,
             y: plan.to.1,
             action: crate::agent::CursorAction::Point,
+            kind: None,
             glide: Some(crate::agent::Glide { from_x: plan.from.0, from_y: plan.from.1, ms: plan.ms, started_at: epoch_ms(), carry_x: plan.v0.0 * plan.ms, carry_y: plan.v0.1 * plan.ms }),
         }),
         ..crate::agent::AgentVisual::off(crate::agent::Mode::Watch)

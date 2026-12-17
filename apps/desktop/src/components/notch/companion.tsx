@@ -15,7 +15,9 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { bridge } from '@/bridge';
 import { cn } from '@ui/components/cn';
 import { FrameLayer } from '@ui/components/pixel';
-import { PixelIcon } from '@ui/icons/PixelIcon';
+import { PixelIcon, type IconName } from '@ui/icons/PixelIcon';
+import { flowActions } from '@ui/icons/flow-actions';
+import { useStepAction } from '../flow-action';
 import { FadeBox } from '../fade';
 import { RichText } from '../rich-text';
 
@@ -70,6 +72,8 @@ export function Companion({ hidden, reduced }: { hidden: boolean; reduced: boole
   const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null);
   const [pointing, setPointing] = useState<{ x: number; y: number; width: number; height: number; label: string } | null>(null);
   const [flying, setFlying] = useState(false);
+  // What Flow is doing in the background (Ghost mode): its action's icon goes in the bubble beside the working line.
+  const step = useStepAction();
 
   useEffect(() => {
     const offs = [
@@ -128,24 +132,42 @@ export function Companion({ hidden, reduced }: { hidden: boolean; reduced: boole
   const at = shown && !hidden ? markAt(pointer, pointing, overlayOrigin()) : null;
   const on = at !== null;
   const bubble = pointing?.label || said || line;
-  const last = useRef<{ at: { x: number; y: number }; bubble: string | null; pointing: boolean }>({ at: { x: -64, y: -64 }, bubble: null, pointing: false });
+  const icon = bubble && bubble === line && !pointing && !said && step.kind ? flowActions[step.kind].icon : null;
+  const last = useRef<{ at: { x: number; y: number }; bubble: string | null; pointing: boolean; icon: IconName | null }>({ at: { x: -64, y: -64 }, bubble: null, pointing: false, icon: null });
   // The first frame back on: the mark jumps to the pointer (it is still see-through) instead of gliding from where it went off.
   const wasOn = useRef(false);
   const jump = on && !wasOn.current;
   useEffect(() => {
     wasOn.current = on;
   }, [on]);
-  if (at) last.current = { at, bubble, pointing: Boolean(pointing) };
-  const shownNow = on ? { at, bubble, pointing: Boolean(pointing) } : last.current;
+  if (at) last.current = { at, bubble, pointing: Boolean(pointing), icon };
+  const shownNow = on ? { at, bubble, pointing: Boolean(pointing), icon } : last.current;
   return (
     <FadeBox part="companion" on={on} reduced={reduced} keep>
-      <CompanionMark at={shownNow.at} bubble={shownNow.bubble} pointing={shownNow.pointing} flying={flying} reduced={reduced || jump || !on} />
+      <CompanionMark at={shownNow.at} bubble={shownNow.bubble} icon={shownNow.icon} pointing={shownNow.pointing} flying={flying} reduced={reduced || jump || !on} />
     </FadeBox>
   );
 }
 
 /** The mark and its bubble at a place on the overlay (also drawn by the preview route). */
-export function CompanionMark({ at, bubble, pointing, flying, reduced, fixed = true }: { at: { x: number; y: number }; bubble: string | null; pointing: boolean; flying: boolean; reduced: boolean; fixed?: boolean }) {
+export function CompanionMark({
+  at,
+  bubble,
+  icon = null,
+  pointing,
+  flying,
+  reduced,
+  fixed = true,
+}: {
+  at: { x: number; y: number };
+  bubble: string | null;
+  /** The icon of what Flow is doing, beside the bubble's line (flow-actions.ts). */
+  icon?: IconName | null;
+  pointing: boolean;
+  flying: boolean;
+  reduced: boolean;
+  fixed?: boolean;
+}) {
   // Following the pointer: a short glide that smooths the moves. A flight: eased, a little longer.
   const transition = reduced ? 'none' : flying ? `transform ${FLIGHT_MS}ms cubic-bezier(0.22, 0.8, 0.24, 1)` : 'transform 90ms linear';
   const style: CSSProperties = { transform: `translate3d(${at.x}px, ${at.y}px, 0)`, transition };
@@ -157,8 +179,15 @@ export function CompanionMark({ at, bubble, pointing, flying, reduced, fixed = t
       {bubble && (
         <div className={cn('absolute top-0 isolate max-w-[260px] px-2 py-1 text-[13px] leading-5 text-ink')} style={{ left: MARK + 6 }} data-companion-bubble>
           <FrameLayer shadow className="[--frame-fill:var(--paper)]" />
-          <p className="line-clamp-2 w-max max-w-[244px]">
-            <RichText key={bubble} text={bubble} inline reveal />
+          <p className={cn('w-max max-w-[244px]', icon ? 'flex items-start gap-1.5' : 'line-clamp-2')}>
+            {icon && <PixelIcon name={icon} className="mt-0.5 shrink-0 text-moss" data-companion-action={icon} />}
+            {icon ? (
+              <span className="line-clamp-2 min-w-0">
+                <RichText key={bubble} text={bubble} inline reveal />
+              </span>
+            ) : (
+              <RichText key={bubble} text={bubble} inline reveal />
+            )}
           </p>
         </div>
       )}

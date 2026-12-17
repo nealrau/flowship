@@ -35,6 +35,7 @@ import { PixelSpinner } from '@ui/components/pixel';
 import { Waveform } from '@ui/components/waveform';
 import { appIconFor } from '@ui/icons/apps';
 import { PixelIcon } from '@ui/icons/PixelIcon';
+import { flowActions } from '@ui/icons/flow-actions';
 import { FLOW } from '@/routes/main/agent/flow';
 import { RichText } from '../rich-text';
 import { CallHint, ModeBadge, waveStyle } from '../voice-mode';
@@ -298,7 +299,10 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
   else if (answered) left = <PixelIcon name={answered.text === 'Allowed' ? 'check' : 'cancel'} title={answered.text} />;
   const task = result ? feed.tasks.find((t) => t.planId === result.planId) : (feed.tasks.find((t) => t.planId === feed.work.planId) ?? feed.tasks.find((t) => t.status === 'running' || t.status === 'waiting'));
   const title = question?.title ?? answered?.title ?? result?.title ?? (feed.client ? `${feed.client} is using ${FLOW}` : (task?.title ?? `${FLOW} is working`));
-  const words = result ? result.text : (cardLine(feed, props.now ?? Date.now()) ?? (task?.words?.trim() || workLine(feed)));
+  const line = result ? null : cardLine(feed, props.now ?? Date.now());
+  const words = result ? result.text : (line ?? (task?.words?.trim() || workLine(feed)));
+  // The step's own icon beside Flow's step line ("Typing", "Scrolling", "Searching the web"), the same one its cursor shows.
+  const stepAction = !result && line === null && task?.words?.trim() && task.action ? task.action : null;
   const progress = !result && task && task.total > 0 ? Math.min(1, task.done / task.total) : null;
   const chip = question ? 'Waiting' : answered ? answered.text : chipOf(task, result, feed);
   const fade = useFade('notch', shown, Boolean(reduced));
@@ -339,8 +343,11 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
               {answered.text === 'Allowed' ? `${FLOW} goes on.` : `${FLOW} will not do it.`}
             </p>
           ) : (
-            <p role="status" className="truncate text-[12px] leading-4 text-white/70" data-notch-line>
-              <RichText key={result ? `r-${result.planId}` : 'work'} text={words} inline reveal={Boolean(result)} />
+            <p role="status" className="flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-white/70" data-notch-line>
+              {stepAction && <PixelIcon name={flowActions[stepAction].icon} className="shrink-0 text-white/85" data-notch-action={stepAction} />}
+              <span className="min-w-0 truncate">
+                <RichText key={result ? `r-${result.planId}` : 'work'} text={words} inline reveal={Boolean(result)} />
+              </span>
             </p>
           )}
           {!question && !answered && <ProgressBar value={progress} running={!result && drawn} reduced={reduced} />}

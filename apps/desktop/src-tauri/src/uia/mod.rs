@@ -61,7 +61,7 @@ mod unsupported;
 #[path = "windows.rs"]
 mod win;
 
-use crate::agent::{AgentVisual, Cursor, CursorAction, Mode, Outcome, Rect};
+use crate::agent::{ActionKind, AgentVisual, Cursor, CursorAction, Mode, Outcome, Rect};
 use flowship_core::permissions::Verdict;
 pub use keys::Chord;
 use registry::{Registry, Scope};
@@ -1678,7 +1678,7 @@ impl<P: Platform> Uia<P> {
         client: Option<&str>,
     ) -> Result<Acted, UiaError> {
         self.bring_forward(app);
-        self.point_at(info, &format!("Typing into {}", quoted(&label_of(info), "field")), CursorAction::Click, client, app.pid);
+        self.point_at(info, &format!("Typing into {}", quoted(&label_of(info), "field")), CursorAction::Click, ActionKind::Type, client, app.pid);
         if stopped() {
             return Err(UiaError::Stopped);
         }
@@ -1770,7 +1770,7 @@ impl<P: Platform> Uia<P> {
     ) -> Result<Acted, UiaError> {
         self.bring_forward(app_ref);
         let at = focused.and_then(|i| i.frame).map(center);
-        self.show(&format!("Pressing {keys}"), at, focused.and_then(|i| i.frame), CursorAction::Click, client, app_ref.pid, LINGER);
+        self.show(&format!("Pressing {keys}"), at, focused.and_then(|i| i.frame), CursorAction::Click, ActionKind::Keys, client, app_ref.pid, LINGER);
         let total = repeat.clamp(1, 50) as usize * chords.len();
         let mut sent = 0;
         // The last key pressed was Tab: the next one would go to another field.
@@ -2331,13 +2331,13 @@ impl<P: Platform> Uia<P> {
 
     /// Shows, for a moment, which client is reading the screen (no cursor).
     pub fn reading(&self, client: Option<&str>, label: &str) {
-        self.show(label, None, None, CursorAction::Think, client, 0, LINGER);
+        self.show(label, None, None, CursorAction::Think, ActionKind::Read, client, 0, LINGER);
     }
 
     /// Shows a message from a client beside Flow's ring, long enough to read.
     pub fn caption(&self, client: Option<&str>, text: &str) {
         let words = text.split_whitespace().count() as u64;
-        self.show(&truncate(text, 200), None, None, CursorAction::Think, client, 0, Duration::from_millis((2_500 + words * 350).min(12_000)));
+        self.show(&truncate(text, 200), None, None, CursorAction::Think, ActionKind::Think, client, 0, Duration::from_millis((2_500 + words * 350).min(12_000)));
     }
 
     fn ready(&self) -> Result<(), UiaError> {
@@ -2629,13 +2629,25 @@ impl<P: Platform> Uia<P> {
     /// Shows Flow's cursor at `at` for a moment, labeled for the client. In
     /// Ghost mode it shows only where the target app can be seen.
     #[allow(clippy::too_many_arguments)]
-    fn show(&self, label: &str, at: Option<(f64, f64)>, target: Option<Frame>, action: CursorAction, client: Option<&str>, pid: i32, linger: Duration) {
-        self.show_moving(label, at, target, action, client, pid, linger, None);
+    fn show(&self, label: &str, at: Option<(f64, f64)>, target: Option<Frame>, action: CursorAction, kind: ActionKind, client: Option<&str>, pid: i32, linger: Duration) {
+        self.show_moving(label, at, target, action, kind, client, pid, linger, None);
     }
 
     /// `show`, with the plan of a real pointer move the sprite follows in lockstep.
+    /// `kind` says which action it is, for its own animation on the overlay.
     #[allow(clippy::too_many_arguments)]
-    fn show_moving(&self, label: &str, at: Option<(f64, f64)>, target: Option<Frame>, action: CursorAction, client: Option<&str>, pid: i32, linger: Duration, glide: Option<crate::agent::Glide>) {
+    fn show_moving(
+        &self,
+        label: &str,
+        at: Option<(f64, f64)>,
+        target: Option<Frame>,
+        action: CursorAction,
+        kind: ActionKind,
+        client: Option<&str>,
+        pid: i32,
+        linger: Duration,
+        glide: Option<crate::agent::Glide>,
+    ) {
         let mode = self.mode();
         // An action by id moves Flow's cursor too: the next pointer move starts from there.
         if glide.is_none()
@@ -2655,7 +2667,7 @@ impl<P: Platform> Uia<P> {
             active: true,
             mode,
             label: Some(label),
-            cursor: at.filter(|_| visible).map(|(x, y)| Cursor { x, y, action, glide }),
+            cursor: at.filter(|_| visible).map(|(x, y)| Cursor { x, y, action, kind: Some(kind), glide }),
             target: target.filter(|_| visible).map(|f| Rect { x: f[0], y: f[1], width: f[2], height: f[3] }),
             client: client.map(str::to_string),
             app: app_name.clone(),
@@ -2718,7 +2730,7 @@ impl<P: Platform> Uia<P> {
                     self.ghost_press(&handle, &info, &app, ax, &stopped)?;
                 }
                 self.bring_forward(&app);
-                self.point_at(&info, &format!("Pressing {}", quoted(&label_of(&info), "control")), CursorAction::Click, client, app.pid);
+                self.point_at(&info, &format!("Pressing {}", quoted(&label_of(&info), "control")), CursorAction::Click, ActionKind::Click, client, app.pid);
                 if stopped() {
                     return Err(UiaError::Stopped);
                 }
@@ -2751,7 +2763,7 @@ impl<P: Platform> Uia<P> {
                     return Err(UiaError::NotPossible("That control is turned off right now.".into()));
                 }
                 self.bring_forward(&app);
-                self.point_at(&info, &format!("Setting {}", quoted(&label_of(&info), "value")), CursorAction::Click, client, app.pid);
+                self.point_at(&info, &format!("Setting {}", quoted(&label_of(&info), "value")), CursorAction::Click, ActionKind::Type, client, app.pid);
                 if stopped() {
                     return Err(UiaError::Stopped);
                 }
@@ -2892,7 +2904,7 @@ impl<P: Platform> Uia<P> {
                 }
                 let choose = || {
                     self.bring_forward(&app_ref);
-                    self.show(&format!("Choosing {shown}"), None, None, CursorAction::Click, client, app_ref.pid, LINGER);
+                    self.show(&format!("Choosing {shown}"), None, None, CursorAction::Click, ActionKind::Choose, client, app_ref.pid, LINGER);
                     if stopped() {
                         return Err(UiaError::Stopped);
                     }
@@ -2966,7 +2978,7 @@ impl<P: Platform> Uia<P> {
                     Direction::Right => (-steps, 0),
                 };
                 let label = info.as_ref().map(|i| quoted(&label_of(i), &plain_role(&i.role, &i.subrole))).unwrap_or_else(|| "the window".into());
-                self.show(&format!("Scrolling {label}"), Some(at), Some(frame), CursorAction::Point, client, app.pid, LINGER);
+                self.show(&format!("Scrolling {label}"), Some(at), Some(frame), CursorAction::Point, ActionKind::of_scroll(dx, dy), client, app.pid, LINGER);
                 if stopped() {
                     return Err(UiaError::Stopped);
                 }
@@ -3005,7 +3017,7 @@ impl<P: Platform> Uia<P> {
         self.ghost_gate(app, stopped)?;
         self.ghost_same_window(app, handle)?;
         self.bring_forward(app);
-        self.point_at(info, &format!("Choosing \"{}\" in {what}", truncate(want, 60)), CursorAction::Click, client, app.pid);
+        self.point_at(info, &format!("Choosing \"{}\" in {what}", truncate(want, 60)), CursorAction::Click, ActionKind::Choose, client, app.pid);
         if stopped() {
             return Err(UiaError::Stopped);
         }
@@ -3142,7 +3154,7 @@ impl<P: Platform> Uia<P> {
         self.person_first(app, handle, info, Would::Focus)?;
         self.ghost_same_window(app, handle)?;
         self.bring_forward(app);
-        self.point_at(info, &format!("Focusing {}", quoted(&label_of(info), "control")), CursorAction::Click, client, app.pid);
+        self.point_at(info, &format!("Focusing {}", quoted(&label_of(info), "control")), CursorAction::Click, ActionKind::Click, client, app.pid);
         if stopped() {
             return Err(UiaError::Stopped);
         }
@@ -3227,8 +3239,8 @@ impl<P: Platform> Uia<P> {
         }
     }
 
-    fn point_at(&self, info: &Info, label: &str, action: CursorAction, client: Option<&str>, pid: i32) {
-        self.show(label, info.frame.map(center), info.frame, action, client, pid, LINGER);
+    fn point_at(&self, info: &Info, label: &str, action: CursorAction, kind: ActionKind, client: Option<&str>, pid: i32) {
+        self.show(label, info.frame.map(center), info.frame, action, kind, client, pid, LINGER);
     }
 
     fn done(&self, message: String, method: Option<&'static str>) -> Acted {
@@ -3268,7 +3280,7 @@ impl<P: Platform> Uia<P> {
                 Some(c) => format!("{c} is using Flow: {label}"),
                 None => label.clone(),
             }),
-            cursor: spot_visible.then_some(Cursor { x: spot.0, y: spot.1, action: CursorAction::Point, glide: None }),
+            cursor: spot_visible.then_some(Cursor { x: spot.0, y: spot.1, action: CursorAction::Point, kind: Some(ActionKind::Hover), glide: None }),
             target: frame.filter(|_| spot_visible).map(|f| Rect { x: f[0], y: f[1], width: f[2], height: f[3] }),
             client: client.map(str::to_string),
             app: app_name.clone(),

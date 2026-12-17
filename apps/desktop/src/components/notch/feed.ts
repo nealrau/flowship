@@ -18,6 +18,7 @@ import type { WebSource } from '@/bridge/areas/abilities';
 import type { HearState } from '@/bridge/areas/hear';
 import { indicatorText } from '@/components/ghost-indicator';
 import { FLOW } from '@/routes/main/agent/flow';
+import { flowActionKind, type FlowActionKind } from '@ui/icons/flow-actions';
 import type { NotchSignals } from './machine';
 import type { VoiceKind } from '../voice-mode';
 
@@ -44,6 +45,8 @@ export interface NotchTask {
   total: number;
   /** What Flow last said it is doing, in its own words. */
   words?: string;
+  /** The action of the step `words` names, for its icon beside the line; unset once Flow says something else. */
+  action?: FlowActionKind;
 }
 
 /** How a task ended, shown on the card for a moment (machine.ts RESULT_MS). */
@@ -249,11 +252,16 @@ function reduceTasks(before: NotchFeed, feed: NotchFeed, event: FeedEvent): Notc
       switch (e.kind) {
         case 'say':
         case 'typing':
-          return { ...feed, tasks: withTask(feed.tasks, e.planId, (t) => ({ ...t, words: e.text })) };
+          return { ...feed, tasks: withTask(feed.tasks, e.planId, (t) => ({ ...t, words: e.text, action: undefined })) };
         case 'step':
-          return { ...feed, tasks: withTask(feed.tasks, e.planId, (t) => ({ ...t, words: e.status === 'running' ? e.title : t.words })) };
+          return {
+            ...feed,
+            tasks: withTask(feed.tasks, e.planId, (t) =>
+              e.status === 'running' ? { ...t, words: e.title, action: flowActionKind(e.action) ?? undefined } : e.status === 'failed' && t.words === e.title ? { ...t, action: 'failed' } : t,
+            ),
+          };
         case 'ask':
-          return { ...feed, tasks: withTask(feed.tasks, e.planId, (t) => ({ ...t, status: 'waiting', words: `Waiting for your OK: ${e.title}` })) };
+          return { ...feed, tasks: withTask(feed.tasks, e.planId, (t) => ({ ...t, status: 'waiting', words: `Waiting for your OK: ${e.title}`, action: undefined })) };
         case 'done': {
           const tasks = withTask(feed.tasks, e.planId, (t) => ({ ...t, status: e.ok ? 'done' : 'failed' }));
           return { ...feed, tasks, result: resultOf(tasks.find((t) => t.planId === e.planId), e.planId, e.text, e.ok, at) };
