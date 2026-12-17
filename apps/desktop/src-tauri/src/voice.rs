@@ -23,6 +23,9 @@
 
 mod delivery;
 mod phonon;
+mod stream;
+
+pub use stream::{BUDGET as STREAM_BUDGET, open as stream_open, sentence as stream_sentence};
 
 use crate::settings::voices::VoiceTuning;
 use crate::state::AppState;
@@ -209,6 +212,20 @@ pub async fn warm_worker(models_dir: &std::path::Path) -> Option<Result<(), Stri
     Some(phonon::warm(&dir).await)
 }
 
+/// Gets the Mac voice ready ahead of the first reply when it is the one that will speak (Flow's own voices
+/// are not downloaded or cannot run here): the helper makes its speech synthesizer and reads the voices.
+/// Some(ms) when it was warmed.
+pub async fn warm_mac_voice(app: &AppHandle) -> Option<u128> {
+    let state = app.try_state::<AppState>()?;
+    let chosen = state.settings.get().agent_voice;
+    if PhononBackend.ready(app, &chosen) || !cfg!(target_os = "macos") {
+        return None;
+    }
+    let t = std::time::Instant::now();
+    refresh_natural_mac_voice(app).await;
+    AppleBackend.ready(app, APPLE_VOICE).then(|| t.elapsed().as_millis())
+}
+
 /// FlowShip is quitting: the voice worker goes with it.
 pub fn shutdown() {
     phonon::shutdown();
@@ -316,8 +333,9 @@ fn set_range(app: &AppHandle, token: &str, range: [usize; 2]) {
     }
 }
 
-/// Stops whatever Flow is saying, at once.
+/// Stops whatever Flow is saying, at once, and any reply being said as it is written.
 pub fn stop(app: &AppHandle) {
+    stream::stopped();
     let speaking = app.try_state::<VoiceState>().is_some_and(|v| v.current().is_some());
     finish(app, None, SpeechStatus::Stopped);
     PhononBackend.stop(app);
@@ -344,13 +362,18 @@ fn start(app: &AppHandle, id: &str, text: &str, voice_id: &str, tuning: VoiceTun
 /// last. When the Mac voice stands in for a voice that is not ready, it follows
 /// that voice's pace, pitch and volume.
 pub async fn speak(app: &AppHandle, id: String, raw: &str, voice: Option<String>, tuning: Option<VoiceTuning>) -> Result<(), String> {
+    speak_token(app, id, raw, voice, tuning).await.map(|_| ())
+}
+
+/// `speak`, returning the token of the utterance that was started (None when there was nothing to say).
+async fn speak_token(app: &AppHandle, id: String, raw: &str, voice: Option<String>, tuning: Option<VoiceTuning>) -> Result<Option<String>, String> {
     let text = flowship_core::spoken::for_speech(raw);
     // The helper cuts off its own last utterance when the next one starts; here
     // the old reply just ends, and any Phonon generation stops.
     finish(app, None, SpeechStatus::Stopped);
     PhononBackend.stop(app);
     if text.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let settings = app.try_state::<AppState>().ok_or("The app is still starting.")?.settings.get();
     let chosen = voice.unwrap_or(settings.agent_voice);
@@ -360,12 +383,12 @@ pub async fn speak(app: &AppHandle, id: String, raw: &str, voice: Option<String>
     let backend: &dyn Backend = if voice_id == APPLE_VOICE { &AppleBackend } else { &PhononBackend };
     let request = start(app, &id, &text, voice_id, tuning);
     match backend.speak(app, &request).await {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(Some(request.token)),
         // Phonon could not start this reply (it played nothing): the Mac voice says it.
         Err(e) if voice_id != APPLE_VOICE && apple_ready && is_speaking(app, &request.token) => {
             log::info!("voice: {} did not speak ({e}); using the Mac voice", crate::brand::with_real(VOICE_MODEL_ID, "Phonon"));
             let retry = start(app, &id, &text, APPLE_VOICE, tuning);
-            AppleBackend.speak(app, &retry).await.inspect_err(|_| finish(app, Some(&retry.token), SpeechStatus::Stopped))
+            AppleBackend.speak(app, &retry).await.inspect_err(|_| finish(app, Some(&retry.token), SpeechStatus::Stopped)).map(|()| Some(retry.token))
         }
         Err(e) => {
             finish(app, Some(&request.token), SpeechStatus::Stopped);
@@ -374,10 +397,15 @@ pub async fn speak(app: &AppHandle, id: String, raw: &str, voice: Option<String>
     }
 }
 
-/// Speaks an Agent reply when spoken replies are on. Never blocks the caller.
+/// Whether Agent replies are spoken (Settings).
+fn replies_on(app: &AppHandle) -> bool {
+    app.try_state::<AppState>().is_some_and(|s| s.settings.get().speak_replies)
+}
+
+/// Speaks an Agent reply when spoken replies are on. Never blocks the caller. A reply the task
+/// already said as it was written is not said again, and one that was not waits for what is being said.
 pub fn say_reply(app: &AppHandle, plan_id: &str, reply: &str) {
-    let on = app.try_state::<AppState>().is_some_and(|s| s.settings.get().speak_replies);
-    if !on {
+    if !replies_on(app) || stream::closing(app, plan_id, reply) {
         return;
     }
     let (app, id, reply) = (app.clone(), plan_id.to_string(), reply.to_string());

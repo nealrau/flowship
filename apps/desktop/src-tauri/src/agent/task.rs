@@ -2690,10 +2690,16 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         prompt.push_str(&format!("\n\nThe front window now (no need to read it again before acting):\n{now}"));
     }
     let mut conversation = ScreenModel::open(http.clone(), key.clone(), &choice, &prompt).with_pace_notice(notice);
+    // Agent speed: Flow starts speaking at the first whole sentence, while the rest is still written,
+    // until its first action that changes something; the closing reply is said after (voice/stream.rs).
+    let talk = Talk::open(&app, &start.plan_id, start.origin);
     // Flow's words show in the notch as they are written, not a paragraph at a time.
     {
-        let (typing_app, typing_plan) = (app.clone(), start.plan_id.clone());
-        conversation.set_partial(Arc::new(move |text: &str| emit(&typing_app, TaskEvent::Typing { plan_id: typing_plan.clone(), text: text.to_string() })));
+        let (typing_app, typing_plan, talk) = (app.clone(), start.plan_id.clone(), talk.clone());
+        conversation.set_partial(Arc::new(move |text: &str| {
+            talk.partial(text);
+            emit(&typing_app, TaskEvent::Typing { plan_id: typing_plan.clone(), text: text.to_string() });
+        }));
     }
     // The live view goes to models that see pictures, and never in the perception test's old-form run.
     run.live.off = !conversation.sees_pictures() || old_format();
@@ -2737,7 +2743,9 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     // The last paragraph (the closing words) and everything said this turn (to spot a decline).
     let said = Arc::new(Mutex::new((String::new(), String::new())));
     let said_sink = said.clone();
+    let talk_said = talk.clone();
     let say = move |text: &str| {
+        talk_said.whole(text);
         let mut said = said_sink.lock().unwrap_or_else(|p| p.into_inner());
         said.0 = text.to_string();
         said.1.push_str(text);
@@ -2871,6 +2879,7 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
                     (vec![json!({ "type": "text", "text": "Your next turn is thought out with more care." })], false)
                 } else if call.name == "call_buddies" {
                     calls += 1;
+                    talk.acted();
                     let parts = super::buddies::parts_of(call.input.as_ref().unwrap_or(&Value::Null));
                     let measured = flowship_core::buddies::Measured { turns, input_tokens: usage.input_tokens, output_tokens: usage.output_tokens, first_turn_input: first_input };
                     let verdict = flowship_core::buddies::plan(&parts, crate::device::buddy_limit(&settings), settings.buddies.enabled, Some(measured));
@@ -2904,6 +2913,9 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
                         }
                     }
                     calls += 1;
+                    if !goal::is_reading(&call.name) {
+                        talk.acted();
+                    }
                     let asked = run.asked;
                     run.big = false;
                     let (mut content, is_error) = run.call(&call).await;
@@ -2964,7 +2976,10 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
             }
             finish(usage);
             super::web::finish(&app, &start.plan_id);
-            return Ok(text);
+            // An answer finished in the turn that wrote it: the answer is the closing words, not finish's summary of it.
+            let answered = said.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
+            let answer = tracker.lock().unwrap_or_else(|p| p.into_inner()).goal.as_ref().is_none_or(flowship_core::goal::Goal::answer_only) && calls == 0;
+            return Ok(if answer && !answered.trim().is_empty() { answered } else { text });
         }
         if let Some(reason) = ended_without {
             finish(usage);
@@ -3046,6 +3061,24 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
             continue;
         }
         cut = 0;
+        // Agent speed: a turn that wrote the answer and only set a goal with no checks ends the task here,
+        // instead of a second turn whose only purpose is to call finish.
+        let answer_only = tracker.lock().unwrap_or_else(|p| p.into_inner()).goal.as_ref().is_some_and(flowship_core::goal::Goal::answer_only);
+        if answered_with_ceremony(&turn.tool_calls, answer_only, &whole) {
+            run.hold_for_note().await;
+            let late = notes.take_timed(&task_id);
+            if late.is_empty() {
+                log::info!("agent: answered in one turn; no turn only to finish");
+                finish(usage);
+                super::web::finish(&app, &start.plan_id);
+                return Ok(if last.trim().is_empty() { whole.trim().to_string() } else { last });
+            }
+            tracker.lock().unwrap_or_else(|p| p.into_inner()).note_came();
+            let mut blocks = answered_only(ran.blocks, &turn.tool_calls);
+            blocks.push(timed_notes_block(&late));
+            conversation.add(blocks);
+            continue;
+        }
         if turn.tool_calls.is_empty() && ran.blocks.is_empty() {
             // A note being written, or one that came in while Flow was wrapping up, gets its answer before the task ends.
             run.hold_for_note().await;
@@ -3117,6 +3150,68 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         conversation.add(blocks);
     }
     Err("The task went on for a very long time without finishing, so it was stopped.".into())
+}
+
+/// Speaking the task's words as they are written (Agent speed): each whole sentence goes to the voice
+/// (voice/stream.rs) until the first action that changes something, about one breath in all. Nothing is
+/// said for a request heard while nobody is at the computer.
+#[derive(Clone)]
+struct Talk {
+    app: AppHandle,
+    plan_id: String,
+    origin: Origin,
+    sentences: Arc<Mutex<flowship_core::spoken::Sentences>>,
+    acted: Arc<AtomicBool>,
+}
+
+impl Talk {
+    fn open(app: &AppHandle, plan_id: &str, origin: Origin) -> Talk {
+        crate::voice::stream_open(plan_id);
+        Talk {
+            app: app.clone(),
+            plan_id: plan_id.to_string(),
+            origin,
+            sentences: Arc::new(Mutex::new(flowship_core::spoken::Sentences::new(crate::voice::STREAM_BUDGET))),
+            acted: Arc::default(),
+        }
+    }
+
+    /// The paragraph being written, so far.
+    fn partial(&self, paragraph: &str) {
+        self.feed(paragraph, false);
+    }
+
+    /// A whole paragraph.
+    fn whole(&self, paragraph: &str) {
+        self.feed(paragraph, true);
+    }
+
+    /// An action that changes something ran: what Flow writes from now on shows, and the closing reply is said.
+    fn acted(&self) {
+        self.acted.store(true, Ordering::SeqCst);
+    }
+
+    fn feed(&self, paragraph: &str, whole: bool) {
+        if self.acted.load(Ordering::SeqCst) {
+            return;
+        }
+        let ready = {
+            let mut s = self.sentences.lock().unwrap_or_else(|p| p.into_inner());
+            if whole { s.whole(paragraph) } else { s.partial(paragraph) }
+        };
+        if ready.is_empty() || !self.origin.may_act(crate::platform::user_present()) {
+            return;
+        }
+        for sentence in ready {
+            crate::voice::stream_sentence(&self.app, &self.plan_id, &sentence);
+        }
+    }
+}
+
+/// A turn that wrote its answer and called nothing but set_goal, for a goal with no checks:
+/// the answer ends the task, with no turn whose only purpose is to call finish.
+fn answered_with_ceremony(calls: &[ToolCall], answer_only: bool, said: &str) -> bool {
+    answer_only && !calls.is_empty() && calls.iter().all(|c| c.name == "set_goal") && !said.trim().is_empty()
 }
 
 /// Whether a turn that ended with no action stopped before the task was done and should go on,
@@ -3803,7 +3898,21 @@ mod tests {
         crate::code::Choice { provider: provider.into(), name: name.into(), base_url: base_url.into(), model: model.into(), ..Default::default() }
     }
 
-    /// The system text of a request body, for either provider's shape.
+    #[test]
+    fn an_answer_with_only_a_goal_of_no_checks_ends_in_its_own_turn() {
+        let call = |name: &str| ToolCall { id: name.into(), name: name.into(), input: Ok(json!({})) };
+        let answer = "Paris is the capital of France.";
+        assert!(answered_with_ceremony(&[call("set_goal")], true, answer), "no turn only to call finish");
+        assert!(!answered_with_ceremony(&[call("set_goal")], false, answer), "a goal with checks still needs finish");
+        assert!(!answered_with_ceremony(&[call("set_goal"), call("click")], true, answer), "an action needs its result read");
+        assert!(!answered_with_ceremony(&[call("set_goal")], true, "  "), "no answer written yet");
+        assert!(!answered_with_ceremony(&[], true, answer), "a turn with no calls ends on the usual path");
+        // The prompt lets a plain answer skip the goal, and lets set_goal, the first action and finish share a turn.
+        let prompt = system_prompt_for(false);
+        assert!(prompt.contains("No set_goal and no finish: the answer ends the task."));
+        assert!(prompt.contains("call finish in that same turn too"));
+    }
+
     #[test]
     fn an_offer_to_keep_going_goes_on_twice_in_a_row_at_most() {
         let said = "I've filled in 12 of the 33 questions. Tell me to keep going and I'll read the remaining questions.";

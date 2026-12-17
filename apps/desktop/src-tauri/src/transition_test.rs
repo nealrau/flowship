@@ -9,8 +9,10 @@
 //! on), listening to the Mac (`hear.start`) and the live view of the window
 //! in front (`screen.liveStart`). It starts no model and no action: nothing
 //! on the screen is touched. Then it ends the task the way a real end does
-//! and, once every tail has run, checks that everything is back at rest: the
-//! overlay off the screen, the microphone closed, the live view and the Mac's
+//! and checks that Flow leaves promptly: the overlay and the companion beside
+//! the pointer gone within about a second of the end (`LEAVE_WITHIN`), and,
+//! once the notch's result card has had its `RESULT_MS` and the notch has
+//! settled, everything back at rest: the overlay off the screen, the microphone closed, the live view and the Mac's
 //! sound capture stopped, nothing listening, no companion, Flow not working,
 //! and the notch idle and shrunk to the camera housing.
 
@@ -21,9 +23,15 @@ use tauri::{AppHandle, Manager};
 
 pub const FLAG: &str = "--transition-test";
 const RUN_FLAG: &str = "--transition-test-run";
-/// After the end: the cursor's glide home, the overlay's order-out, the microphone's tail and the notch settling
-/// at idle and shrinking, with room to spare.
-const SETTLE: Duration = Duration::from_millis(4000);
+/// The overlay (after the cursor's glide home and its order-out, agent/overlay.rs `ORDER_OUT_AFTER`) and the
+/// companion beside the pointer are gone this soon after the end: they leave with the task.
+const LEAVE_WITHIN: Duration = Duration::from_millis(1200);
+/// How long a finished task's result stays on the notch's card (components/notch/machine.ts `RESULT_MS`).
+const RESULT_MS: u64 = 4000;
+/// Once the shape is back at idle, the page clips its window to the camera housing after this (components/notch/window-clip.ts `IDLE_CLIP_MS`).
+const IDLE_CLIP_MS: u64 = 900;
+/// The notch is judged after its result card, its shrink to idle and the clip, with room to spare.
+const NOTCH_SETTLE: Duration = Duration::from_millis(RESULT_MS + IDLE_CLIP_MS + 700);
 
 /// What is up at one moment.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -39,8 +47,16 @@ pub struct Surfaces {
     pub notch_idle: Option<bool>,
 }
 
-/// The table, and whether everything came up during the task and went after it.
-pub fn verdict(during: &Surfaces, after: &Surfaces, mic_expected: bool) -> (String, bool) {
+/// How soon after the end the overlay and the companion were gone (None: still up at `LEAVE_WITHIN`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Left {
+    pub overlay_ms: Option<u128>,
+    pub companion_ms: Option<u128>,
+}
+
+/// The table, and whether everything came up during the task and went after it: the overlay and
+/// the companion within `LEAVE_WITHIN` of the end, the rest (the notch included) once its result card is over.
+pub fn verdict(during: &Surfaces, left: &Left, after: &Surfaces, mic_expected: bool) -> (String, bool) {
     let mut out = String::new();
     let mut pass = true;
     let _ = writeln!(out, "FlowShip transition check: a pretend Watch task starts and ends; everything must come up, then go.");
@@ -51,6 +67,10 @@ pub fn verdict(during: &Surfaces, after: &Surfaces, mic_expected: bool) -> (Stri
     line(during.overlay && during.working, format!("during: the overlay is on screen ({}) and Flow is working ({})", during.overlay, during.working));
     line(!mic_expected || during.mic_open, format!("during: the microphone is {}{}", if during.mic_open { "open" } else { "closed" }, if mic_expected { "" } else { " (listening during tasks is off, muted, or no open speech model)" }));
     line(after.live_view == during.live_view || !after.live_view, format!("during: the live view {}", if during.live_view { "runs" } else { "could not start (screen recording)" }));
+    let within = LEAVE_WITHIN.as_millis();
+    let gone = |ms: Option<u128>| ms.map_or_else(|| format!("still up after {within} ms"), |ms| format!("gone {ms} ms after the end"));
+    line(left.overlay_ms.is_some_and(|ms| ms <= within), format!("leaving: the overlay is {} (at most {within} ms)", gone(left.overlay_ms)));
+    line(left.companion_ms.is_some_and(|ms| ms <= within), format!("leaving: the companion is {} (at most {within} ms)", gone(left.companion_ms)));
     line(!after.overlay, format!("after: the overlay is {} the screen", if after.overlay { "still on" } else { "off" }));
     line(!after.working, "after: Flow is not working".into());
     line(!after.mic_open, format!("after: the microphone is {}", if after.mic_open { "still open" } else { "closed" }));
@@ -90,7 +110,7 @@ pub fn from_args(args: &[String]) -> Option<i32> {
             return Some(2);
         }
     };
-    println!("Transition check: about eight seconds. Flow's ring and cursor show and go; nothing on your screen is touched.");
+    println!("Transition check: about nine seconds. Flow's ring and cursor show and go; nothing on your screen is touched.");
     if let Err(e) = flowship_mcp::process::command(exe).arg(RUN_FLAG).arg(&id).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
         println!("Could not reach FlowShip: {e}");
         return Some(2);
@@ -186,9 +206,25 @@ async fn run(app: &AppHandle) -> String {
     }
     drop(guard);
     agent.test_work(plan, false);
-    tokio::time::sleep(SETTLE).await;
+    let ended = std::time::Instant::now();
+    // The overlay and the companion leave with the task: measured as they go.
+    let mut left = Left::default();
+    while ended.elapsed() <= LEAVE_WITHIN && (left.overlay_ms.is_none() || left.companion_ms.is_none()) {
+        let at = ended.elapsed().as_millis();
+        let overlay = agent.overlay_on_screen();
+        let companion = crate::companion::companion_now(app.clone()).is_some_and(|v| v.shown);
+        if !overlay && left.overlay_ms.is_none() {
+            left.overlay_ms = Some(at);
+        }
+        if !companion && left.companion_ms.is_none() {
+            left.companion_ms = Some(at);
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    // Only the notch keeps the result card, for its RESULT_MS, then settles.
+    tokio::time::sleep(NOTCH_SETTLE.saturating_sub(ended.elapsed())).await;
     let after = surfaces(app).await;
-    verdict(&during, &after, mic_expected).0
+    verdict(&during, &left, &after, mic_expected).0
 }
 
 #[cfg(test)]
@@ -199,10 +235,14 @@ mod tests {
         Surfaces { overlay: true, working: true, mic_open: true, live_view: true, hear: 1, listening: true, companion: false, notch_idle: Some(false) }
     }
 
+    fn soon() -> Left {
+        Left { overlay_ms: Some(940), companion_ms: Some(30) }
+    }
+
     #[test]
     fn everything_must_go_after_the_task() {
         let rest = Surfaces { notch_idle: Some(true), ..Surfaces::default() };
-        assert!(verdict(&up(), &rest, true).1);
+        assert!(verdict(&up(), &soon(), &rest, true).1);
         for bad in [
             Surfaces { overlay: true, ..rest.clone() },
             Surfaces { working: true, ..rest.clone() },
@@ -213,18 +253,41 @@ mod tests {
             Surfaces { companion: true, ..rest.clone() },
             Surfaces { notch_idle: Some(false), ..rest.clone() },
         ] {
-            assert!(!verdict(&up(), &bad, true).1, "{bad:?}");
+            assert!(!verdict(&up(), &soon(), &bad, true).1, "{bad:?}");
         }
         // A Mac without the notch surface: no notch line.
-        assert!(verdict(&up(), &Surfaces::default(), true).1);
+        assert!(verdict(&up(), &soon(), &Surfaces::default(), true).1);
+    }
+
+    #[test]
+    fn the_overlay_and_the_companion_leave_with_the_task_and_the_notch_keeps_its_result() {
+        let rest = Surfaces { notch_idle: Some(true), ..Surfaces::default() };
+        // Still up at the deadline, or gone only later: not leaving with the task.
+        for late in [Left { overlay_ms: None, ..soon() }, Left { companion_ms: None, ..soon() }, Left { overlay_ms: Some(1500), ..soon() }] {
+            assert!(!verdict(&up(), &late, &rest, true).1, "{late:?}");
+        }
+        assert!(LEAVE_WITHIN <= Duration::from_millis(1200), "about a second, no more");
+        // The overlay's order-out (agent/overlay.rs) fits in the time it has, with the companion's word on the way.
+        let overlay = include_str!("agent/overlay.rs");
+        let order_out: u128 = overlay.split("pub const ORDER_OUT_AFTER: Duration = Duration::from_millis(").nth(1).and_then(|r| r.split(')').next()).and_then(|n| n.parse().ok()).unwrap_or(u128::MAX);
+        assert!(order_out + 150 <= LEAVE_WITHIN.as_millis(), "order-out {order_out} ms");
+        // The notch is judged after its own timing, as the page has it.
+        let machine = include_str!("../../src/components/notch/machine.ts");
+        let clip = include_str!("../../src/components/notch/window-clip.ts");
+        assert!(machine.contains(&format!("export const RESULT_MS = {RESULT_MS};")));
+        assert!(clip.contains(&format!("export const IDLE_CLIP_MS = {IDLE_CLIP_MS};")));
+        assert!(NOTCH_SETTLE > Duration::from_millis(RESULT_MS + IDLE_CLIP_MS));
+        // The companion follows the notch's activity, never its result card.
+        let feed = include_str!("../../src/components/notch/feed.ts");
+        assert!(feed.contains("const shown = activity !== 'idle';"));
     }
 
     #[test]
     fn everything_must_come_up_during_the_task() {
         let rest = Surfaces { notch_idle: Some(true), ..Surfaces::default() };
-        assert!(!verdict(&Surfaces { overlay: false, ..up() }, &rest, true).1);
-        assert!(!verdict(&Surfaces { mic_open: false, ..up() }, &rest, true).1, "the microphone was expected");
-        assert!(verdict(&Surfaces { mic_open: false, ..up() }, &rest, false).1, "listening during tasks is off");
+        assert!(!verdict(&Surfaces { overlay: false, ..up() }, &soon(), &rest, true).1);
+        assert!(!verdict(&Surfaces { mic_open: false, ..up() }, &soon(), &rest, true).1, "the microphone was expected");
+        assert!(verdict(&Surfaces { mic_open: false, ..up() }, &soon(), &rest, false).1, "listening during tasks is off");
     }
 
     #[test]

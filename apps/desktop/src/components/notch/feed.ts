@@ -20,6 +20,7 @@ import { indicatorText } from '@/components/ghost-indicator';
 import { FLOW } from '@/routes/main/agent/flow';
 import { flowActionKind, type FlowActionKind } from '@ui/icons/flow-actions';
 import type { NotchSignals } from './machine';
+import type { NotchActivity } from './geometry';
 import type { VoiceKind } from '../voice-mode';
 
 /** How many lines the chat keeps. */
@@ -488,12 +489,21 @@ function stripClient(client: string, label: string): string {
 
 /**
  * The pointer companion follows the notch (src-tauri companion.rs): on screen
- * while Flow listens, works or speaks, or shows a result; its bubble carries
- * the result, else what Flow is saying. Pointing at the notch alone does not
+ * while Flow listens, works or speaks; its bubble carries what Flow is saying.
+ * When a task ends it leaves with the overlay at once: only the notch keeps
+ * the result card for its RESULT_MS. Pointing at the notch alone does not
  * bring it.
  */
-export function companionOf(activity: 'idle' | 'listening' | 'speaking' | 'working', feed: NotchFeed, result: NotchResult | null): { shown: boolean; line: string | null } {
-  const shown = activity !== 'idle' || result !== null;
-  const line = result ? result.text : feed.speaking && feed.spoken ? feed.spoken : null;
+export function companionOf(activity: NotchActivity, feed: NotchFeed): { shown: boolean; line: string | null } {
+  const shown = activity !== 'idle';
+  const line = feed.speaking && feed.spoken ? feed.spoken : null;
   return { shown, line: shown ? line : null };
+}
+
+/**
+ * The activity the companion follows: the notch's settled one (a quick hand-over
+ * keeps it), except that the end of a task is at once, not held for SETTLE_MS.
+ */
+export function companionActivity(raw: NotchActivity, settled: NotchActivity): NotchActivity {
+  return raw === 'idle' && settled === 'working' ? 'idle' : settled;
 }

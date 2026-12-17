@@ -24,7 +24,7 @@ import { bridge, isNative } from '@/bridge';
 import { SAMPLE_NOTCH_SCREEN, type NotchDemo, type NotchScreen, type NotchSurface } from '@/bridge/areas/ghost';
 import { useReducedMotion } from '@ui/components/hooks';
 import { NotchController, type WorkNow } from '@/components/notch/controller';
-import { answeredAt, companionOf, emptyFeed, ownWork, reduce, signalsOf, type FeedEvent, type NotchFeed } from '@/components/notch/feed';
+import { answeredAt, companionActivity, companionOf, emptyFeed, ownWork, reduce, signalsOf, type FeedEvent, type NotchFeed } from '@/components/notch/feed';
 import { layoutFor, surfaceFrame, type NotchActivity, type NotchLayout } from '@/components/notch/geometry';
 import { RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from '@/components/notch/machine';
 import type { MotionReport } from '@/components/notch/motion';
@@ -203,7 +203,8 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
   // "Allowed" or "Denied" after a question, for a moment.
   const answered = answeredAt(feed, useClockUntil(feed.answered ? feed.answered.until : null));
   // A quick hand-over (you stop talking, Flow answers) keeps the shape instead of collapsing between the two.
-  const activity: NotchActivity = useSettled(activityOf(signalsOf(feed)));
+  const rawActivity: NotchActivity = activityOf(signalsOf(feed));
+  const activity: NotchActivity = useSettled(rawActivity);
   const result = resultShows(feed.result, now) && activity !== 'working' ? feed.result : null;
 
   const [open, setOpen] = useState(false);
@@ -269,7 +270,8 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
   const compact = layoutFor(screen, { activity: display === 'card' ? 'working' : activity === 'speaking' ? 'speaking' : 'listening', open: false, bubble });
   const panel = layoutFor(screen, { activity, open: true, bubble });
   // The pointer companion shows the same state (src-tauri companion.rs), so the two never disagree.
-  const companion = companionOf(activity, feed, result);
+  // It leaves with the overlay when a task ends; only the notch keeps the result card.
+  const companion = companionOf(companionActivity(rawActivity, activity), feed);
   useEffect(() => {
     void bridge.ghost.companionState(companion.shown, companion.line).catch(() => undefined);
   }, [companion.shown, companion.line]);
