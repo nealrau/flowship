@@ -252,6 +252,13 @@ impl Approvals {
 
     /// The user's answer from the queue. Returns how many requests it settled.
     pub fn answer(&self, id: &str, choice: Choice) -> Result<usize, String> {
+        if choice == Choice::AllowAlways {
+            let mut always = lock(&ALWAYS);
+            always.retain(|known| known != id);
+            always.push(id.to_string());
+            let extra = always.len().saturating_sub(32);
+            always.drain(..extra);
+        }
         let settled = {
             let mut inner = lock(&self.inner);
             let settled = inner.queue.answer(id, choice, now_ms());
@@ -657,6 +664,16 @@ fn create(app: &AppHandle, spec: &WindowSpec) -> tauri::Result<WebviewWindow> {
 }
 
 /* --------------------------------------------------------- commands */
+
+/// Requests answered with "Always" (the asker reads it once with `chose_always`).
+static ALWAYS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether the person answered request `id` with "Always"; read once.
+pub fn chose_always(id: &str) -> bool {
+    let mut always = lock(&ALWAYS);
+    let found = always.iter().position(|known| known == id);
+    found.map(|at| always.remove(at)).is_some()
+}
 
 #[tauri::command]
 pub fn approvals_list(app: AppHandle) -> Vec<Card> {

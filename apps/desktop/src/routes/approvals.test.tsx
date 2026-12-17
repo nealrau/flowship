@@ -23,6 +23,15 @@ describe('approval queue page', () => {
     expect(html).toContain('5 min left');
   });
 
+  it('offers Always for the provider on a question about personal details, and it does not always wait', () => {
+    const [task] = sampleApprovals(NOW);
+    const card: ApprovalCard = { ...task!, source: 'disclosure', app: undefined, title: 'Send 3 personal items to claude-haiku-5-5 on Anthropic?', choices: ['allow', 'deny', 'allowAlways'] };
+    expect(choiceButtons(card).map((b) => b.label)).toEqual(['Allow', 'Deny', 'Always for Anthropic']);
+    expect(choiceButtons({ ...card, title: 'Send 1 personal item?' })[2]!.label).toBe('Always for this provider');
+    const html = renderToStaticMarkup(<ApprovalQueue cards={[card]} onAnswer={() => {}} now={NOW} />);
+    expect(html).not.toContain('This one always waits for your answer.');
+  });
+
   it('offers the buttons in order and names what Allow all covers', () => {
     const [task, mcp, pay] = sampleApprovals(NOW);
     expect(choiceButtons(task!).map((b) => b.label)).toEqual(['Allow', 'Deny', 'Allow all']);

@@ -127,6 +127,9 @@ pub enum TaskEvent {
     /// The user sent Flow a note while it works ("wait, undo that").
     #[serde(rename_all = "camelCase")]
     Note { plan_id: String, text: String },
+    /// The paragraph Flow is writing now, so far, as it streams (Agent speed); its `Say` follows.
+    #[serde(rename_all = "camelCase")]
+    Typing { plan_id: String, text: String },
     /// The task ended.
     #[serde(rename_all = "camelCase")]
     Done { plan_id: String, ok: bool, text: String },
@@ -1710,6 +1713,13 @@ impl ScreenModel {
         }
     }
 
+    /// Shows the paragraph being written as it streams (Claude streams it word by word).
+    fn set_partial(&mut self, sink: crate::code::anthropic::PartialSink) {
+        if let ScreenModel::Claude(c) = self {
+            c.set_partial(sink);
+        }
+    }
+
     /// Whether pictures reach this model.
     fn sees_pictures(&self) -> bool {
         match self {
@@ -2106,10 +2116,24 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     // What this Mac knows about the names in the task (D83): only those it mentions,
     // and to a cloud model only after the user says yes (idea 14).
     let mentioned = state.knowledge.mentions(&start.goal);
-    let model = format!("{} on {}", choice.model, choice.name);
-    let target = crate::disclosure::Target { base_url: &choice.base_url, model: &model, scope: &start.plan_id, origin: start.origin };
-    for line in crate::disclosure::lines_for(&app, &mentioned, &target).await {
-        prompt.push_str(&format!("\n- {line}"));
+    // Agent speed: the question about them runs beside the task instead of before it. An answer that
+    // needs no question (an on-device model, a remembered answer, the Always or Never setting) comes at
+    // once and goes in the first message; otherwise the task starts without the items, and they join
+    // the next turn if the person allows them.
+    let mut disclosed = (!mentioned.is_empty()).then(|| {
+        let (app, base_url, model, scope, origin) = (app.clone(), choice.base_url.clone(), format!("{} on {}", choice.model, choice.name), start.plan_id.clone(), start.origin);
+        tauri::async_runtime::spawn(async move {
+            let target = crate::disclosure::Target { base_url: &base_url, model: &model, scope: &scope, origin };
+            crate::disclosure::lines_for(&app, &mentioned, &target).await
+        })
+    });
+    if let Some(handle) = disclosed.as_mut()
+        && let Ok(answered) = tokio::time::timeout(Duration::from_millis(50), handle).await
+    {
+        for line in answered.unwrap_or_default() {
+            prompt.push_str(&format!("\n- {line}"));
+        }
+        disclosed = None;
     }
     let settings = state.settings.get();
     if settings.buddies.enabled && flowship_core::buddies::looks_large(&start.goal) {
@@ -2124,7 +2148,6 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         pace_app.state::<TaskNotes>().pacing(&pace_plan, wait);
         emit(&pace_app, TaskEvent::Say { plan_id: pace_plan.clone(), text: crate::code::premium::pace_line(wait) });
     });
-    let mut conversation = ScreenModel::open(http.clone(), key.clone(), &choice, &prompt).with_pace_notice(notice);
     let mut run = Run {
         app: app.clone(),
         plan_id: start.plan_id.clone(),
@@ -2146,6 +2169,24 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         seen: None,
         live: super::live::Live::default(),
     };
+    // Agent speed: the front window's state goes with the request, so "what's on my screen?" is answered
+    // in the first turn instead of after a turn spent reading. Not FlowShip's own window, not a password
+    // app, and nothing while a password field has the keyboard; the same text read_screen would send.
+    if !front.name.is_empty()
+        && front.name != crate::brand::app_name()
+        && !super::live::private_now(run.uia().platform().secure_input(), &front.name, &front.id)
+        && let Ok(seen) = run.read(None, false, SightOptions::default()).await
+    {
+        let last = run.last.clone();
+        let now = screen_text(&mut run.shown, &last, false, 0, || full_text(&seen));
+        prompt.push_str(&format!("\n\nThe front window now (no need to read it again before acting):\n{now}"));
+    }
+    let mut conversation = ScreenModel::open(http.clone(), key.clone(), &choice, &prompt).with_pace_notice(notice);
+    // Flow's words show in the notch as they are written, not a paragraph at a time.
+    {
+        let (typing_app, typing_plan) = (app.clone(), start.plan_id.clone());
+        conversation.set_partial(Arc::new(move |text: &str| emit(&typing_app, TaskEvent::Typing { plan_id: typing_plan.clone(), text: text.to_string() })));
+    }
     // The live view goes to models that see pictures, and never in the perception test's old-form run.
     run.live.off = !conversation.sees_pictures() || old_format();
     // The Chrome extension's reading of each tab, and the addresses it has seen, belong to this task alone (idea 12).
@@ -2181,7 +2222,9 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     // A "no" to Buddies stands for the rest of the task.
     let refused = AtomicBool::new(false);
     // Agent speed: step turns on the fast model, the strong one where it pays (flowship_core::model_pick::Steps).
-    let mut steps = Steps::start(flowship_core::model_pick::needs_plan(&start.goal));
+    // One model for the whole task, so the prompt cache hits from the second turn on; the strong model
+    // takes over after failures or think_harder, and keeps the task (Steps::one_model).
+    let mut steps = Steps::one_model();
     // Replies cut at the length limit with nothing to run, in a row.
     let mut cut = 0u32;
     // Replies that stopped before the task was done and were told to go on, in a row with no action between.
@@ -2349,6 +2392,16 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
             first_input = turn.usage.input_tokens;
         }
         run.record(|t| t.turn(turn.timing, if tier == Tier::Fast { "fast" } else { "strong" }, turn.usage, turn.tool_calls.len()));
+        log::info!(
+            "agent: turn {turns} on the {} model: first byte {} ms, {} ms in all, {} tokens in ({} from the cache, {} written to it), {} out",
+            if tier == Tier::Fast { "fast" } else { "strong" },
+            turn.timing.first_byte.as_millis(),
+            turn.timing.total.as_millis(),
+            turn.usage.input_tokens,
+            turn.usage.cache_read_tokens,
+            turn.usage.cache_write_tokens,
+            turn.usage.output_tokens
+        );
         // A reading sent before a trim is gone from the model's view (item 4).
         run.trims = conversation.trims();
         // Name the model that answered this turn; say so when the provider says its fallback answered.
@@ -2410,6 +2463,14 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         let came = notes.take_timed(&task_id);
         if !came.is_empty() {
             blocks.push(timed_notes_block(&came));
+        }
+        // The person answered the question about what this Mac knows: what they allowed goes along now.
+        if let Some(answered) = disclosed.as_mut().and_then(|handle| futures_util::FutureExt::now_or_never(handle)) {
+            disclosed = None;
+            let lines = answered.unwrap_or_default();
+            if !lines.is_empty() {
+                blocks.push(json!({ "type": "text", "text": format!("What this Mac knows about names in the task (the user allowed sending it):\n{}", lines.iter().map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n")) }));
+            }
         }
         conversation.add(blocks);
     }

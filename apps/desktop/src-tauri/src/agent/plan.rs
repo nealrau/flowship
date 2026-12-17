@@ -425,7 +425,7 @@ pub fn fit(request: &str, known: &[Known]) -> Fit {
     let only_opens = open_target(request).is_some();
     let named = |kind: KnownKind| known.iter().any(|k| k.kind == kind);
     // Tidying files stays with Flow's file tools, whatever the files are about.
-    let file_chore = has(FILE_VERBS) && (named(KnownKind::Place) || has(FILE_WORDS));
+    let file_chore = is_file_chore(request, known);
     if named(KnownKind::Person) && has(PEOPLE_VERBS) && !file_chore {
         return Fit::Screen;
     }
@@ -442,6 +442,23 @@ pub fn fit(request: &str, known: &[Known]) -> Fit {
         return Fit::Local;
     }
     if words.len() > LONG_REQUEST_WORDS { Fit::Screen } else { Fit::Local }
+}
+
+/// Tidying files ("move my screenshots into Archive"): Flow's own file tools do it in the approved
+/// folders, with no window to read, so it is planned for them rather than worked on screen.
+pub fn is_file_chore(request: &str, known: &[Known]) -> bool {
+    let lower = request.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
+    let has = |list: &[&str]| words.iter().any(|w| list.contains(w));
+    has(FILE_VERBS) && (known.iter().any(|k| k.kind == KnownKind::Place) || has(FILE_WORDS))
+}
+
+/// Agent speed: whether a request goes straight to a screen task on the saved key, with no
+/// separate planning call first. Only a file chore (Flow's file tools) and a request one of Flow's
+/// built-in plans covers (no model at all) keep a plan of their own; everything else the screen
+/// loop plans inline in its first turn, which saves a whole model call and its disclosure question.
+pub fn straight_to_screen(fit: Fit, request: &str, known: &[Known], have_key: bool) -> bool {
+    have_key && (fit != Fit::Local || (!is_file_chore(request, known) && fallback_plan(request).is_none()))
 }
 
 /// Verbs that ask for work inside an app: "play", "make", "add", "find".
@@ -718,6 +735,21 @@ mod tests {
         assert!(none.plan.steps.is_empty());
         assert_eq!(none.plan.summary, "Flow cannot order food.");
         assert!(remote(json!({ "summary": "no list" }), "x").is_err());
+    }
+
+    /// Notch speed: with a key, nothing waits for a separate planning call except a file chore
+    /// (Flow's file tools) and a request a built-in plan covers (no model at all).
+    #[test]
+    fn notch_speed_requests_go_straight_to_the_screen_loop() {
+        for request in ["what's on my screen?", "summarize this page", "find the cheapest flight to Denver", "reply to the last message"] {
+            assert!(straight_to_screen(fit(request, &[]), request, &[], true), "{request}");
+        }
+        assert!(!straight_to_screen(fit("tidy my screenshots", &[]), "tidy my screenshots", &[], true), "a file chore keeps Flow's file tools");
+        let built_in = "turn on do not disturb";
+        if fallback_plan(built_in).is_some() {
+            assert!(!straight_to_screen(Fit::Local, built_in, &[], true), "a built-in plan needs no model");
+        }
+        assert!(!straight_to_screen(Fit::Local, "what's on my screen?", &[], false), "no key, no screen task");
     }
 
     #[test]

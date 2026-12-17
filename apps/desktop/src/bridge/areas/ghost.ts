@@ -16,7 +16,7 @@ export const ghostDefaults: GhostSettings = { companion: true };
 /* ------------------------------------------------------ approval queue */
 
 /** What the user can answer. */
-export type ApprovalChoice = 'allow' | 'deny' | 'allowAll';
+export type ApprovalChoice = 'allow' | 'deny' | 'allowAll' | 'allowAlways';
 
 /** One request waiting in the approval queue (`Card` in src-tauri/src/approvals.rs). */
 export interface ApprovalCard {

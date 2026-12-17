@@ -55,7 +55,13 @@ export function allowAllWords(card: ApprovalCard): string {
   }
 }
 
-/** The buttons a card offers, in order: Allow, Deny, and Allow all when offered. */
+/** "Always for Anthropic": the provider named in a disclosure card's title ("... to claude-opus-5-5 on Anthropic?"). */
+export function alwaysWords(card: ApprovalCard): string {
+  const provider = /\son\s(.+?)\?\s*$/.exec(card.title)?.[1]?.trim();
+  return provider ? `Always for ${provider}` : 'Always for this provider';
+}
+
+/** The buttons a card offers, in order: Allow, Deny, and Allow all or Always when offered. */
 export function choiceButtons(card: ApprovalCard): ChoiceButton[] {
   // Smart parsing asks what the words were for, not for permission: the buttons say what each answer does.
   if (card.source === 'intent') {
@@ -68,6 +74,7 @@ export function choiceButtons(card: ApprovalCard): ChoiceButton[] {
   for (const choice of card.choices) {
     if (choice === 'allow') out.push({ choice, label: 'Allow', aria: `Allow: ${card.title}`, variant: 'primary' });
     else if (choice === 'deny') out.push({ choice, label: 'Deny', aria: `Deny: ${card.title}`, variant: 'secondary' });
+    else if (choice === 'allowAlways') out.push({ choice, label: alwaysWords(card), aria: `${alwaysWords(card)}: send these kinds of details there without asking, until you remove it in Settings`, variant: 'ghost' });
     else out.push({ choice, label: 'Allow all', aria: allowAllWords(card), variant: 'ghost' });
   }
   return out;
@@ -94,7 +101,7 @@ export function sendAnswer(ghost: Pick<typeof bridge.ghost, 'answer'>, card: App
 
 function QueueCard({ card, now, onAnswer, busy }: { card: ApprovalCard; now: number; onAnswer: (choice: ApprovalChoice) => void; busy: boolean }) {
   const left = timeLeft(card.expiresAt, now);
-  const always = !card.choices.includes('allowAll');
+  const always = !card.choices.includes('allowAll') && !card.choices.includes('allowAlways');
   return (
     <section aria-label={card.title} className="relative isolate flex flex-col gap-2 p-3" data-approval={card.id}>
       <FrameLayer lg shadow className="[--frame-fill:var(--paper)]" />

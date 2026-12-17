@@ -577,6 +577,8 @@ export type AgentTaskEvent =
   | { kind: 'ask'; planId: string; requestId: string; title: string; reason: string }
   /** The user sent Flow a note while it works ("wait, undo that"). */
   | { kind: 'note'; planId: string; text: string }
+  /** The paragraph Flow is writing now, so far, as it streams; its 'say' follows with the whole of it. */
+  | { kind: 'typing'; planId: string; text: string }
   | { kind: 'done'; planId: string; ok: boolean; text: string };
 
 /* ---------- Events pushed from native ---------- */

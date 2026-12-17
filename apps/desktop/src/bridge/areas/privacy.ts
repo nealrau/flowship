@@ -16,8 +16,18 @@ import { PREMIUM_ROUTE_WORDS } from '@/lib/model-names';
 /** What happens when a task on a cloud model would send what Flow knows about the names it mentions. */
 export type CloudNames = 'ask' | 'never' | 'always';
 
+/** One "Always for <provider>" answer: this kind of personal item goes to this provider without asking. */
+export interface AlwaysSend {
+  /** The host, as "api.anthropic.com". */
+  provider: string;
+  /** "person", "site", "app", "place", "dictated", "window", "folder". */
+  kind: string;
+}
+
 export interface PrivacySettings {
   cloudNames: CloudNames;
+  /** Left out when there are none. */
+  alwaysSend?: AlwaysSend[];
 }
 
 export const privacyDefaults: PrivacySettings = { cloudNames: 'ask' };

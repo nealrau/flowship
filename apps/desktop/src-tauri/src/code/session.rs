@@ -147,6 +147,11 @@ impl Paragraphs {
         }
     }
 
+    /// The paragraph being written now, so far (Agent speed: shown as it streams).
+    pub fn current(&self) -> &str {
+        &self.buf
+    }
+
     /// The block is complete: show what is left of it.
     pub fn end(&mut self, block: usize, sink: &TextSink<'_>) {
         if self.block == Some(block) {

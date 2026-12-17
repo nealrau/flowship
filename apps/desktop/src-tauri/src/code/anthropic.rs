@@ -431,7 +431,14 @@ pub struct AnthropicConversation {
     trims: usize,
     /// An output limit for this turn instead of the streamed default (small for quick steps).
     limit: Option<u64>,
+    /// Gets the paragraph being written, as it streams (the notch shows it word by word).
+    partial: Option<PartialSink>,
 }
+
+/// Where the paragraph being written goes as it streams, at most every `PARTIAL_EVERY`.
+pub type PartialSink = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+/// How often the paragraph being written is shown while it streams.
+const PARTIAL_EVERY: Duration = Duration::from_millis(40);
 
 impl AnthropicConversation {
     pub fn new(http: reqwest::Client, key: String, base_url: &str, model: &str, system: String, tools: Vec<ToolSpec>, prompt: &str) -> AnthropicConversation {
@@ -446,7 +453,13 @@ impl AnthropicConversation {
             effort: None,
             trims: 0,
             limit: None,
+            partial: None,
         }
+    }
+
+    /// Shows the paragraph being written as it streams (every turn from now on).
+    pub fn set_partial(&mut self, sink: PartialSink) {
+        self.partial = Some(sink);
     }
 
     /// Uses this effort where the model takes one.
@@ -532,6 +545,8 @@ impl AnthropicConversation {
         let mut parser = SseParser::default();
         let mut acc = Accumulator::default();
         let mut text = Paragraphs::default();
+        let partial = self.partial.clone();
+        let mut shown_at: Option<std::time::Instant> = None;
         loop {
             let chunk =
                 tokio::time::timeout(IDLE, response.chunk()).await.map_err(|_| "Anthropic stopped sending the reply. Try again.".to_string())?.map_err(|e| net::network_error("Anthropic", &e))?;
@@ -543,7 +558,17 @@ impl AnthropicConversation {
                 }
                 let data: Value = serde_json::from_str(&event.data).map_err(|_| "Anthropic sent part of a reply that could not be read.".to_string())?;
                 match acc.apply(&data)? {
-                    Some(Signal::Text(i, t)) => text.push(i, &t, on_text),
+                    Some(Signal::Text(i, t)) => {
+                        text.push(i, &t, on_text);
+                        // The words so far, for the notch, a few times a second at most.
+                        if let Some(show) = &partial
+                            && shown_at.is_none_or(|at| at.elapsed() >= PARTIAL_EVERY)
+                            && !text.current().trim().is_empty()
+                        {
+                            show(text.current().trim());
+                            shown_at = Some(std::time::Instant::now());
+                        }
+                    }
                     Some(Signal::BlockDone(i)) => text.end(i, on_text),
                     None => {}
                 }

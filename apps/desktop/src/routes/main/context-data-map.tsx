@@ -7,6 +7,7 @@
  * The same map is in docs/privacy.md (scripts/check-privacy-doc.mjs).
  */
 import { useEffect, useId, useState, type RefObject } from 'react';
+import { Button } from '@ui/components/button';
 import { Dialog } from '@ui/components/dialog';
 import { SegmentedControl } from '@ui/components/segmented-control';
 import { bridge } from '@/bridge';
@@ -18,6 +19,18 @@ const LEAVES: Record<Leaves, string> = {
   never: 'Stays here',
   'asks-first': 'Asks first',
   'with-your-task': 'With your task',
+};
+
+/** What an "Always" answer covers, in words. */
+const KIND_WORDS: Record<string, string> = {
+  person: 'Names of people',
+  site: 'Sites',
+  app: 'Apps',
+  place: 'Folders and places',
+  word: 'Words you use',
+  dictated: 'What you dictated',
+  window: 'The window you dictated in',
+  folder: 'Folders Agent may use',
 };
 
 const CHOICES: { value: CloudNames; label: string }[] = [
@@ -67,6 +80,25 @@ export function DataMapDialog({ open, onOpenChange, origin }: { open: boolean; o
             value={privacy.cloudNames}
             onValueChange={(cloudNames) => settings && void updateSettings({ privacy: { ...privacy, cloudNames } })}
           />
+          {(privacy.alwaysSend ?? []).length > 0 && (
+            <ul className="flex flex-col gap-1" aria-label="Always sent without asking">
+              {(privacy.alwaysSend ?? []).map((a) => (
+                <li key={`${a.provider}-${a.kind}`} className="flex items-center justify-between gap-3">
+                  <span className="text-[13px] leading-5 text-ink">
+                    {KIND_WORDS[a.kind] ?? a.kind} to {a.provider}, without asking
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={`Stop sending ${KIND_WORDS[a.kind] ?? a.kind} to ${a.provider} without asking`}
+                    onClick={() => settings && void updateSettings({ privacy: { ...privacy, alwaysSend: (privacy.alwaysSend ?? []).filter((b) => b !== a) } })}
+                  >
+                    Remove
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </div>
     </Dialog>

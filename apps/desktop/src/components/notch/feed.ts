@@ -202,6 +202,7 @@ function reduceTasks(before: NotchFeed, feed: NotchFeed, event: FeedEvent): Notc
       const e = event.event;
       switch (e.kind) {
         case 'say':
+        case 'typing':
           return { ...feed, tasks: withTask(feed.tasks, e.planId, (t) => ({ ...t, words: e.text })) };
         case 'step':
           return { ...feed, tasks: withTask(feed.tasks, e.planId, (t) => ({ ...t, words: e.status === 'running' ? e.title : t.words })) };
@@ -271,8 +272,12 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
     }
     case 'task': {
       const e = event.event;
-      let chat = feed.chat;
+      // The paragraph shown while it streamed gives way to what comes next: its whole text, a step, the end.
+      let chat = e.kind === 'typing' ? feed.chat : feed.chat.filter((entry) => entry.key !== `typing-${e.planId}`);
       switch (e.kind) {
+        case 'typing':
+          chat = put(chat, { kind: 'flow', key: `typing-${e.planId}`, text: e.text });
+          break;
         case 'say':
           chat = put(chat, { kind: 'flow', key: `say-${e.planId}-${seq}`, text: e.text });
           break;
