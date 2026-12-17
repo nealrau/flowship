@@ -284,6 +284,9 @@ actor AudioController {
                 throw EngineError("device_not_found", "No input device with id \(uid). Call audio.devices for the current list.")
             }
             device = found
+        } else if let builtIn = AudioDevices.automaticInput() {
+            // A Bluetooth headset keeps its music quality: Flow listens through the Mac's own microphone.
+            device = builtIn
         }
 
         // From here on there are no suspension points, so nothing can interleave.

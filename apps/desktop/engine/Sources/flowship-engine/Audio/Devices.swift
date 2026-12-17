@@ -47,6 +47,19 @@ enum AudioDevices {
         return status == noErr && id != kAudioObjectUnknown ? id : nil
     }
 
+    /// The microphone to use when the person has not picked one. Normally the
+    /// system's default input (nil: leave the engine on it). When that is a
+    /// Bluetooth headset and the Mac has a built-in microphone, the built-in
+    /// one: opening a headset's microphone switches it to call audio, which
+    /// makes music and videos sound muffled for as long as Flow listens (owner,
+    /// 2026-12-17: "ensure that I can still hear the audio... make sure
+    /// everything functions as normal, even with flow on").
+    static func automaticInput() -> Device? {
+        let inputs = inputDevices()
+        guard let current = inputs.first(where: { $0.isDefault }), current.transport == "bluetooth" else { return nil }
+        return inputs.first(where: { $0.transport == "builtIn" })
+    }
+
     static func find(uid: String) -> Device? {
         inputDevices().first { $0.uid == uid }
     }
