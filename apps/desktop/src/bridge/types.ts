@@ -139,6 +139,18 @@ export type StyleTone = 'formal' | 'casual' | 'very-casual' | 'excited';
 
 /** How Agent runs: Watch takes the foreground with a yellow screen ring; Ghost works in the background. */
 export type AgentExecution = 'watch' | 'ghost';
+/** How fast Flow works on a screen task. Fast is the speed Flow always had; Deliberate is a pace you can follow (slower cursor, a short look at each new page, one action at a time). */
+export type AgentPace = 'fast' | 'balanced' | 'deliberate';
+
+/** A task the Kill Switch ended, waiting at launch to be continued or discarded (src-tauri kill.rs). */
+export interface ContinuationCard {
+  /** "Flow was stopped with the Kill Switch while: ..." */
+  line: string;
+  goal: string;
+  request: string;
+  /** Seconds since 1970. */
+  at: number;
+}
 
 /**
  * When Agent pauses for your OK.
@@ -199,6 +211,8 @@ export interface Settings {
   updateChannel: UpdateChannel;
   /** Agent execution mode. Watch: apps come forward, Flow's pixel cursor shows each step, a yellow ring marks the screen, Esc stops. Ghost: work happens in the background, Flow's cursor moves on its own, your mouse and keyboard stay yours. */
   agentExecution: AgentExecution;
+  /** Flow's pace on screen tasks (Settings > Flow > Behavior). A request can ask for another pace for one task, or say "from now on". Defaults to Fast. */
+  agentPace: AgentPace;
   /** Agent permission mode. Defaults to Auto. */
   agentPermission: AgentPermission;
   /** Rules used when agentPermission is 'custom'. */
@@ -616,6 +630,8 @@ export type AgentTaskEvent =
   /** The paragraph Flow is writing now, so far, as it streams; its 'say' follows with the whole of it. */
   | { kind: 'typing'; planId: string; text: string }
   | { kind: 'done'; planId: string; ok: boolean; text: string }
+  /** The task's goal, set by Flow from the request in its first turn, with the work style and which checks the last finish check found met. */
+  | { kind: 'goal'; planId: string; outcome: string; doneWhen: string[]; outOfScope: string[]; style: string[]; met: boolean[] }
   /** The web pages the answer rests on, sent just before it ends (src-tauri agent/web.rs). */
   | { kind: 'sources'; planId: string; sources: WebSource[] };
 
@@ -733,6 +749,14 @@ export interface Bridge {
     run(planId: string): Promise<AgentPlan>;
     /** Stops a running plan (Esc in Watch mode, the Stop button anywhere). */
     stop(planId: string): Promise<void>;
+    /** The Kill Switch: ends every FlowShip process at once, after a small continuation record. Asks nothing. */
+    killSwitch(): Promise<void>;
+    /** A task the Kill Switch ended, waiting to be continued (null when none, or older than 24 hours). */
+    continuation(): Promise<ContinuationCard | null>;
+    /** Continue it: a new task with the same request and what Flow had done; the record is deleted. */
+    continueTask(): Promise<void>;
+    /** Discard it: the record is deleted. */
+    discardContinuation(): Promise<void>;
     /** Answers a screen task's question: allow or deny one action. */
     taskAnswer(requestId: string, allow: boolean): Promise<void>;
     /** Sends Flow a note while it works on a screen task; it reads it before its next action. Resolves to the plan it went to. */

@@ -27,8 +27,8 @@ export type NotchActivity = 'idle' | 'listening' | 'speaking' | 'working';
 
 /** A wing beside the camera: room for one 16 px icon or a short meter. */
 export const WING = 40;
-/** The card under the camera while Flow works or shows a result: a title row with its status, Flow's words, and progress. */
-export const CARD_BODY = 64;
+/** The card under the camera while Flow works or shows a result: a title row with its status, Flow's words, the goal's checks and work style, and progress. */
+export const CARD_BODY = 80;
 /** The open panel. */
 export const OPEN_WIDTH = 480;
 export const OPEN_BODY = 196;

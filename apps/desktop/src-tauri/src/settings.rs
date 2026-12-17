@@ -219,6 +219,30 @@ pub enum AgentExecution {
     Ghost,
 }
 
+/// How fast Flow works on a screen task (`flowship_core::goal::Pace`): Fast
+/// is the speed Flow always had; Deliberate is a pace the person can follow
+/// (a slower cursor, a short look at each new page, one action at a time). A
+/// request can ask for another pace for one task, or say "from now on" to
+/// change this setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentPace {
+    #[default]
+    Fast,
+    Balanced,
+    Deliberate,
+}
+
+impl AgentPace {
+    pub fn id(self) -> &'static str {
+        match self {
+            AgentPace::Fast => "fast",
+            AgentPace::Balanced => "balanced",
+            AgentPace::Deliberate => "deliberate",
+        }
+    }
+}
+
 /// When Agent pauses for the user's OK (`flowship_core::permissions`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -441,6 +465,8 @@ pub struct Settings {
     pub check_for_updates: bool,
     pub update_channel: UpdateChannel,
     pub agent_execution: AgentExecution,
+    /// Flow's pace on screen tasks (Settings > Flow > Behavior). Fast by default.
+    pub agent_pace: AgentPace,
     pub agent_permission: AgentPermission,
     pub agent_custom_rules: AgentCustomRules,
     /// Folders Agent's file tools may touch (D71). `~` is the home folder.
@@ -640,6 +666,7 @@ impl Default for Settings {
             check_for_updates: true,
             update_channel: UpdateChannel::Stable,
             agent_execution: AgentExecution::Watch,
+            agent_pace: AgentPace::Fast,
             agent_permission: AgentPermission::Auto,
             agent_custom_rules: AgentCustomRules::default(),
             agent_folders: default_agent_folders(),
@@ -922,6 +949,7 @@ mod tests {
         assert_eq!(v["theme"], json!("system"));
         assert_eq!(v["checkForUpdates"], json!(true));
         assert_eq!(v["agentExecution"], json!("watch"));
+        assert_eq!(v["agentPace"], json!("fast"));
         assert_eq!(v["agentPermission"], json!("auto"));
         assert_eq!(
             v["agentCustomRules"],
@@ -983,6 +1011,7 @@ mod tests {
             "checkForUpdates",
             "updateChannel",
             "agentExecution",
+            "agentPace",
             "agentPermission",
             "agentCustomRules",
             "agentFolders",

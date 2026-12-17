@@ -415,6 +415,18 @@ pub fn data_map(database: &str, audio: &str) -> Vec<DataSource> {
             ),
         },
         DataSource {
+            id: "continuation",
+            name: "Kill Switch continuation",
+            reads: "Only when you press the Kill Switch during a task: your request, the task's goal, how far Flow got, the last few lines of the task's feed, the model and provider, and the time. No screenshots, no audio, no keys or passwords.",
+            kept: format!(
+                "One file, {} in FlowShip's folder on this device ({}), deleted when you continue or discard it, and at the next launch once it is older than 24 hours",
+                crate::kill::FILE,
+                std::path::Path::new(database).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
+            ),
+            leaves: Leaves::WithYourTask,
+            note: "Only if you press Continue: the new task gets your request and these lines as context, sent like any task to your key's provider or to Premium.".into(),
+        },
+        DataSource {
             id: "keys",
             name: "API keys",
             reads: "The keys you paste in Code.",

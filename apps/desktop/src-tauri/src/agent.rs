@@ -701,6 +701,25 @@ pub async fn run_plan(app: &AppHandle, plan_id: &str, mode: Option<Mode>) -> Res
     agent.runtime.run(plan_id, &prefs).await
 }
 
+/// Continue after the Kill Switch (kill.rs): a new screen task with the same
+/// request and what Flow had done as context, run the way a typed request
+/// runs (it shows in the notch). It reads the screen fresh; nothing of the old
+/// task is replayed. No planning call: the request went to a screen task before.
+pub async fn continue_task(app: &AppHandle, request: String, context: String) -> Result<AgentPlan, String> {
+    let state = app.state::<AppState>();
+    let agent = app.state::<AgentState>();
+    let keys = state.db.keys_list().unwrap_or_default();
+    let premium = crate::account::premium_access(app);
+    let choice = crate::code::choose_for_flow(&keys, premium.as_ref()).map_err(|e| format!("Screen tasks run on a saved API key. {e}"))?;
+    let goal = format!("{request}\n\n{context}");
+    let built = plan::screen_task_plan(&request, &goal, &plan::screen_model_label(&choice.provider, &choice.name, &choice.model), new_id(), now_iso());
+    let (origin, policy) = (Origin::Person, prefs(&state).policy);
+    let plan = agent.runtime.insert_from(built, Vars::new(), &policy, origin);
+    mark_wake(&plan.id);
+    let _ = app.emit("agent-wake", serde_json::json!({ "plan": plan, "running": true }));
+    run_plan(app, &plan.id, None).await
+}
+
 /// Plans started by the wake word (D85). A step that needs the user's OK
 /// waits in the approval queue like any other (idea 4); the main window comes
 /// up only when Flow cannot do the request at all.
@@ -1225,7 +1244,8 @@ mod origin_tests {
         // Every plan `plan_request` stores carries the origin: an obvious one, a built-in plan, a screen task planned inline (no separate
         // planning call), a screen task or its needs-a-key note, a screen task as the fallback, and a planned one. So does the plan
         // `quick_plan` stores for an obvious part of a longer request.
-        assert_eq!(agent.matches("agent.runtime.insert_from(").count(), 7);
+        // And `continue_task` (a task continued after the Kill Switch, the person's own).
+        assert_eq!(agent.matches("agent.runtime.insert_from(").count(), 8);
         for call in agent.split("agent.runtime.insert_from(").skip(1) {
             let args = call.split([';', '}']).next().unwrap_or_default();
             assert!(args.trim_end().ends_with("origin))") || args.trim_end().ends_with("origin)"), "a plan stored without its origin: {args}");

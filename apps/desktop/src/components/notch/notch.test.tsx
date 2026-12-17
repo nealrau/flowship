@@ -986,6 +986,68 @@ describe('the notch view', () => {
     expect(html).toContain('Ask Flow');
     expect(view('idle', true, emptyFeed)).toContain('Return sends');
   });
+
+  it('puts the Kill Switch right next to Stop, under the band, never beside or under the camera', () => {
+    const work = { ...emptyFeed, work: { active: true, mode: 'watch' as const, since: 1, planId: 'p1' }, app: { app: 'Safari' } };
+    const html = view('working', true, work);
+    const controls = html.slice(html.indexOf('data-notch-controls'), html.indexOf('</div>', html.indexOf('data-notch-controls')));
+    expect(controls).toContain('Stop Flow');
+    expect(controls).toContain('data-kill-switch="notch"');
+    expect(controls).toContain('data-pixel-icon="skull"');
+    expect(controls.indexOf('Stop Flow')).toBeLessThan(controls.indexOf('data-kill-switch'));
+    // The band beside the camera (185 pt on a 14-inch MacBook Pro) holds neither: they are in the body, under it.
+    const panel = layoutFor(MBP, { activity: 'working', open: true });
+    const side = (panel.shape.width - panel.gap) / 2;
+    expect(side).toBeLessThan(59 + 92 + 6 + 12);
+    expect(html.indexOf('data-notch-controls')).toBeGreaterThan(html.indexOf('data-notch-status'));
+    // The pair (about 59 and 92 px) and a short status still fit across the panel's body.
+    expect(panel.shape.width - 32).toBeGreaterThanOrEqual(59 + 92 + 6 + 120);
+  });
+
+  it('shows the goal and the work style on the card and in the panel', () => {
+    const feed: NotchFeed = {
+      ...emptyFeed,
+      work: { active: true, mode: 'watch', since: 1, planId: 'p1' },
+      tasks: [{ planId: 'p1', title: 'Do my deltamath', status: 'running', done: 0, total: 0 }],
+      goals: { p1: { outcome: 'Answer all 12 problems', doneWhen: ['12 of 12 answered', 'each shows Correct'], style: ['Deliberate pace'], met: [true, false] } },
+    };
+    const card = view('working', false, feed);
+    expect(card).toContain('Answer all 12 problems');
+    expect(card).toContain('1 of 2 checks \u00b7 Deliberate pace');
+    expect(view('working', true, feed)).toContain('Goal: Answer all 12 problems');
+  });
+
+  it('offers Continue and Discard after the Kill Switch, at the next launch', () => {
+    const feed: NotchFeed = { ...emptyFeed, continuation: { line: 'Flow was stopped with the Kill Switch while: Answer all 12 problems', goal: 'Answer all 12 problems', request: 'do my deltamath', at: 1 } };
+    const layout = layoutFor(MBP, { activity: 'working', open: false });
+    const card = renderToStaticMarkup(
+      <NotchView
+        layout={layout}
+        box={{ width: layout.frame.width, height: layout.frame.height }}
+        still
+        compact={layout}
+        panel={layoutFor(MBP, { activity: 'idle', open: true })}
+        feed={feed}
+        activity="idle"
+        open={false}
+        micLevel={() => 0}
+        voiceLevel={() => 0}
+        onStop={() => {}}
+        onUseNow={() => {}}
+        onQuiet={() => {}}
+        onSettings={() => {}}
+        display="card"
+        field={{ mode: 'ask', draft: '', onDraft: () => {}, onDown: () => {}, onSubmit: () => {}, onKeyDown: () => {}, onBlur: () => {} }}
+      />,
+    );
+    expect(card).toContain('Flow was stopped with the Kill Switch while: Answer all 12 problems');
+    expect(card).toContain('Killed');
+    const open = view('idle', true, feed);
+    expect(open).toContain('data-notch-continuation');
+    expect(open).toContain('Continue');
+    expect(open).toContain('Discard');
+    expect(displayOf('idle', false, feed.continuation !== null)).toBe('card');
+  });
 });
 
 describe('the overlay and the notch', () => {

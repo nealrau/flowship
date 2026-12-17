@@ -9,7 +9,7 @@
  *
  * `reduce` is pure, for the tests; the page keeps the result in a store.
  */
-import type { AgentPlan, AgentTaskEvent, AgentVisual, AgentWorking, BubbleState, SpeechState } from '@/bridge/types';
+import type { AgentPlan, AgentTaskEvent, AgentVisual, AgentWorking, BubbleState, ContinuationCard, SpeechState } from '@/bridge/types';
 import type { GhostApp, GhostWait } from '@/bridge/areas/ghost';
 import { converseIdle, type ConverseState, type NotchHint } from '@/bridge/areas/converse';
 import type { WebSource } from '@/bridge/areas/abilities';
@@ -56,6 +56,14 @@ export interface NotchResult {
 /** How many recent tasks the panel lists. */
 export const TASKS_KEEP = 4;
 
+/** A task's goal as Flow set it from the request, with the work style and which checks are met. */
+export interface NotchGoal {
+  outcome: string;
+  doneWhen: string[];
+  style: string[];
+  met: boolean[];
+}
+
 export interface NotchFeed {
   bubble: BubbleState;
   speaking: boolean;
@@ -89,6 +97,10 @@ export interface NotchFeed {
   drawings: number;
   /** The web pages each task's answer rests on, by plan. */
   sources: Record<string, WebSource[]>;
+  /** Each recent task's goal, by plan. */
+  goals: Record<string, NotchGoal>;
+  /** A task the Kill Switch ended, waiting at this launch to be continued or discarded. */
+  continuation: ContinuationCard | null;
   seq: number;
 }
 
@@ -109,6 +121,8 @@ export const emptyFeed: NotchFeed = {
   hint: null,
   drawings: 0,
   sources: {},
+  goals: {},
+  continuation: null,
   seq: 0,
 };
 
@@ -129,6 +143,8 @@ export type FeedEvent = (
   | { type: 'hint'; hint: NotchHint }
   /** Flow's drawings changed: how many are on screen now. */
   | { type: 'drawings'; count: number }
+  /** A task the Kill Switch ended waits to be continued (null: continued, discarded, or none). */
+  | { type: 'continuation'; card: ContinuationCard | null }
 ) & { at?: number };
 
 const trim = (chat: ChatEntry[]) => (chat.length > CHAT_KEEP ? chat.slice(chat.length - CHAT_KEEP) : chat);
@@ -323,6 +339,12 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
           chat = put(chat, { kind: 'done', key: `done-${e.planId}`, text: e.text, ok: e.ok, ...(sources?.length ? { sources } : {}) });
           break;
         }
+        case 'goal': {
+          // The last few tasks' goals only.
+          const kept = Object.entries(feed.goals).filter(([id]) => id !== e.planId).slice(-3);
+          const goals = { ...Object.fromEntries(kept), [e.planId]: { outcome: e.outcome, doneWhen: e.doneWhen, style: e.style, met: e.met } };
+          return { ...feed, goals, planId: feed.planId ?? e.planId, seq };
+        }
         case 'sources': {
           // They come just before the end; one that came after still goes under it.
           // The last few tasks' sources only.
@@ -345,12 +367,23 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
       return { ...feed, hint: { text: event.hint.text, until: (event.at ?? Date.now()) + event.hint.ms }, seq };
     case 'drawings':
       return feed.drawings === event.count ? feed : { ...feed, drawings: event.count, seq };
+    case 'continuation':
+      return { ...feed, continuation: event.card, seq };
     case 'asked': {
       const text = event.text.trim();
       if (!text) return feed;
       return { ...feed, chat: put(feed.chat, { kind: 'you', key: `asked-${seq}`, text }), echo: event.note ? feed.echo : text, seq };
     }
   }
+}
+
+/** "2 of 3 checks", the work style, in one short line for the card; null when there is nothing to say. */
+export function goalLine(goal: NotchGoal | undefined): string | null {
+  if (!goal) return null;
+  const parts: string[] = [];
+  if (goal.doneWhen.length) parts.push(`${goal.met.filter(Boolean).length} of ${goal.doneWhen.length} checks`);
+  parts.push(...goal.style);
+  return parts.length ? parts.join(' \u00b7 ') : null;
 }
 
 /** The hint, while it shows at `now`. */

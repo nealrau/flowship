@@ -15,6 +15,7 @@ pub mod disclosure;
 pub mod edits;
 pub mod faithful;
 pub mod gate;
+pub mod goal;
 pub mod intent;
 pub mod interview;
 pub mod known;

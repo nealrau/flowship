@@ -73,6 +73,11 @@ function subscribe() {
   bridge.on('agent-wake', ({ plan }) => dispatch({ type: 'wake', plan }));
   bridge.on('agent-plan', (plan) => dispatch({ type: 'plan', plan }));
   bridge.on('agent-task', (event) => dispatch({ type: 'task', event }));
+  // A task the Kill Switch ended: the notch offers to continue it (src-tauri kill.rs; the record expires after 24 hours).
+  void bridge.agent
+    .continuation()
+    .then((card) => card && dispatch({ type: 'continuation', card }))
+    .catch(() => undefined);
   // Flow listening to the person during a task, its pauses, and the Esc hint (src-tauri converse.rs).
   bridge.on('converse', (state) => dispatch({ type: 'converse', state }));
   bridge.on('listen-level', (l) => {
@@ -243,7 +248,8 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
 
   const bubble = demo?.bubble ?? false;
   const screen = surface.screen;
-  const display = displayOf(activity, open, result !== null);
+  // A task the Kill Switch ended keeps the card up until the person continues or discards it.
+  const display = displayOf(activity, open, result !== null || feed.continuation !== null);
   // The card is the working shape; a result shows on it too.
   const shapeActivity: NotchActivity = display === 'card' ? 'working' : display === 'idle' ? 'idle' : activity;
   const target = layoutFor(screen, { activity: shapeActivity, open: display === 'open', bubble });
@@ -318,6 +324,14 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
         if (feed.speaking) void bridge.voice.stop().catch(() => undefined);
         if (feed.client) void bridge.mcp.stop().catch(() => undefined);
         else if (work.planId) void bridge.agent.stop(work.planId).catch(() => undefined);
+      }}
+      onContinue={() => {
+        dispatch({ type: 'continuation', card: null });
+        void bridge.agent.continueTask().catch(() => undefined);
+      }}
+      onDiscard={() => {
+        dispatch({ type: 'continuation', card: null });
+        void bridge.agent.discardContinuation().catch(() => undefined);
       }}
       onUseNow={() => void bridge.ghost.useAppNow(feed.wait.planId ?? '').catch(() => undefined)}
       onQuiet={() => void bridge.voice.stop().catch(() => undefined)}

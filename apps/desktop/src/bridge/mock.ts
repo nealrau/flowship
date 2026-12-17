@@ -108,6 +108,7 @@ let settings: Settings = {
   checkForUpdates: true,
   updateChannel: 'stable',
   agentExecution: 'watch',
+  agentPace: 'fast',
   agentPermission: 'auto',
   agentCustomRules: DEFAULT_CUSTOM_RULES,
   agentFolders: ['~/Desktop', '~/Documents', '~/Downloads'],
@@ -919,6 +920,14 @@ export const mockBridge: Bridge = {
       }
       return step;
     },
+    async killSwitch() {
+      // The browser preview has no processes to end.
+    },
+    async continuation() {
+      return null;
+    },
+    async continueTask() {},
+    async discardContinuation() {},
     async stop(planId) {
       stoppedPlans.add(planId);
       stopSpeech();
