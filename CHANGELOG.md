@@ -29,6 +29,7 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ### Fixed
 
+- Flow selects items in sidebars and lists. Clicking a row of a table, an outline or a source list (the System Settings sidebar, Finder's sidebar, a mail list, a file list) now selects it the way the app expects, checks that it took, and falls back to a click at the row's centre with Flow's own cursor; it never opens a context menu instead. Asked to open an item, Flow opens it like a double click. Anything with no press of its own (a picture, a label) is clicked at its centre. Before, these steps failed with "does not support press".
 - Flow's cursor, the notch and its ring move at your display's full frame rate (120 a second on a ProMotion Mac) instead of the 60 that web pages in apps get by default.
 - With Bluetooth headphones, Flow and dictation listen through the Mac's own microphone when you have not picked one, so your headphones keep their music quality instead of switching to call audio while Flow listens.
 - Prompt Mode follows the shape of a good prompt. The request comes first as a clear goal (several asks as a list), then the background, then the requirements and what done means as lists, in the labels the assistant reads best, from every sentence you said and nothing else. It no longer puts tags such as `<task>` in your text, and no prompt delimiter or template token from a model can reach your app: one last check removes them, and never touches words you said.

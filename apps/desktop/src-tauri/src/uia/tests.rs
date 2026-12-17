@@ -63,6 +63,8 @@ struct World {
     /// A web page's own dropdown: pressing it puts its list into its window: (dropdown, window, list).
     /// Pressing an option of the list shows the option in the dropdown and takes the list away.
     dropdown_opens: Option<(u32, u32, u32)>,
+    /// Rows refuse to be selected through Accessibility (a click selects them instead).
+    select_refused: bool,
 }
 
 /// TextEdit's elements are below 50, Finder's from 50, and Safari's (`web_world`) from 70 to 79.
@@ -410,6 +412,36 @@ impl Platform for Fake {
     }
     fn in_web(&self, element: &u32) -> bool {
         self.w().web.contains(element)
+    }
+    fn select(&self, row: &u32) -> Result<(), UiaError> {
+        let mut w = self.w();
+        if w.select_refused {
+            return Err(UiaError::NotPossible("refused".into()));
+        }
+        w.done.push(format!("select {row}"));
+        if let Some((i, _)) = w.nodes.get_mut(row) {
+            i.selected = true;
+        }
+        Ok(())
+    }
+    fn pointer(&self, event: &pointer::PointerEvent, pid: Option<i32>) -> Result<(), UiaError> {
+        let mut w = self.w();
+        let pid = pid.ok_or_else(|| UiaError::NotPossible("no pid".into()))?;
+        match *event {
+            pointer::PointerEvent::Down { at, count, .. } => w.done.push(format!("down {pid} {:.0},{:.0} x{count}", at.0, at.1)),
+            pointer::PointerEvent::Up { at, count, .. } => {
+                w.done.push(format!("up {pid} {:.0},{:.0} x{count}", at.0, at.1));
+                // A click on a row selects it, as in a real table.
+                let hit: Vec<u32> = w.nodes.iter().filter(|(_, (i, _))| i.role == "AXRow" && i.frame.is_some_and(|f| at.0 >= f[0] && at.0 <= f[0] + f[2] && at.1 >= f[1] && at.1 <= f[1] + f[3])).map(|(id, _)| *id).collect();
+                for id in hit {
+                    if let Some((i, _)) = w.nodes.get_mut(&id) {
+                        i.selected = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
     fn type_keys(&self, pid: i32, text: &str, _stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
         let mut w = self.w();
@@ -3986,4 +4018,96 @@ fn dropdowns_options_are_pressable_words_and_a_list_marks_them() {
     let nodes = vec![(0, &me), (1, &inside_me), (0, &list), (1, &small), (1, &words), (1, &hidden), (0, &outside)];
     let found = option_candidates(&nodes, Some(0));
     assert_eq!(found, vec![(3, "Small".to_string(), true), (6, "Large".to_string(), false)]);
+}
+
+/// Finder's sidebar: an outline (60) with a row (61), a cell in it (62), and the cell's text (63)
+/// that offers only show_menu, like the real one; and a picture with no action at all (64).
+fn sidebar(u: &Uia<Fake>, open: bool) {
+    let mut w = u.platform().w();
+    let mut row = info("AXRow", "");
+    row.frame = Some([0.0, 100.0, 180.0, 24.0]);
+    if open {
+        row.actions = vec!["AXOpen".into()];
+    }
+    let mut text = with_actions(info("AXStaticText", ""), &["AXShowMenu"]);
+    text.value = Some("Downloads".into());
+    text.frame = Some([30.0, 104.0, 80.0, 16.0]);
+    let picture = Info { description: "Preview".into(), frame: Some([300.0, 300.0, 40.0, 40.0]), ..info("AXImage", "") };
+    w.nodes.insert(60, (info("AXOutline", "Sidebar"), vec![61]));
+    w.nodes.insert(61, (row, vec![62]));
+    w.nodes.insert(62, (info("AXCell", ""), vec![63]));
+    w.nodes.insert(63, (text, vec![]));
+    w.nodes.insert(64, (picture, vec![]));
+    if let Some((_, children)) = w.nodes.get_mut(&50) {
+        children.extend([60, 64]);
+    }
+    w.front = 20;
+}
+
+fn finder_id(u: &Uia<Fake>, label: &str) -> String {
+    let o = u.outline(Some("Finder"), 200).unwrap();
+    o.elements.iter().find(|e| e.label == label || e.value.as_deref() == Some(label)).unwrap_or_else(|| panic!("no {label} in {:?}", o.elements)).id.clone()
+}
+
+/// The owner's failure (System Settings and Finder sidebars): a press on a sidebar item that has
+/// no press selects its row, never shows a menu, and says it took.
+#[test]
+fn a_press_on_a_sidebar_row_selects_it_and_never_shows_a_menu() {
+    let (u, ..) = uia_watch();
+    sidebar(&u, false);
+    let id = finder_id(&u, "Downloads");
+    let acted = u.act(&press(&id), &Permit::run("ok"), None).unwrap();
+    assert!(acted.message.starts_with("Selected"), "{}", acted.message);
+    let done = done(&u);
+    assert!(done.contains(&"select 61".to_string()), "the row, not the text: {done:?}");
+    assert!(!done.iter().any(|d| d.contains("AXShowMenu")), "never show_menu for a select: {done:?}");
+    // Already selected: said so, nothing done twice.
+    let again = u.act(&press(&finder_id(&u, "Downloads")), &Permit::run("ok"), None).unwrap();
+    assert!(again.message.contains("already selected"), "{}", again.message);
+}
+
+/// A row that will not be selected through Accessibility gets a click at its centre from Flow's
+/// own cursor (events to Finder only), and the click is checked.
+#[test]
+fn a_row_that_refuses_selection_is_clicked_with_flows_own_cursor() {
+    let (u, ..) = uia_watch();
+    sidebar(&u, false);
+    u.platform().w().select_refused = true;
+    let id = finder_id(&u, "Downloads");
+    let acted = u.act(&Act::Press { element: id, action: "select".into() }, &Permit::run("ok"), None).unwrap();
+    assert_eq!(acted.method, Some("pointer"));
+    assert!(acted.message.starts_with("Selected"), "the click took: {}", acted.message);
+    let done = done(&u);
+    assert!(done.contains(&"down 20 90,112 x1".to_string()) && done.contains(&"up 20 90,112 x1".to_string()), "at the row's centre, to Finder only: {done:?}");
+}
+
+/// "open" opens a row: its own AXOpen, else a double click at its centre.
+#[test]
+fn open_uses_axopen_or_a_double_click() {
+    let (u, ..) = uia_watch();
+    sidebar(&u, true);
+    let id = finder_id(&u, "Downloads");
+    u.act(&Act::Press { element: id, action: "open".into() }, &Permit::run("ok"), None).unwrap();
+    assert!(done(&u).contains(&"AXOpen 61".to_string()), "{:?}", done(&u));
+    let (u, ..) = uia_watch();
+    sidebar(&u, false);
+    let id = finder_id(&u, "Downloads");
+    u.act(&Act::Press { element: id, action: "open".into() }, &Permit::run("ok"), None).unwrap();
+    assert!(done(&u).contains(&"up 20 90,112 x2".to_string()), "a double click: {:?}", done(&u));
+}
+
+/// A plain press on something with no press of its own (a picture) is a click at its centre, and an
+/// element with its own press still uses it.
+#[test]
+fn click_picks_the_action_by_role() {
+    let (u, ..) = uia_watch();
+    sidebar(&u, false);
+    let acted = u.act(&press(&finder_id(&u, "Preview")), &Permit::run("ok"), None).unwrap();
+    assert_eq!(acted.method, Some("pointer"));
+    assert!(done(&u).contains(&"up 20 320,320 x1".to_string()), "{:?}", done(&u));
+    u.act(&press(&finder_id(&u, "Back")), &Permit::run("ok"), None).unwrap();
+    assert!(done(&u).contains(&"AXPress 51".to_string()));
+    // Selecting and opening are judged as a press.
+    let target = u.describe(&Act::Press { element: finder_id(&u, "Downloads"), action: "select".into() }).unwrap();
+    assert_eq!(target.action, "");
 }
