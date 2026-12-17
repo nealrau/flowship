@@ -106,6 +106,10 @@ const PLATFORM: &[Row] = &[
     done("show_overlay", "src/platform/windows/overlay.rs", "show_overlay"),
     done("hide_overlay", "src/platform/windows/overlay.rs", "hide_overlay"),
     not_needed("haptic_taps", "The tap shapes are plain data, the same on every system; only playing them is per system (haptic)."),
+    not_yet(
+        "bring_back",
+        "Bringing the person's app back to the front after a Watch task is built on macOS (NSRunningApplication activate). On Windows it waits for SetForegroundWindow with the foreground lock rules in platform/windows.rs and a hands-on test.",
+    ),
     not_needed("on_main", "Windows has no AppKit main-thread rule, so the call runs inline there; nothing to build."),
     not_needed("clip_overlay", "PC displays have no camera notch and Windows keeps the agent overlay's own banner (Step 10), so there is no idle notch window to clip; the call does nothing there."),
     not_needed("haptic", "Windows precision touchpads have no haptic feedback API for apps; the notch's taps are a Mac Force Touch trackpad feature, and the call does nothing on Windows."),
