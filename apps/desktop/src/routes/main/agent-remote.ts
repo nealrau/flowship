@@ -4,7 +4,10 @@
  * that provider and keeps the on-device model as the fallback. Any screen can
  * read it with useAgentRemoteModel().
  */
-import { useCallback, useContext, useEffect } from 'react';
+import { useCallback, useContext, useEffect, useState } from 'react';
+import { bridge } from '@/bridge';
+import type { ProviderId } from '@/bridge/types';
+import { PROVIDERS } from '@/lib/providers';
 import { MainContext } from './context';
 
 /** Where earlier builds kept the switch, before the setting existed. */
@@ -31,4 +34,25 @@ export function useAgentRemoteModel(): [boolean, (on: boolean) => void] {
   }, [settings, set]);
 
   return [on, set];
+}
+
+/** The provider Agent plans with when the remote model is on and a Code key is saved, by name; null on this Mac. */
+export function useCloudProvider(): string | null {
+  const [remote] = useAgentRemoteModel();
+  const [provider, setProvider] = useState<ProviderId | null>(null);
+  useEffect(() => {
+    if (!remote) {
+      setProvider(null);
+      return;
+    }
+    let live = true;
+    bridge.code
+      .keys()
+      .then((keys) => live && setProvider(keys[0]?.provider ?? null))
+      .catch(() => live && setProvider(null));
+    return () => {
+      live = false;
+    };
+  }, [remote]);
+  return remote && provider ? PROVIDERS[provider].name : null;
 }

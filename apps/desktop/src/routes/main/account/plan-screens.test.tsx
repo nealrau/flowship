@@ -58,7 +58,7 @@ const sidebarProps: SidebarProps = {
   onModeChange: noop,
   onModeReselect: noop,
   onNavigate: noop,
-  settingsSection: 'keyboard',
+  settingsSection: 'general',
   onSettingsSection: noop,
   backView: 'home',
   onOpenPalette: noop,

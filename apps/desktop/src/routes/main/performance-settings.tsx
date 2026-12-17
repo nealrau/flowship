@@ -14,8 +14,8 @@ import { useDevice } from '@/lib/use-device';
 import { InstallPassBody, useInstall } from './install-pass';
 import { CHOICE_NAMES, DeviceChoice, SpecList, capabilityLine, modelStatusLine, powerHint } from '../onboarding/device-choice';
 import { MarkNote, Note, Panel } from './kit';
-import { SettingsPage } from './pages';
-import { RunsWhere } from './runs-where';
+import { SettingsPageBody } from './pages';
+import { pageTitleId } from './routes';
 
 /** What a change moved, in a sentence. */
 export function changeWords(preference: DevicePreference, change: DeviceChange): string {
@@ -82,10 +82,9 @@ export function PerformanceSection() {
   const missing = install.plan?.items.filter((i) => i.status !== 'installed') ?? [];
 
   return (
-    <SettingsPage
-      section="performance"
+    <SettingsPageBody
+      titleId={pageTitleId('performance')}
       title="Performance"
-      marker={<RunsWhere where="local" />}
       description="How this computer runs FlowShip. Every choice keeps every function. They differ in speed, battery use, memory and download size."
     >
       <Panel tone="quiet" className="flex flex-col gap-3 px-4 py-3">
@@ -139,6 +138,6 @@ export function PerformanceSection() {
           )}
         </Panel>
       </section>
-    </SettingsPage>
+    </SettingsPageBody>
   );
 }

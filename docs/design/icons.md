@@ -164,7 +164,7 @@ Give each marker a `title` (or an `aria-label` on its trigger), because no visib
 | Actions | `plus` `minus` `close` `menu` `more` `drag` `search` `filter` `refresh` `undo` `redo` `copy` `clipboard` `trash` `download` `upload` `send` `pin` |
 | Files | `folder` `folder-open` `file` `file-diff` `package` `branch` (source code in general) `github` (only as the link to FlowShip's repository on GitHub) |
 | Time | `history` `clock` `calendar` `bell` |
-| Windows | `app-window` `browser` `sidebar` `terminal` `shell` |
+| Windows | `app-window` `browser` `sidebar` `terminal` `shell` `notch` (the top of a MacBook screen with its notch, for Flow's notch settings) |
 | Appearance | `sun` `moon` `laptop` (light, dark, follow the system) |
 | System | `settings` `sliders` `power` `chip` (local processing) `bolt` `wifi` `offline` `globe` `lock` `unlock` `shield` `key` `eye` `eye-off` `user` `accessibility` `mail` `shopping-bag` (app store) |
 

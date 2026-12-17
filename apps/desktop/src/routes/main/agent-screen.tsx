@@ -7,15 +7,13 @@
  */
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { bridge, isNative } from '@/bridge';
-import type { ProviderId } from '@/bridge/types';
 import { AgentOverlay } from '@/components/agent-overlay';
-import { PROVIDERS } from '@/lib/providers';
 import { navigate } from '@/lib/router';
 import { Button } from '@ui/components/button';
 import { FrameLayer } from '@ui/components/pixel';
 import { Input } from '@ui/components/input';
 import { PixelIcon } from '@ui/icons/PixelIcon';
-import { useAgentRemoteModel } from './agent-remote';
+import { useCloudProvider } from './agent-remote';
 import { AgentLog } from './agent/agent-log';
 import { CapabilityNote } from './agent/capability-note';
 import { FLOW } from './agent/flow';
@@ -43,26 +41,6 @@ export interface AgentScreenProps {
 }
 
 /** The provider Agent plans with when the remote model is on and a Code key is saved; null on this Mac. */
-function useCloudProvider(): string | null {
-  const [remote] = useAgentRemoteModel();
-  const [provider, setProvider] = useState<ProviderId | null>(null);
-  useEffect(() => {
-    if (!remote) {
-      setProvider(null);
-      return;
-    }
-    let live = true;
-    bridge.code
-      .keys()
-      .then((keys) => live && setProvider(keys[0]?.provider ?? null))
-      .catch(() => live && setProvider(null));
-    return () => {
-      live = false;
-    };
-  }, [remote]);
-  return remote && provider ? PROVIDERS[provider].name : null;
-}
-
 /* --------------------------------------------------------------- notes */
 
 // "Tell Flow" on the screen overlay asks for the note box; the Ask page may mount after the request.
@@ -282,7 +260,7 @@ export function AgentScreen({ page, onOpenSettings }: AgentScreenProps = {}) {
   const cloud = useCloudProvider();
   const marker = cloud ? <RunsWhere where="cloud" what={`your requests go to ${cloud}`} /> : <RunsWhere where="local" />;
   const stage = agent.plan ? planStage(agent.plan, agent.runInFlight) : null;
-  const openSettings = onOpenSettings ?? (() => (main ? main.go('settings', { section: 'agent', page: 'remote', focus: true }) : navigate('/app/settings/agent/remote')));
+  const openSettings = onOpenSettings ?? (() => (main ? main.go('settings', { section: 'flow', page: 'models', focus: true }) : navigate('/app/settings/flow/models')));
 
   // Esc stops a run and stops Flow talking, on every Agent page. Dialogs and
   // the mic button handle their own Esc first (they mark it handled).
