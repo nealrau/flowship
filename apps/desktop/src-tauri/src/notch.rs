@@ -102,6 +102,114 @@ pub struct NotchState {
     moves_logged: AtomicU64,
     /// The motion log's rate limit.
     motion_log: Mutex<MotionLog>,
+    /// Whether the window shows only the camera housing now (`set_clip`).
+    clip: Mutex<Clip>,
+}
+
+/* ------------------------------------------------------------ idle: the window shrinks to the notch */
+
+/// How near the pointer may come to the idle notch before the window is
+/// whole again, in points around the camera housing: well before it reaches
+/// the shape, so the hover's first frame is drawn in the whole window.
+pub const NEAR_MARGIN: f64 = 24.0;
+const _: () = assert!(NEAR_MARGIN > HOVER_MARGIN, "the window is whole before the hover margin is reached");
+
+/// At idle the window shows only the camera housing (or, on a display with
+/// no notch, the small idle box), which full-screen video never covers: a
+/// window over a playing video, even a see-through one, stops macOS from
+/// sending the video straight to the display, and it stutters (owner,
+/// 2026-12-17). The page keeps its whole size and place on screen
+/// (`platform::clip_overlay`); only the window around it shrinks, at the
+/// idle boundary only, never during an animation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Clip {
+    /// The page shows the idle shape and its motion has settled (`notch_idle`).
+    pub page_idle: bool,
+    /// The pointer is within `NEAR_MARGIN` of the housing.
+    pub near: bool,
+    /// The window shows only the housing now.
+    pub clipped: bool,
+}
+
+/// Whether the window shows only the housing: the page is idle and settled, the pointer is away, nothing holds
+/// the panel open or the keyboard, and no demo is on it. Pure, so the rule is tested.
+pub fn clip_wanted(clip: &Clip, h: &Hover, demo: bool) -> bool {
+    clip.page_idle && !clip.near && !h.open && h.field == Field::None && !h.reported && !demo
+}
+
+/// The part of the screen the idle window keeps: the camera housing, rounded out to whole points, or the small
+/// idle box under the top of a display without a notch.
+pub fn clip_rect(screen: &NotchScreen) -> Rect {
+    match notch_of(screen) {
+        Some(n) => {
+            let x = n.x.floor();
+            Rect { x: screen.x + x, y: screen.y, width: (n.x + n.width).ceil() - x, height: n.height.ceil() }
+        }
+        None => {
+            let (w, h) = shape_bounds(screen, 0, true);
+            let centre = screen.width / 2.0;
+            let x = (centre - w / 2.0 - 2.0).floor();
+            Rect { x: screen.x + x, y: screen.y, width: (w + 4.0).ceil(), height: (h + 2.0).ceil() }
+        }
+    }
+}
+
+/// The pointer is near the idle notch.
+pub fn near_clip(clip: &Rect, at: Option<(f64, f64)>) -> bool {
+    at.is_some_and(|(x, y)| contains(clip, x, y, NEAR_MARGIN))
+}
+
+/// Shrinks the window to the housing or makes it whole, as `clip_wanted` says now. Returns whether it is clipped.
+/// Always on the main thread, one change at a time, and the caller waits: a caller about to draw outside the
+/// housing draws in the whole window. No lock is held while it waits for the main thread.
+fn set_clip(app: &AppHandle) -> bool {
+    let handle = app.clone();
+    crate::platform::on_main(Duration::from_millis(300), move || set_clip_now(&handle)).unwrap_or(false)
+}
+
+/// `set_clip`, on the main thread.
+fn set_clip_now(app: &AppHandle) -> bool {
+    let Some(state) = app.try_state::<NotchState>() else { return false };
+    let Some(screen) = *lock(&state.screen) else { return false };
+    let Some(window) = app.get_webview_window(LABEL) else { return false };
+    let demo = lock(&state.demo).as_ref().is_some_and(|d| d.state.is_some() || d.bubble);
+    let wanted = {
+        let h = *lock(&state.hover);
+        clip_wanted(&lock(&state.clip), &h, demo)
+    };
+    let mut clip = lock(&state.clip);
+    if clip.clipped == wanted {
+        return wanted;
+    }
+    let full = surface_frame(&screen);
+    let rect = clip_rect(&screen);
+    let to = wanted.then_some((rect.x, rect.y, rect.width, rect.height));
+    match crate::platform::clip_overlay(&window, (full.x, full.y, full.width, full.height), to) {
+        Ok(()) => {
+            clip.clipped = wanted;
+            log::info!("notch: window {}", if wanted { "shows only the notch (idle)" } else { "whole" });
+            let _ = app.emit("notch-clip", wanted);
+        }
+        Err(e) => log::warn!("notch: could not {} the window: {e}", if wanted { "shrink" } else { "restore" }),
+    }
+    clip.clipped
+}
+
+/// A pointer position: near the idle notch the window is whole again at once, before the hover is decided; away
+/// from it, an idle page's window shrinks again.
+fn clip_pointer(app: &AppHandle, at: Option<(f64, f64)>) {
+    let Some(state) = app.try_state::<NotchState>() else { return };
+    let Some(screen) = *lock(&state.screen) else { return };
+    let near = near_clip(&clip_rect(&screen), at);
+    let change = {
+        let mut clip = lock(&state.clip);
+        let change = clip.near != near;
+        clip.near = near;
+        change && (clip.page_idle || clip.clipped)
+    };
+    if change {
+        set_clip(app);
+    }
 }
 
 /// Every `setFrame` the notch window has had since launch: once when it is
@@ -341,6 +449,8 @@ fn sync_clicks(app: &AppHandle) {
 /// out of order and leave the panel open with the pointer gone.
 fn pointer_at(app: &AppHandle, at: Option<(f64, f64)>) -> bool {
     let Some(state) = app.try_state::<NotchState>() else { return false };
+    // First the window: whole before anything outside the housing is drawn.
+    clip_pointer(app, at);
     let mut h = lock(&state.hover);
     let (hover, keep) = hover_step(&mut h, at);
     let clicks = clicks_step(&mut h, at);
@@ -739,9 +849,26 @@ fn screens_changed(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let Some(screen) = tauri::async_runtime::spawn_blocking(crate::platform::notch_screen).await.ok().flatten() else { return };
-        *lock(&app.state::<NotchState>().screen) = Some(screen);
+        let state = app.state::<NotchState>();
+        *lock(&state.screen) = Some(screen);
         if let Some(window) = app.get_webview_window(LABEL) {
-            place(&window, surface_frame(&screen));
+            // Whole at the new place, on the main thread like every clip change; the page says when it is idle again.
+            let full = surface_frame(&screen);
+            let whole = app.clone();
+            crate::platform::on_main(Duration::from_millis(300), move || {
+                let Some(state) = whole.try_state::<NotchState>() else { return };
+                let Some(window) = whole.get_webview_window(LABEL) else { return };
+                let mut clip = lock(&state.clip);
+                if clip.clipped || clip.page_idle {
+                    if let Err(e) = crate::platform::clip_overlay(&window, (full.x, full.y, full.width, full.height), None) {
+                        log::warn!("notch: could not restore the window: {e}");
+                    }
+                    *clip = Clip::default();
+                    drop(clip);
+                    let _ = whole.emit("notch-clip", false);
+                }
+            });
+            place(&window, full);
         }
         if let Some(surface) = surface(&app) {
             let _ = app.emit("notch-screen", &surface);
@@ -851,6 +978,16 @@ pub fn notch_ready(app: AppHandle) {
     if let Some(window) = app.get_webview_window(LABEL) {
         show_once(&app, &window);
     }
+}
+
+/// The page shows the idle shape and its motion has settled (true), or is about to draw anything else (false).
+/// Idle: the window shrinks to the camera housing while the pointer is away. Anything else: the window is whole
+/// before this returns, so the page's next frame is drawn in all of it. Returns whether the window is clipped.
+#[tauri::command]
+pub fn notch_idle(app: AppHandle, idle: bool) -> bool {
+    let Some(state) = app.try_state::<NotchState>() else { return false };
+    lock(&state.clip).page_idle = idle;
+    set_clip(&app)
 }
 
 /// One line from the page for the log: what the notch shows changed. With
@@ -1149,6 +1286,52 @@ mod tests {
             assert!(!h.clicks);
         }
         assert!(on_shape(&h.region.unwrap(), h.radius, 756.0, 10.0));
+    }
+
+    #[test]
+    fn at_idle_the_window_shows_only_the_camera_housing_and_is_whole_for_anything_else() {
+        let housing = clip_rect(&SAMPLE);
+        assert_eq!(housing, Rect { x: 663.0, y: 0.0, width: 186.0, height: 32.0 }, "the housing rounded out to whole points");
+        // The idle shape the page draws is inside it, so nothing drawn at idle is cut.
+        let (w, h) = shape_bounds(&SAMPLE, 0, false);
+        let centre = 663.5 + 185.0 / 2.0;
+        assert!(centre - w / 2.0 >= housing.x && centre + w / 2.0 <= housing.x + housing.width && h <= housing.height);
+        // Full-screen video starts below the menu bar: the housing never overlaps it.
+        assert!(housing.y + housing.height <= SAMPLE.menu_bar);
+        let mbp16 = clip_rect(&MBP16);
+        assert!(mbp16.width >= 180.0 && mbp16.height >= 37.5);
+        // No notch: the small idle box at the top.
+        let plain = clip_rect(&SAMPLE_PLAIN);
+        assert!(plain.width <= 80.0 && plain.height <= 16.0 && plain.width > 0.0);
+        assert!((plain.x + plain.width / 2.0 - 756.0).abs() <= 1.0);
+
+        let idle = Clip { page_idle: true, near: false, clipped: false };
+        let away = Hover::default();
+        assert!(clip_wanted(&idle, &away, false));
+        assert!(!clip_wanted(&Clip { page_idle: false, ..idle }, &away, false), "the page draws more than the idle shape");
+        assert!(!clip_wanted(&Clip { near: true, ..idle }, &away, false), "the pointer is coming");
+        assert!(!clip_wanted(&idle, &Hover { open: true, ..away }, false), "the panel is open");
+        assert!(!clip_wanted(&idle, &Hover { field: Field::Ask, ..away }, false), "the field has the keyboard");
+        assert!(!clip_wanted(&idle, &Hover { reported: true, ..away }, false), "the pointer is on the shape");
+        assert!(!clip_wanted(&idle, &away, true), "a demo is on it");
+        // Near means a little before the hover margin: the window is whole before the shape is reached.
+        assert!(near_clip(&housing, Some((756.0, 50.0))) && !near_clip(&housing, Some((756.0, 60.0))));
+        assert!(near_clip(&housing, Some((663.0 - NEAR_MARGIN + 1.0, 10.0))) && !near_clip(&housing, None));
+    }
+
+    #[test]
+    fn the_window_is_whole_before_the_hover_is_decided_and_shrinks_only_at_the_idle_boundary() {
+        let code = include_str!("notch.rs").split("#[cfg(test)]").next().unwrap();
+        let at = code.split("fn pointer_at(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(at.find("clip_pointer(app, at)").unwrap() < at.find("hover_step(").unwrap());
+        // The only callers of the native clip: set_clip (the idle boundary) and a display change (whole again).
+        assert_eq!(code.matches("crate::platform::clip_overlay(").count(), 2);
+        let set = code.split("fn set_clip(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(set.contains("crate::platform::on_main("), "one change at a time, on the main thread");
+        let idle = code.split("pub fn notch_idle(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(idle.contains("set_clip(&app)"));
+        let lib = include_str!("lib.rs");
+        assert!(lib.contains("notch::notch_idle"));
     }
 
     #[test]

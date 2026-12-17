@@ -28,6 +28,7 @@ mod insert;
 mod keys;
 mod layers;
 mod main_thread;
+pub(super) use main_thread::run_on_main;
 mod notch;
 mod overlay;
 mod system;
@@ -39,7 +40,7 @@ pub(super) use haptics::play as play_haptic;
 pub(super) use insert::{copy_to_clipboard, insert_text, insert_text_only, replace_selection};
 pub(super) use keys::{accessibility_checks, refresh_key_layout, set_bound_keys, set_capture_escape, set_trigger, start_key_listener};
 pub(super) use layers::{front_app, main_display, window_list};
-pub(super) use notch::{main_screen_hz, notch_screen, on_person_away, on_screens_changed, place_overlay, watch_clicks, watch_moves};
+pub(super) use notch::{clip_overlay, main_screen_hz, notch_screen, on_person_away, on_screens_changed, place_overlay, watch_clicks, watch_moves};
 pub(super) use overlay::OVERLAY_LEVEL;
 pub(super) use overlay::{
     bubble_position, give_back_typing, hide_overlay, main_screen_notch, make_overlay, on_resign_key, pointer_location, set_overlay_interactive, set_overlay_typing, show_overlay,

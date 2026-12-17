@@ -206,6 +206,7 @@ pub fn run() {
             notch::notch_motion,
             notch::notch_region,
             notch::notch_ready,
+            notch::notch_idle,
             notch::notch_trace,
             notch::notch_settings,
             companion::companion_state,

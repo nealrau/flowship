@@ -28,6 +28,7 @@ import { companionOf, emptyFeed, ownWork, reduce, signalsOf, type FeedEvent, typ
 import { layoutFor, surfaceFrame, type NotchActivity, type NotchLayout } from '@/components/notch/geometry';
 import { RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from '@/components/notch/machine';
 import type { MotionReport } from '@/components/notch/motion';
+import { WindowClip } from '@/components/notch/window-clip';
 import { NotchView } from '@/components/notch/notch-view';
 import { WARNING_MS } from '@/components/ghost-indicator';
 import { listenFadeTest, useFadeTest } from '@/components/fade-test';
@@ -243,7 +244,8 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
 
   const bubble = demo?.bubble ?? false;
   const screen = surface.screen;
-  const display = displayOf(activity, open, result !== null);
+  // At idle the app shrinks the window to the camera housing; anything else is drawn only once it is whole again.
+  const display = useWholeWindow(displayOf(activity, open, result !== null));
   // The card is the working shape; a result shows on it too.
   const shapeActivity: NotchActivity = display === 'card' ? 'working' : display === 'idle' ? 'idle' : activity;
   const target = layoutFor(screen, { activity: shapeActivity, open: display === 'open', bubble });
@@ -379,6 +381,26 @@ function useClockUntil(until: number | null): number {
     return () => window.clearTimeout(id);
   }, [until]);
   return now;
+}
+
+/** The display the page may draw now: more than the idle shape only once the window is whole (components/notch/window-clip.ts). */
+function useWholeWindow(wanted: ReturnType<typeof displayOf>): ReturnType<typeof displayOf> {
+  const [, redraw] = useState(0);
+  const clip = useMemo(
+    () =>
+      new WindowClip({
+        idle: (idle) => bridge.ghost.notchIdle(idle),
+        set: (fn, ms) => window.setTimeout(fn, ms),
+        clear: (id) => window.clearTimeout(id as number),
+        changed: () => redraw((n) => n + 1),
+      }),
+    [],
+  );
+  useEffect(() => () => clip.dispose(), [clip]);
+  useEffect(() => bridge.on('notch-clip', (clipped) => clip.clipped(clipped)), [clip]);
+  const idle = wanted === 'idle';
+  useEffect(() => clip.want(idle), [clip, idle]);
+  return clip.shows(wanted, 'idle');
 }
 
 /** The activity, with a change to idle held for SETTLE_MS (a change to anything else is at once). */

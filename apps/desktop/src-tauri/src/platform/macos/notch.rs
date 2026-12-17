@@ -97,6 +97,88 @@ pub(crate) fn place_overlay(window: &tauri::WebviewWindow, x: f64, y: f64, width
     })
 }
 
+/// Shrinks the notch window to `clip` (at idle: the camera housing, which
+/// full-screen video never reaches) or gives it back its whole frame `full`
+/// (None), with the page's web view kept at `full`'s size and place on
+/// screen either way: the page lays out at one size forever and nothing it
+/// draws moves on screen; only how much of it the window shows changes. The
+/// window's frame and the web view's frame change in the same pass of the run
+/// loop, so they reach the screen together. Rects are in points from the main
+/// display's top-left.
+/// The window's WKWebView: the content view itself or a view under it (wry puts it in a parent view).
+fn find_web_view(view: *mut AnyObject) -> *mut AnyObject {
+    let Some(class) = AnyClass::get(c"WKWebView") else { return ptr::null_mut() };
+    if view.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: `view` is a live NSView on the main thread; isKindOfClass:, subviews, count and objectAtIndex: exist.
+    unsafe {
+        let is_web: bool = msg_send![&*view, isKindOfClass: class];
+        if is_web {
+            return view;
+        }
+        let subviews: *mut AnyObject = msg_send![&*view, subviews];
+        if subviews.is_null() {
+            return ptr::null_mut();
+        }
+        let count: usize = msg_send![&*subviews, count];
+        for i in 0..count {
+            let child: *mut AnyObject = msg_send![&*subviews, objectAtIndex: i];
+            let found = find_web_view(child);
+            if !found.is_null() {
+                return found;
+            }
+        }
+    }
+    ptr::null_mut()
+}
+
+pub(crate) fn clip_overlay(window: &tauri::WebviewWindow, full: (f64, f64, f64, f64), clip: Option<(f64, f64, f64, f64)>) -> Result<(), PlatformError> {
+    let shown = clip.unwrap_or(full);
+    if ![full.0, full.1, full.2, full.3, shown.0, shown.1, shown.2, shown.3].iter().all(|v| v.is_finite()) || shown.2 <= 0.0 || shown.3 <= 0.0 || full.2 <= 0.0 || full.3 <= 0.0 {
+        return Err(PlatformError::Other("the overlay's frame is not a real size".into()));
+    }
+    let target = window.clone();
+    overlay::run_on_main_and_wait(window, move || {
+        let mtm = MainThreadMarker::new().ok_or_else(|| PlatformError::Other("not on the main thread".into()))?;
+        let primary = NSScreen::screens(mtm).firstObject().map(|s| s.frame().size.height).ok_or_else(|| PlatformError::Other("no screen".into()))?;
+        let ns_window = target.ns_window().map_err(|e| PlatformError::Other(format!("no window: {e}")))?;
+        if ns_window.is_null() {
+            return Err(PlatformError::Other("no window".into()));
+        }
+        // SAFETY: the live NSWindow on the main thread; contentView exists on every window.
+        let content: *mut AnyObject = unsafe { msg_send![&*ns_window.cast::<AnyObject>(), contentView] };
+        let view = find_web_view(content);
+        if view.is_null() {
+            return Err(PlatformError::Other("no web view".into()));
+        }
+        let window_frame = NSRect::new(NSPoint::new(shown.0, primary - (shown.1 + shown.3)), NSSize::new(shown.2, shown.3));
+        // The web view inside the window's content, bottom-left origin: where `full` is relative to `shown`.
+        let view_frame = NSRect::new(NSPoint::new(full.0 - shown.0, (shown.1 + shown.3) - (full.1 + full.3)), NSSize::new(full.2, full.3));
+        // SAFETY: the live NSWindow and WKWebView Tauri owns, on the main thread. setAutoresizesSubviews:,
+        // superview, setFrame: and setFrame:display: exist on every NSView and NSWindow.
+        unsafe {
+            let ns_window: &AnyObject = &*ns_window.cast::<AnyObject>();
+            let view: &AnyObject = &*view;
+            // The window's content and the web view keep their own frames: the window shrinking never resizes the page.
+            let parent: *mut AnyObject = msg_send![view, superview];
+            if !parent.is_null() {
+                let _: () = msg_send![&*parent, setAutoresizesSubviews: false];
+            }
+            if !content.is_null() {
+                let _: () = msg_send![&*content, setAutoresizesSubviews: false];
+            }
+            let _: () = msg_send![ns_window, setFrame: window_frame, display: false];
+            if !parent.is_null() && parent != content {
+                let parent_frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(shown.2, shown.3));
+                let _: () = msg_send![&*parent, setFrame: parent_frame];
+            }
+            let _: () = msg_send![view, setFrame: view_frame];
+        }
+        Ok(())
+    })
+}
+
 /* ------------------------------------------------------ display changes */
 
 pub(crate) fn on_screens_changed(callback: Box<dyn Fn() + Send + Sync>) {

@@ -29,6 +29,7 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ### Fixed
 
+- Video plays smoothly with FlowShip open. FlowShip no longer keeps a see-through window over the whole screen: Agent mode's overlay is on screen only while Flow shows something on it and leaves a moment after, and at rest the notch's window shrinks to the camera housing, which full-screen video never reaches, and grows back before your pointer reaches the notch, with nothing on it moving. Nothing in the notch or the overlay runs while they are at rest.
 - Flow's cursor, the notch and its ring move at your display's full frame rate (120 a second on a ProMotion Mac) instead of the 60 that web pages in apps get by default.
 - With Bluetooth headphones, Flow and dictation listen through the Mac's own microphone when you have not picked one, so your headphones keep their music quality instead of switching to call audio while Flow listens.
 - Prompt Mode follows the shape of a good prompt. The request comes first as a clear goal (several asks as a list), then the background, then the requirements and what done means as lists, in the labels the assistant reads best, from every sentence you said and nothing else. It no longer puts tags such as `<task>` in your text, and no prompt delimiter or template token from a model can reach your app: one last check removes them, and never touches words you said.

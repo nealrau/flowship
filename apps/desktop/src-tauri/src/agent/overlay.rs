@@ -2,12 +2,19 @@
 //! /overlay) that draws Flow's own pixel cursor and the screen ring. It
 //! never takes focus and never moves the user's real cursor.
 //!
-//! On a Mac with the notch surface it is made and put on screen at launch
-//! (`prewarm`), see-through, and never taken down: Agent mode fades its
-//! elements in and out on the page (Step 4, components/agent-fade.ts), so
-//! the first frame of an entrance is never a window being ordered in or a
-//! page loading. Elsewhere (Windows until Step 10) it is created the first
-//! time a run shows it, shown while Flow works, and hidden after.
+//! On a Mac with the notch surface it is made at launch (`prewarm`) and its
+//! page loaded and drawn once, see-through, so Agent mode never waits for a
+//! page to load. It is on screen only while something is drawn on it (a
+//! task, an action's cursor, Flow's drawings, the pointer companion, a test):
+//! a window over the screen, even a see-through one that lets clicks pass,
+//! stops macOS from sending a playing video straight to the display, so
+//! video is composited every frame and stutters (owner, 2026-12-17: "video
+//! performance ... stuttering frames"). Once nothing is drawn it waits for
+//! the page's fades to end (`ORDER_OUT_AFTER`) and leaves the screen; the
+//! page drew its last frame fully transparent, so ordering it in again shows
+//! nothing until the page fades its elements in (Step 4,
+//! components/agent-fade.ts). Elsewhere (Windows until Step 10) it is created
+//! the first time a run shows it, shown while Flow works, and hidden after.
 //!
 //! While Flow works on a task the ring stays up from start to finish (user
 //! request: "ALL while Flow is working, the borders should be there"), in
@@ -30,6 +37,12 @@ pub const LABEL: &str = "agent-overlay";
 const PAGE_LOAD: Duration = Duration::from_millis(700);
 /// How often the pointer watcher checks whether the pointer is over a button.
 const POINTER_POLL: Duration = Duration::from_millis(50);
+/// Once nothing is drawn, the window leaves the screen this long after: the
+/// page's exits (the ring, the cursor and the companion, 420 ms at most in
+/// components/agent-fade.ts) have ended, so its last frame is see-through.
+pub const ORDER_OUT_AFTER: Duration = Duration::from_millis(900);
+/// At launch the page loads and draws once on screen, see-through, then leaves.
+const WARM_FOR: Duration = Duration::from_millis(1500);
 
 /// The 'agent-working' event (`AgentWorking` in bridge/types.ts): Flow is
 /// working on a task, from its start to its end, not only during an action.
@@ -68,10 +81,29 @@ pub struct Overlay {
     watching: Arc<AtomicBool>,
     /// Flow's pointer companion is drawn on this overlay (companion.rs): it stays up for it.
     companion: AtomicBool,
-    /// Made and shown at launch, and never hidden (`prewarm`): the page fades what it draws.
-    keep_up: AtomicBool,
+    /// A test draws on it (`flowship --fade-test`): it stays up for the test.
+    testing: AtomicBool,
     /// Flow's drawings are on this overlay (draw.rs): it stays up for them.
     drawings: AtomicBool,
+    /// Bumped by every reason to be on screen, so a pending order-out that is no longer wanted does nothing.
+    generation: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// What keeps the overlay on screen. Pure, so the rule is tested.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wants {
+    pub acting: bool,
+    pub working: bool,
+    pub companion: bool,
+    pub drawings: bool,
+    pub testing: bool,
+}
+
+impl Wants {
+    /// Something is drawn on the overlay: it is on screen.
+    pub fn on_screen(&self) -> bool {
+        self.acting || self.working || self.companion || self.drawings || self.testing
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -106,8 +138,37 @@ impl Overlay {
             hits: Arc::default(),
             watching: Arc::default(),
             companion: AtomicBool::new(false),
-            keep_up: AtomicBool::new(false),
+            testing: AtomicBool::new(false),
             drawings: AtomicBool::new(false),
+            generation: Arc::default(),
+        }
+    }
+
+    fn wants(&self) -> Wants {
+        Wants {
+            acting: self.acting.load(Ordering::SeqCst),
+            working: self.is_working(),
+            companion: self.companion.load(Ordering::SeqCst),
+            drawings: self.drawings.load(Ordering::SeqCst),
+            testing: self.testing.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Something is drawn now: the window is on screen (ordered in if it was not), and a pending order-out is dropped.
+    fn bring_up(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if !self.shown.swap(true, Ordering::SeqCst) {
+            self.show();
+        }
+    }
+
+    /// A test draws on the overlay (`flowship --fade-test`): it stays on screen until the test lets go.
+    pub fn hold_for_test(&self, on: bool) {
+        self.testing.store(on, Ordering::SeqCst);
+        if on {
+            self.bring_up();
+        } else {
+            self.hide();
         }
     }
 
@@ -125,10 +186,8 @@ impl Overlay {
             log::warn!("agent: could not send the overlay update: {e}");
         }
         if visual.active {
-            if !self.shown.swap(true, Ordering::SeqCst) {
-                self.show();
-            }
-        } else if !self.is_working() {
+            self.bring_up();
+        } else {
             self.hide();
         }
     }
@@ -144,9 +203,7 @@ impl Overlay {
         if mode == Mode::Watch {
             crate::escape::set_agent(true);
         }
-        if !self.shown.swap(true, Ordering::SeqCst) {
-            self.show();
-        }
+        self.bring_up();
     }
 
     /// The task ended (finished, failed, or stopped).
@@ -165,8 +222,8 @@ impl Overlay {
         let _ = self.app.emit("agent-working", &AgentWorking { active: false, since: 0, ..ended });
         if !self.acting.load(Ordering::SeqCst) {
             crate::escape::set_agent(false);
-            self.hide();
         }
+        self.hide();
     }
 
     /// Flow is working on a task right now.
@@ -191,10 +248,8 @@ impl Overlay {
             return;
         }
         if on {
-            if !self.shown.swap(true, Ordering::SeqCst) {
-                self.show();
-            }
-        } else if !self.is_working() && !self.acting.load(Ordering::SeqCst) {
+            self.bring_up();
+        } else {
             self.hide();
         }
     }
@@ -206,35 +261,51 @@ impl Overlay {
             return;
         }
         if on {
-            if !self.shown.swap(true, Ordering::SeqCst) {
-                self.show();
-            }
-        } else if !self.is_working() && !self.acting.load(Ordering::SeqCst) {
+            self.bring_up();
+        } else {
             self.hide();
         }
     }
 
-    /// On a Mac with the notch surface: makes the overlay and puts it on screen now, see-through and
-    /// click-through, and keeps it there. Agent mode then only fades what its page draws (Step 4).
-    /// The cost: one transparent window and its page, idle between runs.
+    /// On a Mac with the notch surface: makes the overlay at launch and lets its page load and draw once on
+    /// screen, see-through and click-through, then takes it off the screen until something is drawn on it. Agent
+    /// mode then orders a warm window in, whose first frame is already the see-through page (Step 4).
     pub fn prewarm(&self) {
         if !cfg!(target_os = "macos") || self.app.get_webview_window(crate::notch::LABEL).is_none() {
             return;
         }
-        self.keep_up.store(true, Ordering::SeqCst);
-        if !self.shown.swap(true, Ordering::SeqCst) {
-            self.show();
-        }
-        log::info!("agent: the overlay is up and see-through, ready for Agent mode");
+        self.bring_up();
+        self.order_out_later(WARM_FOR);
+        log::info!("agent: the overlay is made and warm; it is on screen only while Flow draws on it");
     }
 
     fn hide(&self) {
-        // The companion or Flow's drawings still show here.
-        if self.companion.load(Ordering::SeqCst) || self.drawings.load(Ordering::SeqCst) {
+        if self.wants().on_screen() || !self.shown.load(Ordering::SeqCst) {
             return;
         }
-        // Kept up (`prewarm`): the page fades its elements out; the window stays.
-        if self.keep_up.load(Ordering::SeqCst) {
+        // On a Mac the page fades its elements out first; elsewhere the window goes at once, as before.
+        if cfg!(target_os = "macos") {
+            self.order_out_later(ORDER_OUT_AFTER);
+        } else {
+            self.order_out(self.generation.load(Ordering::SeqCst));
+        }
+    }
+
+    /// Takes the window off the screen after `after`, unless something is drawn on it by then.
+    fn order_out_later(&self, after: Duration) {
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let app = self.app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(after).await;
+            if let Some(agent) = app.try_state::<crate::agent::AgentState>() {
+                agent.overlay_order_out(generation);
+            }
+        });
+    }
+
+    /// The window leaves the screen, if nothing was drawn on it since `generation` was taken.
+    pub fn order_out(&self, generation: u64) {
+        if self.generation.load(Ordering::SeqCst) != generation || self.wants().on_screen() {
             return;
         }
         if !self.shown.swap(false, Ordering::SeqCst) {
@@ -382,5 +453,35 @@ fn resend(app: &AppHandle, last: &Mutex<Option<AgentVisual>>, working: &Mutex<Op
     let work = lock(working).clone();
     if let Some(work) = work {
         let _ = app.emit("agent-working", &work);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_overlay_is_on_screen_only_while_something_is_drawn_on_it() {
+        assert!(!Wants::default().on_screen(), "idle: off the screen, so video goes straight to the display");
+        for w in [
+            Wants { acting: true, ..Wants::default() },
+            Wants { working: true, ..Wants::default() },
+            Wants { companion: true, ..Wants::default() },
+            Wants { drawings: true, ..Wants::default() },
+            Wants { testing: true, ..Wants::default() },
+        ] {
+            assert!(w.on_screen(), "{w:?}");
+        }
+    }
+
+    #[test]
+    fn the_overlay_leaves_the_screen_after_its_fades_and_is_never_kept_up_at_idle() {
+        let code = include_str!("overlay.rs").split("#[cfg(test)]").next().unwrap_or_default().to_string();
+        assert!(!code.contains("keep_up"), "nothing keeps the window up while nothing is drawn");
+        // Longer than the longest exit on the page (agent-fade.ts EXIT and the ring's), so its last frame is see-through.
+        assert!(ORDER_OUT_AFTER >= Duration::from_millis(600) && ORDER_OUT_AFTER <= Duration::from_millis(1200));
+        // Every way onto the screen goes through bring_up, which drops a pending order-out.
+        assert_eq!(code.matches("self.show();").count(), 1);
+        assert!(code.split("fn bring_up(").nth(1).unwrap().split("\n    }\n").next().unwrap().contains("self.show();"));
     }
 }

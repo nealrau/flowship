@@ -171,6 +171,8 @@ export interface GhostEvents {
   'ghost-wait': GhostWait;
   /** The pointer is on the notch's visible shape (true) or off it (false): decided by the app from the pointer's position, never by page events. */
   'notch-hover': boolean;
+  /** The notch window shows only the camera housing now (true, at idle) or all of its frame (false). */
+  'notch-clip': boolean;
   /** The person went elsewhere (a mouse-down off the notch's visible shape, another app, another Space, the screen slept or locked): close the panel, the field too. The reason, for the log. */
   'notch-dismiss': string;
   /** The panel lost the keyboard (another window became key): the app already took it back; the field only lets go. The reason, for the log. */
@@ -215,6 +217,8 @@ export interface GhostBridge {
   notchAsk(text: string): Promise<void>;
   /** The notch page has painted: the app shows its window now. */
   notchReady(): Promise<void>;
+  /** The page shows the idle shape, settled (true), or is about to draw anything else (false). Idle: the window may shrink to the camera housing, so video is never covered; anything else: the window is whole when this resolves. Resolves to whether the window is shrunk. */
+  notchIdle(idle: boolean): Promise<boolean>;
   /** One line for the log: what the notch shows changed (open, card, wings, idle), so each change can be counted. */
   notchTrace(line: string): Promise<void>;
   /** The panel's Settings: FlowShip's settings window, pressed by the person. */
@@ -243,6 +247,7 @@ export const ghostTauri: GhostBridge = {
   notchOpen: (open) => call('notch_open', { open }),
   notchAsk: (text) => call('notch_ask', { text }),
   notchReady: () => call('notch_ready'),
+  notchIdle: (idle) => call('notch_idle', { idle }),
   notchTrace: (line) => call('notch_trace', { line }),
   notchSettings: () => call('notch_settings'),
   companionState: (shown, line) => call('companion_state', { shown, line: line ?? null }),
@@ -334,6 +339,7 @@ export function ghostMock(emit: GhostEmit, ask: (text: string) => Promise<void> 
     notchTyping: async () => true,
     notchOpen: async () => {},
     notchReady: async () => {},
+    notchIdle: async () => false,
     notchTrace: async () => {},
     notchSettings: async () => {},
     companionState: async () => {},

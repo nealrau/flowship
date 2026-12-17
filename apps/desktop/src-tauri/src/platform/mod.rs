@@ -605,6 +605,41 @@ pub fn place_overlay(window: &tauri::WebviewWindow, x: f64, y: f64, width: f64, 
     }
 }
 
+/// Runs `f` on the main thread (inline when already there) and waits up to
+/// `timeout` for its answer; None when the main thread did not answer. Where
+/// there is no AppKit main-thread rule (Windows), runs inline.
+pub fn on_main<T, F>(timeout: std::time::Duration, f: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    #[cfg(target_os = "macos")]
+    {
+        imp::run_on_main(timeout, f)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = timeout;
+        Some(f())
+    }
+}
+
+/// Shows only `clip` of the notch window (at idle, the camera housing), or
+/// all of `full` again (None), with its page kept at `full`'s size and place
+/// on screen, so nothing it draws moves (`notch::set_clip`). A no-op where
+/// the notch surface does not exist.
+pub fn clip_overlay(window: &tauri::WebviewWindow, full: (f64, f64, f64, f64), clip: Option<(f64, f64, f64, f64)>) -> Result<(), PlatformError> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::clip_overlay(window, full, clip)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, full, clip);
+        Ok(())
+    }
+}
+
 /// Lets the agent overlay take the keyboard (the user is typing a note to
 /// Flow in its banner) or gives the keyboard back to the app in front. FlowShip
 /// never becomes the front app: the app Flow works in stays in front, so the

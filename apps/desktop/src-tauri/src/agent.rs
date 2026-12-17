@@ -122,9 +122,19 @@ impl AgentState {
         self.overlay.set_companion(on);
     }
 
-    /// Makes the overlay and keeps it up, see-through, so Agent mode only fades its elements (Step 4).
+    /// Makes the overlay and draws its page once, so Agent mode orders in a warm window (Step 4).
     pub fn prewarm_overlay(&self) {
         self.overlay.prewarm();
+    }
+
+    /// A pending order-out of the overlay comes due (`Overlay::order_out`).
+    pub fn overlay_order_out(&self, generation: u64) {
+        self.overlay.order_out(generation);
+    }
+
+    /// A test draws on the overlay: it stays on screen until the test lets go.
+    pub fn hold_overlay_for_test(&self, on: bool) {
+        self.overlay.hold_for_test(on);
     }
 
     /// The overlay's page was loaded again: it gets the picture and the task it shows again.

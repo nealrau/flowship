@@ -186,8 +186,9 @@ async fn run(app: AppHandle, runs: u32, id: String) {
         state.running.store(false, Ordering::SeqCst);
         return;
     }
+    // The overlay is off the screen at idle; it stays on for the test's fades, and goes when the test ends.
     if let Some(agent) = app.try_state::<crate::agent::AgentState>() {
-        agent.prewarm_overlay();
+        agent.hold_overlay_for_test(true);
     }
     lock(&state.reports).clear();
     let hz = tauri::async_runtime::spawn_blocking(crate::platform::main_display_hz).await.ok().flatten();
@@ -203,6 +204,9 @@ async fn run(app: AppHandle, runs: u32, id: String) {
     }
     tokio::time::sleep(TAIL).await;
     let _ = app.emit("fade-test", Phase { phase: "end", run: None });
+    if let Some(agent) = app.try_state::<crate::agent::AgentState>() {
+        agent.hold_overlay_for_test(false);
+    }
     let reports = std::mem::take(&mut *lock(&state.reports));
     let text = table(&reports, runs, hz, began.elapsed());
     for line in text.lines() {
