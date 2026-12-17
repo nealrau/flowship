@@ -304,6 +304,31 @@ fn event_place(event: *mut AnyObject) -> Option<(f64, f64)> {
 /// Always queued on the main thread, never run inline, so a handler may
 /// stop the watch it is called from.
 pub(crate) fn watch_clicks(who: &'static str, on_click: Option<Clicks>) {
+    install_clicks(who, on_click, false);
+}
+
+/// The same as `watch_clicks`, hearing only the person's own clicks: a click
+/// FlowShip posts itself (it carries `SYNTHETIC_EVENT_TAG`) is never reported.
+/// Flow's drawings use it (agent/draw.rs): a click by the person clears them.
+pub(crate) fn watch_person_clicks(who: &'static str, on_click: Option<Clicks>) {
+    install_clicks(who, on_click, true);
+}
+
+/// The event was posted by FlowShip itself (its CGEvent carries `SYNTHETIC_EVENT_TAG`). Main thread only.
+pub(crate) fn posted_by_flowship(event: *mut AnyObject) -> bool {
+    if event.is_null() {
+        return false;
+    }
+    // SAFETY: `event` is the live NSEvent a monitor was handed, on the main
+    // thread; -CGEvent returns its CGEventRef, owned by the NSEvent (not
+    // released here), or NULL; CGEventGetIntegerValueField only reads it.
+    unsafe {
+        let cg: *mut std::ffi::c_void = msg_send![&*event, CGEvent];
+        !cg.is_null() && super::ffi::CGEventGetIntegerValueField(cg, super::ffi::kCGEventSourceUserData) == super::keys::SYNTHETIC_EVENT_TAG
+    }
+}
+
+fn install_clicks(who: &'static str, on_click: Option<Clicks>, people_only: bool) {
     let job = move || {
         let Some(class) = AnyClass::get(c"NSEvent") else { return };
         let mut installed = lock(&CLICK_MONITORS);
@@ -327,10 +352,16 @@ pub(crate) fn watch_clicks(who: &'static str, on_click: Option<Clicks>) {
                     }
                     let on_click = std::sync::Arc::new(on_click);
                     let global_click = on_click.clone();
-                    let global_block = RcBlock::new(move |event: *mut AnyObject| global_click(event_place(event)));
+                    let global_block = RcBlock::new(move |event: *mut AnyObject| {
+                        if !(people_only && posted_by_flowship(event)) {
+                            global_click(event_place(event));
+                        }
+                    });
                     let local_click = on_click.clone();
                     let local_block = RcBlock::new(move |event: *mut AnyObject| -> *mut AnyObject {
-                        local_click(event_place(event));
+                        if !(people_only && posted_by_flowship(event)) {
+                            local_click(event_place(event));
+                        }
                         event
                     });
                     let global: *mut AnyObject = msg_send![class, addGlobalMonitorForEventsMatchingMask: CLICK_MASK, handler: &*global_block];

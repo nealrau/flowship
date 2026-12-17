@@ -154,8 +154,16 @@ const PLATFORM: &[Row] = &[
         "Closes the notch's panel on a mouse-down away from its shape, while the panel is open or its field has the keyboard. The surface is macOS only; waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL) for button-down messages while the panel is open.",
     ),
     not_yet(
-        "watch_escape_key",
-        "Hears Esc, without taking it, while Flow's drawings are on screen, so Esc clears them. Screen tasks, and so drawings, are macOS only for now; waits for Step 10 (Windows), which can use a low-level keyboard hook (WH_KEYBOARD_LL) that passes every key on.",
+        "watch_person_keys",
+        "Hears the person's own key presses (Esc or any other), without taking them, while Flow's drawings are on screen, so typing or Esc clears them. Screen tasks, and so drawings, are macOS only for now; waits for Step 10 (Windows), which can use a low-level keyboard hook (WH_KEYBOARD_LL) that passes every key on and skips FlowShip's own injected input.",
+    ),
+    not_yet(
+        "watch_person_clicks",
+        "Hears the person's own mouse-downs, without taking them, while Flow's drawings are on screen, so a click anywhere but a drawing's close button clears them. Drawings are macOS only for now; waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL) that skips FlowShip's own injected input.",
+    ),
+    not_yet(
+        "watch_drawings_pointer",
+        "Reports the pointer's moves while Flow's drawings are on screen, so a drawing's close button shows when the pointer comes near and the overlay takes the click only on it. Drawings are macOS only for now; waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL).",
     ),
     not_yet(
         "on_notch_resign_key",

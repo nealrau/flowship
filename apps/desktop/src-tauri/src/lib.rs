@@ -207,6 +207,7 @@ pub fn run() {
             converse::converse_mute,
             converse::converse_resume,
             agent::draw::agent_drawings_clear,
+            agent::draw::agent_drawings_remove,
             agent::draw::agent_drawings_now,
             agent::web::agent_open_source,
             knowledge::context_status,
