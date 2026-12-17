@@ -73,6 +73,12 @@ function subscribe() {
   bridge.on('agent-wake', ({ plan }) => dispatch({ type: 'wake', plan }));
   bridge.on('agent-plan', (plan) => dispatch({ type: 'plan', plan }));
   bridge.on('agent-task', (event) => dispatch({ type: 'task', event }));
+  // Flow's drawings on the screen: the panel offers Clear while there are any.
+  bridge.on('agent-drawings', (s) => dispatch({ type: 'drawings', count: s.drawings.length }));
+  void bridge.abilities
+    .drawings()
+    .then((s) => dispatch({ type: 'drawings', count: s.drawings.length }))
+    .catch(() => undefined);
 }
 
 /* ------------------------------------------------------------ the demo */
@@ -298,6 +304,8 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
       }}
       onUseNow={() => void bridge.ghost.useAppNow(feed.wait.planId ?? '').catch(() => undefined)}
       onQuiet={() => void bridge.voice.stop().catch(() => undefined)}
+      onClear={() => void bridge.abilities.clearDrawings().catch(() => undefined)}
+      onOpenSource={(url) => void bridge.abilities.openSource(url).catch(() => undefined)}
       field={{
         mode,
         draft,

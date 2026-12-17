@@ -11,6 +11,7 @@ import type {
 import { PROVIDERS, detectProvider, maskKey } from '@/lib/providers';
 import { runsOnLine, shownName } from '@/lib/model-names';
 import { mockContext, mockContextSettings } from './mock-context';
+import { abilityDefaults, abilityMock } from './areas/abilities';
 import { browserDefaults, browserMock } from './areas/browser';
 import { buddyDefaults, buddyMock } from './areas/buddies';
 import { deviceDefaults, deviceMock } from './areas/device';
@@ -128,6 +129,7 @@ let settings: Settings = {
   browser: browserDefaults,
   updates: updateDefaults,
   voices: voiceDefaults,
+  abilities: abilityDefaults,
 };
 
 const contextMock = mockContext(emit, () => settings.context);
@@ -1078,4 +1080,5 @@ export const mockBridge: Bridge = {
   device: deviceMock(emit),
   privacy: privacyMock(emit),
   browser: browserMock(emit),
+  abilities: abilityMock(emit),
 };

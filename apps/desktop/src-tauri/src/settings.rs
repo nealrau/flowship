@@ -10,6 +10,7 @@ use std::sync::RwLock;
 
 // Flow upgrade areas: one file and one `Settings` field per area, so areas
 // change apart (docs/flow-upgrade/contracts.md).
+pub mod abilities;
 pub mod browser;
 pub mod buddies;
 pub mod device;
@@ -482,6 +483,8 @@ pub struct Settings {
     /// before tunings reads `from_before()`, and its one pace goes to every voice.
     #[serde(default = "voices::VoiceSettings::from_before")]
     pub voices: voices::VoiceSettings,
+    /// Flow can draw on the screen and search the web (agent/draw.rs, agent/web.rs). Both on by default.
+    pub abilities: abilities::AbilitySettings,
 }
 
 /// The wake word everyone starts with: "Hey" and the assistant's name (D85).
@@ -627,6 +630,7 @@ impl Default for Settings {
             browser: Default::default(),
             updates: Default::default(),
             voices: Default::default(),
+            abilities: Default::default(),
         }
     }
 }
@@ -687,6 +691,7 @@ impl Settings {
         self.device = self.device.normalized();
         self.privacy = self.privacy.normalized();
         self.browser = self.browser.normalized();
+        self.abilities = self.abilities.normalized();
         self.updates = self.updates.normalized();
         self.voices = self.voices.normalized(self.voice_pace, &crate::voice::voice_ids());
         self.voice_pace = self.voices.tuning(&self.agent_voice).pace;
@@ -964,6 +969,7 @@ mod tests {
             "browser",
             "updates",
             "voices",
+            "abilities",
         ];
         let obj = v.as_object().unwrap();
         assert_eq!(obj.len(), fields.len());
@@ -1176,6 +1182,21 @@ mod tests {
         assert_eq!(next.agent_permission.core(), PermissionMode::Auto, "Flow's own mode is separate");
         assert!(merge_patch(&base, &json!({ "mcpPermission": "yolo" })).is_err());
         assert!(merge_patch(&base, &json!({ "mcpEnabled": "yes" })).is_err());
+    }
+
+    #[test]
+    fn drawing_and_web_search_are_on_and_old_settings_keep_them_on() {
+        let base = Settings::default();
+        assert!(base.abilities.draw && base.abilities.web_search);
+        // Settings saved before the area existed read as both on.
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("abilities");
+        let read = serde_json::from_value::<Settings>(old).unwrap();
+        assert!(read.abilities.draw && read.abilities.web_search);
+        // One switch off leaves the other as it was.
+        let next = merge_patch(&base, &json!({ "abilities": { "draw": false } })).unwrap();
+        assert!(!next.abilities.draw && next.abilities.web_search);
+        assert!(merge_patch(&base, &json!({ "abilities": { "webSearch": "yes" } })).is_err());
     }
 
     #[test]

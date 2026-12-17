@@ -23,6 +23,7 @@
 
 mod actionlog;
 pub mod buddies;
+pub mod draw;
 mod files;
 mod music;
 pub mod obvious;
@@ -33,6 +34,7 @@ mod screen;
 pub mod task;
 mod tools;
 mod types;
+pub mod web;
 
 use crate::db::{Db, new_id, now_iso};
 use crate::settings::SettingsStore;

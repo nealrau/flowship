@@ -133,6 +133,10 @@ const PLATFORM: &[Row] = &[
         "Closes the notch's panel on a mouse-down away from its shape, while the panel is open or its field has the keyboard. The surface is macOS only; waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL) for button-down messages while the panel is open.",
     ),
     not_yet(
+        "watch_escape_key",
+        "Hears Esc, without taking it, while Flow's drawings are on screen, so Esc clears them. Screen tasks, and so drawings, are macOS only for now; waits for Step 10 (Windows), which can use a low-level keyboard hook (WH_KEYBOARD_LL) that passes every key on.",
+    ),
+    not_yet(
         "on_notch_resign_key",
         "Ends typing in the notch's field when its panel stops being the key window. The surface is macOS only; waits for Step 10 (Windows), which can watch WM_KILLFOCUS or EVENT_SYSTEM_FOREGROUND for the surface's window.",
     ),

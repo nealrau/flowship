@@ -5,6 +5,7 @@
  */
 import { useEffect, useId, useState } from 'react';
 import { bridge } from '@/bridge';
+import { abilityDefaults } from '@/bridge/areas/abilities';
 import { ghostDefaults } from '@/bridge/areas/ghost';
 import type { ProviderKeyStatus } from '@/bridge/types';
 import { PROVIDERS } from '@/lib/providers';
@@ -43,6 +44,11 @@ function useCodeKey(deps: unknown): ProviderKeyStatus | null | undefined {
   return keys === null ? undefined : (keys[0] ?? null);
 }
 
+export const DRAW_LABEL = `${FLOW} can draw on the screen`;
+export const DRAW_LINE = `When you ask where something is or how to do something, ${FLOW} points at it with arrows, circles, numbers and short notes over your apps. They never take a click; Esc or Clear in the notch takes them away.`;
+export const WEB_LABEL = `${FLOW} can search the web`;
+export const WEB_LINE = `When a task or a question needs facts, like the weather or a score, ${FLOW} searches DuckDuckGo and reads a few pages, or uses Anthropic's web search with an Anthropic key. Only the words of your request are searched, never what is on your screen.`;
+
 function PermissionsPage() {
   const { settings, updateSettings, go } = useMain();
   const execution = settings?.agentExecution ?? 'watch';
@@ -80,6 +86,22 @@ function PermissionsPage() {
           onCheckedChange={(haptics) => void updateSettings({ ghost: { ...(settings?.ghost ?? ghostDefaults), haptics } })}
           label="Feel the notch"
           description={`A tap on the trackpad when your pointer reaches or leaves the notch, a firmer one when ${FLOW} starts listening, and a double tap when its answer is ready.`}
+        />
+        <Rule />
+        <Switch
+          checked={settings?.abilities?.draw ?? true}
+          disabled={!settings}
+          onCheckedChange={(draw) => void updateSettings({ abilities: { ...(settings?.abilities ?? abilityDefaults), draw } })}
+          label={DRAW_LABEL}
+          description={DRAW_LINE}
+        />
+        <Rule />
+        <Switch
+          checked={settings?.abilities?.webSearch ?? true}
+          disabled={!settings}
+          onCheckedChange={(webSearch) => void updateSettings({ abilities: { ...(settings?.abilities ?? abilityDefaults), webSearch } })}
+          label={WEB_LABEL}
+          description={WEB_LINE}
         />
         <Rule />
         <div className="flex flex-col gap-2">

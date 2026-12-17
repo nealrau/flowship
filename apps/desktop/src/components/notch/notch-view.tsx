@@ -34,6 +34,7 @@ import { WING, outlineOf, outlinePath, type NotchActivity, type NotchLayout, typ
 import { ShapeMotion, type MotionReport } from './motion';
 import { ownWork, workLine, workSentence, type ChatEntry, type NotchFeed, type NotchResult, type NotchTask } from './feed';
 import type { NotchDisplay } from './machine';
+import type { WebSource } from '@/bridge/areas/abilities';
 
 export interface NotchFieldProps {
   /** ask: a request to Flow. note: Tell Flow, while it works. off: another agent drives Flow. */
@@ -82,6 +83,10 @@ export interface NotchViewProps {
   onStop: () => void;
   onUseNow: () => void;
   onQuiet: () => void;
+  /** Takes Flow's drawings off the screen (shown while there are any). */
+  onClear?: () => void;
+  /** Opens a source under an answer in the browser. */
+  onOpenSource?: (url: string) => void;
   reduced?: boolean;
   /** The preview's frozen frame (/fade-preview): the wings' opacity there, from the shared timing (agent-fade.ts). */
   frozenOpacity?: number;
@@ -365,8 +370,18 @@ function Panel(props: NotchViewProps) {
             )}
           </div>
         )}
+        {feed.drawings > 0 && props.onClear && (
+          // Its own row: beside the camera there is no room once Settings, Quiet or Stop are there.
+          <p className="flex min-w-0 shrink-0 items-center gap-2 text-[12px] leading-4 text-white/70" data-notch-drawings={feed.drawings}>
+            <PixelIcon name="edit" size={16} className="shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{FLOW} drew on your screen. Esc clears it too.</span>
+            <NotchButton icon="close" label={`Take ${FLOW}'s drawings off the screen`} onClick={props.onClear}>
+              Clear
+            </NotchButton>
+          </p>
+        )}
         <Tasks tasks={feed.tasks} current={feed.work.active ? (feed.work.planId ?? null) : null} />
-        <Chat entries={feed.chat} open={open} hint={!working && feed.tasks.length === 0} />
+        <Chat entries={feed.chat} open={open} hint={!working && feed.tasks.length === 0} onOpenSource={props.onOpenSource} />
         <Field {...field} open={open} />
       </div>
     </div>
@@ -392,7 +407,7 @@ function Tasks({ tasks, current }: { tasks: NotchTask[]; current: string | null 
 }
 
 /** The conversation: the person's lines on the right, Flow's on the left, steps small and grey. The latest line stays in view. */
-function Chat({ entries, open, hint }: { entries: ChatEntry[]; open: boolean; hint: boolean }) {
+function Chat({ entries, open, hint, onOpenSource }: { entries: ChatEntry[]; open: boolean; hint: boolean; onOpenSource?: (url: string) => void }) {
   const list = useRef<HTMLOListElement | null>(null);
   const last = entries[entries.length - 1]?.key;
   useEffect(() => {
@@ -434,14 +449,50 @@ function Chat({ entries, open, hint }: { entries: ChatEntry[]; open: boolean; hi
             );
           case 'done':
             return (
-              <li key={e.key} className="flex items-start gap-1.5 text-[13px] leading-5 text-white">
-                <PixelIcon name={e.ok ? 'check' : 'warning'} className="mt-0.5 shrink-0" />
-                <span>{e.text}</span>
+              <li key={e.key} className="flex flex-col gap-0.5">
+                <span className="flex items-start gap-1.5 text-[13px] leading-5 text-white">
+                  <PixelIcon name={e.ok ? 'check' : 'warning'} className="mt-0.5 shrink-0" />
+                  <span>{e.text}</span>
+                </span>
+                {e.sources && e.sources.length > 0 && <Sources sources={e.sources} open={open} onOpen={onOpenSource} />}
               </li>
             );
         }
       })}
     </ol>
+  );
+}
+
+/** "bbc.co.uk" for a source's address. */
+export function siteOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+}
+
+/** The web pages an answer rests on: short site names, each opening its page. */
+function Sources({ sources, open, onOpen }: { sources: WebSource[]; open: boolean; onOpen?: (url: string) => void }) {
+  return (
+    <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-[22px] text-[12px] leading-4 text-white/60" data-notch-sources>
+      <PixelIcon name="globe" size={16} className="shrink-0" />
+      <span className="shrink-0">Sources:</span>
+      {sources.map((s) => (
+        <button
+          key={s.url}
+          type="button"
+          title={s.title ? `${s.title} (${s.url})` : s.url}
+          aria-label={`Open ${s.title || siteOf(s.url)} in your browser`}
+          tabIndex={open ? 0 : -1}
+          disabled={!onOpen}
+          onClick={() => onOpen?.(s.url)}
+          className="max-w-[160px] truncate underline decoration-white/35 underline-offset-2 hover:text-white disabled:no-underline"
+        >
+          {siteOf(s.url)}
+        </button>
+      ))}
+    </p>
   );
 }
 

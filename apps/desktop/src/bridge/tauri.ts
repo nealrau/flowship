@@ -5,6 +5,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { Bridge, BridgeEvents } from './types';
+import { abilityTauri } from './areas/abilities';
 import { browserTauri } from './areas/browser';
 import { buddyTauri } from './areas/buddies';
 import { deviceTauri } from './areas/device';
@@ -144,4 +145,5 @@ export const tauriBridge: Bridge = {
   device: deviceTauri,
   privacy: privacyTauri,
   browser: browserTauri,
+  abilities: abilityTauri,
 };

@@ -8,6 +8,7 @@
 import { useState } from 'react';
 import { bridge } from '@/bridge';
 import type { AgentTaskEvent } from '@/bridge/types';
+import type { WebSource } from '@/bridge/areas/abilities';
 import { Button } from '@ui/components/button';
 import { cn } from '@ui/components/cn';
 import { FrameLayer, PixelSpinner } from '@ui/components/pixel';
@@ -21,7 +22,9 @@ type Entry =
   | { kind: 'step'; key: string; title: string; status: 'running' | 'done' | 'failed' | 'denied'; detail?: string }
   | { kind: 'ask'; key: string; requestId: string; title: string; reason: string; answered?: boolean }
   | { kind: 'note'; key: string; text: string }
-  | { kind: 'done'; key: string; ok: boolean; text: string };
+  | { kind: 'done'; key: string; ok: boolean; text: string }
+  /** The web pages the answer rests on (agent/web.rs). */
+  | { kind: 'sources'; key: string; sources: WebSource[] };
 
 const store = createStore<Record<string, Entry[]>>({});
 let seq = 0;
@@ -48,6 +51,9 @@ function apply(event: AgentTaskEvent) {
         break;
       case 'done':
         list.push({ kind: 'done', key: `d${seq++}`, ok: event.ok, text: event.text });
+        break;
+      case 'sources':
+        list.push({ kind: 'sources', key: `w${seq++}`, sources: event.sources });
         break;
     }
     return { ...all, [event.planId]: list.slice(-200) };
@@ -153,6 +159,24 @@ export function TaskFeed({ planId }: { planId: string }) {
                 <li key={e.key} className="flex items-start gap-2 text-[15px] leading-6 text-ink">
                   <PixelIcon name={e.ok ? 'check' : 'warning'} className={cn('mt-1 shrink-0', e.ok && 'text-moss')} />
                   <span className="whitespace-pre-wrap">{e.text}</span>
+                </li>
+              );
+            case 'sources':
+              return (
+                <li key={e.key} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] leading-5 text-ink-muted">
+                  <PixelIcon name="globe" className="shrink-0" />
+                  <span>Sources:</span>
+                  {e.sources.map((s) => (
+                    <button
+                      key={s.url}
+                      type="button"
+                      title={s.url}
+                      onClick={() => void bridge.abilities.openSource(s.url).catch(() => undefined)}
+                      className="max-w-[28ch] truncate text-ink underline decoration-ink-faint underline-offset-2"
+                    >
+                      {s.title}
+                    </button>
+                  ))}
                 </li>
               );
           }

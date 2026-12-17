@@ -11,6 +11,7 @@
  */
 import type { AgentPlan, AgentTaskEvent, AgentVisual, AgentWorking, BubbleState, SpeechState } from '@/bridge/types';
 import type { GhostApp, GhostWait } from '@/bridge/areas/ghost';
+import type { WebSource } from '@/bridge/areas/abilities';
 import { indicatorText } from '@/components/ghost-indicator';
 import { FLOW } from '@/routes/main/agent/flow';
 import type { NotchSignals } from './machine';
@@ -23,7 +24,8 @@ export type ChatEntry =
   | { kind: 'flow'; key: string; text: string }
   | { kind: 'step'; key: string; text: string; status: 'running' | 'done' | 'failed' | 'denied' }
   | { kind: 'ask'; key: string; text: string }
-  | { kind: 'done'; key: string; text: string; ok: boolean };
+  /** The task's end; `sources`: the web pages its answer rests on, shown under it. */
+  | { kind: 'done'; key: string; text: string; ok: boolean; sources?: WebSource[] };
 
 /** One of Flow's tasks, as the notch lists it. */
 export interface NotchTask {
@@ -74,6 +76,10 @@ export interface NotchFeed {
   tasks: NotchTask[];
   /** The last task's end, while it shows. */
   result: NotchResult | null;
+  /** How many drawings Flow has on the screen (the panel offers Clear while there are any). */
+  drawings: number;
+  /** The web pages each task's answer rests on, by plan. */
+  sources: Record<string, WebSource[]>;
   seq: number;
 }
 
@@ -89,6 +95,8 @@ export const emptyFeed: NotchFeed = {
   echo: null,
   tasks: [],
   result: null,
+  drawings: 0,
+  sources: {},
   seq: 0,
 };
 
@@ -104,6 +112,8 @@ export type FeedEvent = (
   | { type: 'task'; event: AgentTaskEvent }
   /** The person typed a request or a note here. */
   | { type: 'asked'; text: string; note: boolean }
+  /** Flow's drawings changed: how many are on screen now. */
+  | { type: 'drawings'; count: number }
 ) & { at?: number };
 
 const trim = (chat: ChatEntry[]) => (chat.length > CHAT_KEEP ? chat.slice(chat.length - CHAT_KEEP) : chat);
@@ -287,12 +297,25 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
           if (!(last && last.kind === 'you' && same(last.text, e.text))) chat = put(chat, { kind: 'you', key: `note-${e.planId}-${seq}`, text: e.text });
           break;
         }
-        case 'done':
-          chat = put(chat, { kind: 'done', key: `done-${e.planId}`, text: e.text, ok: e.ok });
+        case 'done': {
+          const sources = feed.sources[e.planId];
+          chat = put(chat, { kind: 'done', key: `done-${e.planId}`, text: e.text, ok: e.ok, ...(sources?.length ? { sources } : {}) });
           break;
+        }
+        case 'sources': {
+          // They come just before the end; one that came after still goes under it.
+          // The last few tasks' sources only.
+          const kept = Object.entries(feed.sources).filter(([id]) => id !== e.planId).slice(-7);
+          const sources = { ...Object.fromEntries(kept), [e.planId]: e.sources.slice(0, 5) };
+          const ended = chat.find((c) => c.key === `done-${e.planId}`);
+          if (ended?.kind === 'done') chat = put(chat, { ...ended, sources: sources[e.planId] });
+          return { ...feed, chat, sources, seq };
+        }
       }
       return { ...feed, chat, planId: feed.planId ?? e.planId, seq };
     }
+    case 'drawings':
+      return feed.drawings === event.count ? feed : { ...feed, drawings: event.count, seq };
     case 'asked': {
       const text = event.text.trim();
       if (!text) return feed;
