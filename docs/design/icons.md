@@ -164,7 +164,7 @@ Give each marker a `title` (or an `aria-label` on its trigger), because no visib
 | Group | Icons |
 |---|---|
 | Voice | `mic` `mic-off` `mic-live` `record` `waveform` `sound-on` `sound-off` |
-| Playback | `play` `pause` `stop` |
+| Playback | `play` `pause` `stop` `skull` (the Kill Switch, drawn on red beside Stop) |
 | Status | `check` `cancel` `warning` `info` `error` `help` `spinner` |
 | Mode marks | `scribe` `agent` `code` |
 | Agent modes | `mode-manual` `mode-auto` `mode-rogue` `mode-custom` `mode-watch` `mode-ghost` |

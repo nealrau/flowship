@@ -27,9 +27,16 @@ type Entry =
   | { kind: 'sources'; key: string; sources: WebSource[] };
 
 const store = createStore<Record<string, Entry[]>>({});
+/** Each task's goal as Flow set it from the request, with its checks and the work style. */
+type Goal = Extract<AgentTaskEvent, { kind: 'goal' }>;
+const goals = createStore<Record<string, Goal>>({});
 let seq = 0;
 
 function apply(event: AgentTaskEvent) {
+  if (event.kind === 'goal') {
+    goals.set((all) => ({ ...all, [event.planId]: event }));
+    return;
+  }
   store.set((all) => {
     const list = [...(all[event.planId] ?? [])];
     switch (event.kind) {
@@ -65,8 +72,30 @@ bridge.on('agent-task', apply);
 /** Entries shown at once; the rest are counted. */
 const SHOWN = 12;
 
+/** The goal Flow works toward: the outcome, each check (met or not), what is out of scope, and how it works. */
+function GoalCard({ goal }: { goal: Goal }) {
+  return (
+    <div className="flex flex-col gap-1 border-2 border-ink px-3 py-2" data-task-goal>
+      <p className="font-pixel text-px-1 text-ink">Goal: {goal.outcome}</p>
+      {goal.doneWhen.length > 0 && (
+        <ul className="flex flex-col gap-0.5" aria-label="Done when">
+          {goal.doneWhen.map((check, i) => (
+            <li key={check} className="flex items-start gap-2 text-[14px] leading-5 text-ink-muted">
+              <span className="mt-[1px] shrink-0">{goal.met[i] ? <PixelIcon name="check" className="text-moss" title="Met" /> : <PixelIcon name="minus" title="Not met yet" />}</span>
+              <span className="min-w-0">{check}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {goal.outOfScope.length > 0 && <p className="text-[13px] leading-5 text-ink-muted">Not part of it: {goal.outOfScope.join('; ')}</p>}
+      {goal.style.length > 0 && <p className="text-[13px] leading-5 text-ink-muted">How: {goal.style.join(', ')}</p>}
+    </div>
+  );
+}
+
 export function TaskFeed({ planId }: { planId: string }) {
   const entries = useStore(store)[planId] ?? [];
+  const goal = useStore(goals)[planId];
   const [busy, setBusy] = useState<string | null>(null);
   const hidden = Math.max(0, entries.length - SHOWN);
   const shown = entries.slice(hidden);
@@ -96,6 +125,7 @@ export function TaskFeed({ planId }: { planId: string }) {
   return (
     <section aria-label={`What ${FLOW} is doing`} aria-live="polite" className="flex flex-col gap-2 border-t border-ink px-4 py-3">
       <BuddiesCard planId={planId} />
+      {goal && <GoalCard goal={goal} />}
       {hidden > 0 && <p className="font-pixel text-px-1 text-ink-faint">{hidden} earlier {hidden === 1 ? 'entry' : 'entries'}</p>}
       <ol className="flex flex-col gap-2">
         {shown.map((e) => {

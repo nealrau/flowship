@@ -9,6 +9,7 @@
  */
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { AgentPlan, PlanStep, RiskLevel } from '@/bridge/types';
+import { KillSwitchButton } from '@/components/kill-switch';
 import { ApprovalDetail, ApprovalDialog } from '@ui/components/approval-card';
 import { Button } from '@ui/components/button';
 import { cn } from '@ui/components/cn';
@@ -363,6 +364,13 @@ export function PlanCard({ agent, onNewRequest }: { agent: AgentController; onNe
       >
         {stopping || stopped ? 'Stopping' : 'Stop'}
       </Button>
+    );
+  if (stage === 'running' || stage === 'waiting')
+    actions = (
+      <>
+        {actions}
+        <KillSwitchButton tone="app" />
+      </>
     );
   else
     actions = (

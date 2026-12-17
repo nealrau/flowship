@@ -342,7 +342,7 @@ impl<P: Platform> Uia<P> {
             // Flow does not know where its cursor is (the first move of a task): the overlay glides it
             // from where it shows, and the action waits as long as the longest such glide takes.
             self.show_moving(label, Some(to), None, action, client, pid, LINGER, None);
-            flowship_core::motion::fitts_ms(2_500.0, width, flowship_core::motion::Speed::Balanced)
+            flowship_core::motion::fitts_ms(2_500.0, width, speed_now())
         };
         let until = Instant::now() + Duration::from_secs_f64(wait.max(0.0) / 1000.0);
         loop {
@@ -358,6 +358,23 @@ impl<P: Platform> Uia<P> {
     }
 }
 
+thread_local! {
+    /// The speed Flow's cursor glides at on this thread (the task's pace, `with_speed`).
+    static SPEED: std::cell::Cell<flowship_core::motion::Speed> = const { std::cell::Cell::new(flowship_core::motion::Speed::Balanced) };
+}
+
+/// Runs `f` with Flow's cursor gliding at `speed` (a task's pace: Deliberate is slower), then puts the speed back.
+pub fn with_speed<T>(speed: flowship_core::motion::Speed, f: impl FnOnce() -> T) -> T {
+    let before = SPEED.with(|s| s.replace(speed));
+    let out = f();
+    SPEED.with(|s| s.set(before));
+    out
+}
+
+fn speed_now() -> flowship_core::motion::Speed {
+    SPEED.with(|s| s.get())
+}
+
 /// A control the system presses the way a click would: a click on it goes through the press.
 pub fn pressable(info: &Info) -> bool {
     info.enabled
@@ -368,14 +385,14 @@ pub fn pressable(info: &Info) -> bool {
 /// The next move of Flow's own cursor. `now`: the move it is on and how far in, in milliseconds;
 /// None when Flow does not know where its cursor is (the first move of a task: it starts on the spot).
 pub fn sprite_plan(now: Option<(flowship_core::motion::Move, f64)>, to: (f64, f64), width: f64, reduce_motion: bool) -> flowship_core::motion::Move {
-    use flowship_core::motion::{Move, Speed};
+    use flowship_core::motion::Move;
     let still = Move { from: to, to, ms: 0.0, v0: (0.0, 0.0) };
     let Some((plan, elapsed)) = now else { return still };
     if reduce_motion {
         return still;
     }
     let (from, v0) = if elapsed < plan.ms { (plan.at(elapsed), plan.velocity(elapsed)) } else { (plan.to, (0.0, 0.0)) };
-    Move::plan(from, to, width, Speed::Balanced, v0)
+    Move::plan(from, to, width, speed_now(), v0)
 }
 
 #[cfg(test)]

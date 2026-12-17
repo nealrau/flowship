@@ -59,6 +59,7 @@ import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from '@/routes/main/agent/flow';
 import type { GhostApp, GhostWait } from '@/bridge/areas/ghost';
 import { GhostIndicator, WARNING_MS, indicatorPlace, overlayParts } from './ghost-indicator';
+import { KillSwitchButton } from './kill-switch';
 import { Companion } from './notch/companion';
 import { DrawingsLayer, useDrawings } from './agent-drawings';
 import { FadeBox, useFade } from './fade';
@@ -1064,6 +1065,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
             >
               Stop
             </Button>
+            <KillSwitchButton tone="notch" className="h-8" />
             {ownWork && noteOpen && (
               <div className="basis-full pb-0.5">
                 <NoteBox planId={work.planId ?? null} onClose={() => closeNote.current()} />

@@ -40,7 +40,8 @@ import { RichText } from '../rich-text';
 import { CallHint, ModeBadge, waveStyle } from '../voice-mode';
 import { MODE_WING, WING, outlineOf, outlinePath, type NotchActivity, type NotchLayout, type NotchVariant, type Outline } from './geometry';
 import { ShapeMotion, type MotionReport } from './motion';
-import { cardLine, ownWork, pausedLine, workLine, workSentence, type ChatEntry, type NotchFeed, type NotchResult, type NotchTask } from './feed';
+import { cardLine, goalLine, ownWork, pausedLine, workLine, workSentence, type ChatEntry, type NotchFeed, type NotchResult, type NotchTask } from './feed';
+import { KillSwitchButton } from '../kill-switch';
 import type { NotchDisplay } from './machine';
 import type { WebSource } from '@/bridge/areas/abilities';
 import type { ApprovalCard, ApprovalChoice } from '@/bridge/areas/ghost';
@@ -95,6 +96,10 @@ export interface NotchViewProps {
   onSettings: () => void;
   field: NotchFieldProps;
   onStop: () => void;
+  /** Continue the task the Kill Switch ended (a new task with the same request and what Flow had done). */
+  onContinue?: () => void;
+  /** Discard it: the record is deleted. */
+  onDiscard?: () => void;
   onUseNow: () => void;
   onQuiet: () => void;
   /** The microphone's level while Flow listens during a task (src-tauri converse.rs). */
@@ -255,6 +260,8 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
   const app = feed.wait.active ? feed.wait.app : feed.app.app;
   const appId = (feed.wait.active ? feed.wait.appId : feed.app.appId) ?? '';
   const card = display === 'card';
+  // A task the Kill Switch ended waits to be continued: the card says so until the person answers (in the open panel).
+  const continuation = card && !result && activity !== 'working' ? feed.continuation : null;
   let left: ReactNode = null;
   let right: ReactNode = null;
   // While the person talks, the left wing says what their voice is for (Dictating, Flow, Editing) and the meter takes its tint.
@@ -273,6 +280,9 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
   } else if (display === 'wings' && activity === 'speaking') {
     left = <PixelIcon name="sound-on" />;
     right = <Waveform level={voiceLevel} className="h-4 w-[26px]" label={`${FLOW} is speaking`} reducedMotion={reduced} />;
+  } else if (continuation) {
+    left = <PixelIcon name="skull" title="Stopped with the Kill Switch" />;
+    right = <PixelIcon name="agent" />;
   } else if (card) {
     // While Flow listens to the person during the task, the left wing is the microphone's level (or the mic, off).
     const listening = feed.converse.on && feed.converse.listening && !feed.converse.muted;
@@ -297,8 +307,10 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
   if (question) left = <PixelIcon name="shield" title="Waiting for your OK" />;
   else if (answered) left = <PixelIcon name={answered.text === 'Allowed' ? 'check' : 'cancel'} title={answered.text} />;
   const task = result ? feed.tasks.find((t) => t.planId === result.planId) : (feed.tasks.find((t) => t.planId === feed.work.planId) ?? feed.tasks.find((t) => t.status === 'running' || t.status === 'waiting'));
-  const title = question?.title ?? answered?.title ?? result?.title ?? (feed.client ? `${feed.client} is using ${FLOW}` : (task?.title ?? `${FLOW} is working`));
-  const words = result ? result.text : (cardLine(feed, props.now ?? Date.now()) ?? (task?.words?.trim() || workLine(feed)));
+  const goal = task ? feed.goals[task.planId] : undefined;
+  const title = question?.title ?? answered?.title ?? (continuation ? `Continue where ${FLOW} stopped?` : (result?.title ?? (feed.client ? `${feed.client} is using ${FLOW}` : (goal?.outcome || task?.title || `${FLOW} is working`))));
+  const words = continuation ? continuation.line : result ? result.text : (cardLine(feed, props.now ?? Date.now()) ?? (task?.words?.trim() || workLine(feed)));
+  const extra = continuation ? 'Point here to continue or discard' : feed.client ? null : goalLine(goal);
   const progress = !result && task && task.total > 0 ? Math.min(1, task.done / task.total) : null;
   const chip = question ? 'Waiting' : answered ? answered.text : chipOf(task, result, feed);
   const fade = useFade('notch', shown, Boolean(reduced));
@@ -327,7 +339,7 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
               {title}
             </span>
             <span className="shrink-0 border border-white/35 px-1.5 font-pixel text-[11px] leading-4 text-white/85" data-notch-chip>
-              {chip}
+              {continuation ? 'Killed' : chip}
             </span>
           </p>
           {question ? (
@@ -340,10 +352,15 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
             </p>
           ) : (
             <p role="status" className="truncate text-[12px] leading-4 text-white/70" data-notch-line>
-              <RichText key={result ? `r-${result.planId}` : 'work'} text={words} inline reveal={Boolean(result)} />
+              <RichText key={continuation ? 'continuation' : result ? `r-${result.planId}` : 'work'} text={words} inline reveal={Boolean(result)} />
             </p>
           )}
-          {!question && !answered && <ProgressBar value={progress} running={!result && drawn} reduced={reduced} />}
+          {!question && !answered && extra && (
+            <p className="truncate text-[11px] leading-4 text-white/55" data-notch-goal-line>
+              {extra}
+            </p>
+          )}
+          {!question && !answered && !continuation && <ProgressBar value={progress} running={!result && drawn} reduced={reduced} />}
         </div>
       )}
     </div>
@@ -411,21 +428,45 @@ function Panel(props: NotchViewProps) {
             Quiet
           </NotchButton>
         )}
-        {working && open && (
-          <NotchButton icon="stop" label={feed.client ? `Stop ${feed.client}` : `Stop ${FLOW}`} onClick={props.onStop} keys={feed.work.mode === 'watch' && ownWork(feed) ? 'Escape' : undefined}>
-            Stop
-          </NotchButton>
-        )}
       </div>
       <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2 px-4 pb-3" style={{ top: band + 6 }}>
         {feed.question && <QuestionRow card={feed.question} waiting={feed.waiting} open={open} onAnswer={props.onAnswer} />}
+        {!working && feed.continuation && (
+          <div className="flex min-w-0 flex-col gap-1.5" data-notch-continuation>
+            <p className="flex min-w-0 items-start gap-1.5 text-[13px] leading-5">
+              <PixelIcon name="skull" className="mt-0.5 shrink-0" />
+              <span className="min-w-0">{feed.continuation.line}</span>
+            </p>
+            <p className="flex items-center gap-1.5">
+              <NotchButton icon="play" label={`Continue: ${FLOW} reads the screen again and carries on`} onClick={props.onContinue} keys="Tab">
+                Continue
+              </NotchButton>
+              <NotchButton icon="close" label="Discard what was kept for continuing" onClick={props.onDiscard} keys="Escape">
+                Discard
+              </NotchButton>
+            </p>
+          </div>
+        )}
         {working && (
           <div className="flex min-w-0 flex-col gap-1" data-notch-status>
-            <p className="flex min-w-0 items-center gap-1.5 text-[13px] leading-5">
+            {/* The way out sits on the first row, under the band: Stop and the Kill Switch side by side never fit beside the camera. */}
+            <div className="flex min-w-0 items-center gap-1.5 text-[13px] leading-5" data-notch-controls>
               {feed.app.app || feed.wait.app ? <PixelIcon name={appIconFor((feed.wait.active ? feed.wait.appId : feed.app.appId) ?? '', (feed.wait.active ? feed.wait.app : feed.app.app) ?? '')} className="shrink-0" /> : null}
-              <span className="min-w-0 truncate">{workSentence(feed)}</span>
-              {feed.work.mode === 'watch' && ownWork(feed) && <span className="shrink-0 text-white/55">{hint ?? 'Press Esc twice to stop'}</span>}
-            </p>
+              <span className="min-w-0 flex-1 truncate">{workSentence(feed)}</span>
+              {open && (
+                <NotchButton icon="stop" label={feed.client ? `Stop ${feed.client}` : `Stop ${FLOW}`} onClick={props.onStop} keys={feed.work.mode === 'watch' && ownWork(feed) ? 'Escape' : undefined}>
+                  Stop
+                </NotchButton>
+              )}
+              {open && <KillSwitchButton tone="notch" />}
+            </div>
+            {feed.work.mode === 'watch' && ownWork(feed) && <p className="truncate text-[12px] leading-4 text-white/55">{hint ?? 'Press Esc twice to stop'}</p>}
+            {ownWork(feed) && feed.work.planId && feed.goals[feed.work.planId] && (
+              <p className="truncate text-[12px] leading-4 text-white/70" data-notch-goal>
+                Goal: {feed.goals[feed.work.planId]!.outcome}
+                {goalLine(feed.goals[feed.work.planId]) ? ` \u00b7 ${goalLine(feed.goals[feed.work.planId])}` : ''}
+              </p>
+            )}
             {converseLine && (
               <p className="flex min-w-0 items-center gap-2" data-notch-converse>
                 <span role="status" className="min-w-0 flex-1 truncate text-[12px] leading-4 text-white/75">

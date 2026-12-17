@@ -192,6 +192,14 @@ const PLATFORM: &[Row] = &[
 
 /// Every method of the see-and-act `Platform` trait (`src/uia/mod.rs`).
 const SEE_AND_ACT: &[Row] = &[
+    not_yet(
+        "select",
+        "Selecting a row in a list, table or sidebar is built on macOS Accessibility (AXSelected / AXSelectedRows). On Windows it waits for UI Automation's SelectionItemPattern.Select in uia/windows.rs and a hands-on test with File Explorer and Settings.",
+    ),
+    not_yet(
+        "hold_modifiers",
+        "Holding Shift, Command, Option or Control on Flow's own clicks is built on the Mac's per-app events. On Windows it waits for per-window modifier flags on the posted mouse messages in uia/windows.rs and a hands-on test.",
+    ),
     done("trusted", "src/uia/windows.rs", "trusted"),
     done("front_app", "src/uia/windows.rs", "front_app"),
     done("find_app", "src/uia/windows.rs", "find_app"),

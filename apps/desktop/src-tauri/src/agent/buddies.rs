@@ -570,9 +570,9 @@ mod tests {
                 self.checked.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_millis(5)).await;
                 self.running.fetch_sub(1, Ordering::SeqCst);
-                // "send" presses a Send button; reading only looks.
+                // "send" presses a Share button (a send-type step Rogue runs; Send itself always asks); reading only looks.
                 let verdict = if call.name == "send" {
-                    let action = UiAction { kind: UiKind::parse("press").unwrap_or_default(), role: "AXButton", label: "Send", ..UiAction::default() };
+                    let action = UiAction { kind: UiKind::parse("press").unwrap_or_default(), role: "AXButton", label: "Share", ..UiAction::default() };
                     decide_ui(&action, self.mode, &CustomRules::default())
                 } else {
                     Permit::Run(String::new())

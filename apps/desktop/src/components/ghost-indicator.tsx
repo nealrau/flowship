@@ -12,6 +12,7 @@
  */
 import { forwardRef } from 'react';
 import type { AgentExecution, ScreenNotch } from '@/bridge/types';
+import { KillSwitchButton } from './kill-switch';
 import { Button } from '@ui/components/button';
 import { FrameLayer } from '@ui/components/pixel';
 import { appIconFor } from '@ui/icons/apps';
@@ -98,6 +99,7 @@ export const GhostIndicator = forwardRef<HTMLDivElement, GhostIndicatorProps>(fu
           </Button>
         )}
         <Button size="icon-sm" variant="ghost" className="shrink-0" aria-label={client ? `Stop ${client}` : `Stop ${FLOW}`} title="Stop" onClick={onStop} icon={<PixelIcon name="stop" />} />
+        <KillSwitchButton tone="icon" />
       </div>
       {warning && (
         <p role="alert" className="relative isolate flex items-start gap-1.5 px-2 py-1 text-[12px] leading-4 text-ink" data-ghost-rogue>

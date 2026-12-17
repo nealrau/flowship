@@ -103,7 +103,7 @@ describe('at idle the notch window shrinks to the camera housing, and is whole b
   });
 
   it('is what the notch page uses for what it draws', () => {
-    expect(routeSource).toContain("const display = useWholeWindow(displayOf(activity, open, result !== null || answered !== null));");
+    expect(routeSource).toContain("const display = useWholeWindow(displayOf(activity, open, result !== null || answered !== null || feed.continuation !== null));");
     expect(routeSource).toContain("bridge.on('notch-clip'");
   });
 });

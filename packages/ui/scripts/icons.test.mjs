@@ -26,6 +26,8 @@ const REQUIRED = [
   'shopping-bag', 'browser', 'shell', 'shortcut',
   // Requested later by the user: the repository link on the site and in About.
   'github',
+  // The Kill Switch beside every Stop.
+  'skull',
 ];
 
 const cells = (grid) => grid.flatMap((row, y) => [...row].map((ch, x) => ({ x, y, ch })));

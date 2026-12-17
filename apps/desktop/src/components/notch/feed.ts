@@ -11,7 +11,7 @@
  *
  * `reduce` is pure, for the tests; the page keeps the result in a store.
  */
-import type { AgentPlan, AgentTaskEvent, AgentVisual, AgentWorking, BubbleState, SpeechState } from '@/bridge/types';
+import type { AgentPlan, AgentTaskEvent, AgentVisual, AgentWorking, BubbleState, ContinuationCard, SpeechState } from '@/bridge/types';
 import type { ApprovalAnswered, ApprovalCard, GhostApp, GhostWait } from '@/bridge/areas/ghost';
 import { converseIdle, type ConverseState, type NotchHint } from '@/bridge/areas/converse';
 import type { WebSource } from '@/bridge/areas/abilities';
@@ -61,6 +61,13 @@ export const TASKS_KEEP = 4;
 
 /** How long "Allowed" or "Denied" stays on the card after the person answers a question. */
 export const ANSWERED_MS = 1400;
+/** A task's goal as Flow set it from the request, with the work style and which checks are met. */
+export interface NotchGoal {
+  outcome: string;
+  doneWhen: string[];
+  style: string[];
+  met: boolean[];
+}
 
 export interface NotchFeed {
   bubble: BubbleState;
@@ -102,6 +109,10 @@ export interface NotchFeed {
   waiting: number;
   /** How the person last answered a question, until when (milliseconds since 1970). */
   answered: { text: 'Allowed' | 'Denied'; title: string; until: number } | null;
+  /** Each recent task's goal, by plan. */
+  goals: Record<string, NotchGoal>;
+  /** A task the Kill Switch ended, waiting at this launch to be continued or discarded. */
+  continuation: ContinuationCard | null;
   seq: number;
 }
 
@@ -126,6 +137,8 @@ export const emptyFeed: NotchFeed = {
   question: null,
   waiting: 0,
   answered: null,
+  goals: {},
+  continuation: null,
   seq: 0,
 };
 
@@ -150,6 +163,8 @@ export type FeedEvent = (
   | { type: 'approvals'; cards: ApprovalCard[] }
   /** The person answered a question (a click, Tab or Esc). */
   | { type: 'answered'; answered: ApprovalAnswered }
+  /** A task the Kill Switch ended waits to be continued (null: continued, discarded, or none). */
+  | { type: 'continuation'; card: ContinuationCard | null }
 ) & { at?: number };
 
 const trim = (chat: ChatEntry[]) => (chat.length > CHAT_KEEP ? chat.slice(chat.length - CHAT_KEEP) : chat);
@@ -346,6 +361,12 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
           chat = put(chat, { kind: 'done', key: `done-${e.planId}`, text: e.text, ok: e.ok, ...(sources?.length ? { sources } : {}) });
           break;
         }
+        case 'goal': {
+          // The last few tasks' goals only.
+          const kept = Object.entries(feed.goals).filter(([id]) => id !== e.planId).slice(-3);
+          const goals = { ...Object.fromEntries(kept), [e.planId]: { outcome: e.outcome, doneWhen: e.doneWhen, style: e.style, met: e.met } };
+          return { ...feed, goals, planId: feed.planId ?? e.planId, seq };
+        }
         case 'sources': {
           // They come just before the end; one that came after still goes under it.
           // The last few tasks' sources only.
@@ -372,12 +393,23 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
       return { ...feed, question: event.cards[0] ?? null, waiting: event.cards.length, seq };
     case 'answered':
       return { ...feed, answered: { text: event.answered.answer === 'allowed' ? 'Allowed' : 'Denied', title: event.answered.title, until: (event.at ?? Date.now()) + ANSWERED_MS }, seq };
+    case 'continuation':
+      return { ...feed, continuation: event.card, seq };
     case 'asked': {
       const text = event.text.trim();
       if (!text) return feed;
       return { ...feed, chat: put(feed.chat, { kind: 'you', key: `asked-${seq}`, text }), echo: event.note ? feed.echo : text, seq };
     }
   }
+}
+
+/** "2 of 3 checks", the work style, in one short line for the card; null when there is nothing to say. */
+export function goalLine(goal: NotchGoal | undefined): string | null {
+  if (!goal) return null;
+  const parts: string[] = [];
+  if (goal.doneWhen.length) parts.push(`${goal.met.filter(Boolean).length} of ${goal.doneWhen.length} checks`);
+  parts.push(...goal.style);
+  return parts.length ? parts.join(' \u00b7 ') : null;
 }
 
 /** The hint, while it shows at `now`. */

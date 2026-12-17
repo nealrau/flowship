@@ -23,6 +23,7 @@ mod escape;
 mod fade_test;
 mod interview;
 mod keys;
+mod kill;
 mod knowledge;
 mod layers;
 mod listen;
@@ -185,6 +186,10 @@ pub fn run() {
             agent::agent_stop,
             agent::task::agent_task_answer,
             agent::task::agent_task_note,
+            kill::kill_switch,
+            kill::continuation_pending,
+            kill::continuation_continue,
+            kill::continuation_discard,
             converse::converse_state,
             converse::converse_mute,
             converse::converse_resume,
@@ -297,6 +302,8 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     // Before anything opens the keychain: which saved keys exist, so only their old items are asked for.
     let saved_keys: Option<Vec<String>> = if db_read { db.keys_list().ok().map(|keys| keys.into_iter().map(|k| k.provider).collect()) } else { None };
     vault::at_startup(saved_keys.as_deref(), paths.database().parent().unwrap_or(std::path::Path::new(".")));
+    // The Kill Switch's continuation record: where it goes, and one older than 24 hours is deleted now.
+    kill::at_launch(&paths.data);
     maintenance(&db, &paths, current.history_retention_days);
     // Settings from before D74 name Apple speech as the old default: once, move them to the open model.
     let moved = db.kv_get(settings::OPEN_SPEECH_MOVED).ok().flatten().is_some();

@@ -457,7 +457,8 @@ fn chrome_tools_in_a_heard_task_submitting_and_built_addresses_wait_for_the_pers
     // Submit: pressing Send, and Return in the message field.
     let send = run("browser_click", json!({ "element": "s1" })).unwrap();
     assert!(matches!(verdict_in(&modes, send.target.as_ref().unwrap()), Verdict::Pause(_)), "pressing Send waits for the person");
-    assert!(matches!(verdict(send.target.as_ref().unwrap(), PermissionMode::Rogue), Verdict::Run(_)), "the person's own Rogue would have run it");
+    // Pressing Send hands work in: it asks in every mode, the person's own Rogue included (ui_risk HandIn).
+    assert!(matches!(verdict(send.target.as_ref().unwrap(), PermissionMode::Rogue), Verdict::Pause(_)), "sending always asks, in Rogue too");
     let enter = run("browser_type", json!({ "element": "s2", "text": "yes", "then": "return" })).unwrap();
     assert!(matches!(verdict_in(&modes, enter.target.as_ref().unwrap()), Verdict::Pause(_)), "Return that sends the form waits for the person");
     // Typing alone, an ordinary link, reading and listing go on as in Auto.
@@ -1198,8 +1199,8 @@ fn chrome_tools_a_stricter_mode_set_during_a_task_counts_at_the_next_step_and_a_
     let (link, _ext) = sites("modes");
     link.begin_task(TASK, "Read my mail");
     let settings = Settings::new("switch");
-    // A risky screen step (sending a mail) and a browser step (typing into a page on a site the user did not name).
-    let send = UiAction { kind: UiKind::Press, role: "AXButton", label: "Send", app: "Mail", bundle_id: "com.apple.mail", ..UiAction::default() };
+    // A risky screen step (sharing a mail; sending always asks, so it would not show a mode switch) and a browser step (typing into a page on a site the user did not name).
+    let send = UiAction { kind: UiKind::Press, role: "AXButton", label: "Share", app: "Mail", bundle_id: "com.apple.mail", ..UiAction::default() };
     let save = UiAction { kind: UiKind::Press, role: "AXButton", label: "Save", app: "TextEdit", ..UiAction::default() };
     let typing = json!({ "element": "e2-1", "text": "hello" });
     let asks_screen = |modes: &RunningModes, action: &UiAction| matches!(modes.decide(action), Verdict::Pause(_));

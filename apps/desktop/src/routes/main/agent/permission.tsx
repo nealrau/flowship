@@ -186,13 +186,13 @@ export function PermissionLine({ mode, subject = 'flow', id, className }: { mode
  */
 export const ROGUE_WORDS = {
   flow: {
-    acts: `${FLOW} will delete, send, and change settings without asking you first. Every step of a plan runs as soon as you press Run.`,
-    waits: 'Installs and spending money still wait for your OK.',
+    acts: `${FLOW} will delete, share, and change settings without asking you first. Every step of a plan runs as soon as you press Run.`,
+    waits: 'Installs, spending money, and submitting, sending or posting still wait for your OK.',
     pages: `A web page ${FLOW} reads can try to steer it, and in Rogue nothing stops ${FLOW} from sending what it read.`,
   },
   clients: {
-    acts: `Apps you allowed, like Claude Code, will press, type, delete, send, and change settings through ${FLOW} without asking you first.`,
-    waits: 'Installs and payments still wait for your OK.',
+    acts: `Apps you allowed, like Claude Code, will press, type, delete, share, and change settings through ${FLOW} without asking you first.`,
+    waits: 'Installs, payments, and submitting, sending or posting still wait for your OK.',
     pages: '',
   },
 } as const;

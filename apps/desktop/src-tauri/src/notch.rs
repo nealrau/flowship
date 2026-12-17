@@ -704,7 +704,7 @@ pub fn window_config(spec: &WindowSpec, title: &str) -> tauri::utils::config::Wi
 const WING: f64 = 40.0;
 /// A listening wing: the voice's mode icon and its label ("Dictating", "Flow", "Editing").
 const MODE_WING: f64 = 80.0;
-const CARD_BODY: f64 = 64.0;
+const CARD_BODY: f64 = 80.0;
 const CARD_WIDTH: f64 = 340.0;
 const OPEN_WIDTH: f64 = 480.0;
 const OPEN_BODY: f64 = 196.0;

@@ -21,7 +21,7 @@ import { RunsWhere, providerPhrase } from '../runs-where';
 import { HAPTICS_LABEL } from '../settings-sections';
 import { ConverseSwitches } from './converse-settings';
 import { CustomRulesEditor } from './custom-rules';
-import { EXECUTION_LINE, ExecutionPicker } from './execution';
+import { EXECUTION_LINE, ExecutionPicker, PACE_LINE, PacePicker } from './execution';
 import { FLOW } from './flow';
 import { FoldersSettings } from './folders-settings';
 import { ObviousSwitch } from './obvious-settings';
@@ -69,6 +69,8 @@ export function BehaviorPage() {
   const permission = useAgentPermission();
   const executionLineId = useId();
   const permissionLineId = useId();
+  const paceLineId = useId();
+  const pace = settings?.agentPace ?? 'fast';
   return (
     <SettingsPageBody titleId={pageTitleId('behavior')} title="Behavior">
       <Panel tone="quiet" className="flex flex-col gap-4 px-4 py-4">
@@ -83,6 +85,13 @@ export function BehaviorPage() {
           />
           <p id={executionLineId} className="text-[13px] leading-5 text-ink-muted">
             {EXECUTION_LINE[execution]}
+          </p>
+        </div>
+        <Rule />
+        <div className="flex flex-col gap-2" data-setting="agent-pace">
+          <PacePicker value={pace} disabled={!settings} describedBy={paceLineId} onChange={(agentPace) => void updateSettings({ agentPace })} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2" />
+          <p id={paceLineId} className="text-[13px] leading-5 text-ink-muted">
+            {PACE_LINE[pace]}
           </p>
         </div>
         <Rule />

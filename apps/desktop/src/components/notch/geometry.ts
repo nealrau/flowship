@@ -34,8 +34,8 @@ export const WING = 40;
  * needs 80 pt, so the label never runs under the camera housing.
  */
 export const MODE_WING = 80;
-/** The card under the camera while Flow works or shows a result: a title row with its status, Flow's words, and progress. */
-export const CARD_BODY = 64;
+/** The card under the camera while Flow works or shows a result: a title row with its status, Flow's words, the goal's checks and work style, and progress. */
+export const CARD_BODY = 80;
 /** The open panel. */
 export const OPEN_WIDTH = 480;
 export const OPEN_BODY = 196;
