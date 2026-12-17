@@ -310,6 +310,13 @@ async fn read_replies(worker: Arc<Worker>, stdout: tokio::process::ChildStdout) 
     }
 }
 
+/// Starts the worker with the voices loaded ahead of the first reply (launch, `crate::ready`); it then closes
+/// by the same idle rule as after a reply.
+pub async fn warm(dir: &Path) -> Result<(), String> {
+    let _in_use = InUse::new();
+    running(dir).await.map(|_| ())
+}
+
 /// The running worker, started (with the model loaded) if there is none.
 async fn running(dir: &Path) -> Result<Arc<Worker>, String> {
     let mut slot = WORKER.lock().await;
@@ -362,10 +369,20 @@ impl Drop for InUse {
         BUSY.fetch_sub(1, Ordering::SeqCst);
         let idle = Duration::from_millis(IDLE.load(Ordering::SeqCst));
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(idle).await;
-            let quiet = BUSY.load(Ordering::SeqCst) == 0 && lock(&LAST_USE).is_some_and(|t| t.elapsed() >= idle);
-            if quiet {
-                close("idle", true).await;
+            // Kept warm while the Mac has room; let go when memory is tight (`crate::ready::keep_warm`).
+            loop {
+                tokio::time::sleep(idle).await;
+                let quiet = BUSY.load(Ordering::SeqCst) == 0 && lock(&LAST_USE).is_some_and(|t| t.elapsed() >= idle);
+                if !quiet || WORKER.lock().await.is_none() {
+                    return;
+                }
+                match crate::ready::keep_warm("voice worker") {
+                    Ok(()) => continue,
+                    Err(why) => {
+                        close(why, true).await;
+                        return;
+                    }
+                }
             }
         });
     }

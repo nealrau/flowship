@@ -300,15 +300,23 @@ function CursorSprite({ action, seq, scale, calm, reduced }: { action: CursorAct
   return <FlowCursor state={state} frame={frame} scale={scale} />;
 }
 
+/** Flow's home on screen: the middle of the notch's lower edge, or the top middle of a screen without one. */
+export function homeOf(w: number, notch: { x: number; width: number; height: number } | null): { x: number; y: number } {
+  return notch ? { x: Math.round(notch.x + notch.width / 2), y: Math.round(notch.height) } : { x: Math.round(w / 2), y: 0 };
+}
+
 interface GlideOptions {
   animate: boolean;
   /** While Flow works, keep the last position between actions, so the next move starts there. */
   remember: boolean;
   /** Show the cursor where it waits between actions. */
   showParked: boolean;
-  /** Where the first move of a task starts: under the banner. */
+  /** Where Flow's cursor comes from and goes back to: the notch (the top middle of a screen without one). */
   origin: { x: number; y: number };
 }
+
+/** The glide home into the notch when a task ends: quick, and over before the overlay leaves the screen. */
+export const HOME_MS = 420;
 
 /**
  * Moves the cursor to each new goal at the display's frame rate, on the shared
@@ -318,8 +326,9 @@ interface GlideOptions {
  * pointer, `glide` is that move's plan and the cursor follows it in lockstep.
  * Jumps under reduced motion.
  */
-function useGlide(goal: { x: number; y: number } | null, { animate, remember, showParked, origin }: GlideOptions, glide?: CursorGlide, width?: number) {
+function useGlide(goal: { x: number; y: number } | null, { animate, remember, showParked, origin }: GlideOptions, glide?: CursorGlide, width?: number): { pos: { x: number; y: number } | null; homing: boolean } {
   const [pos, setPos] = useState(goal);
+  const [homing, setHoming] = useState(false);
   const at = useRef(goal);
   // The cursor's speed, in points a millisecond, for a new goal mid-move.
   const speed = useRef({ x: 0, y: 0, at: 0 });
@@ -330,10 +339,32 @@ function useGlide(goal: { x: number; y: number } | null, { animate, remember, sh
   useEffect(() => {
     if (gx === undefined || gy === undefined) {
       if (!remember) {
-        // Done: the next task starts from the banner, not where this one ended.
+        // Done: Flow's cursor glides back into the notch it came from, then goes; the next task starts there too.
+        const from = at.current;
+        const home = start.current;
         at.current = null;
-        setPos(null);
-        return;
+        if (!from || !animate || Math.hypot(home.x - from.x, home.y - from.y) < 0.5) {
+          setPos(null);
+          return;
+        }
+        const began = performance.now();
+        const duration = Math.min(HOME_MS, fittsMs(Math.hypot(home.x - from.x, home.y - from.y), 24));
+        let frame = 0;
+        setHoming(true);
+        const step = (now: number) => {
+          const t = Math.min(1, Math.max(0, (now - began) / duration));
+          setPos(motionPoint(from, home, t, { x: 0, y: 0 }));
+          if (t < 1) frame = requestAnimationFrame(step);
+          else {
+            setPos(null);
+            setHoming(false);
+          }
+        };
+        frame = requestAnimationFrame(step);
+        return () => {
+          cancelAnimationFrame(frame);
+          setHoming(false);
+        };
       }
       setPos(showParked ? at.current : null);
       return;
@@ -371,7 +402,7 @@ function useGlide(goal: { x: number; y: number } | null, { animate, remember, sh
     return () => cancelAnimationFrame(frame);
     // The plan is read when the goal changes; a new plan always comes with a new goal.
   }, [gx, gy, animate, remember, showParked]);
-  return pos;
+  return { pos, homing };
 }
 
 /* ---------------------------------------------------------- the ring */
@@ -870,13 +901,13 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   // Between actions the cursor waits where it last acted (in Watch mode it shows,
   // thinking), so the next move starts there instead of jumping across the screen.
   const parked = shown && ownWork && !cursor;
-  const pos = useGlide(
+  const { pos, homing } = useGlide(
     cursor ? { x: cursor.x, y: cursor.y } : null,
     {
       animate: !reduced,
       remember: shown && ownWork,
       showParked: watch,
-      origin: { x: Math.round(w / 2), y: (notch ? Math.round(notch.height) : 0) + 64 },
+      origin: homeOf(w, notch),
     },
     cursor?.glide,
     visual.target?.width,
@@ -948,9 +979,10 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
 
   // Flow's pointer companion (components/notch/companion.tsx) is drawn here on a Mac; it stands aside while Flow's own cursor is on screen.
   const companion = SURFACE === 'notch' && onOverlayPage ? <Companion hidden={Boolean(shown && parts.cursor && pos)} reduced={reduced} /> : null;
-  const cursorOn = Boolean(shown && parts.cursor && pos);
+  // On through the glide home into the notch at the end of a task, then it fades.
+  const cursorOn = Boolean((shown && parts.cursor && pos) || (homing && pos));
   // One tree whatever shows, so the fading layers keep their place (and their fade) between runs.
-  if (!shown && !captioned && !ringLayer && !companion && !drawingsOn) return null;
+  if (!shown && !homing && !captioned && !ringLayer && !companion && !drawingsOn) return null;
 
   const action: CursorAction = cursor?.action ?? (parked ? 'think' : 'move');
   const thinking = action === 'think';

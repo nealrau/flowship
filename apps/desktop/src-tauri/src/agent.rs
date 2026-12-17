@@ -133,6 +133,26 @@ impl AgentState {
         self.overlay.order_out(generation);
     }
 
+    /// The overlay window is on screen now (`flowship --transition-test`).
+    pub fn overlay_on_screen(&self) -> bool {
+        self.overlay.on_screen()
+    }
+
+    /// Flow is working on a task, as the overlay and Esc see it (`flowship --transition-test`).
+    pub fn overlay_working(&self) -> bool {
+        self.overlay.is_working()
+    }
+
+    /// `flowship --transition-test`: Flow starts (true) or ends working on a pretend Watch task, the same way a
+    /// real task's start and end reach the overlay (`Working`).
+    pub fn test_work(&self, plan_id: &str, on: bool) {
+        if on {
+            self.overlay.begin_work(plan_id, Mode::Watch, false);
+        } else {
+            self.overlay.end_work(plan_id);
+        }
+    }
+
     /// A test draws on the overlay: it stays on screen until the test lets go.
     pub fn hold_overlay_for_test(&self, on: bool) {
         self.overlay.hold_for_test(on);
@@ -215,6 +235,24 @@ fn task_start(request: TaskRequest) -> task::TaskStart {
     task::TaskStart { plan_id: request.plan_id, goal: request.goal, mode: request.mode, origin: request.origin, permission: request.policy.mode, rules: request.policy.rules, stop: request.stop }
 }
 
+/// Requests whose point is to put something in front of the person: the app Flow ends in stays in front.
+const SHOW_WORDS: [&str; 10] = ["open", "show", "launch", "go to", "switch to", "bring up", "pull up", "take me", "navigate to", "start"];
+
+/// After a Watch task: the pid of the app the person was in, to bring back to the front, or None. Flow moved focus
+/// to act (another app is in front now, not FlowShip, and the person's app was not FlowShip either), and the
+/// request was not to show the person something (then what Flow opened stays in front). Pure, so it is tested.
+pub fn give_back_front(mode: Mode, before: Option<i32>, after: Option<i32>, goal: &str, own: i32) -> Option<i32> {
+    let before = before?;
+    if mode != Mode::Watch || before == own || after == Some(before) {
+        return None;
+    }
+    let goal = goal.trim().to_lowercase();
+    if SHOW_WORDS.iter().any(|w| goal.starts_with(w) || goal.contains(&format!(" and {w} "))) {
+        return None;
+    }
+    Some(before)
+}
+
 /// Runs screen tasks under the policy of the run they belong to.
 fn task_hook(app: AppHandle) -> TaskHook {
     Arc::new(move |request: TaskRequest| {
@@ -224,10 +262,20 @@ fn task_hook(app: AppHandle) -> TaskHook {
             let start = task_start(request);
             // Which mode a task ran in, so a report can be diagnosed.
             log::info!("agent: screen task {} in {} mode", start.plan_id, mode_word(start.mode));
+            // The app the person was in, so Flow can give it back when a Watch task ends.
+            let (mode, goal) = (start.mode, start.goal.clone());
+            let before = if mode == Mode::Watch { tauri::async_runtime::spawn_blocking(crate::platform::front_app).await.ok().flatten() } else { None };
             let (ok, text) = match task::run(app.clone(), start).await {
                 Ok(text) => (true, text),
                 Err(text) => (false, text),
             };
+            if mode == Mode::Watch {
+                let after = tauri::async_runtime::spawn_blocking(crate::platform::front_app).await.ok().flatten();
+                if let Some(pid) = give_back_front(mode, before.as_ref().map(|b| b.1), after.as_ref().map(|a| a.1), &goal, std::process::id() as i32) {
+                    let back = tauri::async_runtime::spawn_blocking(move || crate::platform::bring_back(pid)).await.unwrap_or(false);
+                    log::info!("agent: the app you were in is in front again{}", if back { "" } else { " (it could not be brought back)" });
+                }
+            }
             // The screen task is over: Ghost mode keeps none of its fields (and the updater sees Flow free).
             if let Some(uia) = app.try_state::<crate::uia::UiaState>() {
                 uia.uia().forget_run(&plan_id);
@@ -1285,6 +1333,28 @@ mod origin_tests {
         let tools: Vec<&str> = task::tool_specs().iter().map(|t| t.name).collect();
         for never in ["approve", "answer", "allow", "confirm_ask"] {
             assert!(!tools.iter().any(|t| t.contains(never)), "a task has no tool that answers a question: {tools:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod give_back_tests {
+    use super::*;
+
+    #[test]
+    fn after_a_watch_task_the_persons_app_comes_back_unless_they_asked_to_be_shown_something() {
+        let own = 1;
+        // Flow worked in System Settings (pid 30) while the person was in Notes (pid 20): Notes comes back.
+        assert_eq!(give_back_front(Mode::Watch, Some(20), Some(30), "turn on dark mode", own), Some(20));
+        assert_eq!(give_back_front(Mode::Watch, Some(20), Some(30), "find the Wi-Fi pane and tell me the network", own), Some(20));
+        // Nothing moved, or the person's app is FlowShip itself, or Ghost mode (which never moves focus): nothing to do.
+        assert_eq!(give_back_front(Mode::Watch, Some(20), Some(20), "turn on dark mode", own), None);
+        assert_eq!(give_back_front(Mode::Watch, Some(own), Some(30), "turn on dark mode", own), None);
+        assert_eq!(give_back_front(Mode::Ghost, Some(20), Some(30), "turn on dark mode", own), None);
+        assert_eq!(give_back_front(Mode::Watch, None, Some(30), "turn on dark mode", own), None);
+        // A request to see something keeps what Flow opened in front.
+        for goal in ["Open Safari", "show me my calendar", "go to the downloads folder", "switch to Mail", "find the report and open it in Preview"] {
+            assert_eq!(give_back_front(Mode::Watch, Some(20), Some(30), goal, own), None, "{goal}");
         }
     }
 }

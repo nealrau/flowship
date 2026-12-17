@@ -9,7 +9,7 @@ use core_graphics::window::{copy_window_info, kCGNullWindowID, kCGWindowListExcl
 use objc2::msg_send;
 use objc2::rc::autoreleasepool;
 use objc2::runtime::AnyObject;
-use objc2_app_kit::NSWorkspace;
+use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 use objc2_foundation::NSString;
 
 use super::super::WindowRow;
@@ -42,6 +42,12 @@ pub(crate) fn front_app() -> Option<(String, i32)> {
         let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
         Some((app.localizedName().map(|n| n.to_string()).unwrap_or_default(), app.processIdentifier()))
     })
+}
+
+/// Brings the app `pid` forward again (its own key window and focused field, as it left them). After a Watch
+/// task, for the app the person was in (`agent::give_back_front`). Never FlowShip: the caller checks.
+pub(crate) fn bring_back(pid: i32) -> bool {
+    autoreleasepool(|_| NSRunningApplication::runningApplicationWithProcessIdentifier(pid).is_some_and(|a| a.activateWithOptions(NSApplicationActivationOptions::empty())))
 }
 
 /// The main display's bounds, in points from its top-left.

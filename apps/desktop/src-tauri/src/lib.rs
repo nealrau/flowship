@@ -36,6 +36,7 @@ mod motion_test;
 mod notch;
 mod paths;
 mod perception_test;
+mod ready;
 mod platform;
 mod refine;
 mod scribe;
@@ -43,6 +44,7 @@ mod settings;
 mod speech;
 mod state;
 mod stats;
+mod transition_test;
 mod tray;
 mod ui;
 mod uia;
@@ -73,6 +75,10 @@ pub fn run() {
     }
     // `--audio-check`: hand the audio check to the running app (it has the microphone), print what every device did, and exit.
     if let Some(code) = audio_check::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
+    // `--transition-test`: a pretend task starts and ends on the running app; everything must come up and go.
+    if let Some(code) = transition_test::from_args(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
     }
     // `--motion-test`: moves the real pointer through a few targets and reports how evenly and exactly it moved.
@@ -113,6 +119,7 @@ pub fn run() {
                 && !motion_test::start_from_args(app, &args, false)
                 && !audio_check::start_from_args(app, &args)
                 && !course_test::start_from_args(app, &args, false)
+                && !transition_test::start_from_args(app, &args)
             {
                 ui::reopen(app);
             }
@@ -375,6 +382,7 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     motion_test::start_from_args(&handle, &first_args, true);
     audio_check::start_from_args(&handle, &first_args);
     course_test::start_from_args(&handle, &first_args, true);
+    transition_test::start_from_args(&handle, &first_args);
     if notch::parse_demo(&first_args).is_some() {
         let demo = handle.clone();
         tauri::async_runtime::spawn(async move {
@@ -403,6 +411,8 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     if !cfg!(debug_assertions) {
         sync_launch_at_login(&handle, current.launch_at_login);
     }
+    // Everything up in the background, in order, with one "ready in N ms" line (ready.rs).
+    ready::start(&handle);
     start_maintenance(handle);
     Ok(())
 }

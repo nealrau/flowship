@@ -399,6 +399,20 @@ pub fn window_list(on_screen_only: bool) -> Vec<WindowRow> {
     }
 }
 
+/// Brings the app `pid` forward again, as it left its own windows and focus (after a Watch task, the app the
+/// person was in). False where it cannot.
+pub fn bring_back(pid: i32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        imp::bring_back(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// The app in front: its name and pid.
 pub fn front_app() -> Option<(String, i32)> {
     #[cfg(target_os = "macos")]
