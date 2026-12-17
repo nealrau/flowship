@@ -93,6 +93,7 @@ let settings: Settings = {
   spokenFormatting: true,
   smartMode: true,
   promptMode: true,
+  promptRefinement: 'auto',
   learnCorrections: true,
   styles: { personal: 'casual', work: 'formal', email: 'formal', other: 'formal' },
   language: 'auto',

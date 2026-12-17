@@ -32,6 +32,7 @@ mod models;
 mod notch;
 mod paths;
 mod platform;
+mod refine;
 mod scribe;
 mod settings;
 mod speech;

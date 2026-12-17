@@ -12,7 +12,11 @@
 //! |---|---|
 //! | `{"id":1,"method":"load","params":{"path":"<model.gguf>"}}` | `{loadMs, primeMs}`: the polish instructions are read ahead (D86) |
 //! | `{"id":2,"method":"llm.polish","params":{...}}` (also `llm.edit`, `llm.plan`, `llm.shapeTask`) | the task's result plus `latencyMs` |
-//! | `{"id":3,"method":"shutdown"}` | `{}`, then the process exits; so does closing stdin |
+//! | `{"id":3,"method":"prime","params":{"task":"llm.polish"}}` | `{primeMs}`: that task's instructions are read into the kept context ahead of the request |
+//! | `{"id":4,"method":"shutdown"}` | `{}`, then the process exits; so does closing stdin |
+//!
+//! A request may carry `timeoutMs`: the worker stops writing the answer at that time and fails it as not answered
+//! in time, so a dictation that no longer waits for it does not hold up the next one.
 //!
 //! Errors are `{"id":..,"error":{code, message}}`. Requests run one at a time. A request over the
 //! profile's limit is not refused: the kept context is let go for it and taken back after its answer
@@ -88,8 +92,15 @@ fn main() {
                     None => fail(&id, "invalid_params", "load needs the model's path."),
                 },
                 _ if llama.loaded().is_none() => fail(&id, "not_loaded", "Load a model first."),
+                "prime" => match params.get("task").and_then(Value::as_str).and_then(flowship_llm::instructions_for) {
+                    // Reading them takes a few hundred milliseconds; a failure costs speed only.
+                    Some(system) => send(&json!({ "id": id, "result": { "primeMs": llama.prime(system).unwrap_or(0) } })),
+                    None => fail(&id, "invalid_params", "prime needs a task whose instructions are kept: llm.polish."),
+                },
                 _ => {
                     let started = Instant::now();
+                    let limit = params.get("timeoutMs").and_then(Value::as_u64).filter(|&ms| ms > 0);
+                    llama.set_deadline(limit.map(|ms| started + std::time::Duration::from_millis(ms)));
                     // After the answer is out, a request that let go of the kept context gets it back, also when it
                     // failed (the next request waits for this, about 0.4 s). A failure there costs speed only.
                     flowship_llm::serve(llama, method, &params, |result| match result {
@@ -101,6 +112,7 @@ fn main() {
                         }
                         Err(e) => fail(&id, e.code, &e.message),
                     });
+                    llama.set_deadline(None);
                 }
             }
         }

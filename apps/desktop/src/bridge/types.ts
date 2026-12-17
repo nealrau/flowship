@@ -161,6 +161,7 @@ export interface AgentCustomRules {
 export type PushKey = 'fn' | 'right-option' | 'right-command' | 'f19' | 'ctrl-win';
 export type UpdateChannel = 'stable' | 'dev';
 export type CleanupLevel = 'none' | 'light' | 'medium';
+export type PromptRefinement = 'auto' | 'on-device' | 'cloud';
 
 export interface Settings {
   pushKey: PushKey;
@@ -177,6 +178,11 @@ export interface Settings {
   smartMode: boolean;
   /** Prompt Mode inside Smart mode (can be turned off on its own). */
   promptMode: boolean;
+  /**
+   * Where Prompt Mode shapes the prompt. Settings shows On device and Cloud; 'auto' (until the person picks)
+   * means Cloud when a provider key or Premium is set up, else On device. Cloud sends only that dictation's words.
+   */
+  promptRefinement: PromptRefinement;
   learnCorrections: boolean;
   styles: Record<AppCategory, StyleTone>;
   language: string; // 'auto' or BCP 47

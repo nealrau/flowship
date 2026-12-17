@@ -13,6 +13,8 @@ pub mod dictation;
 pub mod diff;
 pub mod disclosure;
 pub mod edits;
+pub mod faithful;
+pub mod gate;
 pub mod intent;
 pub mod interview;
 pub mod known;
