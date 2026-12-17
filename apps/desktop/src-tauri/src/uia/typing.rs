@@ -14,9 +14,21 @@
 /// A character from the Private Use Area, which no text Flow is given holds.
 pub const MOVE_RIGHT: char = '\u{E000}';
 
-/// Typing longer than this goes out at once (a paste, or keys in quick
-/// chunks): a person would not sit through it being typed out.
-pub const HUMAN_LIMIT: usize = 400;
+/// Typing longer than this goes out at once (a paste, the field's own
+/// insert, or keys in quick chunks) instead of key by key (Agent speed): a
+/// short word still gets real keys, so a page that reacts to each key (a
+/// search box, an answer checker) sees them.
+pub const KEY_BY_KEY_LIMIT: usize = 12;
+
+/// Text Flow types key by key: math for an editor always (only real keys
+/// build it); other text when it is short and on one line. A line break typed
+/// as a key would be the Return key, which sends a message in a chat app, so
+/// such text is inserted whole instead, as is anything longer than
+/// `KEY_BY_KEY_LIMIT`. Where the text may go at all (a password field, a
+/// terminal, a field holding someone else's words) is decided before this.
+pub fn key_by_key(text: &str) -> bool {
+    has_moves(text) || (typed_len(text) <= KEY_BY_KEY_LIMIT && !text.contains(['\n', '\r', '\t']))
+}
 
 /// The whole of a typed text never takes longer than this.
 const MAX_TOTAL_MS: u32 = 7_000;
@@ -403,6 +415,18 @@ mod tests {
         assert!(math_keys("\\weird{x}").unwrap_err().contains("\\weird"));
         assert!(math_keys("  ").is_err());
         assert!(math_keys("x^").is_err());
+    }
+
+    #[test]
+    fn skydive_speed_only_short_text_is_typed_key_by_key() {
+        assert!(key_by_key("hello"));
+        assert!(key_by_key("twelve chars"), "exactly the limit");
+        assert!(!key_by_key("thirteen char"), "one more goes out at once");
+        assert!(!key_by_key("Dear Ada, thanks for the notes."));
+        assert!(!key_by_key("hi\nthere"), "a line break is never the Return key");
+        assert!(!key_by_key("a\tb"));
+        let math = math_keys("\\frac{3}{4} + \\frac{100}{200} + x^{2}").unwrap();
+        assert!(typed_len(&math) > KEY_BY_KEY_LIMIT && key_by_key(&math), "math is always real keys, however long");
     }
 
     #[test]

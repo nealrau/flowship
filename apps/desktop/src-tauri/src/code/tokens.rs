@@ -106,8 +106,50 @@ pub fn drop_old_pictures(messages: &mut [Value], keep: usize) -> usize {
     dropped
 }
 
-/// Trims the history before a request, in one batch. Returns whether it changed.
+/// The first words of the line that goes with each live-view picture (agent/live.rs).
+pub const LIVE_TAG: &str = "Live view of";
+/// Live-view pictures the history may hold before the older ones become a line.
+pub const LIVE_AT_MOST: usize = 4;
+/// Live-view pictures kept whole when they are trimmed: the newest.
+pub const LIVE_KEEP: usize = 1;
+pub const OLD_LIVE: &str = "(An earlier live view, no longer shown; the newest one is below.)";
+
+/// Live-view pictures are dropped in one batch (so the cached prefix is rebuilt
+/// rarely): once the history holds more than `at_most`, all but the newest
+/// `keep` become a line. A live picture is any picture in a message part list
+/// that holds a text starting with `LIVE_TAG`. Returns how many were dropped.
+pub fn drop_live_views(messages: &mut [Value], at_most: usize, keep: usize) -> usize {
+    let is_picture = |b: &Value| b["type"] == "image" || b["type"] == "image_url";
+    let live = |parts: &[Value]| parts.iter().any(|p| p["text"].as_str().is_some_and(|t| t.starts_with(LIVE_TAG)));
+    let count: usize = messages.iter().filter_map(|m| m["content"].as_array()).filter(|parts| live(parts)).map(|parts| parts.iter().filter(|p| is_picture(p)).count()).sum();
+    if count <= at_most {
+        return 0;
+    }
+    let mut seen = 0usize;
+    let mut dropped = 0usize;
+    for message in messages.iter_mut().rev() {
+        let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut) else { continue };
+        if !live(parts) {
+            continue;
+        }
+        for part in parts.iter_mut().rev() {
+            if is_picture(part) {
+                seen += 1;
+                if seen > keep {
+                    *part = json!({ "type": "text", "text": OLD_LIVE });
+                    dropped += 1;
+                }
+            }
+        }
+    }
+    dropped
+}
+
+/// Trims the history before a request, in one batch. Returns whether old
+/// results were trimmed (old live-view pictures are dropped here too, in
+/// their own batch, which leaves every reading in place).
 pub fn tidy(messages: &mut [Value]) -> bool {
+    drop_live_views(messages, LIVE_AT_MOST, LIVE_KEEP);
     if trim_history(messages) > 0 {
         drop_old_pictures(messages, KEEP_PICTURES);
         true
@@ -143,6 +185,29 @@ mod tests {
         let mut openai: Vec<Value> = (0..12).map(|n| json!({ "role": "tool", "tool_call_id": format!("c{n}"), "content": "y".repeat(20_000) })).collect();
         assert_eq!(trim_history(&mut openai), 6);
         assert_eq!(openai[0]["content"], TRIMMED);
+    }
+
+    #[test]
+    fn skydive_see_old_live_views_go_in_one_batch() {
+        let live = |n: usize| {
+            json!({ "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": format!("t{n}"), "content": [{ "type": "text", "text": "ok" }] },
+                { "type": "text", "text": format!("{LIVE_TAG} Safari window, picture 1024x640") },
+                { "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": "AAAA" } }
+            ] })
+        };
+        let mut few: Vec<Value> = (0..4).map(live).collect();
+        assert_eq!(drop_live_views(&mut few, LIVE_AT_MOST, LIVE_KEEP), 0, "four live views stay, so the cached prefix holds");
+        let mut many: Vec<Value> = (0..5).map(live).collect();
+        // A picture the model asked for (look) is not a live view.
+        many.insert(0, json!({ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "l", "content": [{ "type": "image", "source": {} }, { "type": "text", "text": "seen" }] }] }));
+        assert_eq!(drop_live_views(&mut many, LIVE_AT_MOST, LIVE_KEEP), 4);
+        assert_eq!(many[5]["content"][2]["type"], "image", "the newest stays");
+        assert_eq!(many[1]["content"][2]["text"], OLD_LIVE);
+        assert_eq!(many[0]["content"][0]["content"][0]["type"], "image", "look pictures follow their own rule");
+        // OpenAI-compatible pictures: the live line first, then the picture parts.
+        let mut openai: Vec<Value> = (0..6).map(|n| json!({ "role": "user", "content": [{ "type": "text", "text": format!("{LIVE_TAG} Finder window {n}") }, { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,AA" } }] })).collect();
+        assert_eq!(drop_live_views(&mut openai, LIVE_AT_MOST, LIVE_KEEP), 5);
     }
 
     #[test]

@@ -100,6 +100,10 @@ unsafe extern "C" {
     fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
     fn CGEventKeyboardSetUnicodeString(event: *mut c_void, length: c_ulong, string: *const u16);
     fn CGEventPostToPid(pid: i32, event: *mut c_void);
+    fn CGEventPost(tap: u32, event: *mut c_void);
+    fn CGEventCreate(source: *mut c_void) -> *mut c_void;
+    fn CGEventCreateMouseEvent(source: *mut c_void, kind: u32, point: Point, button: u32) -> *mut c_void;
+    fn CGEventGetLocation(event: *mut c_void) -> Point;
     fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
     fn CGEventGetIntegerValueField(event: *mut c_void, field: u32) -> i64;
     fn CGEventTapCreate(tap: u32, place: u32, options: u32, events: u64, callback: InputTapCallback, info: *mut c_void) -> *mut c_void;
@@ -1351,6 +1355,116 @@ impl Platform for Mac {
         }
         Ax::owned(raw).and_then(|e| e.pid()) == Some(pid)
     }
+
+    fn element_at(&self, x: f64, y: f64, pid: Option<i32>) -> Option<(Ax, Info, AppRef)> {
+        // A FlowShip window over the spot would answer the hit test in this process (D89), and Flow never acts there.
+        if flowship_at(x, y) {
+            return None;
+        }
+        let root = match pid {
+            Some(pid) => Ax::application(pid)?,
+            None => Ax::system()?,
+        };
+        let mut raw: AXUIElementRef = ptr::null_mut();
+        // SAFETY: live element, valid out pointer; the result is +1.
+        let err = unsafe { AXUIElementCopyElementAtPosition(root.0, x as f32, y as f32, &mut raw) };
+        if err != kAXErrorSuccess {
+            return None;
+        }
+        let element = Ax::owned(raw)?;
+        let owner = element.pid()?;
+        let info = self.read(&element)?;
+        let app = self.find_app(&format!("pid:{owner}")).ok()?;
+        Some((element, info, app))
+    }
+
+    fn pointer(&self, event: &super::pointer::PointerEvent, pid: Option<i32>) -> Result<(), UiaError> {
+        post_pointer(event, pid)
+    }
+
+    fn pointer_location(&self) -> Option<(f64, f64)> {
+        // SAFETY: a null source makes an event that only carries the current location; released once.
+        unsafe {
+            let event = CGEventCreate(ptr::null_mut());
+            if event.is_null() {
+                return None;
+            }
+            let at = CGEventGetLocation(event);
+            CFRelease(event as CFTypeRef);
+            Some((at.x, at.y))
+        }
+    }
+}
+
+/// CGEventType values for the pointer.
+const MOUSE_MOVED: u32 = 5;
+const LEFT_DOWN: u32 = 1;
+const LEFT_UP: u32 = 2;
+const RIGHT_DOWN: u32 = 3;
+const RIGHT_UP: u32 = 4;
+const LEFT_DRAGGED: u32 = 6;
+const OTHER_DOWN: u32 = 25;
+const OTHER_UP: u32 = 26;
+/// `kCGMouseEventClickState`: 1 for a click, 2 for the second click of a double click.
+const FIELD_CLICK_STATE: u32 = 1;
+/// `kCGHIDEventTap`: where a person's own input enters.
+const HID_TAP: u32 = 0;
+
+/// Posts one pointer event, tagged as FlowShip's own: to `pid` only, or at the HID level (the real pointer moves).
+fn post_pointer(event: &super::pointer::PointerEvent, pid: Option<i32>) -> Result<(), UiaError> {
+    use super::pointer::{Button, PointerEvent};
+    let button_code = |b: Button| match b {
+        Button::Left => 0u32,
+        Button::Right => 1,
+        Button::Middle => 2,
+    };
+    // SAFETY: each created object is checked for null, used, and released once.
+    unsafe {
+        let source = CGEventSourceCreate(0);
+        let made = match *event {
+            PointerEvent::Move { at } => CGEventCreateMouseEvent(source, MOUSE_MOVED, Point { x: at.0, y: at.1 }, 0),
+            PointerEvent::Down { at, button, .. } => {
+                let kind = match button {
+                    Button::Left => LEFT_DOWN,
+                    Button::Right => RIGHT_DOWN,
+                    Button::Middle => OTHER_DOWN,
+                };
+                CGEventCreateMouseEvent(source, kind, Point { x: at.0, y: at.1 }, button_code(button))
+            }
+            PointerEvent::Up { at, button, .. } => {
+                let kind = match button {
+                    Button::Left => LEFT_UP,
+                    Button::Right => RIGHT_UP,
+                    Button::Middle => OTHER_UP,
+                };
+                CGEventCreateMouseEvent(source, kind, Point { x: at.0, y: at.1 }, button_code(button))
+            }
+            PointerEvent::Dragged { at, button } => CGEventCreateMouseEvent(source, LEFT_DRAGGED, Point { x: at.0, y: at.1 }, button_code(button)),
+            PointerEvent::Scroll { at, dx, dy } => {
+                let e = CGEventCreateScrollWheelEvent2(source, 1, 2, dy, dx, 0);
+                if !e.is_null() {
+                    CGEventSetLocation(e, Point { x: at.0, y: at.1 });
+                }
+                e
+            }
+        };
+        if !source.is_null() {
+            CFRelease(source as CFTypeRef);
+        }
+        if made.is_null() {
+            return Err(UiaError::Failed("Flow could not make a pointer event.".into()));
+        }
+        if let PointerEvent::Down { count, .. } | PointerEvent::Up { count, .. } = *event {
+            CGEventSetIntegerValueField(made, FIELD_CLICK_STATE, i64::from(count));
+        }
+        CGEventSetIntegerValueField(made, FIELD_SOURCE_USER_DATA, SYNTHETIC_EVENT_TAG);
+        match pid {
+            Some(pid) => CGEventPostToPid(pid, made),
+            None => CGEventPost(HID_TAP, made),
+        }
+        CFRelease(made as CFTypeRef);
+    }
+    Ok(())
 }
 
 /// The focused window is only a full-screen cover over the app's main window:
@@ -1456,12 +1570,11 @@ fn post_key(pid: i32, code: u16, flags: u64) -> Result<(), UiaError> {
     Ok(())
 }
 
-/// Text Flow types key by key like a person: math for an editor always; other
-/// text when it is short and on one line. A line break typed as a key would be
-/// the Return key, which sends a message in a chat app, so such text is
-/// inserted whole instead, as is text too long to sit through.
+/// Text Flow types key by key like a person (`typing::key_by_key`): math for
+/// an editor always; other text when it is short and on one line. Longer text
+/// is pasted or inserted at once (Agent speed).
 fn typed_by_hand(text: &str) -> bool {
-    super::typing::has_moves(text) || (super::typing::typed_len(text) <= super::typing::HUMAN_LIMIT && !text.contains(['\n', '\r', '\t']))
+    super::typing::key_by_key(text)
 }
 
 /// Types `text` one key at a time, as a person does: each character is the key

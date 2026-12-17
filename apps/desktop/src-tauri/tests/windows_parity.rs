@@ -218,6 +218,18 @@ const SEE_AND_ACT: &[Row] = &[
         "Ghost mode tells a window the run opened from one that was already open by the app's window list before and after File > New (builder-ghost, decision L36). The default answers that it cannot list them, so on Windows no window is taken as the run's own: a menu command that acts on a window is then refused unless the window holds a field the run typed into. It waits for the app's top-level windows to be returned here.",
     ),
     not_yet(
+        "element_at",
+        "Flow's own pointer (click_at, drag, scroll_at, hover) judges each point by the element under it. The default answers that it cannot tell, so on Windows every pointer action is refused before anything is asked, and Flow acts by element id as before. It waits for UI Automation's ElementFromPoint, limited to the target app's process, here.",
+    ),
+    not_yet(
+        "pointer",
+        "Flow's own pointer posts its clicks, drags and scrolls here: to the app only in Ghost mode, at the input level in Watch mode. The default says Flow cannot use its own pointer on this system yet, and nothing reaches it on Windows because element_at refuses first. It waits for SendInput with FlowShip's own tag, and PostMessage to the target window for Ghost mode, here.",
+    ),
+    not_yet(
+        "pointer_location",
+        "Watch mode glides the real pointer from where it is to the spot. The default answers that it cannot tell, so the pointer would jump straight to the spot; nothing reaches it on Windows yet because element_at refuses first. It waits for GetCursorPos here.",
+    ),
+    not_yet(
         "window_of",
         "Ghost mode's check that an element is in the window in front of its app (builder-ghost, idea 3). The default answers that it cannot tell, so the check passes; on Windows `focus` already refuses anything outside the window in front. It waits for the element's top-level window to be returned here.",
     ),

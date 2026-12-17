@@ -853,6 +853,14 @@ fn app_matches(a: &UiAction, names: &[&str], ids: &[&str]) -> bool {
     (!name.is_empty() && names.iter().any(|n| name == *n)) || (!id.is_empty() && ids.iter().any(|b| id == *b || (id.starts_with(b) && id[b.len()..].starts_with('.'))))
 }
 
+/// A password manager or a system password prompt, by name or bundle id: the
+/// same lists as the hard limit. Flow's live view sends no picture of these
+/// (and of nothing while a password field has the keyboard).
+pub fn is_password_app(app: &str, bundle_id: &str) -> bool {
+    let a = UiAction { app, bundle_id, ..UiAction::default() };
+    app_matches(&a, PASSWORD_APPS, PASSWORD_APP_IDS) || has(&words(app), "password") || app_matches(&a, AUTH_APPS, AUTH_APP_IDS)
+}
+
 fn is_settings_app(a: &UiAction) -> bool {
     app_matches(a, &["system settings", "system preferences"], &["com.apple.systempreferences", "com.apple.settings"])
 }
@@ -1460,6 +1468,15 @@ const MESSAGING_APP_IDS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skydive_see_password_apps_are_never_pictured() {
+        assert!(is_password_app("1Password", ""));
+        assert!(is_password_app("Passwords", "com.apple.Passwords"));
+        assert!(is_password_app("", "com.agilebits.onepassword7"));
+        assert!(!is_password_app("Safari", "com.apple.Safari"));
+        assert!(!is_password_app("", ""));
+    }
 
     const MODES: [PermissionMode; 4] = [PermissionMode::Manual, PermissionMode::Auto, PermissionMode::Rogue, PermissionMode::Custom];
 

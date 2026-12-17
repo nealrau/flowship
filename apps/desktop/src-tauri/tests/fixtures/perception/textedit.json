@@ -1,0 +1,540 @@
+{
+"synthetic": true,
+"note": "Synthetic tree shaped like a real one; no personal content.",
+"app": {
+"name": "TextEdit",
+"bundle_id": "com.apple.TextEdit",
+"pid": 4242
+},
+"window": {
+"title": "Untitled",
+"frame": [
+260.0,
+90.0,
+900.0,
+720.0
+]
+},
+"nodes": [
+{
+"depth": 0,
+"role": "AXWindow",
+"subrole": "AXStandardWindow",
+"title": "Untitled",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+260.0,
+90.0,
+900.0,
+720.0
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 1,
+"role": "AXButton",
+"subrole": "AXCloseButton",
+"title": "",
+"description": "close",
+"placeholder": "",
+"value": null,
+"frame": [
+270,
+102,
+14,
+14
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 1,
+"role": "AXButton",
+"subrole": "AXMinimizeButton",
+"title": "",
+"description": "minimize",
+"placeholder": "",
+"value": null,
+"frame": [
+290,
+102,
+14,
+14
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 1,
+"role": "AXButton",
+"subrole": "AXFullScreenButton",
+"title": "",
+"description": "zoom",
+"placeholder": "",
+"value": null,
+"frame": [
+310,
+102,
+14,
+14
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 1,
+"role": "AXGroup",
+"subrole": "",
+"title": "",
+"description": "format bar",
+"placeholder": "",
+"value": null,
+"frame": [
+260,
+120,
+900,
+34
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXPopUpButton",
+"subrole": "",
+"title": "",
+"description": "Paragraph styles",
+"placeholder": "",
+"value": "Body",
+"frame": [
+270,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": true
+},
+{
+"depth": 2,
+"role": "AXPopUpButton",
+"subrole": "",
+"title": "",
+"description": "Font family",
+"placeholder": "",
+"value": "Helvetica",
+"frame": [
+324,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": true
+},
+{
+"depth": 2,
+"role": "AXPopUpButton",
+"subrole": "",
+"title": "",
+"description": "Typeface",
+"placeholder": "",
+"value": "Regular",
+"frame": [
+378,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": true
+},
+{
+"depth": 2,
+"role": "AXComboBox",
+"subrole": "",
+"title": "",
+"description": "Font size",
+"placeholder": "",
+"value": "12",
+"frame": [
+432,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": true
+},
+{
+"depth": 2,
+"role": "AXColorWell",
+"subrole": "",
+"title": "",
+"description": "Text color",
+"placeholder": "",
+"value": null,
+"frame": [
+486,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXColorWell",
+"subrole": "",
+"title": "",
+"description": "Background color",
+"placeholder": "",
+"value": null,
+"frame": [
+540,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXCheckBox",
+"subrole": "",
+"title": "",
+"description": "Bold",
+"placeholder": "",
+"value": "0",
+"frame": [
+594,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXCheckBox",
+"subrole": "",
+"title": "",
+"description": "Italic",
+"placeholder": "",
+"value": "0",
+"frame": [
+648,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXCheckBox",
+"subrole": "",
+"title": "",
+"description": "Underline",
+"placeholder": "",
+"value": "0",
+"frame": [
+702,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXCheckBox",
+"subrole": "",
+"title": "",
+"description": "Strikethrough",
+"placeholder": "",
+"value": "0",
+"frame": [
+756,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "",
+"description": "Align left",
+"placeholder": "",
+"value": "1",
+"frame": [
+810,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "",
+"description": "Center",
+"placeholder": "",
+"value": "0",
+"frame": [
+864,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "",
+"description": "Justify",
+"placeholder": "",
+"value": "0",
+"frame": [
+918,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXRadioButton",
+"subrole": "",
+"title": "",
+"description": "Align right",
+"placeholder": "",
+"value": "0",
+"frame": [
+972,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXPopUpButton",
+"subrole": "",
+"title": "",
+"description": "Line and paragraph spacing",
+"placeholder": "",
+"value": "1.0",
+"frame": [
+1026,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": true
+},
+{
+"depth": 2,
+"role": "AXPopUpButton",
+"subrole": "",
+"title": "",
+"description": "Lists bullets and numbering",
+"placeholder": "",
+"value": "None",
+"frame": [
+1080,
+124,
+50,
+26
+],
+"enabled": true,
+"focused": false,
+"actions": [
+"AXPress"
+],
+"selected": false,
+"value_settable": true
+},
+{
+"depth": 1,
+"role": "AXScrollArea",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+260,
+160,
+900,
+650
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+},
+{
+"depth": 2,
+"role": "AXTextArea",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": "Sentence 0 of the draft says what the next section covers and why it matters. Sentence 1 of the draft says what the next section covers and why it matters. Sentence 2 of the draft says what the next section covers and why it matters. Sentence 3 of the draft says what the next section covers and why it matters. Sentence 4 of the draft says what the next section covers and why it matters. Sentence 5 of the draft says what the next section covers and why it matters. Sentence 6 of the draft says what the next section covers and why it matters. Sentence 7 of the draft says what the next section covers and why it matters. Sentence 8 of the draft says what the next section covers and why it matters. Sentence 9 of the draft says what the next section covers and why it matters. Sentence 10 of the draft says what the next section covers and why it matters. Sentence 11 of the draft says what the next section covers and why it matters. Sentence 12 of the draft says what the next section covers and why it matters. Sentence 13 of the draft says what the next section covers and why it matters. Sentence 14 of the draft says what the next section covers and why it matters. Sentence 15 of the draft says what the next section covers and why it matters. Sentence 16 of the draft says what the next section covers and why it matters. Sentence 17 of the draft says what the next section covers and why it matters. Sentence 18 of the draft says what the next section covers and why it matters. Sentence 19 of the draft says what the next section covers and why it matters. Sentence 20 of the draft says what the next section covers and why it matters. Sentence 21 of the draft says what the next section covers and why it matters. Sentence 22 of the draft says what the next section covers and why it matters. Sentence 23 of the draft says what the next section covers and why it matters. Sentence 24 of the draft says what the next section covers and why it matters. Sentence 25 of the draft says what the next section covers and why it matters. Sentence 26 of the draft says what the next section covers and why it matters. Sentence 27 of the draft says what the next section covers and why it matters. Sentence 28 of the draft says what the next section covers and why it matters. Sentence 29 of the draft says what the next section covers and why it matters. Sentence 30 of the draft says what the next section covers and why it matters. Sentence 31 of the draft says what the next section covers and why it matters. Sentence 32 of the draft says what the next section covers and why it matters. Sentence 33 of the draft says what the next section covers and why it matters. Sentence 34 of the draft says what the next section covers and why it matters. Sentence 35 of the draft says what the next section covers and why it matters. Sentence 36 of the draft says what the next section covers and why it matters. Sentence 37 of the draft says what the next section covers and why it matters. Sentence 38 of the draft says what the next section covers and why it matters. Sentence 39 of the draft says what the next section covers and why it matters. Sentence 40 of the draft says what the next section covers and why it matters. Sentence 41 of the draft says what the next section covers and why it matters. Sentence 42 of the draft says what the next section covers and why it matters. Sentence 43 of the draft says what the next section covers and why it matters. Sentence 44 of the draft says what the next section covers and why it matters. Sentence 45 of the draft says what the next section covers and why it matters. Sentence 46 of the draft says what the next section covers and why it matters. Sentence 47 of the draft says what the next section covers and why it matters. Sentence 48 of the draft says what the next section covers and why it matters. Sentence 49 of the draft says what the next section covers and why it matters. Sentence 50 of the draft says what the next section covers and why it matters. Sentence 51 of the draft says what the next section covers and why it matters. Sentence 52 of the draft says what the next section covers and why it matters. Sentence 53 of the draft says what the next section covers and why it matters. Sentence 54 of the draft says what the next section covers and why it matters. Sentence 55 of the draft says what the next section covers and why it matters. Sentence 56 of the draft says what the next section covers and why it matters. Sentence 57 of the draft says what the next section covers and why it matters. Sentence 58 of the draft says what the next section covers and why it matters. Sentence 59 of the draft says what the next section covers and why it matters.",
+"frame": [
+270,
+160,
+880,
+2400
+],
+"enabled": true,
+"focused": true,
+"actions": [
+"AXShowMenu"
+],
+"selected": false,
+"value_settable": true
+},
+{
+"depth": 1,
+"role": "AXScrollBar",
+"subrole": "",
+"title": "",
+"description": "",
+"placeholder": "",
+"value": null,
+"frame": [
+1150,
+160,
+10,
+650
+],
+"enabled": true,
+"focused": false,
+"actions": [],
+"selected": false,
+"value_settable": false
+}
+]
+}

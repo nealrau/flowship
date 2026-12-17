@@ -63,6 +63,11 @@ pub struct Timing {
     pub waiting_pacing: Duration,
     /// Changes between the fast and the strong model.
     pub switches: u32,
+    /// Each action's step latency, in order: from the end of the action before
+    /// it (or the task's start) to its own end, model time included.
+    pub steps_ms: Vec<u64>,
+    /// Live-view pictures sent with turns.
+    pub pictures: u32,
 }
 
 impl Timing {
@@ -76,6 +81,35 @@ impl Timing {
             Wait::Screen => self.waiting_screen += took,
             Wait::Person => self.waiting_person += took,
         }
+    }
+
+    /// One action ended, `took` after the one before it (or the task's start).
+    pub fn step(&mut self, took: Duration) {
+        self.steps_ms.push(took.as_millis() as u64);
+    }
+
+    /// Actions a minute over the whole task.
+    pub fn actions_per_minute(&self, total: Duration) -> f64 {
+        let minutes = total.as_secs_f64() / 60.0;
+        if minutes <= 0.0 { 0.0 } else { self.steps_ms.len() as f64 / minutes }
+    }
+
+    /// The median step latency, or None before the first action.
+    pub fn median_step(&self) -> Option<Duration> {
+        let mut sorted = self.steps_ms.clone();
+        sorted.sort_unstable();
+        let n = sorted.len();
+        match n {
+            0 => None,
+            _ if n % 2 == 1 => Some(Duration::from_millis(sorted[n / 2])),
+            _ => Some(Duration::from_millis((sorted[n / 2 - 1] + sorted[n / 2]) / 2)),
+        }
+    }
+
+    /// The pace line for the log: "pace: 12 actions in 40.0 s, 18.0 a minute, median step 2100 ms".
+    pub fn pace(&self, total: Duration) -> String {
+        let median = self.median_step().map_or_else(|| "none".to_string(), |d| format!("{} ms", d.as_millis()));
+        format!("pace: {} actions in {:.1} s, {:.1} a minute, median step {median}", self.steps_ms.len(), total.as_secs_f64(), self.actions_per_minute(total))
     }
 
     /// Time the models spent on the task: every turn, less its pacing.
@@ -112,6 +146,24 @@ impl Timing {
 mod tests {
     use super::*;
     use crate::code::events::Usage;
+
+    #[test]
+    fn skydive_speed_pace_counts_actions_a_minute_and_the_median_step() {
+        let mut t = Timing::default();
+        assert_eq!(t.median_step(), None);
+        assert_eq!(t.pace(Duration::from_secs(10)), "pace: 0 actions in 10.0 s, 0.0 a minute, median step none");
+        for ms in [900, 300, 2_000, 400, 500] {
+            t.step(Duration::from_millis(ms));
+        }
+        assert_eq!(t.median_step(), Some(Duration::from_millis(500)));
+        assert!((t.actions_per_minute(Duration::from_secs(30)) - 10.0).abs() < 1e-9);
+        assert_eq!(t.pace(Duration::from_secs(30)), "pace: 5 actions in 30.0 s, 10.0 a minute, median step 500 ms");
+        t.step(Duration::from_millis(700));
+        assert_eq!(t.median_step(), Some(Duration::from_millis(600)), "an even count takes the middle two");
+        assert_eq!(t.actions_per_minute(Duration::ZERO), 0.0);
+        let record: serde_json::Value = serde_json::from_str(&t.record(Duration::from_secs(30))).unwrap();
+        assert_eq!(record["steps_ms"].as_array().map(Vec::len), Some(6), "numbers only, in the log record");
+    }
 
     #[test]
     fn speed_timing_line_and_record_hold_numbers_only() {

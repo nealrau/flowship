@@ -20,7 +20,7 @@
 
 use super::events::Usage;
 use super::net;
-use super::session::{Conversation, ModelTurn, Paragraphs, Stop, TextSink, ToolCall, ToolResult};
+use super::session::{CallSink, Conversation, Early, ModelTurn, Paragraphs, Stop, TextSink, ToolCall, ToolResult};
 use super::sse::SseParser;
 use super::tools::ToolSpec;
 use futures_util::future::BoxFuture;
@@ -62,6 +62,18 @@ pub fn caps(model: &str) -> Caps {
     let fallback = ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"].contains(&m);
     let binding = adaptive && ["claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].contains(&m);
     Caps { adaptive, effort, fallback, binding }
+}
+
+/// The fast model for quick steps on an Anthropic key (Agent speed): the one
+/// `model_pick::pick_fast` chooses from Anthropic's own list. Used when the
+/// key's choice holds no pair (a key saved before pairs, or one whose list
+/// could not be read), so quick steps never run on the strong model by default.
+pub const FAST_MODEL: &str = "claude-haiku-5-5";
+
+/// The fast model to pair with `model`, or None when `model` is already the fast line or not a Claude model.
+pub fn default_fast(model: &str) -> Option<&'static str> {
+    let m = model.trim();
+    (m.starts_with("claude-") && !m.contains("haiku")).then_some(FAST_MODEL)
 }
 
 pub fn messages_url(base: &str) -> String {
@@ -182,6 +194,15 @@ pub struct Accumulator {
     /// `fallback_message` entry in `usage.iterations` (sticky turns carry no
     /// block, only the entry).
     fell_back: bool,
+    /// Agent speed: a whole call that waits to learn it is not the last call
+    /// of a reply cut at the length limit (a later block starts, or the reply
+    /// says why it stopped).
+    waiting: Option<ToolCall>,
+    /// A call could not go out early (its input was not whole, or a fallback
+    /// model took over): the rest of the reply's calls wait for its end, in order.
+    held: bool,
+    /// Whole calls that may run now, in the reply's order (`take_early`).
+    early: Vec<Early>,
 }
 
 #[derive(Debug)]
@@ -246,6 +267,14 @@ impl Accumulator {
                 if kind(&block) == "tool_use" {
                     self.partial.insert(i, String::new());
                 }
+                // A later block: the call before it was not cut at the length limit, so it may run.
+                // Calls before a fallback are dropped from the reply (`echo_content`), so none goes out after one.
+                if kind(&block) == "fallback" {
+                    self.held = true;
+                    self.waiting = None;
+                } else if let Some(call) = self.waiting.take() {
+                    self.early.push(Early { call, stop: Stop::ToolUse, last: false });
+                }
                 if kind(&block) == "fallback" {
                     self.fell_back = true;
                     if let Some(to) = block.pointer("/to/model").and_then(Value::as_str) {
@@ -285,12 +314,25 @@ impl Accumulator {
                 let Some(i) = index() else { return Ok(None) };
                 if let (Some(raw), Some(block)) = (self.partial.remove(&i), self.blocks.get_mut(i)) {
                     let parsed = if raw.trim().is_empty() { Ok(json!({})) } else { serde_json::from_str::<Value>(&raw) };
+                    let id = block.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                     match parsed {
-                        Ok(input) if input.is_object() => block["input"] = input,
+                        Ok(input) if input.is_object() => {
+                            block["input"] = input.clone();
+                            if !self.held {
+                                let name = block.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                                if let Some(call) = self.waiting.replace(ToolCall { id, name, input: Ok(input) }) {
+                                    self.early.push(Early { call, stop: Stop::ToolUse, last: false });
+                                }
+                            }
+                        }
                         _ => {
-                            let id = block.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                             self.invalid.insert(id, raw);
                             block["input"] = json!({});
+                            // Not whole: it and every call after it go out when the reply ends, in order.
+                            if let Some(call) = self.waiting.take() {
+                                self.early.push(Early { call, stop: Stop::ToolUse, last: false });
+                            }
+                            self.held = true;
                         }
                     }
                 }
@@ -299,6 +341,15 @@ impl Accumulator {
             "message_delta" => {
                 if let Some(reason) = data.pointer("/delta/stop_reason").and_then(Value::as_str) {
                     self.stop_reason = Some(reason.to_string());
+                    // The last call goes out now only when the reply ended normally; after a cut or
+                    // anything else the turn's own rules decide at its end.
+                    if let Some(call) = self.waiting.take() {
+                        if matches!(reason, "tool_use" | "end_turn") {
+                            self.early.push(Early { call, stop: stop_of(Some(reason), None), last: true });
+                        } else {
+                            self.held = true;
+                        }
+                    }
                 }
                 if let Some(category) = data.pointer("/delta/stop_details/category").and_then(Value::as_str) {
                     self.category = Some(category.to_string());
@@ -339,18 +390,30 @@ impl Accumulator {
                 ToolCall { id, name, input }
             })
             .collect();
-        let stop = match self.stop_reason.as_deref() {
-            Some("tool_use") => Stop::ToolUse,
-            Some("max_tokens") => Stop::MaxTokens,
-            Some("model_context_window_exceeded") => Stop::ContextFull,
-            Some("refusal") => Stop::Refusal(self.category),
-            Some("pause_turn") => Stop::Pause,
-            _ => Stop::EndTurn,
-        };
+        let stop = stop_of(self.stop_reason.as_deref(), self.category);
         let [input, created, read, output] = self.tokens;
         let model = self.handed_to.or(self.started_by);
         let usage = Usage { input_tokens: input + created + read, output_tokens: output, cache_read_tokens: read, cache_write_tokens: created };
         Ok(Finished { content, calls, stop, usage, model, fell_back: self.fell_back })
+    }
+}
+
+impl Accumulator {
+    /// Whole calls that may run now (Agent speed), oldest first; each is given out once.
+    pub fn take_early(&mut self) -> Vec<Early> {
+        std::mem::take(&mut self.early)
+    }
+}
+
+/// The turn's stop from the API's `stop_reason`.
+fn stop_of(reason: Option<&str>, category: Option<String>) -> Stop {
+    match reason {
+        Some("tool_use") => Stop::ToolUse,
+        Some("max_tokens") => Stop::MaxTokens,
+        Some("model_context_window_exceeded") => Stop::ContextFull,
+        Some("refusal") => Stop::Refusal(category),
+        Some("pause_turn") => Stop::Pause,
+        _ => Stop::EndTurn,
     }
 }
 
@@ -452,7 +515,15 @@ impl AnthropicConversation {
         }
     }
 
-    async fn turn(&mut self, on_text: &TextSink<'_>) -> Result<ModelTurn, String> {
+    /// The next turn, handing each tool call to `on_call` as soon as it is
+    /// whole, while the rest of the reply still streams (Agent speed). The
+    /// turn returned still holds every call; the caller runs the ones
+    /// `on_call` did not get (`session::rest_of`).
+    pub async fn next_eager(&mut self, on_text: &TextSink<'_>, on_call: &CallSink<'_>) -> Result<ModelTurn, String> {
+        self.turn(on_text, Some(on_call)).await
+    }
+
+    async fn turn(&mut self, on_text: &TextSink<'_>, on_call: Option<&CallSink<'_>>) -> Result<ModelTurn, String> {
         self.tidy();
         let body = self.request();
         let started = std::time::Instant::now();
@@ -476,6 +547,11 @@ impl AnthropicConversation {
                     Some(Signal::BlockDone(i)) => text.end(i, on_text),
                     None => {}
                 }
+                if let Some(sink) = on_call {
+                    for early in acc.take_early() {
+                        sink(early);
+                    }
+                }
             }
         }
         text.flush(on_text);
@@ -491,7 +567,7 @@ impl AnthropicConversation {
 
 impl Conversation for AnthropicConversation {
     fn next<'a>(&'a mut self, on_text: &'a TextSink<'a>) -> BoxFuture<'a, Result<ModelTurn, String>> {
-        Box::pin(self.turn(on_text))
+        Box::pin(self.turn(on_text, None))
     }
 
     fn add_results(&mut self, results: Vec<ToolResult>) {
@@ -502,8 +578,19 @@ impl Conversation for AnthropicConversation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::code::session::rest_of;
     use crate::code::tools::specs;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn skydive_speed_an_anthropic_key_steps_on_haiku_by_default() {
+        assert_eq!(default_fast("claude-opus-5-5"), Some("claude-haiku-5-5"));
+        assert_eq!(default_fast("claude-sonnet-5-5"), Some("claude-haiku-5-5"));
+        assert_eq!(default_fast("claude-fable-5-2"), Some("claude-haiku-5-5"));
+        assert_eq!(default_fast("claude-haiku-5-5"), None, "already the fast line");
+        assert_eq!(default_fast("gpt-6.2"), None, "never a name for another provider");
+        assert!(caps(FAST_MODEL).adaptive && caps(FAST_MODEL).effort.is_some(), "the fast model takes an effort, so low effort is sent");
+    }
 
     #[test]
     fn requests_follow_the_reference() {
@@ -572,6 +659,115 @@ mod tests {
         text.flush(&sink);
         let said = said.lock().unwrap().clone();
         (acc.finish(), said)
+    }
+
+    /// Runs events through the accumulator and notes, for each call that went
+    /// out early, the index of the event that let it go and how it went out.
+    fn early_stream(events: &[Value]) -> (Vec<(usize, String, Stop, bool)>, Finished) {
+        let mut acc = Accumulator::default();
+        let mut out = Vec::new();
+        for (i, event) in events.iter().enumerate() {
+            acc.apply(event).unwrap();
+            for e in acc.take_early() {
+                out.push((i, e.call.id.clone(), e.stop, e.last));
+            }
+        }
+        (out, acc.finish().unwrap())
+    }
+
+    fn call_events(index: u64, id: &str, json_text: &str, close: bool) -> Vec<Value> {
+        let mut list = vec![
+            json!({"type": "content_block_start", "index": index, "content_block": {"type": "tool_use", "id": id, "name": "click", "input": {}}}),
+            json!({"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": json_text}}),
+        ];
+        if close {
+            list.push(json!({"type": "content_block_stop", "index": index}));
+        }
+        list
+    }
+
+    fn start() -> Value {
+        json!({"type": "message_start", "message": {"model": "claude-haiku-5-5", "usage": {"input_tokens": 10, "output_tokens": 1}}})
+    }
+
+    fn end(reason: &str) -> Vec<Value> {
+        vec![json!({"type": "message_delta", "delta": {"stop_reason": reason}, "usage": {"output_tokens": 40}}), json!({"type": "message_stop"})]
+    }
+
+    /// Skydive speed: each call goes out as soon as it is whole, while later calls still stream, in order.
+    #[test]
+    fn skydive_speed_calls_go_out_while_the_reply_streams_in_order() {
+        let mut events = vec![start()];
+        events.extend(call_events(0, "a", "{\"id\": \"e1\"}", true));
+        events.extend(call_events(1, "b", "{\"id\": \"e2\"}", true));
+        events.extend(call_events(2, "c", "{\"id\": \"e3\"}", true));
+        events.extend(end("tool_use"));
+        let (early, finished) = early_stream(&events);
+        let ids: Vec<&str> = early.iter().map(|(_, id, _, _)| id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"], "in the reply's order");
+        // "a" goes when "b" starts streaming, long before the reply ends.
+        assert_eq!(early[0].0, 4, "released by b's block start");
+        assert_eq!(early[1].0, 7, "released by c's block start");
+        assert!(early[..2].iter().all(|(_, _, stop, last)| *stop == Stop::ToolUse && !last));
+        assert_eq!((early[2].2.clone(), early[2].3), (Stop::ToolUse, true), "the last call goes with the reply's stop");
+        let sent: Vec<String> = early.iter().map(|(_, id, _, _)| id.clone()).collect();
+        assert!(rest_of(&finished.calls, &finished.stop, &sent).is_empty(), "every call went out once");
+    }
+
+    /// A reply cut at the length limit: a whole call before the cut runs; the cut one, and a whole
+    /// last call of a cut reply, wait for the turn's gate, which refuses them as before.
+    #[test]
+    fn skydive_speed_a_cut_reply_never_sends_its_last_call_early() {
+        let mut events = vec![start()];
+        events.extend(call_events(0, "a", "{\"id\": \"e1\"}", true));
+        events.extend(call_events(1, "b", "{\"id\": \"e", false));
+        events.extend(end("max_tokens"));
+        let (early, finished) = early_stream(&events);
+        assert_eq!(early.iter().map(|e| e.1.as_str()).collect::<Vec<_>>(), ["a"]);
+        let rest = rest_of(&finished.calls, &finished.stop, &["a".to_string()]);
+        assert_eq!(rest.len(), 1);
+        assert_eq!((rest[0].call.id.as_str(), rest[0].stop.clone(), rest[0].last), ("b", Stop::MaxTokens, true));
+        assert!(rest[0].call.input.is_err());
+
+        // The only call is whole, but the reply was cut right after it: it is the last of a cut reply.
+        let mut events = vec![start()];
+        events.extend(call_events(0, "a", "{\"id\": \"e1\"}", true));
+        events.extend(end("max_tokens"));
+        let (early, finished) = early_stream(&events);
+        assert!(early.is_empty());
+        let rest = rest_of(&finished.calls, &finished.stop, &[]);
+        assert_eq!((rest[0].stop.clone(), rest[0].last), (Stop::MaxTokens, true));
+    }
+
+    /// A call whose input is not whole holds itself and every call after it for the end of the reply.
+    #[test]
+    fn skydive_speed_a_broken_call_holds_the_rest_in_order() {
+        let mut events = vec![start()];
+        events.extend(call_events(0, "a", "{\"id\": ", true));
+        events.extend(call_events(1, "b", "{\"id\": \"e2\"}", true));
+        events.extend(end("tool_use"));
+        let (early, finished) = early_stream(&events);
+        assert!(early.is_empty(), "b never runs before a");
+        let rest = rest_of(&finished.calls, &finished.stop, &[]);
+        assert_eq!(rest.iter().map(|e| e.call.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(rest.iter().map(|e| e.last).collect::<Vec<_>>(), [false, true]);
+    }
+
+    /// After a fallback model takes over, nothing more goes out early; a call that went out before it
+    /// is dropped from the reply, so the task tells the model about it in words (task.rs).
+    #[test]
+    fn skydive_speed_nothing_goes_out_early_after_a_fallback() {
+        let mut events = vec![json!({"type": "message_start", "message": {"model": "claude-opus-5-5", "usage": {"input_tokens": 10, "output_tokens": 1}}})];
+        events.extend(call_events(0, "a", "{\"id\": \"e1\"}", true));
+        events.push(json!({"type": "content_block_start", "index": 1, "content_block": {"type": "fallback", "from": {"model": "claude-opus-5-5"}, "to": {"model": "claude-opus-5"}}}));
+        events.push(json!({"type": "content_block_stop", "index": 1}));
+        events.extend(call_events(2, "c", "{\"id\": \"e3\"}", true));
+        events.extend(end("tool_use"));
+        let (early, finished) = early_stream(&events);
+        assert!(early.is_empty(), "a waited for the next block, which was the fallback: it never runs");
+        assert_eq!(finished.calls.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c"]);
+        let rest = rest_of(&finished.calls, &finished.stop, &[]);
+        assert_eq!(rest.iter().map(|e| e.call.id.as_str()).collect::<Vec<_>>(), ["c"]);
     }
 
     fn sse(events: &[Value]) -> String {

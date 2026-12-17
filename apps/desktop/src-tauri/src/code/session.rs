@@ -22,7 +22,7 @@ pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 /// A safety net for models that keep going without tools or results.
 const MAX_TURNS: usize = 40;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -85,6 +85,34 @@ impl ToolResult {
 
 /// Where assistant text goes as it becomes ready.
 pub type TextSink<'a> = dyn Fn(&str) + Send + Sync + 'a;
+
+/// A tool call that is whole while the reply may still stream (Agent speed):
+/// its block closed with a valid input and a later block started, or the reply
+/// stopped and said why. `stop` and `last` are what the turn's gate needs.
+#[derive(Clone, Debug)]
+pub struct Early {
+    pub call: ToolCall,
+    /// The turn's stop when it is known (the last call), else `Stop::ToolUse`.
+    pub stop: Stop,
+    /// The last call of the reply.
+    pub last: bool,
+}
+
+/// Where whole tool calls go as the reply streams, in the reply's order.
+pub type CallSink<'a> = dyn Fn(Early) + Send + Sync + 'a;
+
+/// The calls of a finished turn that did not go out while it streamed, in
+/// order, each with the turn's stop and whether it is the last. Together with
+/// the ones already sent, every call of the turn goes out once, in order.
+pub fn rest_of(calls: &[ToolCall], stop: &Stop, sent: &[String]) -> Vec<Early> {
+    let count = calls.len();
+    calls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !sent.contains(&c.id))
+        .map(|(i, c)| Early { call: c.clone(), stop: stop.clone(), last: i + 1 == count })
+        .collect()
+}
 
 pub trait Conversation: Send {
     /// Sends the transcript so far and returns the model's next turn. Text

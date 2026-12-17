@@ -47,6 +47,8 @@
 
 mod keys;
 mod registry;
+pub mod perceive;
+pub mod pointer;
 pub mod sight;
 pub mod typing;
 
@@ -265,6 +267,21 @@ pub trait Platform: Send + Sync + 'static {
     /// there; `typing::MOVE_RIGHT` presses the Right arrow. Stops when `stopped`.
     fn type_keys(&self, _pid: i32, _text: &str, _stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
         Err(UiaError::NotPossible("Flow cannot type key by key on this system yet.".into()))
+    }
+    /// The element at a screen point, with its app: of app `pid` when given (what that app has
+    /// there, even under another window), else whatever is on top. None when the system cannot
+    /// tell, or when a FlowShip window covers the spot.
+    fn element_at(&self, _x: f64, _y: f64, _pid: Option<i32>) -> Option<(Self::Handle, Info, AppRef)> {
+        None
+    }
+    /// Posts one pointer event: to app `pid` only (Ghost mode: the user's pointer does not move),
+    /// or with `None` at the HID level, moving the real pointer (Watch mode).
+    fn pointer(&self, _event: &pointer::PointerEvent, _pid: Option<i32>) -> Result<(), UiaError> {
+        Err(UiaError::NotPossible("Flow cannot use its own pointer on this system yet.".into()))
+    }
+    /// Where the real pointer is, in screen points.
+    fn pointer_location(&self) -> Option<(f64, f64)> {
+        None
     }
 }
 
@@ -3308,9 +3325,49 @@ pub struct Sight {
     pub busy: bool,
     /// The id of the element with the keyboard focus.
     pub focused: Option<String>,
+    /// Where each element with an id is, in screen points (for the compact state's places).
+    pub places: std::collections::HashMap<String, Frame>,
+    /// How much of the window the accessibility tree describes (whether a picture adds something).
+    pub coverage: perceive::Coverage,
 }
 
 impl Sight {
+    /// The header line: which app and window, and whether it still loads.
+    fn header(&self) -> String {
+        let mut out = match &self.window {
+            Some(w) if !w.title.is_empty() => format!("{} window \"{}\"", self.app.name, w.title),
+            Some(_) => format!("{} window", self.app.name),
+            None => format!("{} has no open window.", self.app.name),
+        };
+        if self.busy {
+            out.push_str(" (still loading)");
+        }
+        out
+    }
+
+    /// The compact screen state for a model (`perceive`): short roles, places in the window
+    /// picture, and at most `budget_tokens` (estimated) of text, filled by priority.
+    pub fn render_compact(&self, budget_tokens: usize) -> String {
+        let state = perceive::State {
+            header: self.header(),
+            lines: &self.lines,
+            places: &self.places,
+            window: self.window.as_ref().map(|w| w.frame),
+            focused: self.focused.as_deref(),
+        };
+        let mut out = perceive::render(&state, budget_tokens * 4);
+        if let Some(note) = &self.note {
+            out.push('\n');
+            out.push_str(note);
+        }
+        out
+    }
+
+    /// The window picture's view (the coordinates of the pointer tools), when there is a window.
+    pub fn view(&self) -> Option<perceive::View> {
+        self.window.as_ref().map(|w| perceive::View::of_window(w.frame, perceive::LONG_EDGE))
+    }
+
     /// The reading for a model: which app and window, then the outline.
     pub fn render(&self) -> String {
         let mut out = match &self.window {
@@ -3359,7 +3416,7 @@ impl<P: Platform> Uia<P> {
         let app_ref = self.app(app)?;
         self.platform.prepare(&app_ref);
         let Some((root, window)) = self.platform.front_window(&app_ref) else {
-            return Ok(Sight { app: app_ref, window: None, lines: Vec::new(), note: None, busy: false, focused: None });
+            return Ok(Sight { app: app_ref, window: None, lines: Vec::new(), note: None, busy: false, focused: None, places: Default::default(), coverage: Default::default() });
         };
         let nodes = self.platform.walk(&root, WALK_NODES);
         let mut registry = lock(&self.registry);
@@ -3367,6 +3424,7 @@ impl<P: Platform> Uia<P> {
         let mut seen = Vec::with_capacity(nodes.len());
         let mut focused = None;
         let mut busy = false;
+        let mut places = std::collections::HashMap::new();
         for node in nodes {
             busy |= node.info.role == "AXWebArea" && node.info.busy;
             let id = if sight::wants_id(&node.info) {
@@ -3379,11 +3437,15 @@ impl<P: Platform> Uia<P> {
             if node.info.focused && id.is_some() {
                 focused = id.clone();
             }
+            if let (Some(id), Some(frame)) = (&id, node.info.frame) {
+                places.insert(id.clone(), frame);
+            }
             seen.push(sight::SightNode { id, info: node.info, depth: node.depth });
         }
         drop(registry);
+        let coverage = perceive::coverage(&seen, Some(window.frame));
         let (lines, note) = sight::read(&seen, Some(window.frame), options);
-        Ok(Sight { app: app_ref, window: Some(window), lines, note, busy, focused })
+        Ok(Sight { app: app_ref, window: Some(window), lines, note, busy, focused, places, coverage })
     }
 
     /// Reads again until the window holds still (two readings alike and no
@@ -3590,6 +3652,12 @@ impl UiaState {
     /// on-device text recognition, through the Swift helper. Reports Screen
     /// Recording missing instead of asking for it mid-task.
     pub async fn look(&self, app: Option<String>, element: Option<String>, ocr: bool) -> Result<serde_json::Value, UiaError> {
+        self.look_sized(app, element, ocr, 1568).await
+    }
+
+    /// `look` with the picture at most `max_edge` pixels on its long side (a screen task asks for
+    /// the window picture's size, so its pixels are the pointer tools' coordinates).
+    pub async fn look_sized(&self, app: Option<String>, element: Option<String>, ocr: bool, max_edge: u32) -> Result<serde_json::Value, UiaError> {
         let uia = self.uia.clone();
         let (app_ref, window, region) =
             tauri::async_runtime::spawn_blocking(move || uia.capture_target(app.as_deref(), element.as_deref())).await.map_err(|_| UiaError::Failed("Reading the window failed.".into()))??;
@@ -3612,7 +3680,7 @@ impl UiaState {
         if !ok {
             return Err(UiaError::NoScreenRecording);
         }
-        let params = serde_json::json!({ "pid": app_ref.pid, "frame": window.frame, "region": region, "ocr": ocr, "maxEdge": 1568 });
+        let params = serde_json::json!({ "pid": app_ref.pid, "frame": window.frame, "region": region, "ocr": ocr, "maxEdge": max_edge.max(64) });
         let mut result = state.engine.request("screen.look", params, Duration::from_secs(15)).await.map_err(|e| match e.code() {
             "screen_permission" => UiaError::NoScreenRecording,
             "window_not_found" => UiaError::NotFound("That window is not on screen.".into()),
