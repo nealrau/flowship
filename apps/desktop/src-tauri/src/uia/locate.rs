@@ -957,3 +957,100 @@ mod tests {
         assert_eq!(keys[0].name, "C3");
     }
 }
+
+/// The course's own pages, rendered by a browser at twice their size (as a Retina capture is) and
+/// kept as grey pictures (`tests/fixtures/course`, written from the canvases of staff.html,
+/// graph.html and piano.html with every task's answer on them). Text recognition does not run in
+/// tests, so the graph's and the piano's labels are given where the pages draw them.
+#[cfg(all(test, target_os = "macos"))]
+mod rendered {
+    use super::*;
+    use std::io::Read as _;
+
+    fn load(name: &str, bytes: &[u8]) -> Gray {
+        let mut raw = Vec::new();
+        flate2::read::GzDecoder::new(bytes).read_to_end(&mut raw).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // P5: "P5\n<w> <h>\n255\n" then one byte a pixel.
+        let mut fields = Vec::new();
+        let mut at = 0;
+        while fields.len() < 4 {
+            let start = at;
+            while !raw[at].is_ascii_whitespace() {
+                at += 1;
+            }
+            fields.push(String::from_utf8_lossy(&raw[start..at]).to_string());
+            at += 1;
+        }
+        let (w, h): (usize, usize) = (fields[1].parse().unwrap(), fields[2].parse().unwrap());
+        Gray::new(w, h, raw[at..at + w * h].to_vec()).unwrap()
+    }
+
+    fn heads(g: &Gray, clef: Clef) -> Vec<String> {
+        let staff = &staves(g)[0];
+        marks(g, staff).iter().filter_map(|m| m.head).map(|(_, y)| pitch_at(staff, clef, y).name()).collect()
+    }
+
+    #[test]
+    fn locate_reads_the_rendered_course_staves() {
+        let a = load("staff-a", include_bytes!("../../tests/fixtures/course/staff-a.pgm.gz"));
+        let found = staves(&a);
+        assert_eq!(found.len(), 1, "{found:?}");
+        // 12 CSS pixels between lines, drawn at 2x.
+        assert!((found[0].space - 24.0).abs() < 0.6, "{:?}", found[0]);
+        // The page's own C4: 45 + 48 + 12 CSS pixels down, at 2x.
+        let (y, ledger) = staff_y(&found[0], Clef::Treble, Pitch::parse("C4").unwrap());
+        assert!((y - 210.0).abs() <= 1.5 && ledger == -1, "{y} {ledger}");
+        let read = heads(&a, Clef::Treble);
+        let scale: Vec<String> = ["C4", "D4", "E4", "F4", "G4", "A4", "B4", "C5"].iter().map(|s| s.to_string()).collect();
+        assert!(read.ends_with(&scale), "the scale written on the page reads back: {read:?}");
+        let c = load("staff-c", include_bytes!("../../tests/fixtures/course/staff-c.pgm.gz"));
+        let read = heads(&c, Clef::Bass);
+        assert!(read.ends_with(&["G2".to_string(), "B2".into(), "D3".into(), "B3".into()]), "the bass notes read back (the flat is its own mark): {read:?}");
+    }
+
+    #[test]
+    fn locate_reads_the_rendered_course_graph() {
+        let g = load("graph-2", include_bytes!("../../tests/fixtures/course/graph-2.pgm.gz"));
+        // graph.html, graph 2: 26 px padding, x -5..5 over 360 px, y -10..10 over 360 px (labels every 2), at 2x.
+        let px = |x: f64| (26.0 + (x + 5.0) * 36.0) * 2.0;
+        let py = |y: f64| (26.0 + (10.0 - y) * 18.0) * 2.0;
+        let mut words = Vec::new();
+        for x in (-5i32..=5).filter(|v| *v != 0) {
+            // Vision often drops the small minus sign: the side of the axis gives it back.
+            words.push(Word { text: x.abs().to_string(), frame: [px(f64::from(x)) - 8.0, py(0.0) + 10.0, 16.0, 24.0] });
+        }
+        for y in (-10i32..=10).step_by(2).filter(|v| *v != 0) {
+            words.push(Word { text: y.abs().to_string(), frame: [px(0.0) - 40.0, py(f64::from(y)) - 12.0, 28.0, 24.0] });
+        }
+        let graph = graph(&g, &words).expect("the graph");
+        assert!((graph.y_axis - px(0.0)).abs() <= 2.0 && (graph.x_axis - py(0.0)).abs() <= 2.0, "{graph:?}");
+        assert!((graph.x.per_unit - 72.0).abs() < 1.0 && (graph.y.per_unit + 36.0).abs() < 1.0, "x {:?} y {:?}", graph.x, graph.y);
+        // y = 2x + 1 through (0, 1) and (2, 5): the page's own snapping takes 0.35 units, 12.6 px across y.
+        for (x, y) in [(0.0, 1.0), (2.0, 5.0), (-3.0, -5.0)] {
+            let (gx, gy) = graph.point(x, y);
+            assert!((gx - px(x)).abs() <= 2.0 && (gy - py(y)).abs() <= 2.0, "({x}, {y}) at {gx}, {gy}, want {}, {}", px(x), py(y));
+        }
+    }
+
+    #[test]
+    fn locate_reads_the_rendered_course_piano() {
+        let g = load("piano", include_bytes!("../../tests/fixtures/course/piano.pgm.gz"));
+        // piano.html: white keys 50 CSS px from x 10, the C labels 12 px above the keys' bottom, at 2x.
+        let words: Vec<Word> =
+            [(0.0, "C3"), (7.0, "C4"), (14.0, "C5")].iter().map(|(i, t)| Word { text: t.to_string(), frame: [(10.0 + 50.0 * i + 15.0) * 2.0, (6.0 + 200.0 - 24.0) * 2.0, 40.0, 26.0] }).collect();
+        let (keys, assumed) = piano(&g, &words, None).expect("the piano");
+        assert!(!assumed);
+        assert_eq!(keys.iter().filter(|k| !k.black).count(), 15);
+        assert_eq!(keys.iter().filter(|k| k.black).count(), 10);
+        for (name, x, black) in
+            [("C4", 10.0 + 50.0 * 7.5, false), ("E4", 10.0 + 50.0 * 9.5, false), ("C5", 10.0 + 50.0 * 14.5, false), ("F#4", 10.0 + 50.0 * 11.0, true), ("Bb3", 10.0 + 50.0 * 6.0, true)]
+        {
+            let k = key_for(&keys, Pitch::parse(name).unwrap()).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(k.black, black, "{name}");
+            assert!((k.at.0 - x * 2.0).abs() <= 3.0, "{name} at {}, want {}", k.at.0, x * 2.0);
+            // Pressed where only that key is: a white key below the black keys, a black key on itself.
+            let (top, black_bottom) = (6.0 * 2.0, (6.0 + 124.0) * 2.0);
+            assert!(if black { k.at.1 > top && k.at.1 < black_bottom } else { k.at.1 > black_bottom }, "{name}: {:?}", k.at);
+        }
+    }
+}

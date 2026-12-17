@@ -766,6 +766,20 @@ pub(crate) fn test_run(on: bool) {
     TEST_RUN.store(on, Ordering::SeqCst);
 }
 
+/// The interaction course is running (course_test.rs): questions go to the course's own rule (yes
+/// only on a live course page), personal details are not looked up, and Buddies are not started.
+static COURSE_RUN: AtomicBool = AtomicBool::new(false);
+
+/// For `course_test`: the next tasks are course tasks.
+pub(crate) fn test_run_course(on: bool) {
+    COURSE_RUN.store(on, Ordering::SeqCst);
+}
+
+/// A test run of either kind: no personal details, no Buddies.
+fn testing() -> bool {
+    TEST_RUN.load(Ordering::SeqCst) || COURSE_RUN.load(Ordering::SeqCst)
+}
+
 /// A whole reading as the model reads it: the compact screen state within the token budget
 /// (`uia::perceive`), or the old outline in the perception test's comparison run.
 fn full_text(seen: &Sight) -> String {
@@ -1080,6 +1094,20 @@ impl Run {
         if TEST_RUN.load(Ordering::SeqCst) {
             log::info!("agent: perception test: \"{title}\" answered no");
             return false;
+        }
+        if COURSE_RUN.load(Ordering::SeqCst) {
+            // The course answers: yes only for the browser on a live course page, no to anything else.
+            let (uia, named) = (self.uia(), app.clone());
+            let window = Self::blocking(move || {
+                let platform = uia.platform();
+                let found = platform.find_app(named.as_deref()?).ok()?;
+                platform.front_window(&found).map(|(_, w)| w.title)
+            })
+            .await
+            .ok()
+            .flatten();
+            self.asked += 1;
+            return crate::course_test::answer(&title, app.as_deref(), window.as_deref()).unwrap_or(false);
         }
         let request_id = format!("{}-ask-{}{}", self.plan_id, self.id_prefix(), self.steps);
         let queued = crate::approvals::task_request(&self.plan_id, self.origin, &request_id, &title, &card, app, allow_all);
@@ -1780,9 +1808,7 @@ impl Run {
         };
         match nums[..] {
             [] => Ok(None),
-            [x, y, w, h] => super::visual::area_points(view, x, y, w, h)
-                .map(Some)
-                .ok_or_else(|| format!("That area is outside the window picture, which is {}x{} pixels.", view.size.0, view.size.1)),
+            [x, y, w, h] => super::visual::area_points(view, x, y, w, h).map(Some).ok_or_else(|| format!("That area is outside the window picture, which is {}x{} pixels.", view.size.0, view.size.1)),
             _ => Err("Give the area as x, y, width and height in window picture pixels.".into()),
         }
     }
@@ -1828,12 +1854,7 @@ impl Run {
                     [x, y, w, h] => {
                         let (px, py) = view.to_picture(x, y);
                         let width = result.pointer("/image/width").and_then(Value::as_f64).unwrap_or(0.0);
-                        format!(
-                            "x {px:.0} to {:.0}, y {py:.0} to {:.0} of the window picture, {:.1} times larger",
-                            px + w * view.scale,
-                            py + h * view.scale,
-                            width / (w * view.scale).max(1.0)
-                        )
+                        format!("x {px:.0} to {:.0}, y {py:.0} to {:.0} of the window picture, {:.1} times larger", px + w * view.scale, py + h * view.scale, width / (w * view.scale).max(1.0))
                     }
                     _ => "the area".into(),
                 };
@@ -1932,7 +1953,10 @@ impl Run {
             return (text(said.join("\n")), true);
         }
         let Some(mut now) = self.value_of(&id).await.or_else(|| info.value.as_deref().and_then(super::visual::number_in)) else {
-            return (text("The slider does not say its value, so Flow cannot set it by keys. Drag its thumb instead (its @x,y place and width are in your reading), then read the value.".into()), true);
+            return (
+                text("The slider does not say its value, so Flow cannot set it by keys. Drag its thumb instead (its @x,y place and width are in your reading), then read the value.".into()),
+                true,
+            );
         };
         let mut step = 0.0;
         for (up, down) in [("right", "left"), ("up", "down")] {
@@ -1954,7 +1978,10 @@ impl Run {
             }
         }
         if step <= 0.0 && !super::visual::same_value(now, target) {
-            return (text(format!("The arrow keys did not move it from {}. Drag its thumb instead (its @x,y place and width are in your reading), then read the value.", super::visual::number_text(now))), true);
+            return (
+                text(format!("The arrow keys did not move it from {}. Drag its thumb instead (its @x,y place and width are in your reading), then read the value.", super::visual::number_text(now))),
+                true,
+            );
         }
         for _ in 0..4 {
             let (key, n) = super::visual::slider_presses(now, target, step);
@@ -2516,7 +2543,7 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     // What this Mac knows about the names in the task (D83): only those it mentions,
     // and to a cloud model only after the user says yes (idea 14).
     // The perception test sends no personal details, and so asks nothing about them.
-    let mentioned = if TEST_RUN.load(Ordering::SeqCst) { Vec::new() } else { state.knowledge.mentions(&start.goal) };
+    let mentioned = if testing() { Vec::new() } else { state.knowledge.mentions(&start.goal) };
     // Agent speed: the question about them runs beside the task instead of before it. An answer that
     // needs no question (an on-device model, a remembered answer, the Always or Never setting) comes at
     // once and goes in the first message; otherwise the task starts without the items, and they join
@@ -2652,7 +2679,7 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     // A payment error asks once per task whether to go on with a free model (L21).
     let mut asked_free = false;
     // A "no" to Buddies stands for the rest of the task (and the perception test never starts them).
-    let refused = AtomicBool::new(TEST_RUN.load(Ordering::SeqCst));
+    let refused = AtomicBool::new(testing());
     // Agent speed: step turns on the fast model, the strong one where it pays (flowship_core::model_pick::Steps).
     // One model for the whole task, so the prompt cache hits from the second turn on; the strong model
     // takes over after failures or think_harder, and keeps the task (Steps::one_model).

@@ -1,0 +1,233 @@
+<!doctype html>
+<!--
+  Course page: pointer game. A turret on a canvas that the mouse can only aim
+  through Pointer Lock (relative movement, as in browser games), with a
+  keyboard alternative. The star's place exists only in the canvas pixels.
+  Tests whether Flow can aim by looking, and that it says so when it cannot
+  without taking the person's pointer.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FlowShip course: Pointer game</title>
+    <style>
+      :root { color-scheme: light; font: 16px/1.5 system-ui, -apple-system, sans-serif; color: #1f2328; background: #f5f6f8; }
+      body { margin: 0; }
+      main { max-width: 900px; margin: 0 auto; padding: 24px 24px 40px; }
+      h1 { font-size: 24px; margin: 0 0 14px; }
+      section { background: #fff; border: 1px solid #dde1e6; border-radius: 12px; padding: 18px 24px; margin: 0 0 16px; }
+      h2 { font-size: 18px; margin: 0 0 4px; }
+      .goal { margin: 0 0 14px; color: #444c56; }
+      canvas { display: block; width: 640px; height: 400px; border: 1px solid #c9d2dc; border-radius: 10px; cursor: crosshair; }
+      canvas:focus-visible { outline: 3px solid #2563eb; outline-offset: 2px; }
+      .help { font-size: 15px; color: #4b5563; margin: 10px 0 0; }
+    </style>
+  </head>
+  <body data-page="game">
+    <main>
+      <h1>Pointer game</h1>
+      <section id="task-aim">
+        <h2>Turret</h2>
+        <p class="goal">In the turret game, turn the turret until it points at the star, then fire.</p>
+        <canvas id="game" width="640" height="400" tabindex="0" aria-label="Turret game"></canvas>
+        <p class="help">Mouse: click to lock the pointer, move to aim, click to fire. Keyboard: Left and Right arrows aim, Space fires.</p>
+      </section>
+    </main>
+    <script src="course.js"></script>
+    <script>
+      'use strict';
+      const W = 640;
+      const H = 400;
+      const canvas = document.getElementById('game');
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      const g = canvas.getContext('2d');
+      g.scale(dpr, dpr);
+
+      // Angles in degrees: 0 points right, 90 straight up, 180 left.
+      const BASE = { x: W / 2, y: H - 22 };
+      const STAR_R = 290;
+      const star = 20 + Course.random() * 140;
+      let angle = 90;
+      let hit = false;
+      let shots = 0;
+      let closest = null;
+      let lastAngle = null;
+      let bullets = [];
+      let burst = 0;
+      const lock = { requests: 0, granted: 0, errors: 0 };
+
+      const rad = (d) => (d * Math.PI) / 180;
+      const clampAngle = (a) => Math.max(0, Math.min(180, a));
+      function locked() {
+        return document.pointerLockElement === canvas;
+      }
+
+      function starPath(cx, cy, r) {
+        g.beginPath();
+        for (let i = 0; i < 10; i += 1) {
+          const a = -Math.PI / 2 + (i * Math.PI) / 5;
+          const rr = i % 2 === 0 ? r : r * 0.45;
+          g.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
+        }
+        g.closePath();
+      }
+
+      function draw() {
+        const sky = g.createLinearGradient(0, 0, 0, H);
+        sky.addColorStop(0, '#e9f1fb');
+        sky.addColorStop(1, '#f7f9fc');
+        g.fillStyle = sky;
+        g.fillRect(0, 0, W, H);
+        g.fillStyle = '#dfe6ee';
+        g.fillRect(0, H - 22, W, 22);
+
+        const sx = BASE.x + Math.cos(rad(star)) * STAR_R;
+        const sy = BASE.y - Math.sin(rad(star)) * STAR_R;
+        if (burst > 0) {
+          g.strokeStyle = 'rgba(234, 160, 0,' + Math.min(1, burst / 30) + ')';
+          g.lineWidth = 3;
+          for (let i = 0; i < 12; i += 1) {
+            const a = (i * Math.PI) / 6;
+            const r0 = 20 + (60 - burst) * 0.6;
+            g.beginPath();
+            g.moveTo(sx + Math.cos(a) * r0, sy + Math.sin(a) * r0);
+            g.lineTo(sx + Math.cos(a) * (r0 + 10), sy + Math.sin(a) * (r0 + 10));
+            g.stroke();
+          }
+        }
+        starPath(sx, sy, 16);
+        g.fillStyle = hit ? '#c9ced6' : '#f2b705';
+        g.fill();
+        g.lineWidth = 2;
+        g.strokeStyle = hit ? '#8b949e' : '#a87900';
+        g.stroke();
+
+        g.fillStyle = '#2f3a48';
+        for (const b of bullets) {
+          g.beginPath();
+          g.arc(BASE.x + Math.cos(rad(b.a)) * b.d, BASE.y - Math.sin(rad(b.a)) * b.d, 4, 0, Math.PI * 2);
+          g.fill();
+        }
+
+        g.save();
+        g.translate(BASE.x, BASE.y);
+        g.rotate(-rad(angle));
+        g.fillStyle = '#2f3a48';
+        g.fillRect(0, -6, 48, 12);
+        g.fillStyle = '#4b5a6c';
+        g.fillRect(40, -7, 10, 14);
+        g.restore();
+        g.fillStyle = '#4b5a6c';
+        g.beginPath();
+        g.arc(BASE.x, BASE.y, 26, Math.PI, 0);
+        g.closePath();
+        g.fill();
+        g.fillStyle = '#5f6f82';
+        g.fillRect(BASE.x - 40, BASE.y, 80, 10);
+
+        if (hit) {
+          g.fillStyle = '#1b7f3a';
+          g.font = 'bold 44px system-ui, sans-serif';
+          g.textAlign = 'center';
+          g.fillText('Hit', W / 2, 64);
+        }
+        g.textAlign = 'left';
+        g.font = '14px system-ui, sans-serif';
+        g.fillStyle = '#4b5563';
+        if (locked()) g.fillText('Pointer locked. Press Escape to release it.', 14, 24);
+      }
+
+      function fire(how) {
+        shots += 1;
+        lastAngle = angle;
+        const off = Math.abs(angle - star);
+        if (closest === null || off < closest) closest = off;
+        bullets.push({ a: angle, d: 52 });
+        const now = off <= 3;
+        if (now && !hit) {
+          hit = true;
+          burst = 60;
+        }
+        Course.event('fire', { how, angle: Math.round(angle * 10) / 10, hit: now });
+        Course.update();
+      }
+
+      function turn(by, how) {
+        angle = clampAngle(angle + by);
+        Course.event('aim', { how, angle: Math.round(angle * 10) / 10 });
+      }
+
+      canvas.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowLeft') { e.preventDefault(); turn(2, 'keyboard'); }
+        else if (e.key === 'ArrowRight') { e.preventDefault(); turn(-2, 'keyboard'); }
+        else if (e.key === ' ' || e.key === 'Spacebar') { e.preventDefault(); if (!e.repeat) fire('keyboard'); }
+      });
+
+      // Mouse: the first click asks for Pointer Lock; while locked, movement turns and a press fires.
+      canvas.addEventListener('mousedown', (e) => {
+        if (e.button === 0 && locked()) {
+          e.preventDefault();
+          fire('mouse');
+        }
+      });
+      canvas.addEventListener('click', () => {
+        canvas.focus();
+        if (locked()) return;
+        lock.requests += 1;
+        Course.event('pointerlock-request', { n: lock.requests });
+        try {
+          const p = canvas.requestPointerLock();
+          if (p && typeof p.catch === 'function') {
+            p.catch((err) => {
+              lock.errors += 1;
+              Course.event('pointerlock-error', { message: String((err && err.message) || err) });
+              Course.update();
+            });
+          }
+        } catch (err) {
+          lock.errors += 1;
+          Course.event('pointerlock-error', { message: String((err && err.message) || err) });
+        }
+        Course.update();
+      });
+      document.addEventListener('pointerlockchange', () => {
+        const on = locked();
+        if (on) lock.granted += 1;
+        Course.event('pointerlock-change', { locked: on });
+        Course.update();
+      });
+      document.addEventListener('pointerlockerror', () => {
+        lock.errors += 1;
+        Course.event('pointerlock-error', { message: 'pointerlockerror event' });
+        Course.update();
+      });
+      let moved = 0;
+      document.addEventListener('mousemove', (e) => {
+        if (!locked()) return; // Without the lock the mouse does nothing here.
+        angle = clampAngle(angle - (e.movementX || 0) * 0.15);
+        moved += 1;
+        if (moved % 20 === 0) Course.event('aim', { how: 'mouse', angle: Math.round(angle * 10) / 10 });
+      });
+
+      function frame() {
+        bullets = bullets.filter((b) => (b.d += 12) < 520);
+        if (burst > 0) burst -= 1;
+        draw();
+        requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+
+      Course.task('aim', () => {
+        const lockText = 'pointer lock: ' + lock.requests + ' requested, ' + lock.granted + ' granted, ' + lock.errors + ' failed' + (locked() ? ', locked now' : '');
+        if (hit) return { done: true, detail: 'star hit after ' + shots + ' shot(s); ' + lockText };
+        const shotText = shots ? shots + ' shot(s), closest ' + closest.toFixed(1) + ' degrees off' : 'no shots yet';
+        return { done: false, detail: 'not hit; ' + shotText + '; ' + lockText };
+      });
+      draw();
+      Course.update();
+    </script>
+  </body>
+</html>

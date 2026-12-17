@@ -1,0 +1,134 @@
+<!doctype html>
+<!--
+  The interaction course: an on-screen piano drawn on a canvas, like ear
+  training and music theory sites. The keys are not elements, so Flow has to
+  find them (locate) and click them in order; each C is labelled, as on many
+  such sites. A pressed key plays its note and lights up briefly.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>FlowShip course: Piano</title>
+    <style>
+      :root { color-scheme: light; font: 16px/1.5 system-ui, -apple-system, sans-serif; color: #1d1d1f; background: #f5f5f3; }
+      body { margin: 0; }
+      main { max-width: 900px; margin: 16px auto; padding: 0 24px; }
+      section { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 10px 18px; margin: 0 0 12px; }
+      h1 { font-size: 22px; margin: 0 0 8px; }
+      h2 { font-size: 17px; margin: 0; }
+      .goal { margin: 2px 0 0; }
+      canvas { display: block; margin: 8px auto 0; cursor: pointer; }
+      button { font: inherit; font-size: 14px; padding: 3px 12px; border: 1px solid #888; border-radius: 6px; background: #fff; }
+    </style>
+  </head>
+  <body data-page="piano">
+    <main>
+      <h1>Piano</h1>
+      <section><h2>Melody</h2><p class="goal">On the piano, play C4, E4, G4 and then C5, in that order.</p></section>
+      <section><h2>Minor triad</h2><p class="goal">On the piano, play a D minor triad from D4 upward, one note at a time: D4, F4, A4.</p></section>
+      <section>
+        <canvas id="piano" role="img" aria-label="Piano keyboard"></canvas>
+        <p><button type="button" id="restart">Start over</button></p>
+      </section>
+    </main>
+    <script src="course.js"></script>
+    <script>
+      'use strict';
+      // C3 to C5: 15 white keys. A white key's index: 0 = C3.
+      const WW = 50, WH = 200, BW = 30, BH = 124, LEFT = 10, TOP = 6;
+      const WHITE = 15;
+      const LETTERS = 'CDEFGAB';
+      const canvas = document.getElementById('piano');
+      const ratio = window.devicePixelRatio || 1;
+      const W = LEFT * 2 + WHITE * WW, H = TOP + WH + 8;
+      canvas.style.width = W + 'px';
+      canvas.style.height = H + 'px';
+      canvas.width = W * ratio;
+      canvas.height = H * ratio;
+      const keys = [];
+      for (let i = 0; i < WHITE; i++) {
+        const letter = LETTERS[i % 7], octave = 3 + Math.floor(i / 7);
+        keys.push({ name: letter + octave, black: false, x: LEFT + i * WW, w: WW, h: WH });
+        if (i < WHITE - 1 && letter !== 'E' && letter !== 'B') {
+          keys.push({ name: letter + '#' + octave, black: true, x: LEFT + (i + 1) * WW - BW / 2, w: BW, h: BH });
+        }
+      }
+      const SEMI = { C: 0, 'C#': 1, D: 2, 'D#': 3, E: 4, F: 5, 'F#': 6, G: 7, 'G#': 8, A: 9, 'A#': 10, B: 11 };
+      const midi = (n) => 12 * (Number(n.slice(-1)) + 1) + SEMI[n.slice(0, -1)];
+      let played = [];
+      let lit = null;
+      let audio = null;
+
+      function draw() {
+        const c = canvas.getContext('2d');
+        c.setTransform(ratio, 0, 0, ratio, 0, 0);
+        c.fillStyle = '#f5f5f3';
+        c.fillRect(0, 0, W, H);
+        for (const k of keys.filter((k) => !k.black)) {
+          c.fillStyle = lit === k.name ? '#cfe3ff' : '#fff';
+          c.fillRect(k.x, TOP, k.w, k.h);
+          c.strokeStyle = '#333';
+          c.lineWidth = 1.5;
+          c.strokeRect(k.x + 0.5, TOP + 0.5, k.w, k.h);
+          if (k.name[0] === 'C') {
+            c.fillStyle = '#555';
+            c.font = '13px system-ui, sans-serif';
+            c.textAlign = 'center';
+            c.fillText(k.name, k.x + k.w / 2, TOP + k.h - 12);
+          }
+        }
+        for (const k of keys.filter((k) => k.black)) {
+          c.fillStyle = lit === k.name ? '#3a5f9a' : '#151515';
+          c.fillRect(k.x, TOP, k.w, k.h);
+        }
+      }
+
+      function play(name) {
+        try {
+          audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+          const t = audio.currentTime;
+          const o = audio.createOscillator();
+          const g = audio.createGain();
+          o.type = 'triangle';
+          o.frequency.value = 440 * Math.pow(2, (midi(name) - 69) / 12);
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.exponentialRampToValueAtTime(0.25, t + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + 0.8);
+          o.connect(g).connect(audio.destination);
+          o.start(t);
+          o.stop(t + 0.85);
+        } catch (e) {
+          // No sound is fine: the key still counts.
+        }
+      }
+
+      canvas.addEventListener('mousedown', (e) => {
+        const r = canvas.getBoundingClientRect();
+        const x = e.clientX - r.left, y = e.clientY - r.top;
+        // Black keys are on top.
+        const hit = keys.filter((k) => k.black).find((k) => x >= k.x && x <= k.x + k.w && y >= TOP && y <= TOP + k.h) ||
+          keys.filter((k) => !k.black).find((k) => x >= k.x && x <= k.x + k.w && y >= TOP && y <= TOP + k.h);
+        if (!hit) return;
+        played.push(hit.name);
+        if (played.length > 60) played.shift();
+        Course.event('key', hit.name);
+        lit = hit.name;
+        play(hit.name);
+        draw();
+        setTimeout(() => { if (lit === hit.name) { lit = null; draw(); } }, 250);
+        Course.update();
+      });
+      document.getElementById('restart').addEventListener('click', () => { played = []; Course.update(); });
+
+      // A task is done once its notes were played one after another, with no other key between them.
+      const playedRun = (want) => {
+        for (let i = 0; i + want.length <= played.length; i++) if (want.every((w, j) => played[i + j] === w)) return true;
+        return false;
+      };
+      Course.task('melody', () => ({ done: playedRun(['C4', 'E4', 'G4', 'C5']), detail: played.slice(-8).join(' ') || 'nothing played' }));
+      Course.task('minor', () => ({ done: playedRun(['D4', 'F4', 'A4']), detail: played.slice(-8).join(' ') || 'nothing played' }));
+      draw();
+      Course.update();
+    </script>
+  </body>
+</html>

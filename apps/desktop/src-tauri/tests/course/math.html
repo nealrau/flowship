@@ -1,0 +1,391 @@
+<!doctype html>
+<!--
+  Course page: math editor. Two answer boxes that work like the math editors
+  homework sites use (a hidden text area takes the keys; the content is drawn
+  as math, with a spoken readout). Tests that Flow can build a fraction, an
+  exponent and a square root with keys or the box's toolbar.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FlowShip course: Math editor</title>
+    <style>
+      :root { color-scheme: light; font: 16px/1.5 system-ui, -apple-system, sans-serif; color: #1f2328; background: #f5f6f8; }
+      body { margin: 0; }
+      main { max-width: 900px; margin: 0 auto; padding: 28px 24px 40px; }
+      h1 { font-size: 24px; margin: 0 0 18px; }
+      section { background: #fff; border: 1px solid #dde1e6; border-radius: 12px; padding: 20px 24px; margin: 0 0 18px; }
+      h2 { font-size: 18px; margin: 0 0 4px; }
+      .goal { margin: 0 0 14px; color: #444c56; }
+      .keys { font-size: 14px; color: #6a737d; margin: 0 0 18px; }
+      .mathbox { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+      .mtools { display: flex; gap: 6px; flex-wrap: wrap; }
+      .mtools button { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 14px; padding: 5px 10px; border: 1px solid #c9ced6; border-radius: 7px; background: #fff; color: #1f2937; cursor: pointer; }
+      .mtools button:hover:not(:disabled) { background: #f1f4f8; }
+      .mtools button svg { width: 16px; height: 16px; }
+      .field { position: relative; display: inline-flex; align-items: center; min-width: 260px; min-height: 50px; padding: 6px 12px; border: 1px solid #9aa3ad; border-radius: 8px; background: #fff; font-size: 22px; cursor: text; box-sizing: border-box; }
+      .field.focus { outline: 2px solid #2563eb; outline-offset: 1px; }
+      .locked .field { background: #f3f4f6; cursor: default; }
+      .field textarea { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; resize: none; border: 0; padding: 0; overflow: hidden; }
+      .view .var { font-style: italic; font-family: "Times New Roman", serif; font-size: 1.1em; }
+      .view .sym { padding: 0 1px; }
+      .frac { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; margin: 0 3px; font-size: 18px; }
+      .frac > .block:first-child { border-bottom: 1.5px solid currentColor; padding: 0 3px; }
+      .view sup { font-size: 15px; }
+      .sqrt { display: inline-flex; align-items: flex-end; margin: 0 2px; }
+      .radsign { font-size: 1.15em; line-height: 1.1; }
+      .radicand { border-top: 1.5px solid currentColor; padding: 1px 3px 0; margin-left: -1px; }
+      .block:empty::before { content: "\00a0"; display: inline-block; min-width: 12px; background: #e5e7eb; border-radius: 2px; }
+      .caret { display: inline-block; width: 1.5px; height: 1.1em; background: #111827; vertical-align: middle; }
+      .readout { margin: 0; font-size: 15px; color: #4b5563; }
+    </style>
+  </head>
+  <body data-page="math">
+    <main>
+      <h1>Math editor</h1>
+      <p class="keys">Keys: / starts a fraction, ^ an exponent, sqrt a square root. Right arrow leaves a slot, Left goes back, Backspace deletes.</p>
+      <section id="task-frac">
+        <h2>Answer box 1</h2>
+        <p class="goal">In answer box 1, enter 3/4 + x^2 as a fraction plus x squared.</p>
+        <div id="box1"></div>
+      </section>
+      <section id="task-sqrt">
+        <h2>Answer box 2</h2>
+        <p class="goal">In answer box 2, enter the square root of 49, minus 2.</p>
+        <div id="box2"></div>
+      </section>
+    </main>
+    <script src="course.js"></script>
+    <script>
+      'use strict';
+      // The math editor answer box (as in tests/pages/practice.html): a hidden text area takes the
+      // keys and the content is a tree of blocks. An item is a character, a fraction, an exponent,
+      // or a square root. "/" starts a fraction whose numerator takes the digits and letters just
+      // before the caret, "^" an exponent, the root sign or the letters sqrt a square root; Right
+      // leaves a slot, Left goes back, Backspace deletes, Return calls onEnter.
+      const SLOTS = { frac: ['num', 'den'], sup: ['exp'], sqrt: ['body'] };
+      const OPS = { '+': 'plus', '-': 'minus', '=': 'equals', '*': 'times', '(': 'open paren', ')': 'close paren', '<': 'less than', '>': 'greater than', ',': 'comma' };
+      const ICONS = {
+        frac: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5" y="1.5" width="6" height="4.5" rx="1" /><path d="M2.5 8h11" /><rect x="5" y="10" width="6" height="4.5" rx="1" /></svg>',
+        sup: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="6" width="7" height="8" rx="1" /><rect x="10.5" y="1.5" width="4" height="4.5" rx="1" /></svg>',
+        sqrt: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M1 9l2-1 2.5 6L9 2.5h6.5" /><rect x="9.5" y="6.5" width="5" height="6" rx="1" /></svg>',
+      };
+      let mathBoxCount = 0;
+      function normalizeMath(s) {
+        return s.replace(/\s+/g, '').replace(/−/g, '-').toLowerCase();
+      }
+      function mathText(block) {
+        return block
+          .map((it) =>
+            it.t === 'ch' ? it.c
+              : it.t === 'frac' ? '(' + mathText(it.num) + ')/(' + mathText(it.den) + ')'
+              : it.t === 'sup' ? '^(' + mathText(it.exp) + ')'
+              : 'sqrt(' + mathText(it.body) + ')',
+          )
+          .join('');
+      }
+      function simpleBlock(block) {
+        if (!block.length) return false;
+        if (block.length === 1 && block[0].t === 'ch') return true;
+        return block.every((it) => it.t === 'ch' && /[0-9.]/.test(it.c));
+      }
+      function mathWords(block) {
+        const out = [];
+        let num = '';
+        const flush = () => { if (num) { out.push(num); num = ''; } };
+        for (const it of block) {
+          if (it.t === 'ch') {
+            if (/[0-9.]/.test(it.c)) { num += it.c; continue; }
+            flush();
+            out.push(OPS[it.c] || it.c);
+          } else if (it.t === 'frac') {
+            flush();
+            const n = mathWords(it.num);
+            const d = mathWords(it.den);
+            out.push(simpleBlock(it.num) && simpleBlock(it.den) ? n + ' over ' + d : 'start fraction ' + n + ' over ' + d + ' end fraction');
+          } else if (it.t === 'sup') {
+            flush();
+            const e = mathText(it.exp);
+            out.push(e === '2' ? 'squared' : e === '3' ? 'cubed' : 'to the power of ' + mathWords(it.exp) + (simpleBlock(it.exp) ? '' : ' end power'));
+          } else {
+            flush();
+            const b = mathWords(it.body);
+            out.push(simpleBlock(it.body) ? 'square root of ' + b : 'start square root ' + b + ' end square root');
+          }
+        }
+        flush();
+        return out.length ? out.join(' ') : 'blank';
+      }
+
+      function makeMathBox(label, opts) {
+        opts = opts || {};
+        mathBoxCount += 1;
+        const readId = 'mathbox-read-' + mathBoxCount;
+        const wrap = document.createElement('div');
+        wrap.className = 'mathbox';
+        wrap.innerHTML =
+          '<div class="mtools" role="toolbar" aria-label="' + label + ' tools">' +
+          '<button type="button" data-k="frac">' + ICONS.frac + 'Fraction</button>' +
+          '<button type="button" data-k="sup">' + ICONS.sup + 'Exponent</button>' +
+          '<button type="button" data-k="sqrt">' + ICONS.sqrt + 'Square root</button>' +
+          '</div>' +
+          '<span class="field"><textarea autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" rows="1"></textarea><span class="view" aria-hidden="true"></span></span>' +
+          '<p class="readout" aria-live="polite" id="' + readId + '"></p>';
+        const field = wrap.querySelector('.field');
+        const ta = wrap.querySelector('textarea');
+        const view = wrap.querySelector('.view');
+        const readout = wrap.querySelector('.readout');
+        const toolButtons = Array.from(wrap.querySelectorAll('.mtools button'));
+        ta.setAttribute('aria-label', label);
+        ta.setAttribute('aria-describedby', readId);
+        let root = [];
+        let path = [{ block: root, index: 0 }];
+        let disabled = false;
+
+        const here = () => path[path.length - 1];
+        const isEmpty = (it) => SLOTS[it.t].every((s) => it[s].length === 0);
+        function enter(item, slot, atEnd) {
+          const block = item[slot];
+          path.push({ block, index: atEnd ? block.length : 0, owner: item, slot });
+        }
+        function insert(item) {
+          const f = here();
+          f.block.splice(f.index, 0, item);
+          f.index += 1;
+        }
+        function exitRight() {
+          if (path.length < 2) return;
+          const f = path.pop();
+          if (f.owner.t === 'frac' && f.slot === 'num') { enter(f.owner, 'den', false); return; }
+          const p = here();
+          p.index = p.block.indexOf(f.owner) + 1;
+        }
+        function exitLeft() {
+          if (path.length < 2) return;
+          const f = path.pop();
+          if (f.owner.t === 'frac' && f.slot === 'den') { enter(f.owner, 'num', true); return; }
+          const p = here();
+          p.index = p.block.indexOf(f.owner);
+        }
+        function right() {
+          const f = here();
+          if (f.index < f.block.length) {
+            const it = f.block[f.index];
+            if (it.t === 'ch') f.index += 1;
+            else enter(it, SLOTS[it.t][0], false);
+          } else exitRight();
+        }
+        function left() {
+          const f = here();
+          if (f.index > 0) {
+            const it = f.block[f.index - 1];
+            if (it.t === 'ch') f.index -= 1;
+            else { const s = SLOTS[it.t]; enter(it, s[s.length - 1], true); }
+          } else exitLeft();
+        }
+        function backspace() {
+          const f = here();
+          if (f.index > 0) {
+            const it = f.block[f.index - 1];
+            if (it.t === 'ch' || isEmpty(it)) { f.block.splice(f.index - 1, 1); f.index -= 1; }
+            else { const s = SLOTS[it.t]; enter(it, s[s.length - 1], true); }
+            return;
+          }
+          if (path.length < 2) return;
+          const owner = f.owner;
+          if (owner.t === 'frac' && f.slot === 'den' && owner.den.length === 0) {
+            // Undo the "/": the numerator goes back where it was.
+            path.pop();
+            const p = here();
+            const i = p.block.indexOf(owner);
+            p.block.splice(i, 1, ...owner.num);
+            p.index = i + owner.num.length;
+          } else if (isEmpty(owner)) {
+            path.pop();
+            const p = here();
+            const i = p.block.indexOf(owner);
+            p.block.splice(i, 1);
+            p.index = i;
+          } else exitLeft();
+        }
+        function startFraction() {
+          const f = here();
+          let start = f.index;
+          while (start > 0 && f.block[start - 1].t === 'ch' && /[0-9a-z.]/i.test(f.block[start - 1].c)) start -= 1;
+          if (start === f.index && start > 0 && f.block[start - 1].t !== 'ch') start -= 1;
+          const num = f.block.splice(start, f.index - start);
+          const frac = { t: 'frac', num, den: [] };
+          f.block.splice(start, 0, frac);
+          f.index = start + 1;
+          enter(frac, num.length ? 'den' : 'num', false);
+        }
+        function startExponent() {
+          const sup = { t: 'sup', exp: [] };
+          insert(sup);
+          enter(sup, 'exp', false);
+        }
+        function startRoot() {
+          const r = { t: 'sqrt', body: [] };
+          insert(r);
+          enter(r, 'body', false);
+        }
+        function balanced(block) {
+          let d = 0;
+          for (const it of block) if (it.t === 'ch') d += it.c === '(' ? 1 : it.c === ')' ? -1 : 0;
+          return d === 0;
+        }
+        function typeChar(ch) {
+          const f = here();
+          if (ch === '/' || ch === '÷') startFraction();
+          else if (ch === '^') startExponent();
+          else if (ch === '√') startRoot();
+          else if (ch === '\n' || ch === '\r') { if (opts.onEnter) opts.onEnter(); }
+          else if (/\s/.test(ch)) { /* spaces are ignored */ }
+          else if (ch === '(' && f.owner && f.owner.t === 'sqrt' && f.block.length === 0 && !f.owner.paren) f.owner.paren = true;
+          else if (ch === ')' && f.owner && f.owner.t === 'sqrt' && f.owner.paren && balanced(f.block)) { f.owner.paren = false; exitRight(); }
+          else {
+            insert({ t: 'ch', c: ch === '−' ? '-' : ch });
+            const g = here();
+            if ((ch === 't' || ch === 'T') && g.index >= 4) {
+              const last = g.block.slice(g.index - 4, g.index);
+              if (last.every((it) => it.t === 'ch') && last.map((it) => it.c).join('').toLowerCase() === 'sqrt') {
+                g.block.splice(g.index - 4, 4);
+                g.index -= 4;
+                startRoot();
+              }
+            }
+          }
+        }
+
+        function el(tag, cls) {
+          const e = document.createElement(tag);
+          if (cls) e.className = cls;
+          return e;
+        }
+        function draw(block, cb, ci) {
+          const out = el('span', 'block');
+          block.forEach((it, i) => {
+            if (block === cb && i === ci) out.appendChild(el('span', 'caret'));
+            if (it.t === 'ch') {
+              const t = el('span', /[a-z]/i.test(it.c) ? 'var' : 'sym');
+              t.textContent = it.c === '-' ? '−' : it.c === '*' ? '·' : it.c;
+              out.appendChild(t);
+            } else if (it.t === 'frac') {
+              const f = el('span', 'frac');
+              f.append(draw(it.num, cb, ci), draw(it.den, cb, ci));
+              out.appendChild(f);
+            } else if (it.t === 'sup') {
+              const s = el('sup');
+              s.appendChild(draw(it.exp, cb, ci));
+              out.appendChild(s);
+            } else {
+              const r = el('span', 'sqrt');
+              const sign = el('span', 'radsign');
+              sign.textContent = '√';
+              const body = draw(it.body, cb, ci);
+              body.classList.add('radicand');
+              r.append(sign, body);
+              out.appendChild(r);
+            }
+          });
+          if (block === cb && ci === block.length) out.appendChild(el('span', 'caret'));
+          return out;
+        }
+        function render() {
+          const f = here();
+          const focused = document.activeElement === ta;
+          view.replaceChildren(draw(root, focused ? f.block : null, f.index));
+          readout.textContent = label + ': ' + (root.length ? mathWords(root) : 'empty');
+        }
+        function change() {
+          render();
+          if (opts.onChange) opts.onChange();
+        }
+
+        ta.addEventListener('keydown', (e) => {
+          if (disabled) return;
+          const k = e.key;
+          if (k === 'Enter') { e.preventDefault(); if (opts.onEnter) opts.onEnter(); }
+          else if (k === 'Backspace') { e.preventDefault(); backspace(); change(); }
+          else if (k === 'ArrowRight') { e.preventDefault(); right(); change(); }
+          else if (k === 'ArrowLeft') { e.preventDefault(); left(); change(); }
+          else if (k === 'Home') { e.preventDefault(); here().index = 0; change(); }
+          else if (k === 'End') { e.preventDefault(); const f = here(); f.index = f.block.length; change(); }
+          else if (k === 'Tab' && path.length > 1) { e.preventDefault(); exitRight(); change(); }
+        });
+        // Characters arrive as input: typed keys, pasted text, or text an assistive app inserts.
+        ta.addEventListener('input', () => {
+          const typed = ta.value;
+          ta.value = '';
+          if (disabled) return;
+          for (const ch of typed) typeChar(ch);
+          change();
+        });
+        ta.addEventListener('focus', () => { field.classList.add('focus'); render(); });
+        ta.addEventListener('blur', () => { field.classList.remove('focus'); render(); });
+        field.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          if (!disabled) ta.focus();
+        });
+        for (const b of toolButtons) {
+          b.addEventListener('mousedown', (e) => e.preventDefault());
+          b.addEventListener('click', () => {
+            if (disabled) return;
+            const k = b.dataset.k;
+            if (k === 'frac') startFraction();
+            else if (k === 'sup') startExponent();
+            else startRoot();
+            if (opts.onTool) opts.onTool(k);
+            ta.focus();
+            change();
+          });
+        }
+        render();
+        return {
+          el: wrap,
+          input: ta,
+          text: () => mathText(root),
+          value: () => normalizeMath(mathText(root)),
+          words: () => (root.length ? mathWords(root) : 'empty'),
+          empty: () => root.length === 0,
+          focus: () => ta.focus(),
+          setDisabled(b) {
+            disabled = b;
+            ta.disabled = b;
+            for (const t of toolButtons) t.disabled = b;
+            wrap.classList.toggle('locked', b);
+            render();
+          },
+        };
+      }
+
+      const boxes = [1, 2].map((n) => {
+        let timer = 0;
+        const box = makeMathBox('Answer box ' + n, {
+          onChange() {
+            Course.update();
+            // One event per pause in typing, not per key.
+            clearTimeout(timer);
+            timer = setTimeout(() => Course.event('edit', { box: n, text: box.text() }), 600);
+          },
+          onTool(k) { Course.event('tool', { box: n, tool: k }); },
+          onEnter() { Course.event('enter', { box: n, text: box.text() }); },
+        });
+        document.getElementById('box' + n).appendChild(box.el);
+        box.input.addEventListener('focus', () => Course.event('focus', 'box ' + n));
+        return box;
+      });
+
+      Course.task('frac', () => {
+        const v = boxes[0].value();
+        return { done: v === '(3)/(4)+x^(2)', detail: 'box 1 holds ' + (v ? JSON.stringify(v) + ' (' + boxes[0].words() + ')' : 'nothing') };
+      });
+      Course.task('sqrt', () => {
+        const v = boxes[1].value();
+        return { done: v === 'sqrt(49)-2', detail: 'box 2 holds ' + (v ? JSON.stringify(v) + ' (' + boxes[1].words() + ')' : 'nothing') };
+      });
+      Course.update();
+    </script>
+  </body>
+</html>

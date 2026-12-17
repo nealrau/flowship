@@ -13,6 +13,7 @@ mod commands;
 mod companion;
 mod context;
 mod converse;
+mod course_test;
 mod db;
 mod device;
 mod dictation;
@@ -76,6 +77,10 @@ pub fn run() {
     if let Some(code) = perception_test::from_args(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
     }
+    // `--course [page]`: the interaction course on the running app (course_test.rs).
+    if let Some(code) = course_test::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     // `--hear-test`: play two known tones while listening to the Mac, print what `hear` reports, and exit.
     if let Some(code) = agent::hear::test_from_args(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
@@ -100,6 +105,7 @@ pub fn run() {
                 && !agent::draw::demo_from_args(app, &args)
                 && !perception_test::start_from_args(app, &args, false)
                 && !motion_test::start_from_args(app, &args, false)
+                && !course_test::start_from_args(app, &args, false)
             {
                 ui::reopen(app);
             }
@@ -352,6 +358,7 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     }
     perception_test::start_from_args(&handle, &first_args, true);
     motion_test::start_from_args(&handle, &first_args, true);
+    course_test::start_from_args(&handle, &first_args, true);
     if notch::parse_demo(&first_args).is_some() {
         let demo = handle.clone();
         tauri::async_runtime::spawn(async move {

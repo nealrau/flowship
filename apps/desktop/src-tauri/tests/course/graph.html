@@ -1,0 +1,180 @@
+<!doctype html>
+<!--
+  The interaction course: graphing on a canvas, like the graph problems on
+  math homework sites. Nothing inside the canvases reaches Accessibility.
+  Graph 2's axes do not share a scale (y grid lines are 2 units apart), so
+  Flow must read the numbers on the axes (locate) instead of counting lines.
+  Clicks snap to whole-number points within 0.35 units; graph 3's point P is
+  dragged with the pointer.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>FlowShip course: Graphing</title>
+    <style>
+      :root { color-scheme: light; font: 16px/1.5 system-ui, -apple-system, sans-serif; color: #1d1d1f; background: #f5f5f3; }
+      body { margin: 0; }
+      main { max-width: 1240px; margin: 12px auto; padding: 0 16px; display: flex; gap: 12px; flex-wrap: wrap; }
+      h1 { font-size: 22px; margin: 0 0 4px; width: 100%; }
+      section { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 8px 12px 12px; }
+      h2 { font-size: 17px; margin: 0; }
+      .goal { margin: 2px 0 6px; max-width: 360px; min-height: 3em; }
+      canvas { display: block; cursor: crosshair; }
+      button { font: inherit; font-size: 14px; margin-top: 6px; padding: 3px 12px; border: 1px solid #888; border-radius: 6px; background: #fff; }
+    </style>
+  </head>
+  <body data-page="graph">
+    <main><h1>Graphing</h1></main>
+    <script src="course.js"></script>
+    <script>
+      'use strict';
+      const GRAPHS = [
+        { id: 'point', name: 'Graph 1', goal: 'On graph 1, plot the point (3, -2).', x: [-6, 6, 1], y: [-6, 6, 1], size: 360, mode: 'points' },
+        { id: 'line', name: 'Graph 2', goal: 'On graph 2, draw the line y = 2x + 1 by placing two points on it.', x: [-5, 5, 1], y: [-10, 10, 2], size: 360, mode: 'line' },
+        { id: 'drag', name: 'Graph 3', goal: 'On graph 3, drag point P to (2, 5).', x: [-6, 6, 1], y: [-6, 6, 1], size: 360, mode: 'drag' },
+      ];
+      const main = document.querySelector('main');
+      const PAD = 26;
+      for (const g of GRAPHS) {
+        g.points = g.mode === 'drag' ? [{ x: -4, y: 1 }] : [];
+        const section = document.createElement('section');
+        section.innerHTML = '<h2>' + g.name + '</h2><p class="goal">' + g.goal + '</p>';
+        const canvas = document.createElement('canvas');
+        canvas.setAttribute('role', 'img');
+        canvas.setAttribute('aria-label', g.name + ': a coordinate grid.');
+        const S = g.size + PAD * 2;
+        const ratio = window.devicePixelRatio || 1;
+        canvas.style.width = S + 'px';
+        canvas.style.height = S + 'px';
+        canvas.width = S * ratio;
+        canvas.height = S * ratio;
+        section.appendChild(canvas);
+        if (g.mode !== 'drag') {
+          const clear = document.createElement('button');
+          clear.type = 'button';
+          clear.textContent = 'Clear ' + g.name.toLowerCase();
+          clear.addEventListener('click', () => { g.points = []; draw(g); Course.update(); });
+          section.appendChild(clear);
+        }
+        main.appendChild(section);
+        g.canvas = canvas;
+        g.ratio = ratio;
+        g.S = S;
+        // Value to pixel and back (CSS pixels in the canvas).
+        g.px = (v) => PAD + ((v - g.x[0]) / (g.x[1] - g.x[0])) * g.size;
+        g.py = (v) => PAD + ((g.y[1] - v) / (g.y[1] - g.y[0])) * g.size;
+        g.vx = (p) => g.x[0] + ((p - PAD) / g.size) * (g.x[1] - g.x[0]);
+        g.vy = (p) => g.y[1] - ((p - PAD) / g.size) * (g.y[1] - g.y[0]);
+        const at = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+        // The nearest whole-number point, when the click is within 0.35 units of it on both axes.
+        const snap = (px, py) => {
+          const vx = g.vx(px), vy = g.vy(py);
+          const sx = Math.round(vx), sy = Math.round(vy);
+          if (Math.abs(vx - sx) > 0.35 || Math.abs(vy - sy) > 0.35) return null;
+          if (sx < g.x[0] || sx > g.x[1] || sy < g.y[0] || sy > g.y[1]) return null;
+          return { x: sx, y: sy };
+        };
+        let dragging = false;
+        canvas.addEventListener('pointerdown', (e) => {
+          const [px, py] = at(e);
+          if (g.mode === 'drag') {
+            const p = g.points[0];
+            if (Math.hypot(g.px(p.x) - px, g.py(p.y) - py) <= 12) {
+              dragging = true;
+              canvas.setPointerCapture(e.pointerId);
+              Course.event('grab', null);
+            }
+            return;
+          }
+          const s = snap(px, py);
+          if (!s) { Course.event('miss', { px, py }); return; }
+          const i = g.points.findIndex((p) => p.x === s.x && p.y === s.y);
+          if (i >= 0) g.points.splice(i, 1);
+          else {
+            g.points.push(s);
+            if (g.mode === 'line' && g.points.length > 2) g.points.shift();
+          }
+          Course.event('point', s);
+          draw(g);
+          Course.update();
+        });
+        canvas.addEventListener('pointermove', (e) => {
+          if (!dragging) return;
+          const [px, py] = at(e);
+          g.drag = { px, py };
+          draw(g);
+        });
+        canvas.addEventListener('pointerup', (e) => {
+          if (!dragging) return;
+          dragging = false;
+          g.drag = null;
+          const [px, py] = at(e);
+          const s = snap(px, py);
+          if (s) g.points[0] = s;
+          Course.event('drop', s);
+          draw(g);
+          Course.update();
+        });
+        draw(g);
+        Course.task(g.id, () => {
+          const shown = g.points.map((p) => '(' + p.x + ', ' + p.y + ')').join(' ');
+          let done = false;
+          if (g.mode === 'points') done = g.points.length === 1 && g.points[0].x === 3 && g.points[0].y === -2;
+          if (g.mode === 'line') done = g.points.length === 2 && g.points.every((p) => p.y === 2 * p.x + 1);
+          if (g.mode === 'drag') done = g.points[0].x === 2 && g.points[0].y === 5;
+          return { done, detail: shown || 'no points' };
+        });
+      }
+
+      function draw(g) {
+        const c = g.canvas.getContext('2d');
+        c.setTransform(g.ratio, 0, 0, g.ratio, 0, 0);
+        c.fillStyle = '#fff';
+        c.fillRect(0, 0, g.S, g.S);
+        c.lineWidth = 1;
+        c.strokeStyle = '#d8d8d8';
+        for (let v = g.x[0]; v <= g.x[1]; v += 1) { c.beginPath(); c.moveTo(Math.round(g.px(v)) + 0.5, g.py(g.y[1])); c.lineTo(Math.round(g.px(v)) + 0.5, g.py(g.y[0])); c.stroke(); }
+        for (let v = g.y[0]; v <= g.y[1]; v += g.y[2]) { c.beginPath(); c.moveTo(g.px(g.x[0]), Math.round(g.py(v)) + 0.5); c.lineTo(g.px(g.x[1]), Math.round(g.py(v)) + 0.5); c.stroke(); }
+        c.strokeStyle = '#222';
+        c.lineWidth = 2;
+        c.beginPath(); c.moveTo(g.px(g.x[0]) - 8, Math.round(g.py(0))); c.lineTo(g.px(g.x[1]) + 8, Math.round(g.py(0))); c.stroke();
+        c.beginPath(); c.moveTo(Math.round(g.px(0)), g.py(g.y[1]) - 8); c.lineTo(Math.round(g.px(0)), g.py(g.y[0]) + 8); c.stroke();
+        c.fillStyle = '#333';
+        c.font = '12px system-ui, sans-serif';
+        c.textAlign = 'center';
+        c.textBaseline = 'top';
+        for (let v = g.x[0]; v <= g.x[1]; v += g.x[2]) if (v !== 0) c.fillText(String(v).replace('-', '−'), g.px(v), g.py(0) + 5);
+        c.textAlign = 'right';
+        c.textBaseline = 'middle';
+        for (let v = g.y[0]; v <= g.y[1]; v += g.y[2]) if (v !== 0) c.fillText(String(v).replace('-', '−'), g.px(0) - 5, g.py(v));
+        c.textAlign = 'left';
+        c.fillText('x', g.px(g.x[1]) + 10, g.py(0) - 8);
+        c.fillText('y', g.px(0) + 8, g.py(g.y[1]) - 10);
+        if (g.mode === 'line' && g.points.length === 2) {
+          const [a, b] = g.points;
+          c.strokeStyle = '#1a6ed8';
+          c.lineWidth = 2;
+          c.beginPath();
+          if (a.x === b.x) { c.moveTo(g.px(a.x), g.py(g.y[1])); c.lineTo(g.px(a.x), g.py(g.y[0])); }
+          else {
+            const m = (b.y - a.y) / (b.x - a.x);
+            const yAt = (x) => a.y + m * (x - a.x);
+            c.moveTo(g.px(g.x[0]), g.py(yAt(g.x[0])));
+            c.lineTo(g.px(g.x[1]), g.py(yAt(g.x[1])));
+          }
+          c.stroke();
+        }
+        c.fillStyle = '#1a6ed8';
+        g.points.forEach((p, i) => {
+          const x = i === 0 && g.drag ? g.drag.px : g.px(p.x);
+          const y = i === 0 && g.drag ? g.drag.py : g.py(p.y);
+          c.beginPath();
+          c.arc(x, y, g.mode === 'drag' ? 7 : 5, 0, Math.PI * 2);
+          c.fill();
+          if (g.mode === 'drag') { c.fillStyle = '#123'; c.font = 'bold 14px system-ui'; c.textAlign = 'left'; c.fillText('P', x + 9, y - 10); c.fillStyle = '#1a6ed8'; }
+        });
+      }
+      Course.update();
+    </script>
+  </body>
+</html>
