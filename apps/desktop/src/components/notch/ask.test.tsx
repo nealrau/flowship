@@ -33,7 +33,8 @@ describe("Flow's question keys", () => {
     expect(askKeyAction('Enter', card, 'the shared one')).toEqual({ kind: 'send' });
     expect(askKeyAction('Enter', card, '  ')).toEqual({ kind: 'none' });
     expect(askKeyAction('Escape', card, 'half typed')).toEqual({ kind: 'skip' });
-    expect(askKeyAction('a', card, '', true)).toEqual({ kind: 'none' }, 'Command-A selects, it does not choose');
+    // Command-A selects, it does not choose.
+    expect(askKeyAction('a', card, '', true)).toEqual({ kind: 'none' });
     const choicesOnly = { options: ['Work', 'Personal'], allowTyped: false };
     expect(askKeyAction('x', choicesOnly, '')).toEqual({ kind: 'none' });
     expect(askKeyAction('Enter', choicesOnly, '')).toEqual({ kind: 'none' });
