@@ -169,6 +169,13 @@ fn apply_layer(panel: &PanelHandle<tauri::Wry>) {
     }
     panel.set_collection_behavior(overlay_behavior());
     panel.set_level(OVERLAY_LEVEL);
+    pin_still(panel);
+}
+
+/// Puts the panel in FlowShip's fixed Space (fixed_space.rs), so it holds
+/// still while the desktops slide instead of sliding with them. Main thread only.
+fn pin_still(panel: &PanelHandle<tauri::Wry>) {
+    super::fixed_space::pin(panel.as_panel().windowNumber(), OVERLAY_LEVEL);
 }
 
 /// The window server events after which an overlay could have been moved off
@@ -231,6 +238,8 @@ fn restore_layers() {
         if !drift.is_empty() {
             log::warn!("overlay {label}: {} had changed; it is above other apps again", drift.join(", "));
             apply_layer(&panel);
+        } else {
+            pin_still(&panel);
         }
     }
 }
@@ -245,7 +254,12 @@ pub(crate) fn make_overlay(window: &tauri::WebviewWindow, interactive: bool) -> 
 pub(crate) fn show_overlay(window: &tauri::WebviewWindow) -> Result<(), PlatformError> {
     let target = window.clone();
     run_on_main_detached(window, move || match existing_panel(&target) {
-        Some(panel) => panel.order_front_regardless(),
+        Some(panel) => {
+            panel.order_front_regardless();
+            // A window ordered out and in again is put back in the current
+            // Space; it goes back into the fixed one.
+            pin_still(&panel);
+        }
         None => order_native_window(&target, true),
     })
 }
@@ -283,6 +297,7 @@ pub(crate) fn set_overlay_typing(window: &tauri::WebviewWindow, on: bool) -> Res
         TYPING.store(true, std::sync::atomic::Ordering::SeqCst);
         panel.set_ignores_mouse_events(false);
         panel.order_front_regardless();
+        pin_still(&panel);
         panel.make_key_window();
         focus_webview(&target);
         Ok(())
@@ -305,6 +320,7 @@ pub(crate) fn give_back_typing(window: &tauri::WebviewWindow) -> Result<(), Plat
             // in the same pass of the run loop, so nothing flickers.
             panel.hide();
             panel.order_front_regardless();
+            pin_still(&panel);
         }
         Ok(())
     })

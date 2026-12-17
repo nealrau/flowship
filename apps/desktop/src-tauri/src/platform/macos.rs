@@ -20,6 +20,7 @@
 mod ax;
 mod context;
 mod ffi;
+mod fixed_space;
 mod insert;
 mod keys;
 mod layers;
