@@ -10,6 +10,10 @@
  *   microphone's level instead while Flow listens to the person during the
  *   task, and the Mac's own level while it listens to the Mac), the app Flow uses, and a short line under the camera on what it is
  *   doing, or why it is paused, or what the person just said to it.
+ * - A question waiting for the person (the approval queue's top card): the
+ *   card with its title and "Tab to allow · Esc to deny" in key caps; after
+ *   an answer, "Allowed" or "Denied" for a moment. Open, the panel has its
+ *   Allow and Deny buttons.
  * - Open (the pointer is on it): the panel, with what Flow is doing, the chat
  *   (the Agent conversation and the task's steps) and a field to type to Flow.
  *
@@ -38,6 +42,8 @@ import { ShapeMotion, type MotionReport } from './motion';
 import { cardLine, ownWork, pausedLine, workLine, workSentence, type ChatEntry, type NotchFeed, type NotchResult, type NotchTask } from './feed';
 import type { NotchDisplay } from './machine';
 import type { WebSource } from '@/bridge/areas/abilities';
+import type { ApprovalCard, ApprovalChoice } from '@/bridge/areas/ghost';
+import { KeyHint, keyWords } from '../key-hint';
 
 export interface NotchFieldProps {
   /** ask: a request to Flow. note: Tell Flow, while it works. off: another agent drives Flow. */
@@ -80,6 +86,10 @@ export interface NotchViewProps {
   display: NotchDisplay;
   /** The last task's end, while the card shows it. */
   result?: NotchResult | null;
+  /** How the person just answered a question, while the card says so. */
+  answered?: { text: 'Allowed' | 'Denied'; title: string } | null;
+  /** Answers the question on top of the approval queue (the open panel's Allow and Deny). */
+  onAnswer?: (card: ApprovalCard, choice: ApprovalChoice) => void;
   /** Opens FlowShip's settings (the panel's Settings). */
   onSettings: () => void;
   field: NotchFieldProps;
@@ -114,7 +124,7 @@ const NOTCH_VARS = {
 export function statusWord(activity: NotchActivity, feed: NotchFeed): string {
   if (activity === 'listening') return feed.bubble === 'processing' ? 'Writing' : 'Listening';
   if (activity === 'speaking') return 'Speaking';
-  if (activity === 'working') return feed.converse.paused ? 'Paused' : feed.wait.active ? 'Waiting' : 'Working';
+  if (activity === 'working') return feed.converse.paused ? 'Paused' : feed.wait.active || feed.question ? 'Waiting' : 'Working';
   return 'Ready';
 }
 
@@ -270,10 +280,16 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
     );
     right = app ? <PixelIcon name={appIconFor(appId, app)} title={app} /> : <PixelIcon name={feed.work.mode === 'ghost' ? 'mode-ghost' : 'agent'} />;
   }
+  // A question waiting for the person comes first on the card; then, for a moment, how they answered it.
+  const question = card && !result ? feed.question : null;
+  const answered = card && !result && !question ? (props.answered ?? null) : null;
+  if (question) left = <PixelIcon name="shield" title="Waiting for your OK" />;
+  else if (answered) left = <PixelIcon name={answered.text === 'Allowed' ? 'check' : 'cancel'} title={answered.text} />;
   const task = result ? feed.tasks.find((t) => t.planId === result.planId) : (feed.tasks.find((t) => t.planId === feed.work.planId) ?? feed.tasks.find((t) => t.status === 'running' || t.status === 'waiting'));
-  const title = result?.title ?? (feed.client ? `${feed.client} is using ${FLOW}` : (task?.title ?? `${FLOW} is working`));
+  const title = question?.title ?? answered?.title ?? result?.title ?? (feed.client ? `${feed.client} is using ${FLOW}` : (task?.title ?? `${FLOW} is working`));
   const words = result ? result.text : (cardLine(feed, props.now ?? Date.now()) ?? (task?.words?.trim() || workLine(feed)));
   const progress = !result && task && task.total > 0 ? Math.min(1, task.done / task.total) : null;
+  const chip = question ? 'Waiting' : answered ? answered.text : chipOf(task, result, feed);
   const fade = useFade('notch', shown, Boolean(reduced));
   const frozen = props.frozenOpacity;
   const drawn = shown || fade.present || frozen !== undefined;
@@ -300,13 +316,23 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
               {title}
             </span>
             <span className="shrink-0 border border-white/35 px-1.5 font-pixel text-[11px] leading-4 text-white/85" data-notch-chip>
-              {chipOf(task, result, feed)}
+              {chip}
             </span>
           </p>
-          <p role="status" className="truncate text-[12px] leading-4 text-white/70" data-notch-line>
-            <RichText key={result ? `r-${result.planId}` : 'work'} text={words} inline reveal={Boolean(result)} />
-          </p>
-          <ProgressBar value={progress} running={!result && drawn} reduced={reduced} />
+          {question ? (
+            <p role="status" className="flex min-w-0 items-center text-[12px] leading-4 text-white/70" data-notch-line data-notch-question={question.id}>
+              {question.keys ? <KeyHint card={question} white /> : <span className="truncate">Waiting for your OK at the top right</span>}
+            </p>
+          ) : answered ? (
+            <p role="status" className="truncate text-[12px] leading-4 text-white/70" data-notch-line data-notch-answered={answered.text}>
+              {answered.text === 'Allowed' ? `${FLOW} goes on.` : `${FLOW} will not do it.`}
+            </p>
+          ) : (
+            <p role="status" className="truncate text-[12px] leading-4 text-white/70" data-notch-line>
+              <RichText key={result ? `r-${result.planId}` : 'work'} text={words} inline reveal={Boolean(result)} />
+            </p>
+          )}
+          {!question && !answered && <ProgressBar value={progress} running={!result && drawn} reduced={reduced} />}
         </div>
       )}
     </div>
@@ -381,6 +407,7 @@ function Panel(props: NotchViewProps) {
         )}
       </div>
       <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2 px-4 pb-3" style={{ top: band + 6 }}>
+        {feed.question && <QuestionRow card={feed.question} waiting={feed.waiting} open={open} onAnswer={props.onAnswer} />}
         {working && (
           <div className="flex min-w-0 flex-col gap-1" data-notch-status>
             <p className="flex min-w-0 items-center gap-1.5 text-[13px] leading-5">
@@ -436,6 +463,34 @@ function Panel(props: NotchViewProps) {
             <NotchButton icon={converse.muted ? 'mic-off' : 'mic'} label={converse.muted ? `Let ${FLOW} hear you again` : `Stop ${FLOW} listening`} pressed={converse.muted} onClick={() => props.onMute?.(!converse.muted)} />
           )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** The question on top of the approval queue, in the open panel: what Flow asks, its keys, and Allow and Deny. */
+function QuestionRow({ card, waiting, open, onAnswer }: { card: ApprovalCard; waiting: number; open: boolean; onAnswer?: (card: ApprovalCard, choice: ApprovalChoice) => void }) {
+  const words = keyWords(card);
+  const cap = (w: string) => w[0]!.toUpperCase() + w.slice(1);
+  return (
+    <div className="flex shrink-0 flex-col gap-1.5" data-notch-question-row={card.id}>
+      <p className="flex min-w-0 items-center gap-1.5 text-[13px] leading-5">
+        <PixelIcon name="shield" className="shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{card.title}</span>
+        {waiting > 1 && <span className="shrink-0 font-pixel text-[11px] text-white/55">{waiting - 1} more</span>}
+      </p>
+      <div className="flex min-w-0 items-center gap-1.5">
+        {open && onAnswer && (
+          <>
+            <NotchButton icon="check" label={`${cap(words.allow)}: ${card.title}`} keys={card.keys === 'tab' ? 'Tab' : undefined} onClick={() => onAnswer(card, 'allow')}>
+              {cap(words.allow)}
+            </NotchButton>
+            <NotchButton icon="cancel" label={`${cap(words.deny)}: ${card.title}`} keys={card.keys ? 'Escape' : undefined} onClick={() => onAnswer(card, 'deny')}>
+              {cap(words.deny)}
+            </NotchButton>
+          </>
+        )}
+        <KeyHint card={card} white className="ml-1 text-white/60" />
       </div>
     </div>
   );

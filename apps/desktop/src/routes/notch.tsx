@@ -24,7 +24,7 @@ import { bridge, isNative } from '@/bridge';
 import { SAMPLE_NOTCH_SCREEN, type NotchDemo, type NotchScreen, type NotchSurface } from '@/bridge/areas/ghost';
 import { useReducedMotion } from '@ui/components/hooks';
 import { NotchController, type WorkNow } from '@/components/notch/controller';
-import { companionOf, emptyFeed, ownWork, reduce, signalsOf, type FeedEvent, type NotchFeed } from '@/components/notch/feed';
+import { answeredAt, companionOf, emptyFeed, ownWork, reduce, signalsOf, type FeedEvent, type NotchFeed } from '@/components/notch/feed';
 import { layoutFor, surfaceFrame, type NotchActivity, type NotchLayout } from '@/components/notch/geometry';
 import { RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from '@/components/notch/machine';
 import type { MotionReport } from '@/components/notch/motion';
@@ -79,6 +79,15 @@ function subscribe() {
     levels.listen = l;
   });
   bridge.on('notch-hint', (hint) => dispatch({ type: 'hint', hint }));
+  // The question on top of the approval queue (Tab allows, Esc denies), and how the person answered (src-tauri approvals.rs).
+  bridge.on('approvals', (cards) => dispatch({ type: 'approvals', cards }));
+  bridge.on('approval-answered', (answered) => dispatch({ type: 'answered', answered }));
+  if (isNative) {
+    void bridge.ghost
+      .approvals()
+      .then((cards) => dispatch({ type: 'approvals', cards }))
+      .catch(() => undefined);
+  }
   // Flow listening to the Mac's own sound (the hear tool, src-tauri agent/hear.rs).
   bridge.on('hear', (state) => dispatch({ type: 'hear', state }));
   bridge.on('hear-level', (l) => {
@@ -185,6 +194,8 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
   const now = useClockUntil(feed.result ? feed.result.at + RESULT_MS : null);
   // The Esc hint goes by itself after its moment.
   const hintNow = useClockUntil(feed.hint ? feed.hint.until : null);
+  // "Allowed" or "Denied" after a question, for a moment.
+  const answered = answeredAt(feed, useClockUntil(feed.answered ? feed.answered.until : null));
   // A quick hand-over (you stop talking, Flow answers) keeps the shape instead of collapsing between the two.
   const activity: NotchActivity = useSettled(activityOf(signalsOf(feed)));
   const result = resultShows(feed.result, now) && activity !== 'working' ? feed.result : null;
@@ -243,7 +254,7 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
 
   const bubble = demo?.bubble ?? false;
   const screen = surface.screen;
-  const display = displayOf(activity, open, result !== null);
+  const display = displayOf(activity, open, result !== null || answered !== null);
   // The card is the working shape; a result shows on it too.
   const shapeActivity: NotchActivity = display === 'card' ? 'working' : display === 'idle' ? 'idle' : activity;
   const target = layoutFor(screen, { activity: shapeActivity, open: display === 'open', bubble });
@@ -255,7 +266,7 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
     void bridge.ghost.companionState(companion.shown, companion.line).catch(() => undefined);
   }, [companion.shown, companion.line]);
   // Every change of what the notch shows goes to the log once, with its time (src-tauri notch.rs notch_trace).
-  const trace = `${display}${display === 'wings' ? ` (${activity})` : ''}${result ? (result.ok ? ' (result)' : ' (result, stopped)') : ''}`;
+  const trace = `${display}${display === 'wings' ? ` (${activity})` : ''}${result ? (result.ok ? ' (result)' : ' (result, stopped)') : ''}${feed.question ? ' (question)' : answered ? ` (${answered.text.toLowerCase()})` : ''}`;
   useEffect(() => {
     void bridge.ghost.notchTrace(trace).catch(() => undefined);
   }, [trace]);
@@ -312,6 +323,8 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
       warning={warning}
       display={display}
       result={result}
+      answered={answered}
+      onAnswer={(card, choice) => void bridge.ghost.answer(card.id, choice).catch(() => undefined)}
       onSettings={() => void bridge.ghost.notchSettings().catch(() => undefined)}
       reduced={reduced}
       onStop={() => {

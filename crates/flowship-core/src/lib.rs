@@ -4,6 +4,7 @@
 //! crate wraps these types for the UI boundary.
 
 pub mod agent;
+pub mod answer_keys;
 pub mod approvals;
 pub mod bindings;
 pub mod buddies;

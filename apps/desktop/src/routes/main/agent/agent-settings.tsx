@@ -44,6 +44,9 @@ export function useCodeKey(deps: unknown): ProviderKeyStatus | null | undefined 
   return keys === null ? undefined : (keys[0] ?? null);
 }
 
+export const ANSWER_KEYS_LABEL = `Answer ${FLOW}'s questions with Tab and Esc`;
+export const ANSWER_KEYS_LINE = `When ${FLOW} asks for your OK, Tab allows the question on top and Esc denies it, from any app, once it has been on screen for a moment. Payments and installs still need a click to allow.`;
+
 export const DRAW_LABEL = `${FLOW} can draw on the screen`;
 export const DRAW_LINE = `When you ask where something is or how to do something, ${FLOW} points at it with arrows, circles, numbers and short notes over your apps. They never take a click; Esc or Clear in the notch takes them away.`;
 export const WEB_LABEL = `${FLOW} can search the web`;
@@ -194,7 +197,7 @@ export function ModelsPage() {
 
 /** The four permission modes, each in a line, and the mode in use. Flow > Behavior has the same picker. */
 export function PermissionsPage() {
-  const { go } = useMain();
+  const { go, settings, updateSettings } = useMain();
   const permission = useAgentPermission();
   const lineId = useId();
   return (
@@ -223,6 +226,16 @@ export function PermissionsPage() {
             </li>
           ))}
         </ul>
+      </Panel>
+      <Panel tone="quiet" className="px-4 py-4">
+        <Switch
+          checked={settings?.ghost?.answerKeys ?? true}
+          disabled={!settings}
+          onCheckedChange={(answerKeys) => void updateSettings({ ghost: { ...ghostDefaults, ...settings?.ghost, answerKeys } })}
+          label={ANSWER_KEYS_LABEL}
+          description={ANSWER_KEYS_LINE}
+          data-setting="answer-keys"
+        />
       </Panel>
       <Note icon="lock">In every mode: {HARD_LIMITS}</Note>
       <p className="text-[13px] leading-5 text-ink-muted">

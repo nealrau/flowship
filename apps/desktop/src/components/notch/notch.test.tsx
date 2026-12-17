@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { SAMPLE_NOTCH_SCREEN, SAMPLE_PLAIN_SCREEN, type NotchScreen } from '@/bridge/areas/ghost';
+import { SAMPLE_NOTCH_SCREEN, SAMPLE_PLAIN_SCREEN, type ApprovalCard, type NotchScreen } from '@/bridge/areas/ghost';
 import type { AgentPlan } from '@/bridge/types';
 import { overlayParts } from '@/components/ghost-indicator';
 import { overlayScreen, overlaySurface } from '@/components/agent-overlay';
 import { demoFeed, voiceLevel } from '@/routes/notch';
 import { NotchController, type NotchPorts } from './controller';
 import { CLICK_AWAY_STEPS, onShape, runClickAwayCheck } from './click-away-check';
-import { cardLine, emptyFeed, hintAt, pausedLine, reduce, signalsOf, workLine, workSentence, type FeedEvent, type NotchFeed } from './feed';
+import { ANSWERED_MS, answeredAt, cardLine, emptyFeed, hintAt, pausedLine, reduce, signalsOf, workLine, workSentence, type FeedEvent, type NotchFeed } from './feed';
 import { BUBBLE_TOP, EDGE, IDLE_INSET, IDLE_LIP, OPEN_WIDTH, RADII, SLACK, WING, centreOf, holds, inside, layoutFor, outlineOf, outlinePath, outlinePolygon, surfaceFrame, variantOf, type NotchLayout, type Outline } from './geometry';
 import { GROW, SHRINK, ShapeMotion, WATCHDOG_MS, outlineAt, type MotionClock, type MotionReport } from './motion';
 import { CLOSE_DELAY_MS, HoverMachine, OPEN_DELAY_MS, RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from './machine';
@@ -1370,5 +1370,103 @@ describe('talking to Flow while it works (src-tauri converse.rs)', () => {
 
   it('hears the app events for it on the notch page', () => {
     for (const event of ["'converse'", "'listen-level'", "'notch-hint'"]) expect(routeSource).toContain(`bridge.on(${event}`);
+  });
+});
+
+describe('the notch while a question waits for the person', () => {
+  const ask = (over: Partial<ApprovalCard> = {}): ApprovalCard => ({
+    id: 'q1',
+    source: 'agent',
+    title: 'Press "Send" in Mail',
+    detail: 'Sending reaches other people.',
+    scope: 'task:p1',
+    choices: ['allow', 'deny', 'allowAll'],
+    expiresAt: 0,
+    keys: 'tab',
+    ...over,
+  });
+  const draw = (feed: NotchFeed, open: boolean, extra: { answered?: { text: 'Allowed' | 'Denied'; title: string } | null; onAnswer?: () => void } = {}) => {
+    const layout = layoutFor(MBP, { activity: 'working', open });
+    return renderToStaticMarkup(
+      <NotchView
+        layout={layout}
+        box={{ width: layout.frame.width, height: layout.frame.height }}
+        still
+        compact={layoutFor(MBP, { activity: 'working', open: false })}
+        panel={layoutFor(MBP, { activity: 'working', open: true })}
+        feed={feed}
+        activity={activityOf(signalsOf(feed))}
+        open={open}
+        micLevel={() => 0}
+        voiceLevel={() => 0}
+        onStop={() => {}}
+        onUseNow={() => {}}
+        onQuiet={() => {}}
+        onSettings={() => {}}
+        display={open ? 'open' : 'card'}
+        answered={extra.answered}
+        onAnswer={extra.onAnswer}
+        field={{ mode: 'ask', draft: '', onDraft: () => {}, onDown: () => {}, onSubmit: () => {}, onKeyDown: () => {}, onBlur: () => {} }}
+      />,
+    );
+  };
+
+  it('keeps the top card of the queue and how many wait, and brings the card up by itself', () => {
+    const waiting = run([{ type: 'approvals', cards: [ask(), ask({ id: 'q2', keys: undefined })] }]);
+    expect(waiting.question?.id).toBe('q1');
+    expect(waiting.waiting).toBe(2);
+    expect(activityOf(signalsOf(waiting))).toBe('working');
+    expect(statusWord('working', waiting)).toBe('Waiting');
+    const done = run([{ type: 'approvals', cards: [] }], waiting);
+    expect(done.question).toBeNull();
+    expect(activityOf(signalsOf(done))).toBe('idle');
+  });
+
+  it('shows the title with "Tab to allow · Esc to deny" in key caps, or "Click to allow" for a payment', () => {
+    const card = draw(run([{ type: 'approvals', cards: [ask()] }]), false);
+    expect(card).toContain('Press &quot;Send&quot; in Mail');
+    expect(card).toContain('aria-label="Tab to allow · Esc to deny"');
+    expect(card).toContain('data-key-hint="tab"');
+    expect(card).toContain('<kbd');
+    expect(card).toContain('>Waiting<');
+    expect(card).toContain('data-pixel-icon="shield"');
+    const buy = draw(run([{ type: 'approvals', cards: [ask({ title: 'Press "Buy now"', keys: 'click', choices: ['allow', 'deny'] })] }]), false);
+    expect(buy).toContain('aria-label="Click to allow · Esc to deny"');
+    // Keyboard answers turned off: no keys on the card, only where to answer.
+    const off = draw(run([{ type: 'approvals', cards: [ask({ keys: undefined })] }]), false);
+    expect(off).not.toContain('data-key-hint');
+    expect(off).toContain('Waiting for your OK at the top right');
+    // Smart parsing says what each key does in its own words.
+    const intent = draw(run([{ type: 'approvals', cards: [ask({ source: 'intent', title: 'Ask Flow to do this?', choices: ['allow', 'deny'] })] }]), false);
+    expect(intent).toContain('aria-label="Tab to ask Flow · Esc to type it"');
+  });
+
+  it('offers Allow and Deny in the open panel, marked with their keys', () => {
+    const open = draw(run([{ type: 'approvals', cards: [ask(), ask({ id: 'q2' })] }]), true, { onAnswer: () => {} });
+    expect(open).toContain('data-notch-question-row="q1"');
+    expect(open).toContain('aria-label="Allow: Press &quot;Send&quot; in Mail"');
+    expect(open).toContain('aria-keyshortcuts="Tab"');
+    expect(open).toContain('aria-label="Deny: Press &quot;Send&quot; in Mail"');
+    expect(open).toContain('aria-keyshortcuts="Escape"');
+    expect(open).toContain('1 more');
+  });
+
+  it('says "Allowed" or "Denied" for a moment after an answer', () => {
+    const answered = run([{ type: 'answered', answered: { answer: 'denied', title: 'Press "Send" in Mail' }, at: 1_000 }]);
+    expect(answeredAt(answered, 1_000)).toEqual({ text: 'Denied', title: 'Press "Send" in Mail' });
+    expect(answeredAt(answered, 1_000 + ANSWERED_MS)).toBeNull();
+    const card = draw(answered, false, { answered: { text: 'Denied', title: 'Press "Send" in Mail' } });
+    expect(card).toContain('data-notch-answered="Denied"');
+    expect(card).toContain('>Denied<');
+    expect(card).toContain('Flow will not do it.');
+    const allowed = draw(emptyFeed, false, { answered: { text: 'Allowed', title: 'Open Safari' } });
+    expect(allowed).toContain('>Allowed<');
+    expect(allowed).toContain('data-pixel-icon="check"');
+    // The answer's own moment never plays the result's tap (src-tauri notch.rs trace_haptic reads "(result").
+    expect(routeSource).toContain("` (${answered.text.toLowerCase()})`");
+  });
+
+  it('hears the queue and the answers on the notch page', () => {
+    for (const event of ["'approvals'", "'approval-answered'"]) expect(routeSource).toContain(`bridge.on(${event}`);
   });
 });

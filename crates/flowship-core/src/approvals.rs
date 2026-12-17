@@ -151,6 +151,11 @@ pub struct Request {
     pub scope: Scope,
     /// Offered in this order. Allow and Deny are always offered.
     pub choices: Vec<Choice>,
+    /// Allowing it must stay a deliberate click on its card: it spends money
+    /// or installs software (`permissions::always_waits`,
+    /// `ui_risk::always_asks`). Tab never allows it; Esc may still deny it
+    /// (`answer_keys`). Set by the asker from the step's own risk.
+    pub click_only: bool,
 }
 
 impl Request {
@@ -292,7 +297,7 @@ pub struct Pushed {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// "Always for <provider>" settles one request, as Allow; the asker keeps the answer itself.
@@ -309,7 +314,7 @@ mod tests {
         assert_eq!(q.push(req("c", "task-1"), 2).outcome, None, "nothing else in the task is allowed by it");
     }
 
-    fn req(id: &str, scope: &str) -> Request {
+    pub(crate) fn req(id: &str, scope: &str) -> Request {
         Request {
             id: id.into(),
             source: Source::Agent,
@@ -318,6 +323,7 @@ mod tests {
             app: Some("Mail".into()),
             scope: Scope::person(scope),
             choices: Request::choices(true),
+            click_only: false,
         }
     }
 

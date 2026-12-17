@@ -299,6 +299,11 @@ pub fn tap_allowed(haptic: Haptic, last: Option<Instant>, now: Instant) -> bool 
     !hover || last.is_none_or(|t| now.duration_since(t) >= HOVER_TAP_GAP)
 }
 
+/// The person allowed a request (a click or Tab): a short tap, when the setting is on.
+pub(crate) fn feel_allowed(app: &AppHandle) {
+    feel(app, Haptic::Allowed);
+}
+
 /// Plays a moment on the trackpad when the setting is on (Settings, Agent).
 fn feel(app: &AppHandle, haptic: Haptic) {
     let on = app.try_state::<crate::state::AppState>().is_none_or(|s| s.settings.get().ghost.haptics);

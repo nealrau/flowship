@@ -200,6 +200,7 @@ pub fn run() {
             agent::agent_undo,
             approvals::approvals_list,
             approvals::approvals_answer,
+            approvals::approvals_seen,
             approvals::approvals_fit,
             agent::ghost_use_app_now,
             notch::notch_surface,

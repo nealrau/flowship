@@ -109,8 +109,16 @@ where
                 if standing {
                     choices.push(Choice::AllowAlways);
                 }
-                let request =
-                    Request { id: crate::db::new_id(), source: Source::Disclosure, title, detail, app: None, scope: flowship_core::approvals::Scope::of(target.origin, target.scope), choices };
+                let request = Request {
+                    id: crate::db::new_id(),
+                    source: Source::Disclosure,
+                    title,
+                    detail,
+                    app: None,
+                    scope: flowship_core::approvals::Scope::of(target.origin, target.scope),
+                    choices,
+                    click_only: false,
+                };
                 // A timeout counts as a no: the task goes without the items.
                 let d = if ask(request).await == Outcome::Allowed { Decision::Allowed } else { Decision::Denied };
                 if standing {

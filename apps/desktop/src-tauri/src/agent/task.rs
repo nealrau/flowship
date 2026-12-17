@@ -3067,6 +3067,7 @@ mod tests {
                 app: None,
                 scope: Scope::person("heard-plan-b"),
                 choices: Request::choices(true),
+                click_only: false,
             };
             let (asked, _) = tokio::join!(queue.ask(own, Duration::from_secs(5)), async {
                 while queue.cards().is_empty() {

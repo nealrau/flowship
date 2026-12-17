@@ -52,6 +52,8 @@ use core_foundation::runloop::{
     CFRunLoopTimerInvalidate, CFRunLoopTimerRef, kCFRunLoopCommonModes, kCFRunLoopDefaultMode,
 };
 
+use flowship_core::answer_keys::{Answer, Front, Held, Key, Taken};
+
 use super::super::{KeyEvent, PlatformError, Trigger};
 use super::ffi::{self, CFMachPortRef, CGEventRef, CGEventTapProxy};
 
@@ -61,6 +63,7 @@ pub(crate) const SYNTHETIC_EVENT_TAG: i64 = 0x464C_5348_4950;
 
 /// macOS virtual keycodes (HIToolbox `Events.h`).
 pub(crate) mod keycode {
+    pub const TAB: u16 = 0x30;
     pub const SPACE: u16 = 0x31;
     pub const ESCAPE: u16 = 0x35;
     pub const RIGHT_COMMAND: u16 = 0x36;
@@ -83,6 +86,12 @@ static TRIGGER: AtomicU8 = AtomicU8::new(0);
 /// Second keys bound to a function (idea 1), one bit per key: `a`-`z` are bits 0-25, `0`-`9` bits 26-35.
 static BOUND: AtomicU64 = AtomicU64::new(0);
 static CAPTURE_ESCAPE: AtomicBool = AtomicBool::new(false);
+/// The approval queue's front request, for Tab and Esc answers (`set_answer_front`).
+static ANSWER_FRONT: Mutex<Option<Front>> = Mutex::new(None);
+/// The person talks or types to Flow: Tab and Esc are theirs (`set_answer_typing`).
+static ANSWER_TYPING: AtomicBool = AtomicBool::new(false);
+/// Held with Tab or Esc, these make a shortcut (Command-Tab, Shift-Tab, Option-Esc), never an answer.
+const ANSWER_MODIFIERS: u64 = ffi::kCGEventFlagMaskCommand | ffi::kCGEventFlagMaskControl | ffi::kCGEventFlagMaskAlternate | ffi::kCGEventFlagMaskShift | ffi::kCGEventFlagMaskSecondaryFn;
 static ACTIVE: Mutex<Option<ActiveTap>> = Mutex::new(None);
 
 /* ------------------------------------------------------------- public API */
@@ -265,6 +274,44 @@ pub(crate) fn key_identity(code: u16) -> Option<char> {
 
 pub(crate) fn set_capture_escape(on: bool) {
     CAPTURE_ESCAPE.store(on, Ordering::Relaxed);
+}
+
+pub(crate) fn set_answer_front(front: Option<Front>) {
+    *lock(&ANSWER_FRONT) = front;
+}
+
+pub(crate) fn set_answer_typing(on: bool) {
+    ANSWER_TYPING.store(on, Ordering::Relaxed);
+}
+
+/// The front request as the tap reads it: never waits for the lock (a setter
+/// holds it for a moment only); busy reads as nothing waiting, so the key passes.
+fn answer_front() -> Option<Front> {
+    match ANSWER_FRONT.try_lock() {
+        Ok(front) => *front,
+        Err(std::sync::TryLockError::Poisoned(p)) => *p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+/// Tab and Esc while a request waits in the approval queue
+/// (`flowship_core::answer_keys`). Some when the event is a Tab or Esc press
+/// or release the answer keys take; None hands the event on to the trigger
+/// machine (and so to Esc's other uses, then the app in front). Pure.
+pub(crate) fn answer_key(held: &mut Held, front: Option<Front>, typing: bool, raw: RawKey, flags: u64, now_ms: u64) -> Option<Taken> {
+    let key = |code: u16| match code {
+        keycode::TAB => Key::Tab,
+        keycode::ESCAPE => Key::Escape,
+        _ => Key::Other,
+    };
+    match raw {
+        RawKey::Down { code, repeat } if key(code) != Key::Other => {
+            let taken = held.down(front, typing, key(code), flags & ANSWER_MODIFIERS != 0, repeat, now_ms);
+            taken.swallow.then_some(taken)
+        }
+        RawKey::Up { code } if key(code) != Key::Other => held.up(key(code)).then_some(Taken { swallow: true, answer: None }),
+        _ => None,
+    }
 }
 
 fn current_trigger() -> Trigger {
@@ -598,6 +645,8 @@ struct TapContext {
     tx: Sender<KeyEvent>,
     port: Cell<CFMachPortRef>,
     machine: RefCell<KeyMachine>,
+    /// Tab and Esc presses the answer keys took, so their repeats and releases are taken too.
+    answers: RefCell<Held>,
     lost: Cell<bool>,
 }
 
@@ -663,7 +712,8 @@ impl TapContext {
 }
 
 fn run_tap_thread(tx: Sender<KeyEvent>, stop: Arc<AtomicBool>, ready: mpsc::Sender<Result<RunLoopHandle, PlatformError>>) {
-    let context = Box::into_raw(Box::new(TapContext { tx, port: Cell::new(ptr::null_mut()), machine: RefCell::new(KeyMachine::default()), lost: Cell::new(false) }));
+    let context =
+        Box::into_raw(Box::new(TapContext { tx, port: Cell::new(ptr::null_mut()), machine: RefCell::new(KeyMachine::default()), answers: RefCell::new(Held::default()), lost: Cell::new(false) }));
 
     // SAFETY: `tap_callback` matches `CGEventTapCallBack`; `context` stays
     // alive until after the tap is invalidated at the end of this function.
@@ -782,6 +832,20 @@ fn handle_tap_event(context: &TapContext, event_type: u32, event: CGEventRef) ->
                     RawKey::Flags { code, flags }
                 }
             };
+            // A request waiting in the approval queue: Tab allows it, Esc denies it, before anything else sees the key.
+            if let Ok(mut answers) = context.answers.try_borrow_mut() {
+                let flags = match raw {
+                    // SAFETY: as above.
+                    RawKey::Down { code: keycode::TAB | keycode::ESCAPE, .. } => unsafe { ffi::CGEventGetFlags(event) },
+                    _ => 0,
+                };
+                if let Some(taken) = answer_key(&mut answers, answer_front(), ANSWER_TYPING.load(Ordering::Relaxed), raw, flags, super::super::clock_ms()) {
+                    if let Some((ticket, answer)) = taken.answer {
+                        let _ = context.tx.send(KeyEvent::Answer { ticket, allow: answer == Answer::Allow });
+                    }
+                    return taken.swallow;
+                }
+            }
             let Ok(mut machine) = context.machine.try_borrow_mut() else {
                 return false;
             };
@@ -1111,6 +1175,39 @@ mod tests {
         // The matching key-up is swallowed even if capture was turned off meanwhile.
         assert!(m.handle(Trigger::Fn, false, up(keycode::ESCAPE)).swallow);
         assert!(!m.handle(Trigger::Fn, false, up(keycode::ESCAPE)).swallow);
+    }
+
+    #[test]
+    fn answer_keys_take_tab_and_esc_only_for_a_waiting_request() {
+        use flowship_core::answer_keys::{Front, GUARD_MS, Keyboard};
+        let front = Some(Front { ticket: 3, since_ms: 1_000, keyboard: Keyboard::Tab });
+        let late = 1_000 + GUARD_MS;
+        let mut held = Held::default();
+        // Tab past the guard: taken and answered once; its release is taken too, so the app never sees half a key.
+        let taken = answer_key(&mut held, front, false, down(keycode::TAB), 0, late).expect("taken");
+        assert_eq!(taken, Taken { swallow: true, answer: Some((3, Answer::Allow)) });
+        assert_eq!(answer_key(&mut held, front, false, up(keycode::TAB), 0, late), Some(Taken { swallow: true, answer: None }));
+        // Esc denies.
+        assert_eq!(answer_key(&mut held, front, false, down(keycode::ESCAPE), 0, late).and_then(|t| t.answer), Some((3, Answer::Deny)));
+        assert!(answer_key(&mut held, front, false, up(keycode::ESCAPE), 0, late).is_some());
+        // Passed on to the trigger machine (and the app in front): inside the guard, with a modifier, while typing to Flow, nothing waiting, any other key.
+        assert_eq!(answer_key(&mut held, front, false, down(keycode::TAB), 0, 1_100), None);
+        assert_eq!(answer_key(&mut held, front, false, up(keycode::TAB), 0, 1_100), None);
+        assert_eq!(answer_key(&mut held, front, false, down(keycode::TAB), ffi::kCGEventFlagMaskCommand, late), None, "Command-Tab still switches apps");
+        assert_eq!(answer_key(&mut held, front, false, down(keycode::TAB), ffi::kCGEventFlagMaskShift, late), None, "Shift-Tab still moves back");
+        assert_eq!(answer_key(&mut held, front, false, down(keycode::ESCAPE), ffi::kCGEventFlagMaskAlternate, late), None);
+        assert_eq!(answer_key(&mut held, front, true, down(keycode::ESCAPE), 0, late), None, "the note box gets its Esc");
+        assert_eq!(answer_key(&mut held, None, false, down(keycode::TAB), 0, late), None);
+        assert_eq!(answer_key(&mut held, front, false, down(keycode::SPACE), 0, late), None);
+        assert_eq!(answer_key(&mut held, front, false, flags(keycode::CONTROL, ffi::kCGEventFlagMaskControl), 0, late), None);
+        // A payment or an install: Tab passes, Esc still denies.
+        let click = Some(Front { ticket: 4, since_ms: 1_000, keyboard: Keyboard::ClickOnly });
+        assert_eq!(answer_key(&mut held, click, false, down(keycode::TAB), 0, late), None);
+        assert_eq!(answer_key(&mut held, click, false, down(keycode::ESCAPE), 0, late).and_then(|t| t.answer), Some((4, Answer::Deny)));
+        // An Esc the answer keys passed on still reaches the machine, which captures it for a running task as before.
+        let mut m = KeyMachine::default();
+        assert_eq!(answer_key(&mut held, None, false, down(keycode::ESCAPE), 0, late), None);
+        assert_eq!(m.handle(Trigger::Fn, true, down(keycode::ESCAPE)).reported(), vec![KeyEvent::Escape]);
     }
 
     #[test]

@@ -80,6 +80,15 @@ const PLATFORM: &[Row] = &[
     not_needed("accessibility_checks", "Windows has no Accessibility grant: the key hook and UI Automation need no permission, so there is nothing to log while waiting for one."),
     done("set_trigger", "src/platform/windows/keys.rs", "set_trigger"),
     done("set_capture_escape", "src/platform/windows/keys.rs", "set_capture_escape"),
+    not_yet(
+        "set_answer_front",
+        "Tab and Esc answering the approval queue's top card is built on the Mac key tap only; on Windows the queue is answered by clicking its buttons. It waits for the WH_KEYBOARD_LL hook (windows/keys.rs, chords.rs) to read the front request and swallow Tab and Esc after the same guard (flowship_core::answer_keys).",
+    ),
+    not_yet(
+        "set_answer_typing",
+        "Goes with set_answer_front: while dictation records or the person types to Flow, Tab and Esc stay theirs. It waits for the same WH_KEYBOARD_LL hook work as keyboard answers on Windows.",
+    ),
+    done("clock_ms", "src/platform/mod.rs", "clock_ms"),
     done("capture_context", "src/platform/windows/context.rs", "capture_context"),
     done("read_focused_text", "src/platform/windows/context.rs", "read_focused_text"),
     done("frontmost_app", "src/platform/windows/context.rs", "frontmost_app"),

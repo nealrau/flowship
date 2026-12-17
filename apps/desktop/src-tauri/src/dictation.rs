@@ -330,6 +330,11 @@ impl Runtime {
                 }
                 crate::escape::Route::Ignore => return,
             },
+            // Tab or Esc answered the approval queue's front request (the key was taken at the tap; escape.rs has the order).
+            KeyEvent::Answer { ticket, allow } => {
+                crate::approvals::answer_key(&self.app, ticket, allow);
+                return;
+            }
             KeyEvent::ListenerLost => {
                 log::warn!("the key listener stopped");
                 if let Some(state) = self.app.try_state::<AppState>() {

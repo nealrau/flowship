@@ -221,6 +221,9 @@ pub(crate) fn apply_side_effects(app: &AppHandle, state: &AppState, previous: &S
         crate::listen::settings_changed(app);
     }
     crate::device::settings_changed(app, previous, next);
+    if previous.ghost.answer_keys != next.ghost.answer_keys {
+        crate::approvals::answer_keys_changed(app);
+    }
 }
 
 /// Registers or removes the login item.
