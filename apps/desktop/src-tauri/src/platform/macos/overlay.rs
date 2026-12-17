@@ -359,8 +359,9 @@ pub(crate) fn on_resign_key(window: &tauri::WebviewWindow, callback: Box<dyn Fn(
 /// on a ProMotion screen). WebKit holds pages in apps near 60 by default, so
 /// Flow's cursor glided at about 64 frames a second on the owner's MacBook Pro
 /// (`flowship --motion-test`, 2026-12-17: every gap 2.16 frames at 120 Hz).
-/// The switch is WKPreferences' `_preferPageRenderingUpdatesNear60FPSEnabled`;
-/// where a WebKit lacks it, nothing changes and the page keeps 60.
+/// The switch is WebKit's feature PreferPageRenderingUpdatesNear60FPSEnabled,
+/// turned off through `-[WKPreferences _setEnabled:forFeature:]`; where a
+/// WebKit lacks it, nothing changes and the page keeps 60.
 fn full_frame_rate(window: &tauri::WebviewWindow) {
     let label = window.label().to_string();
     let _ = window.with_webview(move |webview| {
@@ -381,14 +382,40 @@ fn full_frame_rate(window: &tauri::WebviewWindow) {
             if prefs.is_null() {
                 return;
             }
-            let setter = objc2::sel!(_setPreferPageRenderingUpdatesNear60FPSEnabled:);
-            let has: bool = msg_send![&*prefs, respondsToSelector: setter];
-            if has {
-                let _: () = msg_send![&*prefs, _setPreferPageRenderingUpdatesNear60FPSEnabled: false];
-                log::info!("overlay {label}: draws at the display's full frame rate");
-            } else {
+            // WebKit lists its switchable features (_WKFeature) on +[WKPreferences _features];
+            // the one that holds pages near 60 is keyed PreferPageRenderingUpdatesNear60FPSEnabled.
+            let Some(class) = AnyClass::get(c"WKPreferences") else { return };
+            let list_sel = objc2::sel!(_features);
+            let set_sel = objc2::sel!(_setEnabled:forFeature:);
+            let can_list: bool = msg_send![class, respondsToSelector: list_sel];
+            let can_set: bool = msg_send![&*prefs, respondsToSelector: set_sel];
+            if !can_list || !can_set {
                 log::info!("overlay {label}: this WebKit keeps pages near 60 frames a second");
+                return;
             }
+            let features: *mut AnyObject = msg_send![class, _features];
+            if features.is_null() {
+                return;
+            }
+            let count: usize = msg_send![&*features, count];
+            let wanted = NSString::from_str("PreferPageRenderingUpdatesNear60FPSEnabled");
+            for i in 0..count {
+                let feature: *mut AnyObject = msg_send![&*features, objectAtIndex: i];
+                if feature.is_null() {
+                    continue;
+                }
+                let key: *mut AnyObject = msg_send![&*feature, key];
+                if key.is_null() {
+                    continue;
+                }
+                let same: bool = msg_send![&*key, isEqualToString: &*wanted];
+                if same {
+                    let _: () = msg_send![&*prefs, _setEnabled: false, forFeature: &*feature];
+                    log::info!("overlay {label}: draws at the display's full frame rate");
+                    return;
+                }
+            }
+            log::info!("overlay {label}: this WebKit keeps pages near 60 frames a second");
         }
     });
 }
