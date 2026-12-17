@@ -16,6 +16,7 @@ import { buddyDefaults, buddyMock } from './areas/buddies';
 import { converseMock } from './areas/converse';
 import { deviceDefaults, deviceMock } from './areas/device';
 import { ghostDefaults, ghostMock } from './areas/ghost';
+import { hearDefaults } from './areas/hear';
 import { planDefaults, planMock } from './areas/plan';
 import { privacyDefaults, privacyMock } from './areas/privacy';
 import { providerDefaults, providerMock } from './areas/providers';
@@ -132,6 +133,7 @@ let settings: Settings = {
   device: deviceDefaults,
   privacy: privacyDefaults,
   browser: browserDefaults,
+  hear: hearDefaults,
   updates: updateDefaults,
   voices: voiceDefaults,
 };

@@ -24,6 +24,7 @@
 mod actionlog;
 pub mod buddies;
 mod files;
+pub mod hear;
 mod music;
 pub mod obvious;
 mod overlay;

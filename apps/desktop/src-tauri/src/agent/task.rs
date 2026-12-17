@@ -14,8 +14,9 @@
 //! runs, and the hard limits (passwords, terminals, spending without an OK)
 //! hold in every mode. Esc and Stop end the task between actions.
 //!
-//! What leaves the Mac: the request, and what Flow reads or sees on screen
-//! while the task runs, sent to Anthropic with the user's key. Nothing else.
+//! What leaves the Mac: the request, what Flow reads or sees on screen while
+//! the task runs, and the short text of what it hears the Mac play (`hear`,
+//! never the sound itself), sent to Anthropic with the user's key. Nothing else.
 //!
 //! Progress goes to the window as `agent-task` events, so the user sees Flow
 //! work: what it is doing and why (its working for each problem), each action
@@ -520,6 +521,7 @@ fn screen_tool_specs() -> Vec<ToolSpec> {
             "See a picture of one element (by id) or the whole window, with the text found in it. For graphs, diagrams, images, sheet music, and drawings.",
             json!({ "type": "object", "properties": { "id": id, "app": app } }),
         ),
+        super::hear::spec(),
         spec(
             "wait_for_user",
             "Wait for the user's next note: when they ask you to wait or hold on, or when they must do something first (sign in, pick an option). Returns when a note comes, or after `minutes`.",
@@ -1273,6 +1275,39 @@ impl Run {
                         // The model hears the error; the Agent screen shows the words meant for a person.
                         let (said, shown) = failure(&e);
                         self.end_step(&step, "Looking closely", "failed", Some(shown));
+                        (text(said), true)
+                    }
+                }
+            }
+            // Listening to what the Mac plays (agent/hear.rs); `then` presses an element just after listening starts.
+            "hear" => {
+                let ask = super::hear::Ask::parse(&input);
+                let step = self.step(super::hear::STEP);
+                let listening = match super::hear::Listening::begin(&self.app, &ask).await {
+                    Ok(l) => l,
+                    Err(said) => {
+                        self.end_step(&step, super::hear::STEP, "failed", Some(said.clone()));
+                        return (text(said), true);
+                    }
+                };
+                let mut from = 0.0;
+                if let Some(element) = ask.then.clone() {
+                    let (out, err) = self.act_then(Act::Press { element, action: "press".into() }, "Pressing a control".into(), false).await;
+                    if err {
+                        listening.cancel().await;
+                        self.end_step(&step, super::hear::STEP, "failed", Some(out.clone()));
+                        return (text(out), true);
+                    }
+                    from = super::hear::kept_from(listening.elapsed());
+                }
+                let _timed = Timed::acting(&self.timing);
+                match listening.end(&ask, from, ask.then.is_some(), &self.stop).await {
+                    Ok(heard) => {
+                        self.end_step(&step, "Listened to the Mac", "done", None);
+                        (text(heard), false)
+                    }
+                    Err(said) => {
+                        self.end_step(&step, super::hear::STEP, "failed", Some(said.clone()));
                         (text(said), true)
                     }
                 }

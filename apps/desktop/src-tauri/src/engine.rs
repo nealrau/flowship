@@ -455,7 +455,7 @@ async fn stderr_loop(stderr: ChildStderr) {
 
 /// Finds the engine: `FLOWSHIP_ENGINE_PATH`, then next to the app executable
 /// (where Tauri places `externalBin` sidecars), then the dev build output.
-fn resolve_binary() -> Option<PathBuf> {
+pub(crate) fn resolve_binary() -> Option<PathBuf> {
     if !cfg!(target_os = "macos") {
         return None;
     }

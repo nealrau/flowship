@@ -10,6 +10,7 @@ import type { BuddyBridge, BuddyEvents, BuddySettings } from './areas/buddies';
 import type { ConverseBridge, ConverseEvents } from './areas/converse';
 import type { DeviceBridge, DeviceEvents, DeviceSettings } from './areas/device';
 import type { GhostBridge, GhostEvents, GhostSettings } from './areas/ghost';
+import type { HearEvents, HearSettings } from './areas/hear';
 import type { PlanBridge, PlanEvents, PlanSettings } from './areas/plan';
 import type { PrivacyBridge, PrivacyEvents, PrivacySettings } from './areas/privacy';
 import type { ProviderBridge, ProviderEvents, ProviderSettings } from './areas/providers';
@@ -238,6 +239,8 @@ export interface Settings {
   device: DeviceSettings;
   privacy: PrivacySettings;
   browser: BrowserSettings;
+  /** Flow hearing the Mac's own sound during a task (bridge/areas/hear.ts). */
+  hear: HearSettings;
   updates: UpdateSettings;
   /** How each of Flow's voices is tuned: pace, pitch, expressiveness and volume (bridge/areas/voices.ts). */
   voices: VoiceSettings;
@@ -586,7 +589,7 @@ export type AgentTaskEvent =
 
 /* ---------- Events pushed from native ---------- */
 
-export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents, ConverseEvents {
+export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents, ConverseEvents, HearEvents {
   bubble: BubbleSnapshot;
   /** The popup's own snapshot, with the live transcript's stages; only the popup listens (the others get "bubble" without them). */
   'bubble-popup': BubbleSnapshot;

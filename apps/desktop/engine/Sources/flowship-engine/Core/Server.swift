@@ -120,6 +120,12 @@ final class Server: Sendable {
             return ScreenLook.requestPermission()
         case "screen.look":
             return try await ScreenLook.look(p)
+        case "hear.start":
+            return try await SystemAudio.start(p)
+        case "hear.finish":
+            return try await SystemAudio.finish(p)
+        case "hear.cancel":
+            return try await SystemAudio.cancel(p)
         case "voice.list":
             return VoiceOutput.shared.voices()
         case "voice.speak":

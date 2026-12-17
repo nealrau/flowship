@@ -28,6 +28,7 @@ pub mod prompt;
 pub mod providers;
 pub mod refusal;
 pub mod smart;
+pub mod sound;
 pub mod spoken;
 pub mod streak;
 pub mod task;

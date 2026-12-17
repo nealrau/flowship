@@ -12,6 +12,7 @@
 import type { AgentPlan, AgentTaskEvent, AgentVisual, AgentWorking, BubbleState, SpeechState } from '@/bridge/types';
 import type { GhostApp, GhostWait } from '@/bridge/areas/ghost';
 import { converseIdle, type ConverseState, type NotchHint } from '@/bridge/areas/converse';
+import type { HearState } from '@/bridge/areas/hear';
 import { indicatorText } from '@/components/ghost-indicator';
 import { FLOW } from '@/routes/main/agent/flow';
 import type { NotchSignals } from './machine';
@@ -77,6 +78,8 @@ export interface NotchFeed {
   result: NotchResult | null;
   /** Flow listening to the person during a task, and pausing for them (src-tauri converse.rs). */
   converse: ConverseState;
+  /** Flow listening to the Mac's own sound right now (the `hear` tool, src-tauri agent/hear.rs). */
+  hearing: boolean;
   /** A short line for a moment ("Press Esc again to stop"), and until when (milliseconds since 1970). */
   hint: { text: string; until: number } | null;
   seq: number;
@@ -95,6 +98,7 @@ export const emptyFeed: NotchFeed = {
   tasks: [],
   result: null,
   converse: converseIdle,
+  hearing: false,
   hint: null,
   seq: 0,
 };
@@ -112,6 +116,7 @@ export type FeedEvent = (
   /** The person typed a request or a note here. */
   | { type: 'asked'; text: string; note: boolean }
   | { type: 'converse'; state: ConverseState }
+  | { type: 'hear'; state: HearState }
   | { type: 'hint'; hint: NotchHint }
 ) & { at?: number };
 
@@ -304,6 +309,8 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
     }
     case 'converse':
       return { ...feed, converse: event.state, seq };
+    case 'hear':
+      return { ...feed, hearing: event.state.on, seq };
     case 'hint':
       return { ...feed, hint: { text: event.hint.text, until: (event.at ?? Date.now()) + event.hint.ms }, seq };
     case 'asked': {
@@ -327,12 +334,16 @@ export function pausedLine(feed: NotchFeed): string | null {
   return null;
 }
 
-/** What the card's line says first: a hint, then a pause, then the person's own words, else null (Flow's words). */
+/** What the card's line says while Flow listens to the Mac's own sound. */
+export const HEARING_LINE = 'Listening to the Mac';
+
+/** What the card's line says first: a hint, then a pause, then Flow listening to the Mac, then the person's own words, else null (Flow's words). */
 export function cardLine(feed: NotchFeed, now: number): string | null {
   const hint = hintAt(feed, now);
   if (hint) return hint;
   const paused = pausedLine(feed);
   if (paused) return paused;
+  if (feed.hearing) return HEARING_LINE;
   if (feed.converse.heard) return `You: ${feed.converse.heard}`;
   return null;
 }

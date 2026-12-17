@@ -65,6 +65,10 @@ pub fn run() {
     if let Some(code) = fade_test::from_args(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
     }
+    // `--hear-test`: play two known tones while listening to the Mac, print what `hear` reports, and exit.
+    if let Some(code) = agent::hear::test_from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let paths = paths::Paths::detect();
     if let Err(e) = paths.ensure() {
         eprintln!("FlowShip could not create its folders: {e}");

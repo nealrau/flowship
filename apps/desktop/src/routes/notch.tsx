@@ -41,7 +41,7 @@ const feedStore = createStore<NotchFeed>(emptyFeed);
 const dispatch = (event: FeedEvent) => feedStore.set((feed) => reduce(feed, { ...event, at: event.at ?? Date.now() }));
 
 /** Levels change about 30 times a second: kept outside React, read by the meters as they draw. */
-const levels = { mic: 0, voice: 0, voiceAt: 0, word: 0, listen: 0 };
+const levels = { mic: 0, voice: 0, voiceAt: 0, word: 0, listen: 0, hear: 0 };
 
 /** Flow's voice level: the voice's own when it sends one, else a lift on each spoken word. */
 export function voiceLevel(now: number, l: { voice: number; voiceAt: number; word: number }): number {
@@ -79,6 +79,11 @@ function subscribe() {
     levels.listen = l;
   });
   bridge.on('notch-hint', (hint) => dispatch({ type: 'hint', hint }));
+  // Flow listening to the Mac's own sound (the hear tool, src-tauri agent/hear.rs).
+  bridge.on('hear', (state) => dispatch({ type: 'hear', state }));
+  bridge.on('hear-level', (l) => {
+    levels.hear = l;
+  });
   void bridge.converse
     .state()
     .then((state) => dispatch({ type: 'converse', state }))
@@ -311,6 +316,7 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
       onUseNow={() => void bridge.ghost.useAppNow(feed.wait.planId ?? '').catch(() => undefined)}
       onQuiet={() => void bridge.voice.stop().catch(() => undefined)}
       listenLevel={() => levels.listen}
+      hearLevel={() => levels.hear}
       onResume={() => void bridge.converse.resume().catch(() => undefined)}
       onMute={(muted) => void bridge.converse.mute(muted).catch(() => undefined)}
       now={hintNow}
