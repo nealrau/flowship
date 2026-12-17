@@ -495,7 +495,10 @@ pub fn screen_task_plan(request: &str, goal: &str, model: &str, id: String, crea
             request: request.into(),
             summary: request.into(),
             reasoning: Some("Flow reads your open apps and tabs as text, acts one step at a time, and checks each result. Each action asks for your OK where your permission mode says so.".into()),
-            reply: Some("On it. I'll work in your open apps and show each step.".into()),
+            // Nothing said before the work starts (owner, 2026-12-17: no "Got it, I'll work in
+            // your open app"): Flow's first words are what it does. Empty, not None, so the
+            // runtime does not fall back to reading the request back either.
+            reply: Some(String::new()),
             steps: vec![step],
             model: model.into(),
             created_at,
@@ -595,6 +598,12 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_task_starts_without_an_opener() {
+        let built = screen_task_plan("Do my homework", "Do my homework", "Claude", "p1".into(), "2026-12-17T10:00:00.000Z".into());
+        assert_eq!(built.plan.reply.as_deref(), Some(""), "no \"On it\" or \"Got it\" before the work");
+    }
+
+    #[test]
     fn plan_schema_rejected_or_declined_planning_is_said_plainly() {
         // The body Anthropic sends with a 400 for a schema too complex to compile, read as the app reads it.
         let recorded = r#"{"type":"error","error":{"type":"invalid_request_error","message":"Schema is too complex for compilation."},"request_id":"req_1"}"#;
@@ -603,7 +612,7 @@ mod tests {
         note_remote_failure(&mut built, &why);
         let reply = built.plan.reply.unwrap();
         assert!(reply.starts_with("Planning with your key did not work: Anthropic did not accept the request (Schema is too complex for compilation.). I went on another way."), "{reply}");
-        assert!(reply.ends_with("On it. I'll work in your open apps and show each step."));
+        assert!(reply.ends_with("I went on another way."), "{reply}");
         // With no other way to go on, the error the user sees still starts with that line.
         let ended = with_remote_failure("Add an API key in Code, Key and folder.", Some(&why));
         assert!(ended.starts_with("Planning with your key did not work: Anthropic did not accept the request") && ended.ends_with("Add an API key in Code, Key and folder."));

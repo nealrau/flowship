@@ -28,6 +28,7 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ### Changed
 
+- Flow gets on with it. A task no longer starts with "On it. I'll work in your open apps", and Flow is told never to hand you a step it can take itself or open with "Got it" or "Sure": its first words are what it is doing.
 - Esc stops a task when you press it twice within a second. The first press quiets Flow's voice and the notch says "Press Esc again to stop", so a stray Esc meant for your app never ends a task. While Flow only speaks, one Esc still stops it, and Esc still cancels a dictation and closes the note field. The Stop button on the notch is unchanged.
 - On a Mac, FlowShip stays on top of everything: the notch, Flow's ring and cursor, Flow beside the pointer, the dictation popup and the approval queue now sit above full-screen apps, the Dock, the menu bar and other apps' floating panels, on every Space. macOS 27's own menu bar window could cover the notch before. The screen saver and the lock screen still cover FlowShip, and nothing takes focus from your app.
 - On a Mac, the banner under the top edge in Watch mode and Ghost mode's indicator are now part of the notch, so there is one thing at the top of the screen. Tell Flow is the notch's field while Flow works. Windows keeps the banner and the indicator for now.

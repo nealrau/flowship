@@ -96,6 +96,8 @@ const PLATFORM: &[Row] = &[
     done("make_overlay", "src/platform/windows/overlay.rs", "make_overlay"),
     done("show_overlay", "src/platform/windows/overlay.rs", "show_overlay"),
     done("hide_overlay", "src/platform/windows/overlay.rs", "hide_overlay"),
+    not_needed("haptic_taps", "The tap shapes are plain data, the same on every system; only playing them is per system (haptic)."),
+    not_needed("haptic", "Windows precision touchpads have no haptic feedback API for apps; the notch's taps are a Mac Force Touch trackpad feature, and the call does nothing on Windows."),
     not_needed("main_screen_notch", "PC displays have no camera notch; the indicator sits at the top centre of the work area instead (indicator_position)."),
     done("set_overlay_interactive", "src/platform/windows/overlay.rs", "set_overlay_interactive"),
     not_yet(
