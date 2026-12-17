@@ -393,6 +393,17 @@ pub fn data_map(database: &str, audio: &str) -> Vec<DataSource> {
             note: "A search goes to DuckDuckGo (html.duckduckgo.com, or lite.duckduckgo.com when that cannot be reached), or with your Anthropic key to Anthropic's own web search; a page Flow reads is fetched from its own site. Turn it off in Settings, Agent.".into(),
         },
         DataSource {
+            id: "mac-sound",
+            name: "Mac sound",
+            reads: "What your Mac plays (its sound output, not the microphone), for a few seconds when a task needs to hear something, such as a note or a video's speech. Never FlowShip's own sounds.",
+            kept: "Not kept: held in memory while Flow listens, turned into a short text on this device, then dropped".into(),
+            leaves: Leaves::WithYourTask,
+            note: format!(
+                "Never the sound itself. A task on a cloud model sends the short text of what Flow heard (notes, words, sounds) to your key's provider, or on Premium {}.",
+                crate::brand::premium_route_words()
+            ),
+        },
+        DataSource {
             id: "keys",
             name: "API keys",
             reads: "The keys you paste in Code.",
@@ -712,7 +723,7 @@ mod tests {
         for source in crate::knowledge::Source::SCANS.iter().chain([crate::knowledge::Source::Dictation, crate::knowledge::Source::Tasks].iter()) {
             assert!(ids.contains(&source.id()), "the data map lists {}", source.id());
         }
-        for id in ["interview", "history", "recordings", "wake", "screen", "keys", "front"] {
+        for id in ["interview", "history", "recordings", "wake", "screen", "mac-sound", "keys", "front"] {
             assert!(ids.contains(&id), "{id}");
         }
         for s in &map {
@@ -724,10 +735,20 @@ mod tests {
         let json = serde_json::to_value(&map[0]).unwrap();
         assert_eq!(json["leaves"], "asks-first");
         // L51: what a task sends on Premium names every company on every route (brand.json).
-        for id in ["screen", "front"] {
+        for id in ["screen", "front", "mac-sound"] {
             let note = &map.iter().find(|s| s.id == id).unwrap().note;
             assert!(note.contains("on Premium through FlowShip's service to Anthropic (directly or through OpenRouter) or to OpenAI"), "{id}: {note}");
         }
+    }
+
+    #[test]
+    fn the_macs_sound_is_never_kept_and_only_its_text_leaves() {
+        let map = data_map("/db/flowship.sqlite", "/cache/audio");
+        let sound = map.iter().find(|s| s.id == "mac-sound").expect("the Mac's sound is on the data map");
+        assert!(sound.reads.contains("not the microphone"));
+        assert!(sound.kept.starts_with("Not kept") && !sound.kept.contains("/cache/audio"), "never written to disk: {}", sound.kept);
+        assert_eq!(sound.leaves, Leaves::WithYourTask);
+        assert!(sound.note.starts_with("Never the sound itself"), "{}", sound.note);
     }
 
     #[test]

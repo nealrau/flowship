@@ -19,6 +19,9 @@ enum CLI {
                                             Render the Mac voice to a WAV file without playing it, as
                                             voice.speak would say it. --any-voice lets a compact voice
                                             stand in when no Enhanced or Premium voice is installed.
+          flowship-engine tones <hz> [<hz> ...] [--seconds 0.5] [--gap 0.4] [--volume 0.12]
+                                            Play sine tones through the speakers with AVAudioEngine, one
+                                            after another, for `flowship --hear-test`.
           flowship-engine --version
 
         Feeding: by default audio is fed as fast as possible and latency covers the whole
@@ -55,9 +58,31 @@ enum CLI {
             return sounds(Arguments(rest))
         case "voice":
             return await voice(Arguments(rest))
+        case "tones":
+            return await tones(Arguments(rest))
         default:
             printError("unknown command \"\(command)\"\n\n\(usage)")
             return 2
+        }
+    }
+
+    // MARK: tones
+
+    private static func tones(_ a: Arguments) async -> Int32 {
+        let hz = a.positional.compactMap(Double.init).filter { $0 >= 20 && $0 <= 8000 }
+        guard !hz.isEmpty else {
+            printError("tones needs one or more frequencies in Hz")
+            return 2
+        }
+        let seconds = min(5, max(0.1, Double(a.value("seconds") ?? "") ?? 0.5))
+        let gap = min(5, max(0, Double(a.value("gap") ?? "") ?? 0.4))
+        let volume = min(0.5, max(0.01, Double(a.value("volume") ?? "") ?? 0.12))
+        do {
+            try await TestTones.play(hz: hz, seconds: seconds, gap: gap, volume: volume)
+            return 0
+        } catch {
+            printError("\(error)")
+            return 1
         }
     }
 
@@ -301,7 +326,7 @@ struct Arguments {
     private(set) var positional: [String] = []
     private var values: [String: String] = [:]
     private var flags: Set<String> = []
-    private static let valued: Set<String> = ["locale", "context", "transcriber", "tone", "names", "app", "instructions", "timeout", "rate", "pitch", "volume"]
+    private static let valued: Set<String> = ["locale", "context", "transcriber", "tone", "names", "app", "instructions", "timeout", "rate", "pitch", "volume", "seconds", "gap"]
 
     init(_ args: [String]) {
         var i = 0

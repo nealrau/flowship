@@ -266,6 +266,22 @@ Result: `{ running, changed }`; `changed` is true when the stream started or mov
 
 `screen.liveStop`: no params. Stops the stream and drops its frame. Result: `{ running: false }`.
 
+### hear.start, hear.finish, hear.cancel
+
+Flow's `hear` tool: the Mac's sound output, captured with ScreenCaptureKit (audio only; the stream's video is 2 by 2 pixels at one frame a second and dropped), in memory, never written to disk. The engine's own sound (spoken replies, interface sounds) is left out, and so are the processes named in `excludePids`. Needs Screen Recording.
+
+`hear.start` params: `hold` (number, default `5`, at most `60`): the most seconds held from the start; `excludePids` (array of ints, default none): processes whose sound is left out. It answers once audio can flow, so an action after it is heard from its start. Result: `{ id, hold }`. A capture never finished is stopped and dropped by itself `hold` + 20 s after it started.
+
+`hear.finish` params: `id` (required), `from` (default `0`) and `seconds` (default `4`), both in seconds since the capture started. It waits until the capture has run to `from` + `seconds`, stops it, and keeps only that part; buffers are placed by their presentation time, so a stretch where nothing played is silence in its place. Result: `{ sampleRate: 16000, pcm16 }`, `pcm16` being base64 16-bit little-endian mono PCM. The rest is dropped.
+
+`hear.cancel` params: `id`. Stops the capture and drops its audio. Result: `{}`.
+
+Event while capturing: `hearLevel` `{ id, level }`, about 30 per second, the level mapped from -60..0 dBFS to 0..1 like `level`.
+
+Errors: `screen_permission` (Screen Recording is missing), `hear_failed`, `hear_not_found` (no such capture), `hear_cancelled` (cancelled while `hear.finish` waited).
+
+The command line has `flowship-engine tones <hz> [<hz> ...] [--seconds 0.5] [--gap 0.4] [--volume 0.12]`: sine tones through the speakers with AVAudioEngine, for `flowship --hear-test` (a process of its own, so the listening engine does not leave them out as its own sound).
+
 ### llm.status
 
 No params. Result: `{ availability, reason?, contextSize }` with `availability` as in `hello.appleIntelligence`.
@@ -404,9 +420,12 @@ No params. Replies `{}`, then stops any recording and exits with status 0.
 | `install_failed` | `speech.install` failed |
 | `sound_error` | No audio output |
 | `voice_error` | Spoken replies could not start the audio output |
-| `screen_permission` | `screen.look` without Screen Recording |
+| `screen_permission` | `screen.look` or `hear.start` without Screen Recording |
 | `window_not_found` | `screen.look` found no such window on screen |
 | `look_failed` | The capture could not be scaled or encoded |
+| `hear_failed` | Listening to the Mac's sound could not start or stopped |
+| `hear_not_found` | `hear.finish` for a capture that already ended |
+| `hear_cancelled` | `hear.cancel` came while `hear.finish` waited |
 | `voice_stopped` | `voice.chunk` for a reply that was stopped or replaced |
 | `llm_unavailable` | Apple Intelligence unavailable (`data.availability`) |
 | `timeout` | The request's deadline passed |

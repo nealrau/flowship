@@ -1,6 +1,7 @@
 /*
  * Settings > Agent, in pages with tabs at the top: Permissions (how a plan
- * runs, when Flow pauses, and listening while it works), Custom rules, Voice,
+ * runs, when Flow pauses, listening while it works, and hearing the Mac's
+ * sound), Custom rules, Voice,
  * Folders, and Remote model.
  * Each page fits the window on its own.
  */
@@ -8,6 +9,7 @@ import { useEffect, useId, useState } from 'react';
 import { bridge } from '@/bridge';
 import { abilityDefaults } from '@/bridge/areas/abilities';
 import { ghostDefaults } from '@/bridge/areas/ghost';
+import { hearDefaults } from '@/bridge/areas/hear';
 import type { ProviderKeyStatus } from '@/bridge/types';
 import { PROVIDERS } from '@/lib/providers';
 import { Button } from '@ui/components/button';
@@ -24,6 +26,7 @@ import { CustomRulesEditor } from './custom-rules';
 import { EXECUTION_LINE, ExecutionPicker } from './execution';
 import { FLOW } from './flow';
 import { FoldersSettings } from './folders-settings';
+import { HearSwitch } from './hear-settings';
 import { ObviousSwitch } from './obvious-settings';
 import { HARD_LIMITS, PERMISSION_INFO, PermissionLine, PermissionPicker, useAgentPermission } from './permission';
 import { useAgent } from './use-agent';
@@ -113,6 +116,8 @@ function PermissionsPage() {
           label={WEB_LABEL}
           description={WEB_LINE}
         />
+        <Rule />
+        <HearSwitch on={settings?.hear?.macSound ?? true} ready={Boolean(settings)} onChange={(macSound) => void updateSettings({ hear: { ...(settings?.hear ?? hearDefaults), macSound } })} />
         <Rule />
         <div className="flex flex-col gap-2">
           <PermissionPicker

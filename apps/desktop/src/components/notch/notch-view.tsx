@@ -8,7 +8,7 @@
  * - Closed with something to show: wings beside the camera. Listening: the
  *   microphone and its level. Speaking: Flow's voice. Working: a spinner (the
  *   microphone's level instead while Flow listens to the person during the
- *   task), the app Flow uses, and a short line under the camera on what it is
+ *   task, and the Mac's own level while it listens to the Mac), the app Flow uses, and a short line under the camera on what it is
  *   doing, or why it is paused, or what the person just said to it.
  * - Open (the pointer is on it): the panel, with what Flow is doing, the chat
  *   (the Agent conversation and the task's steps) and a field to type to Flow.
@@ -88,6 +88,8 @@ export interface NotchViewProps {
   onQuiet: () => void;
   /** The microphone's level while Flow listens during a task (src-tauri converse.rs). */
   listenLevel?: () => number;
+  /** The level of the Mac's own sound while Flow listens to it (src-tauri agent/hear.rs). */
+  hearLevel?: () => number;
   /** Resume after a pause for the person. */
   onResume?: () => void;
   /** The mic toggle while Flow listens during a task. */
@@ -237,7 +239,7 @@ export function chipOf(task: NotchTask | undefined, result: NotchResult | null |
 }
 
 function Compact(props: NotchViewProps & { shown: boolean }) {
-  const { compact, feed, activity, micLevel, voiceLevel, shown, reduced, display, result, listenLevel } = props;
+  const { compact, feed, activity, micLevel, voiceLevel, shown, reduced, display, result, listenLevel, hearLevel } = props;
   const { shape, band } = compact;
   const app = feed.wait.active ? feed.wait.app : feed.app.app;
   const appId = (feed.wait.active ? feed.wait.appId : feed.app.appId) ?? '';
@@ -257,6 +259,8 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
       <PixelIcon name={result.ok ? 'check' : 'stop'} title={result.ok ? 'Done' : 'Stopped'} />
     ) : feed.converse.paused ? (
       <PixelIcon name="pause" title="Paused" />
+    ) : feed.hearing && hearLevel ? (
+      <Waveform level={hearLevel} className="h-4 w-[26px]" label={`${FLOW} is listening to the Mac`} reducedMotion={reduced} />
     ) : listening && listenLevel ? (
       <Waveform level={listenLevel} className="h-4 w-[26px]" label={`${FLOW} is listening to you`} reducedMotion={reduced} />
     ) : feed.converse.on && feed.converse.muted ? (

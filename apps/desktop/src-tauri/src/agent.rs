@@ -26,6 +26,7 @@ pub mod buddies;
 pub mod draw;
 mod files;
 mod live;
+pub mod hear;
 mod music;
 pub mod obvious;
 mod overlay;

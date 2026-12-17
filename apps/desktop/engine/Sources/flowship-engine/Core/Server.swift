@@ -126,6 +126,12 @@ final class Server: Sendable {
             return try await LiveView.shared.frame(p)
         case "screen.liveStop":
             return await LiveView.shared.stop()
+        case "hear.start":
+            return try await SystemAudio.start(p)
+        case "hear.finish":
+            return try await SystemAudio.finish(p)
+        case "hear.cancel":
+            return try await SystemAudio.cancel(p)
         case "voice.list":
             return VoiceOutput.shared.voices()
         case "voice.speak":

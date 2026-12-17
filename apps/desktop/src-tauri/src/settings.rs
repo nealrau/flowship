@@ -15,6 +15,7 @@ pub mod browser;
 pub mod buddies;
 pub mod device;
 pub mod ghost;
+pub mod hear;
 pub mod plan;
 pub mod privacy;
 pub mod providers;
@@ -484,6 +485,8 @@ pub struct Settings {
     pub privacy: privacy::PrivacySettings,
     /// The Chrome extension and MCP setup (ideas 12 and 13).
     pub browser: browser::BrowserSettings,
+    /// Flow hearing the Mac's own sound during a task (the `hear` tool).
+    pub hear: hear::HearSettings,
     /// Updates and the Dev and Stable channels (idea 15).
     pub updates: updates::UpdateSettings,
     /// How each of Flow's voices is tuned (docs/voices.md). A settings file from
@@ -637,6 +640,7 @@ impl Default for Settings {
             device: Default::default(),
             privacy: Default::default(),
             browser: Default::default(),
+            hear: Default::default(),
             updates: Default::default(),
             voices: Default::default(),
             abilities: Default::default(),
@@ -701,6 +705,7 @@ impl Settings {
         self.privacy = self.privacy.normalized();
         self.browser = self.browser.normalized();
         self.abilities = self.abilities.normalized();
+        self.hear = self.hear.normalized();
         self.updates = self.updates.normalized();
         self.voices = self.voices.normalized(self.voice_pace, &crate::voice::voice_ids());
         self.voice_pace = self.voices.tuning(&self.agent_voice).pace;
@@ -978,6 +983,7 @@ mod tests {
             "device",
             "privacy",
             "browser",
+            "hear",
             "updates",
             "voices",
             "abilities",
