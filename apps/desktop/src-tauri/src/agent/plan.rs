@@ -441,7 +441,23 @@ pub fn fit(request: &str, known: &[Known]) -> Fit {
     if fallback_plan(request).is_some() {
         return Fit::Local;
     }
+    // A plain question ("what's the weather in Paris", "where is the export button?") is answered by
+    // the model on a saved key, which can search the web and point at the screen (web.rs, draw.rs).
+    if !only_opens && is_question(&lower, &words) {
+        return Fit::ScreenIfKey;
+    }
     if words.len() > LONG_REQUEST_WORDS { Fit::Screen } else { Fit::Local }
+}
+
+/// Words a question starts with.
+const QUESTION_WORDS: &[&str] = &[
+    "what", "what's", "whats", "who", "who's", "whose", "whom", "where", "where's", "when", "when's", "which", "why", "how", "how's", "is", "are", "was", "were", "does", "did", "will", "should",
+    "can", "could",
+];
+
+/// A question: it ends with a question mark or starts with a question word.
+fn is_question(lower: &str, words: &[&str]) -> bool {
+    lower.trim_end().ends_with('?') || words.first().is_some_and(|w| QUESTION_WORDS.contains(w))
 }
 
 /// Verbs that ask for work inside an app: "play", "make", "add", "find".
@@ -742,6 +758,11 @@ mod tests {
         ] {
             assert_eq!(fit(big, &[]), Fit::Screen, "{big}");
         }
+        // Plain questions go to the model on a key, which can search the web and point at things.
+        for question in ["what's the weather in Paris tomorrow", "Who won the Super Bowl?", "where is the export button?", "how tall is the Eiffel Tower"] {
+            assert_eq!(fit(question, &[]), Fit::ScreenIfKey, "{question}");
+        }
+        assert_eq!(fit("can you open Safari", &[]), Fit::Local, "a polite open is still only an open");
         for small in [
             "Open my Downloads folder",
             "Open Display settings",

@@ -325,6 +325,14 @@ pub fn data_map(database: &str, audio: &str) -> Vec<DataSource> {
             note: format!("A task on a cloud model sends what it sees, the text in the window's fields included, to your key's provider, or on Premium {}.", crate::brand::premium_route_words()),
         },
         DataSource {
+            id: "web",
+            name: "Web searches",
+            reads: "The words Flow searches for, taken from your request (never from your screen), and the pages it reads to answer. No account, no cookies, no key.",
+            kept: "Not kept: the results and pages are held in memory while the task runs".into(),
+            leaves: Leaves::WithYourTask,
+            note: "A search goes to DuckDuckGo (html.duckduckgo.com, or lite.duckduckgo.com when that cannot be reached), or with your Anthropic key to Anthropic's own web search; a page Flow reads is fetched from its own site. Turn it off in Settings, Agent.".into(),
+        },
+        DataSource {
             id: "keys",
             name: "API keys",
             reads: "The keys you paste in Code.",

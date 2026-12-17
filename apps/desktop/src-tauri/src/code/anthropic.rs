@@ -17,6 +17,14 @@
 //!   transcript is append-only, and `prefix_mismatch_behavior: "drop_block"`
 //!   (beta `thinking-binding-controls-2026-08-01`) is set explicitly so an
 //!   unexpected mismatch drops a thinking block instead of failing the turn.
+//! - Server-side web search (`web_search_tool`): `web_search_20260318` with
+//!   `allowed_callers: ["direct"]` (no dynamic filtering, so no code
+//!   execution container) on Claude 4.6 and later, `web_search_20250305` when
+//!   an older model may answer a turn; no beta header. Its blocks go back
+//!   unchanged (`encrypted_content` included), `pause_turn` resumes as any
+//!   pause, and the `web_search_result_location` citations are kept for the
+//!   answer's sources. An organization that turned web search off answers
+//!   400: the conversation then goes on with the client-side tool it replaced.
 
 use super::events::Usage;
 use super::net;
@@ -182,6 +190,8 @@ pub struct Accumulator {
     /// `fallback_message` entry in `usage.iterations` (sticky turns carry no
     /// block, only the entry).
     fell_back: bool,
+    /// Server-side searches as they happen: Some(query) when one starts, None when its results came.
+    searches: Vec<Option<String>>,
 }
 
 #[derive(Debug)]
@@ -243,8 +253,11 @@ impl Accumulator {
                 while self.blocks.len() <= i {
                     self.blocks.push(Value::Null);
                 }
-                if kind(&block) == "tool_use" {
+                if matches!(kind(&block), "tool_use" | "server_tool_use") {
                     self.partial.insert(i, String::new());
+                }
+                if kind(&block) == "web_search_tool_result" {
+                    self.searches.push(None);
                 }
                 if kind(&block) == "fallback" {
                     self.fell_back = true;
@@ -284,7 +297,8 @@ impl Accumulator {
             "content_block_stop" => {
                 let Some(i) = index() else { return Ok(None) };
                 if let (Some(raw), Some(block)) = (self.partial.remove(&i), self.blocks.get_mut(i)) {
-                    let parsed = if raw.trim().is_empty() { Ok(json!({})) } else { serde_json::from_str::<Value>(&raw) };
+                    // A block that came whole (no deltas) keeps the input it came with.
+                    let parsed = if raw.trim().is_empty() { Ok(block.get("input").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}))) } else { serde_json::from_str::<Value>(&raw) };
                     match parsed {
                         Ok(input) if input.is_object() => block["input"] = input,
                         _ => {
@@ -293,6 +307,12 @@ impl Accumulator {
                             block["input"] = json!({});
                         }
                     }
+                }
+                if let Some(block) = self.blocks.get(i)
+                    && kind(block) == "server_tool_use"
+                    && block.get("name").and_then(Value::as_str) == Some("web_search")
+                {
+                    self.searches.push(Some(block.pointer("/input/query").and_then(Value::as_str).unwrap_or("").to_string()));
                 }
                 return Ok(Some(Signal::BlockDone(i)));
             }
@@ -313,6 +333,11 @@ impl Accumulator {
             _ => {}
         }
         Ok(None)
+    }
+
+    /// The server-side searches since the last call: Some(query) as one starts, None as its results arrive.
+    pub fn take_searches(&mut self) -> Vec<Option<String>> {
+        std::mem::take(&mut self.searches)
     }
 
     pub fn finish(mut self) -> Result<Finished, String> {
@@ -368,6 +393,47 @@ pub struct AnthropicConversation {
     trims: usize,
     /// An output limit for this turn instead of the streamed default (small for quick steps).
     limit: Option<u64>,
+    /// Anthropic's own tools (web search), sent before the client tools.
+    server_tools: Vec<Value>,
+    /// Client tools a server tool stands in for, back in use if the organization turned the server tool off.
+    replaced: Vec<ToolSpec>,
+    /// Told of each server-side search: Some(query) as it starts, None as its results come.
+    on_search: Option<SearchNotice>,
+    /// Sources the answers cited (title, address), until taken.
+    cited: Vec<(String, String)>,
+}
+
+/// Hears server-side searches as they happen.
+pub type SearchNotice = std::sync::Arc<dyn Fn(Option<&str>) + Send + Sync>;
+
+/// Anthropic's web search tool for a conversation whose turns may run on any of `models`:
+/// the newest version where every one of them takes it, called directly (no dynamic filtering).
+pub fn web_search_tool(models: &[&str]) -> Value {
+    if models.iter().all(|m| caps(m).adaptive) {
+        json!({ "type": "web_search_20260318", "name": "web_search", "max_uses": 5, "allowed_callers": ["direct"] })
+    } else {
+        json!({ "type": "web_search_20250305", "name": "web_search", "max_uses": 5 })
+    }
+}
+
+/// Whether an error says the organization has web search turned off.
+pub fn search_not_enabled(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("web search") || lower.contains("web_search")
+}
+
+/// The web pages an answer cites (`web_search_result_location`), as (title, address).
+pub fn citations(content: &[Value]) -> Vec<(String, String)> {
+    content
+        .iter()
+        .filter(|b| kind(b) == "text")
+        .flat_map(|b| b.get("citations").and_then(Value::as_array).cloned().unwrap_or_default())
+        .filter(|c| kind(c) == "web_search_result_location")
+        .filter_map(|c| {
+            let url = c.get("url").and_then(Value::as_str)?.to_string();
+            Some((c.get("title").and_then(Value::as_str).unwrap_or("").to_string(), url))
+        })
+        .collect()
 }
 
 impl AnthropicConversation {
@@ -383,7 +449,33 @@ impl AnthropicConversation {
             effort: None,
             trims: 0,
             limit: None,
+            server_tools: Vec::new(),
+            replaced: Vec::new(),
+            on_search: None,
+            cited: Vec::new(),
         }
+    }
+
+    /// Uses Anthropic's own tools in place of client tools of the same name
+    /// (web search). Set before the first turn, so the cached prefix holds.
+    pub fn use_server_tools(&mut self, tools: Vec<Value>, on_search: Option<SearchNotice>) {
+        let names: Vec<String> = tools.iter().filter_map(|t| t.get("name").and_then(Value::as_str).map(str::to_string)).collect();
+        let (gone, kept): (Vec<ToolSpec>, Vec<ToolSpec>) = std::mem::take(&mut self.tools).into_iter().partition(|t| names.iter().any(|n| n == t.name));
+        self.tools = kept;
+        self.replaced.extend(gone);
+        self.server_tools = tools;
+        self.on_search = on_search;
+    }
+
+    /// The sources cited since the last call, as (title, address).
+    pub fn take_citations(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.cited)
+    }
+
+    /// The organization turned a server tool off: the client tools it stood in for come back.
+    fn drop_server_tools(&mut self) {
+        self.server_tools.clear();
+        self.tools.append(&mut self.replaced);
     }
 
     /// Uses this effort where the model takes one.
@@ -436,6 +528,14 @@ impl AnthropicConversation {
         if let Some(limit) = self.limit {
             body["max_tokens"] = json!(limit);
         }
+        // Server tools first: the last client tool keeps the tools breakpoint.
+        if !self.server_tools.is_empty()
+            && let Some(list) = body["tools"].as_array_mut()
+        {
+            for (i, tool) in self.server_tools.iter().enumerate() {
+                list.insert(i, tool.clone());
+            }
+        }
         body
     }
 
@@ -457,7 +557,15 @@ impl AnthropicConversation {
         let body = self.request();
         let started = std::time::Instant::now();
         let mut first_byte = None;
-        let mut response = net::post_json(&self.http, &self.url, self.headers()?, &body, "Anthropic", None).await?;
+        let mut response = match net::post_json(&self.http, &self.url, self.headers()?, &body, "Anthropic", None).await {
+            // The organization turned web search off: go on with the client-side search.
+            Err(e) if !self.server_tools.is_empty() && search_not_enabled(&e) => {
+                log::info!("anthropic: web search is off for this organization; Flow searches by itself");
+                self.drop_server_tools();
+                net::post_json(&self.http, &self.url, self.headers()?, &self.request(), "Anthropic", None).await?
+            }
+            other => other?,
+        };
         let mut parser = SseParser::default();
         let mut acc = Accumulator::default();
         let mut text = Paragraphs::default();
@@ -476,10 +584,16 @@ impl AnthropicConversation {
                     Some(Signal::BlockDone(i)) => text.end(i, on_text),
                     None => {}
                 }
+                if let Some(notice) = &self.on_search {
+                    for search in acc.take_searches() {
+                        notice(search.as_deref());
+                    }
+                }
             }
         }
         text.flush(on_text);
         let finished = acc.finish()?;
+        self.cited.extend(citations(&finished.content));
         if !finished.content.is_empty() {
             self.messages.push(json!({ "role": "assistant", "content": finished.content }));
         }
@@ -576,6 +690,61 @@ mod tests {
 
     fn sse(events: &[Value]) -> String {
         events.iter().map(|e| format!("event: {}\ndata: {}\n\n", e["type"].as_str().unwrap(), e)).collect()
+    }
+
+    #[test]
+    fn server_web_search_blocks_go_back_whole_and_their_citations_are_kept() {
+        let stream = sse(&[
+            json!({"type": "message_start", "message": {"id": "msg_2", "model": "claude-opus-5-5", "usage": {"input_tokens": 10, "output_tokens": 1}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search"}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"query\":\"weather paris\"}"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "content_block_start", "index": 1, "content_block": {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": [{"type": "web_search_result", "url": "https://meteo.example/paris", "title": "Paris", "encrypted_content": "EQ==", "page_age": null}]}}),
+            json!({"type": "content_block_stop", "index": 1}),
+            json!({"type": "content_block_start", "index": 2, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 2, "delta": {"type": "text_delta", "text": "Sunny, 21 degrees."}}),
+            json!({"type": "content_block_delta", "index": 2, "delta": {"type": "citations_delta", "citation": {"type": "web_search_result_location", "url": "https://meteo.example/paris", "title": "Paris", "encrypted_index": "Eo8=", "cited_text": "Sunny"}}}),
+            json!({"type": "content_block_stop", "index": 2}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 20}}),
+            json!({"type": "message_stop"}),
+        ]);
+        let mut parser = SseParser::default();
+        let mut acc = Accumulator::default();
+        let mut searches = Vec::new();
+        for event in parser.push(stream.as_bytes()) {
+            acc.apply(&serde_json::from_str(&event.data).unwrap()).unwrap();
+            searches.extend(acc.take_searches());
+        }
+        assert_eq!(searches, vec![Some("weather paris".to_string()), None], "the search is heard as it starts and as its results come");
+        let finished = acc.finish().unwrap();
+        assert!(finished.calls.is_empty(), "a server tool is never run by Flow");
+        assert_eq!(finished.content[0], json!({"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "weather paris"}}));
+        assert_eq!(finished.content[1]["content"][0]["encrypted_content"], "EQ==", "results go back unchanged");
+        assert_eq!(citations(&finished.content), vec![("Paris".to_string(), "https://meteo.example/paris".to_string())]);
+    }
+
+    #[test]
+    fn server_web_search_takes_the_client_tools_place_until_the_organization_says_no() {
+        let mut c = AnthropicConversation::new(reqwest::Client::new(), "k".into(), "", DEFAULT_MODEL, "s".into(), specs(), "Goal");
+        let client_names = |c: &AnthropicConversation| c.request()["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let before = client_names(&c);
+        let replaced = before[0].clone();
+        c.use_server_tools(vec![json!({ "type": "web_search_20260318", "name": replaced, "max_uses": 5, "allowed_callers": ["direct"] })], None);
+        let body = c.request();
+        let tools = body["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), before.len(), "the server tool stands in for the client tool of its name");
+        assert_eq!(tools[0]["type"], "web_search_20260318");
+        assert!(tools[0].get("input_schema").is_none() && tools[0].get("eager_input_streaming").is_none());
+        assert_eq!(tools.last().unwrap()["cache_control"], json!({"type": "ephemeral"}), "the last client tool keeps the breakpoint");
+        assert_eq!(tools.iter().filter(|t| t["name"] == replaced.as_str()).count(), 1);
+        c.drop_server_tools();
+        assert_eq!(client_names(&c).len(), before.len(), "after a no, the client tool is back");
+        assert!(c.request()["tools"].as_array().unwrap().iter().all(|t| t.get("type").is_none()));
+        assert!(search_not_enabled("Anthropic did not accept the request (web search is not enabled for this organization)."));
+        assert!(!search_not_enabled("Anthropic is busy right now. Try again in a moment."));
+        assert_eq!(web_search_tool(&["claude-opus-5-5", "claude-haiku-5-5"])["type"], "web_search_20260318");
+        assert_eq!(web_search_tool(&["claude-opus-5-5", "claude-haiku-4-5"])["type"], "web_search_20250305", "an older fast model takes only the basic tool");
+        assert!(web_search_tool(&["claude-haiku-4-5"]).get("allowed_callers").is_none());
     }
 
     #[test]

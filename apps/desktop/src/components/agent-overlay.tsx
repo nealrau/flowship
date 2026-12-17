@@ -59,6 +59,7 @@ import { FLOW } from '@/routes/main/agent/flow';
 import type { GhostApp, GhostWait } from '@/bridge/areas/ghost';
 import { GhostIndicator, WARNING_MS, indicatorPlace, overlayParts } from './ghost-indicator';
 import { Companion } from './notch/companion';
+import { DrawingsLayer, useDrawings } from './agent-drawings';
 import { FadeBox, useFade } from './fade';
 import { listenFadeTest, useFadeTest } from './fade-test';
 import { ghostRogueWarning } from '@/routes/main/agent/execution';
@@ -718,6 +719,9 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   const ghostState = useGhost();
   const reduced = useReducedMotion();
   const { w, h } = useViewport();
+  // Flow's drawings (agent-drawings.tsx): on the main overlay, whether or not Flow is working, until they are cleared.
+  const drawn = useDrawings();
+  const drawingsOn = drawn.drawings.length > 0 && OWN_SCREEN === null;
   const onOverlayPage = currentRoute().startsWith('/overlay');
   // The native overlay covers the main display, so its notch is the page's notch; the preview fakes one with ?notch.
   const notch = useNotch(onOverlayPage || !isNative);
@@ -919,7 +923,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   const companion = SURFACE === 'notch' && onOverlayPage ? <Companion hidden={Boolean(shown && parts.cursor && pos)} reduced={reduced} /> : null;
   const cursorOn = Boolean(shown && parts.cursor && pos);
   // One tree whatever shows, so the fading layers keep their place (and their fade) between runs.
-  if (!shown && !captioned && !ringLayer && !companion) return null;
+  if (!shown && !captioned && !ringLayer && !companion && !drawingsOn) return null;
 
   const action: CursorAction = cursor?.action ?? (parked ? 'think' : 'move');
   const thinking = action === 'think';
@@ -943,6 +947,7 @@ export function AgentOverlay({ planId, onStop, when = true }: AgentOverlayProps 
   const overlay = (
     <div className="pointer-events-none fixed inset-0 z-[1200]" data-agent-overlay={shown ? visual.mode : captioned ? 'caption' : 'idle'}>
       {ringLayer}
+      {drawingsOn && <DrawingsLayer snapshot={drawn} reduced={reduced} w={w} h={h} />}
       {shown && parts.outline && watch && visual.target && <TargetOutline target={visual.target} reduced={reduced} />}
       {captioned && speech && captionStyle && <Caption speech={speech} style={captionStyle} watch={watch} />}
 

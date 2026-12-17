@@ -5,6 +5,7 @@
  * Rust mirrors these shapes with serde (camelCase).
  */
 
+import type { AbilityBridge, AbilityEvents, AbilitySettings, WebSource } from './areas/abilities';
 import type { BrowserBridge, BrowserEvents, BrowserSettings } from './areas/browser';
 import type { BuddyBridge, BuddyEvents, BuddySettings } from './areas/buddies';
 import type { ConverseBridge, ConverseEvents } from './areas/converse';
@@ -241,6 +242,8 @@ export interface Settings {
   updates: UpdateSettings;
   /** How each of Flow's voices is tuned: pace, pitch, expressiveness and volume (bridge/areas/voices.ts). */
   voices: VoiceSettings;
+  /** Flow can draw on the screen and search the web (bridge/areas/abilities.ts). */
+  abilities: AbilitySettings;
 }
 
 /* ---------- What Flow knows (D83) ---------- */
@@ -582,11 +585,13 @@ export type AgentTaskEvent =
   | { kind: 'ask'; planId: string; requestId: string; title: string; reason: string }
   /** The user sent Flow a note while it works ("wait, undo that"). */
   | { kind: 'note'; planId: string; text: string }
-  | { kind: 'done'; planId: string; ok: boolean; text: string };
+  | { kind: 'done'; planId: string; ok: boolean; text: string }
+  /** The web pages the answer rests on, sent just before it ends (src-tauri agent/web.rs). */
+  | { kind: 'sources'; planId: string; sources: WebSource[] };
 
 /* ---------- Events pushed from native ---------- */
 
-export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents, ConverseEvents {
+export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents, ConverseEvents, AbilityEvents {
   bubble: BubbleSnapshot;
   /** The popup's own snapshot, with the live transcript's stages; only the popup listens (the others get "bubble" without them). */
   'bubble-popup': BubbleSnapshot;
@@ -787,4 +792,5 @@ export interface Bridge {
   device: DeviceBridge;
   privacy: PrivacyBridge;
   browser: BrowserBridge;
+  abilities: AbilityBridge;
 }

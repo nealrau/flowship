@@ -425,13 +425,19 @@ Notes while you work:
 - \"Undo that\" means put back what your last action changed: the app's Undo (press_keys \"{undo}\") or setting it back by hand, then check the screen. \"Wait\" or \"hold on\" means call wait_for_user. \"Stop\" means stop and say how far you got.
 - An action that comes back \"Not run: the user sent a note\" did not happen; read the note and decide again.
 
+{draw}
+
+{web}
+
 Show your work:
 - Start with the work, not an acknowledgement: never open with \"Got it\", \"On it\", \"Sure\", \"Okay\", or a line about which app you will work in.
 - Before each step, say in one short line what you are doing. For each problem, write the problem, your working, and your answer in a line or two, for example: \"Problem 3: 3x + 5 = 20, so 3x = 15 and x = 5.\" The user sees this as you go.
 - When you finish, say what you did in two or three plain sentences: what got done, anything you could not do, and why. No emojis.
 
 {}",
-        crate::code::rules::flow_rules(crate::code::rules::Sender::Screen)
+        crate::code::rules::flow_rules(crate::code::rules::Sender::Screen),
+        draw = super::draw::PROMPT,
+        web = super::web::PROMPT,
     )
 }
 
@@ -442,6 +448,9 @@ fn spec(name: &'static str, description: &'static str, schema: Value) -> ToolSpe
 /// The tools Claude gets for screen tasks, and the `browser_*` tools while the Chrome extension is connected (idea 12).
 pub fn tool_specs() -> Vec<ToolSpec> {
     let mut specs = screen_tool_specs();
+    // Drawing on the screen and the web (draw.rs, web.rs).
+    specs.extend(super::draw::tool_specs());
+    specs.extend(super::web::tool_specs());
     specs.extend(crate::mcp::browser::task_tools());
     specs
 }
@@ -1266,6 +1275,13 @@ impl Run {
                         }
                         let words: Vec<String> = result.get("ocr").and_then(Value::as_array).into_iter().flatten().filter_map(|o| o.get("text").and_then(Value::as_str)).map(str::to_string).collect();
                         let frame = result.get("frame").map(Value::to_string).unwrap_or_default();
+                        // draw's "picture" coordinates are pixels of this picture (draw.rs).
+                        if let (Some(f), Some(w), Some(h)) =
+                            (result.get("frame").and_then(Value::as_array), result.pointer("/image/width").and_then(Value::as_f64), result.pointer("/image/height").and_then(Value::as_f64))
+                            && let [x, y, fw, fh] = f.iter().filter_map(Value::as_f64).collect::<Vec<_>>()[..]
+                        {
+                            super::draw::note_picture(&self.plan_id, [x, y, fw, fh], w, h);
+                        }
                         content.push(json!({ "type": "text", "text": format!("A picture of the area at {frame} (screen points). Text found in it: {}", if words.is_empty() { "none".to_string() } else { words.join(" | ") }) }));
                         (content, false)
                     }
@@ -1337,6 +1353,15 @@ impl Run {
                 let (out, err) = crate::mcp::browser::execute(prepared, self.mode == Mode::Ghost).await;
                 self.end_step(&step, &title, if err { "failed" } else { "done" }, if err { Some(out.clone()) } else { None });
                 (text(with_answer(by_person, out)), err)
+            }
+            "draw" | "clear_drawings" | "web_search" | "read_page" => {
+                // Drawing on the screen and the web (draw.rs, web.rs).
+                let draws = call.name == "draw" || call.name == "clear_drawings";
+                let title = if draws { super::draw::step_title(&call.name).to_string() } else { super::web::step_title(&call.name, &input) };
+                let step = self.step(&title);
+                let (said, failed) = if draws { super::draw::call(&self.app, &self.plan_id, &call.name, &input).await } else { super::web::call(&self.app, &self.plan_id, &call.name, &input).await };
+                self.end_step(&step, &title, if failed { "failed" } else { "done" }, failed.then(|| said.clone()));
+                (text(said), failed)
             }
             other => (text(format!("There is no tool called {other}.")), true),
         }
@@ -1415,6 +1440,27 @@ impl ScreenModel {
                 Some(fast) => c.set_turn(fast, choice.fast_effort, STEP_OUTPUT_LIMIT),
                 None => c.set_turn(&choice.model, choice.effort.map(|_| "low"), STEP_OUTPUT_LIMIT),
             },
+        }
+    }
+
+    /// Claude on Anthropic's own API searches the web on Anthropic's side (web.rs, code/anthropic.rs);
+    /// each search shows as a step. Other providers keep Flow's own web_search.
+    fn use_server_search(&mut self, choice: &crate::code::Choice, on_search: crate::code::anthropic::SearchNotice) {
+        let own_api = choice.base_url.trim().is_empty() || choice.base_url.contains("://api.anthropic.com");
+        if let ScreenModel::Claude(c) = self
+            && own_api
+        {
+            let mut models = vec![choice.model.as_str()];
+            models.extend(choice.fast.as_deref());
+            c.use_server_tools(vec![crate::code::anthropic::web_search_tool(&models)], Some(on_search));
+        }
+    }
+
+    /// Sources the answers cited since the last call (Anthropic's web search).
+    fn take_citations(&mut self) -> Vec<(String, String)> {
+        match self {
+            ScreenModel::Claude(c) => c.take_citations(),
+            ScreenModel::Other(_) => Vec::new(),
         }
     }
 
@@ -1745,6 +1791,13 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         prompt.push_str(&format!("\n- {line}"));
     }
     let settings = state.settings.get();
+    // Drawing and web search are on unless turned off in Settings (draw.rs, web.rs); the tools stay listed so the cached prefix holds.
+    if !settings.abilities.draw {
+        prompt.push_str("\n- The user turned drawing on the screen off: do not call draw.");
+    }
+    if !settings.abilities.web_search {
+        prompt.push_str("\n- The user turned web search off: do not call web_search or read_page.");
+    }
     if settings.buddies.enabled && flowship_core::buddies::looks_large(&start.goal) {
         prompt.push_str("\n- This task has several separate parts. If they do not depend on each other, call_buddies can do them at the same time; the person is asked first.");
     }
@@ -1758,6 +1811,28 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         emit(&pace_app, TaskEvent::Say { plan_id: pace_plan.clone(), text: crate::code::premium::pace_line(wait) });
     });
     let mut conversation = ScreenModel::open(http.clone(), key.clone(), &choice, &prompt).with_pace_notice(notice);
+    // What this task draws and finds on the web (draw.rs, web.rs).
+    super::draw::begin(&start.plan_id, start.mode, &start.goal);
+    let _web = super::web::Scope::begin(&start.plan_id, &start.goal);
+    if settings.abilities.web_search {
+        let (search_app, search_plan) = (app.clone(), start.plan_id.clone());
+        // Each search is one step line: running as it starts, done when its results come.
+        let searched = Arc::new(Mutex::new((0usize, String::new())));
+        conversation.use_server_search(
+            &choice,
+            Arc::new(move |query: Option<&str>| {
+                let mut at = searched.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(q) = query {
+                    at.1 = super::web::step_title("web_search", &json!({ "query": q }));
+                }
+                let (id, title) = (format!("web-{}", at.0), if at.1.is_empty() { "Searching the web".to_string() } else { at.1.clone() });
+                if query.is_none() {
+                    at.0 += 1;
+                }
+                emit(&search_app, TaskEvent::Step { plan_id: search_plan.clone(), id, title, status: if query.is_some() { "running" } else { "done" }, detail: None });
+            }),
+        );
+    }
     let mut run = Run {
         app: app.clone(),
         plan_id: start.plan_id.clone(),
@@ -1867,6 +1942,7 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
             Err(e) => return Err(e),
         };
         usage += turn.usage;
+        super::web::cite(&start.plan_id, conversation.take_citations());
         turns += 1;
         if turns == 1 {
             first_input = turn.usage.input_tokens;
@@ -1920,6 +1996,8 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
                 continue;
             }
             finish(usage);
+            // The pages the answer rests on go under it (web.rs).
+            super::web::finish(&app, &start.plan_id);
             return Ok(if last.trim().is_empty() { "Done.".into() } else { last });
         }
         early = 0;

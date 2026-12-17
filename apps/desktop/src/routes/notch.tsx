@@ -83,6 +83,12 @@ function subscribe() {
     .state()
     .then((state) => dispatch({ type: 'converse', state }))
     .catch(() => undefined);
+  // Flow's drawings on the screen: the panel offers Clear while there are any.
+  bridge.on('agent-drawings', (s) => dispatch({ type: 'drawings', count: s.drawings.length }));
+  void bridge.abilities
+    .drawings()
+    .then((s) => dispatch({ type: 'drawings', count: s.drawings.length }))
+    .catch(() => undefined);
 }
 
 /* ------------------------------------------------------------ the demo */
@@ -314,6 +320,8 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
       onResume={() => void bridge.converse.resume().catch(() => undefined)}
       onMute={(muted) => void bridge.converse.mute(muted).catch(() => undefined)}
       now={hintNow}
+      onClear={() => void bridge.abilities.clearDrawings().catch(() => undefined)}
+      onOpenSource={(url) => void bridge.abilities.openSource(url).catch(() => undefined)}
       field={{
         mode,
         draft,

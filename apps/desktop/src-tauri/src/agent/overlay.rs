@@ -70,6 +70,8 @@ pub struct Overlay {
     companion: AtomicBool,
     /// Made and shown at launch, and never hidden (`prewarm`): the page fades what it draws.
     keep_up: AtomicBool,
+    /// Flow's drawings are on this overlay (draw.rs): it stays up for them.
+    drawings: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -105,6 +107,7 @@ impl Overlay {
             watching: Arc::default(),
             companion: AtomicBool::new(false),
             keep_up: AtomicBool::new(false),
+            drawings: AtomicBool::new(false),
         }
     }
 
@@ -148,6 +151,8 @@ impl Overlay {
 
     /// The task ended (finished, failed, or stopped).
     pub fn end_work(&self, plan_id: &str) {
+        // Its drawings stay while its answer shows, then fade (draw.rs).
+        super::draw::ended(&self.app, plan_id);
         let ended = {
             let mut working = lock(&self.working);
             if working.as_ref().is_some_and(|w| w.plan_id.as_deref() == Some(plan_id)) { working.take() } else { None }
@@ -194,6 +199,21 @@ impl Overlay {
         }
     }
 
+    /// Flow's drawings came on screen or all went: the overlay shows for them,
+    /// and hides after them unless something else keeps it up.
+    pub fn set_drawings(&self, on: bool) {
+        if self.drawings.swap(on, Ordering::SeqCst) == on {
+            return;
+        }
+        if on {
+            if !self.shown.swap(true, Ordering::SeqCst) {
+                self.show();
+            }
+        } else if !self.is_working() && !self.acting.load(Ordering::SeqCst) {
+            self.hide();
+        }
+    }
+
     /// On a Mac with the notch surface: makes the overlay and puts it on screen now, see-through and
     /// click-through, and keeps it there. Agent mode then only fades what its page draws (Step 4).
     /// The cost: one transparent window and its page, idle between runs.
@@ -209,8 +229,8 @@ impl Overlay {
     }
 
     fn hide(&self) {
-        // The companion still draws here.
-        if self.companion.load(Ordering::SeqCst) {
+        // The companion or Flow's drawings still show here.
+        if self.companion.load(Ordering::SeqCst) || self.drawings.load(Ordering::SeqCst) {
             return;
         }
         // Kept up (`prewarm`): the page fades its elements out; the window stays.
@@ -349,6 +369,7 @@ impl Overlay {
     /// The overlay's page was loaded again (macOS ended its process): it gets what it shows again.
     pub fn page_loaded(&self) {
         resend(&self.app, &self.last, &self.working);
+        super::draw::resend(&self.app);
     }
 }
 

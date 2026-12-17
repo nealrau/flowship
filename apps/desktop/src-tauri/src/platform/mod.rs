@@ -541,6 +541,16 @@ pub fn watch_user_input(on_input: Option<InputHandler>) -> bool {
     }
 }
 
+/// Calls `on_escape` for each Esc press, whichever app is in front, or stops
+/// when None. It only listens: the key still reaches the app in front. Flow's
+/// drawings use it while they are on screen (agent/draw.rs), so Esc clears them.
+pub fn watch_escape_key(on_escape: Option<Box<dyn Fn() + Send + Sync>>) {
+    #[cfg(target_os = "macos")]
+    imp::watch_escape(on_escape);
+    #[cfg(not(target_os = "macos"))]
+    let _ = on_escape;
+}
+
 /// What `watch_notch_clicks` calls with each mouse-down's place.
 pub type ClickHandler = Box<dyn Fn(Option<(f64, f64)>) + Send + Sync>;
 
