@@ -26,10 +26,12 @@ final class VoiceOutput: NSObject, AVSpeechSynthesizerDelegate, @unchecked Senda
     /// stop can never land between a chunk's check and its scheduling. The
     /// properties below belong to it.
     private let queue = DispatchQueue(label: "app.flowship.engine.voice")
-    private var engine: AVAudioEngine?
-    private var player: AVAudioPlayerNode?
-    private var pitch: AVAudioUnitTimePitch?
+    /// On the shared output (`SharedOutput`), with the interface sounds: one output engine for everything.
+    private let player = AVAudioPlayerNode()
+    private let pitch = AVAudioUnitTimePitch()
     private var format: AVAudioFormat?
+    /// The shared output is held while a reply plays.
+    private var holding = false
     private var streamID: String?
     /// Bumped by every begin and stop, so buffers from a stopped stream that
     /// report back late are ignored even when the next reply reuses its id.
@@ -200,7 +202,7 @@ final class VoiceOutput: NSObject, AVSpeechSynthesizerDelegate, @unchecked Senda
             } catch {
                 throw EngineError("voice_error", "Could not start audio output: \(error.localizedDescription)")
             }
-            pitch?.rate = Float(max(0.5, min(2, pace)))
+            pitch.rate = Float(max(0.5, min(2, pace)))
             streamID = id
             streamToken += 1
             pending = 0
@@ -221,7 +223,7 @@ final class VoiceOutput: NSObject, AVSpeechSynthesizerDelegate, @unchecked Senda
             }
         }
         let done = try queue.sync { () throws -> Bool in
-            guard streamID == id, let player, let format else {
+            guard streamID == id, let format else {
                 throw EngineError("voice_stopped", "That reply was stopped.")
             }
             if !samples.isEmpty, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) {
@@ -244,6 +246,7 @@ final class VoiceOutput: NSObject, AVSpeechSynthesizerDelegate, @unchecked Senda
                 finalQueued = true
                 if pending == 0 {
                     streamID = nil
+                    letGo()
                     return true
                 }
             }
@@ -259,33 +262,34 @@ final class VoiceOutput: NSObject, AVSpeechSynthesizerDelegate, @unchecked Senda
         pending -= 1
         if finalQueued && pending == 0 {
             streamID = nil
+            letGo()
             Output.shared.event("voiceDone", ["id": .string(id)])
         }
     }
 
-    /// The player for `sampleRate`, starting the output if needed (on `queue`).
+    /// The player for `sampleRate` on the shared output, started if needed (on `queue`).
     private func ready(sampleRate: Double) throws {
-        if let engine, player != nil, format?.sampleRate == sampleRate {
-            if !engine.isRunning { try engine.start() }
-            return
+        if format?.sampleRate != sampleRate {
+            guard let next = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else {
+                throw EngineError("voice_error", "Unsupported sample rate \(sampleRate).")
+            }
+            player.stop()
+            SharedOutput.shared.chain([player, pitch], format: next)
+            format = next
         }
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else {
-            throw EngineError("voice_error", "Unsupported sample rate \(sampleRate).")
+        try SharedOutput.shared.ready()
+        if !holding {
+            holding = true
+            SharedOutput.shared.hold()
         }
-        let engine = AVAudioEngine()
-        let player = AVAudioPlayerNode()
-        let pitch = AVAudioUnitTimePitch()
-        engine.attach(player)
-        engine.attach(pitch)
-        engine.connect(player, to: pitch, format: format)
-        engine.connect(pitch, to: engine.mainMixerNode, format: format)
-        engine.prepare()
-        try engine.start()
-        self.engine?.stop()
-        self.engine = engine
-        self.player = player
-        self.pitch = pitch
-        self.format = format
+    }
+
+    /// The reply ended or stopped: the shared output may go idle (on `queue`).
+    private func letGo() {
+        if holding {
+            holding = false
+            SharedOutput.shared.release()
+        }
     }
 
     /// Stops a streamed reply at once and reports it as stopped (on `queue`).
@@ -296,7 +300,8 @@ final class VoiceOutput: NSObject, AVSpeechSynthesizerDelegate, @unchecked Senda
         pending = 0
         finalQueued = false
         started = false
-        player?.stop()
+        player.stop()
+        letGo()
         if emit, let stopped { Output.shared.event("voiceStopped", ["id": .string(stopped)]) }
     }
 

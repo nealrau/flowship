@@ -60,6 +60,59 @@ enum AudioDevices {
         return inputs.first(where: { $0.transport == "builtIn" })
     }
 
+    /// The microphone a recording uses, always one named device (never "whatever the default is"), so a
+    /// default that changes under a running engine (AirPods put in or taken out) is a decision here, not a
+    /// surprise: the person's own choice when it exists; else the default input, except that a Bluetooth
+    /// default gives way to the built-in microphone (opening a headset's microphone switches it to call
+    /// audio, which drops and muffles its music). Pure, so the rules are checked (`flowship-engine selfcheck`).
+    static func choose(explicit uid: String?, from inputs: [Device]) -> Device? {
+        if let uid, let chosen = inputs.first(where: { $0.uid == uid }) { return chosen }
+        let current = inputs.first(where: { $0.isDefault })
+        if let current, current.transport == "bluetooth", let builtIn = inputs.first(where: { $0.transport == "builtIn" }) {
+            return builtIn
+        }
+        return current ?? inputs.first(where: { $0.transport == "builtIn" }) ?? inputs.first
+    }
+
+    /// The device a running engine should move to after the devices changed, or nil to stay where it is: it
+    /// moves only when the choice changed and the device it is on is not still the right one.
+    static func moveTo(current: AudioDeviceID?, explicit uid: String?, inputs: [Device]) -> Device? {
+        guard let wanted = choose(explicit: uid, from: inputs) else { return nil }
+        return wanted.audioID == current ? nil : wanted
+    }
+
+    static func defaultOutputID() -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var id = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id)
+        return status == noErr && id != kAudioObjectUnknown ? id : nil
+    }
+
+    /// Every audio device's id (inputs and outputs), for the monitor.
+    static func allDeviceIDs() -> [AudioDeviceID] {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &ids) == noErr else { return [] }
+        return ids
+    }
+
+    static func name(_ id: AudioDeviceID) -> String {
+        stringProperty(id, kAudioObjectPropertyName) ?? "device \(id)"
+    }
+
+    static func transportOf(_ id: AudioDeviceID) -> String {
+        transport(id)
+    }
+
     static func find(uid: String) -> Device? {
         inputDevices().first { $0.uid == uid }
     }

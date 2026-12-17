@@ -118,18 +118,128 @@ enum SoundRecipes {
     }
 }
 
-/// Plays the pre-rendered sounds on its own output engine, separate from the
-/// capture engine so a playing sound never disturbs recording. The engine
-/// starts on first use (or on `prepare()`), and stops after 20 s of silence so
-/// it does not keep the audio hardware awake.
+/// One output engine for everything this helper plays: the interface sounds
+/// and Flow's streamed voice (`VoiceOutput`). One engine means the output
+/// device is opened once while FlowShip plays, not once per sound or reply,
+/// and never reconfigured: the main mixer converts every source to the
+/// device's own format, so no sample rate or buffer size is ever asked of it.
+/// Nothing is ducked. It stops `idle` after the last use (so it does not keep
+/// a Bluetooth headset or the audio hardware awake) unless a reply is
+/// playing; when the output device changes (AirPods taken out) it restarts on
+/// the new default at the next use, or at once while it is in use.
+final class SharedOutput: @unchecked Sendable {
+    static let shared = SharedOutput()
+    static let idle: Duration = .seconds(20)
+
+    private let lock = NSLock()
+    let engine = AVAudioEngine()
+    private var holds = 0
+    private var lastUse = ContinuousClock.now
+    private var idleTimer: DispatchSourceTimer?
+    private var observer: NSObjectProtocol?
+    private(set) var starts = 0
+
+    private init() {
+        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+            self?.deviceChanged()
+        }
+    }
+
+    /// Attaches `nodes` (once) and chains them into the main mixer in `format`: nodes[0] -> nodes[1] -> ... -> mixer.
+    func chain(_ nodes: [AVAudioNode], format: AVAudioFormat) {
+        lock.lock()
+        defer { lock.unlock() }
+        for node in nodes where node.engine == nil { engine.attach(node) }
+        for (i, node) in nodes.enumerated() {
+            engine.disconnectNodeOutput(node)
+            let next: AVAudioNode = i + 1 < nodes.count ? nodes[i + 1] : engine.mainMixerNode
+            engine.connect(node, to: next, format: format)
+        }
+    }
+
+    /// The output is running (started if it was not); counts as a use.
+    func ready() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        lastUse = .now
+        if !engine.isRunning {
+            engine.prepare()
+            try engine.start()
+            starts += 1
+            Log.debug("sound output started (\(starts))")
+        }
+        armIdle()
+    }
+
+    /// A reply is playing: the output stays up until `release`.
+    func hold() {
+        lock.lock()
+        holds += 1
+        lastUse = .now
+        lock.unlock()
+    }
+
+    func release() {
+        lock.lock()
+        holds = max(0, holds - 1)
+        lastUse = .now
+        armIdle()
+        lock.unlock()
+    }
+
+    func running() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return engine.isRunning
+    }
+
+    /// Lock held.
+    private func armIdle() {
+        idleTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        let seconds = Double(SharedOutput.idle.components.seconds)
+        timer.schedule(deadline: .now() + seconds)
+        timer.setEventHandler { [weak self] in self?.idleCheck() }
+        idleTimer = timer
+        timer.resume()
+    }
+
+    private func idleCheck() {
+        lock.lock()
+        defer { lock.unlock() }
+        idleTimer = nil
+        guard holds == 0, ContinuousClock.now - lastUse >= SharedOutput.idle else {
+            if holds == 0 { armIdle() }
+            return
+        }
+        if engine.isRunning {
+            engine.pause()
+            Log.debug("sound output paused (idle)")
+        }
+    }
+
+    /// The output device changed: the engine stopped itself. In use (a reply playing, or used moments ago): start on
+    /// the new device at once; else at the next use.
+    private func deviceChanged() {
+        lock.lock()
+        defer { lock.unlock() }
+        let inUse = holds > 0 || ContinuousClock.now - lastUse < .seconds(2)
+        Log.info("sound output device changed\(inUse ? "; going on" : "")")
+        guard inUse, !engine.isRunning else { return }
+        engine.prepare()
+        if (try? engine.start()) != nil { starts += 1 }
+    }
+}
+
+/// Plays the pre-rendered sounds on the shared output (`SharedOutput`),
+/// separate from the microphone so a playing sound never disturbs recording.
 actor SoundPlayer {
     static let shared = SoundPlayer()
 
     private let format: AVAudioFormat
     private let buffers: [String: AVAudioPCMBuffer]
-    private var engine: AVAudioEngine?
-    private var player: AVAudioPlayerNode?
-    private var idleTask: Task<Void, Never>?
+    private let player = AVAudioPlayerNode()
+    private var connected = false
 
     init() {
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
@@ -151,14 +261,13 @@ actor SoundPlayer {
     /// first access to `shared` at launch does the work).
     func ready() -> Bool { buffers.count == SoundRecipes.names.count }
 
-    /// Starts the output engine ahead of time so the next sound plays with
+    /// Starts the output ahead of time so the next sound plays with
     /// minimal latency (called when a session with sounds starts).
     func prepare() {
         do {
-            _ = try runningEngine()
-            scheduleIdleStop()
+            try running()
         } catch {
-            Log.info("sound engine could not start: \(error.localizedDescription)")
+            Log.info("sound output could not start: \(error.localizedDescription)")
         }
     }
 
@@ -166,47 +275,22 @@ actor SoundPlayer {
         guard let buffer = buffers[name] else {
             throw EngineError.invalidParams("Unknown sound \"\(name)\". Use one of: \(SoundRecipes.names.joined(separator: ", ")).")
         }
-        let player: AVAudioPlayerNode
         do {
-            player = try runningEngine()
+            try running()
         } catch {
             throw EngineError("sound_error", "Could not start audio output: \(error.localizedDescription)")
         }
         player.volume = Float(max(0, min(1, volume)))
         player.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
         player.play()
-        scheduleIdleStop()
     }
 
-    private func runningEngine() throws -> AVAudioPlayerNode {
-        if let engine, let player {
-            // An output device change stops the engine; restart it in place.
-            if !engine.isRunning { try engine.start() }
-            return player
+    private func running() throws {
+        if !connected {
+            SharedOutput.shared.chain([player], format: format)
+            connected = true
         }
-        let engine = AVAudioEngine()
-        let player = AVAudioPlayerNode()
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
-        engine.prepare()
-        try engine.start()
-        self.engine = engine
-        self.player = player
-        return player
-    }
-
-    private func scheduleIdleStop() {
-        idleTask?.cancel()
-        idleTask = Task {
-            try? await Task.sleep(for: .seconds(20))
-            if Task.isCancelled { return }
-            self.stopEngine()
-        }
-    }
-
-    private func stopEngine() {
-        player?.stop()
-        engine?.stop()
+        try SharedOutput.shared.ready()
     }
 
     /// Renders every sound to `<dir>/<name>.wav` (48 kHz mono 16-bit) so the

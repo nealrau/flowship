@@ -6,6 +6,7 @@ mod account;
 mod agent;
 mod approvals;
 mod audio;
+mod audio_check;
 mod brand;
 mod bubble;
 mod code;
@@ -68,6 +69,10 @@ pub fn run() {
     if let Some(code) = fade_test::from_args(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
     }
+    // `--audio-check`: hand the audio check to the running app (it has the microphone), print what every device did, and exit.
+    if let Some(code) = audio_check::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     // `--motion-test`: moves the real pointer through a few targets and reports how evenly and exactly it moved.
     if let Some(code) = motion_test::from_args(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
@@ -100,6 +105,7 @@ pub fn run() {
                 && !agent::draw::demo_from_args(app, &args)
                 && !perception_test::start_from_args(app, &args, false)
                 && !motion_test::start_from_args(app, &args, false)
+                && !audio_check::start_from_args(app, &args)
             {
                 ui::reopen(app);
             }
@@ -353,6 +359,7 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     }
     perception_test::start_from_args(&handle, &first_args, true);
     motion_test::start_from_args(&handle, &first_args, true);
+    audio_check::start_from_args(&handle, &first_args);
     if notch::parse_demo(&first_args).is_some() {
         let demo = handle.clone();
         tauri::async_runtime::spawn(async move {

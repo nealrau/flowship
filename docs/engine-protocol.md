@@ -94,12 +94,12 @@ Starts recording right away. Only one recording at a time.
 | `sounds` | bool | `true` | Play `start` when live, `stop` on stop, `cancel` on cancel |
 | `volume` | number 0..1 | `1` | Volume for those sounds |
 | `engine` | string | `"apple"` | `apple` (record and recognize, used only when the person chose Apple speech) or `record-only` (record only: the open-model path, FlowShip's default since D74) |
-| `deviceId` | string | default input | A UID from `audio.devices` |
+| `deviceId` | string | automatic | A UID from `audio.devices`. Without one the engine picks the default input, except that a Bluetooth default gives way to the built-in microphone (see Microphone) |
 | `agc` | bool | `true` | Apply automatic gain (see Automatic gain) |
 | `transcriber` | string | `"hybrid"` | `hybrid`, `speech`, or `dictation` (see Transcribers) |
 | `testInputPath` | string | none | Tests only: a 16 kHz mono WAV played into the capture pipeline at 1x speed in 100 ms buffers instead of the microphone (no permission check, no device). Accepted only when the engine runs with `FLOWSHIP_ENGINE_TEST_INPUT=1`, otherwise `invalid_params`. Used by `open_model_key_release_to_text` to time stop-to-text through the real recorder. |
 
-Result: `{ "sessionId": "<uuid>" }`.
+Result: `{ "sessionId": "<uuid>", "device": "MacBook Pro Microphone", "transport": "builtIn" }`: the recording and the microphone it uses.
 
 The microphone permission is checked first and the engine never triggers the system prompt from here. The locale is resolved before the microphone opens, so a missing locale fails immediately instead of after the user has spoken.
 
@@ -114,7 +114,27 @@ Events while recording, all carrying `sessionId`:
 | `partial` | `{sessionId, text}` | With `partials` and the apple engine: the text so far (finalized segments plus the current guess), whenever it changes. From SpeechTranscriber in hybrid mode. |
 | `sessionError` | `{sessionId, code, message}` | `code` is `device_lost` when the microphone disappeared and could not be restarted. The recording so far is kept; stop or cancel the session as usual. |
 
-When the input device or its format changes mid-recording (a headset plugged in, the default device changed), the engine rebuilds the tap with the new format and keeps writing the same file.
+When the devices change mid-recording (a headset put in or taken out, the default input changed, a microphone unplugged), the engine makes its choice again (see Microphone) and moves only when the choice changed, keeping the same file, with no event and no sound. When the device's format changes, the recording follows the new format.
+
+### audio.route
+
+Result: `{ open, recording, device?, transport?, next, nextTransport, starts, moves }`: whether the microphone is open now and on which device, what a recording would use now, and how many times the input engine started and moved. Nothing changes.
+
+### audio.monitor
+
+| Param | Type | Meaning |
+|---|---|---|
+| `action` | string | `start` or `stop` |
+
+For `flowship --audio-check`. `start` listens to every audio device's CoreAudio properties (sample rate, running somewhere, processor overload, stream configuration, streams, data source, buffer size) and the default devices and device list, and returns `{ watching, devices: [{name, transport, sampleRate}] }`. `stop` stops listening and returns `{ events: [{ms, device, transport, what, value, input}] }`. It only listens; nothing on any device changes.
+
+### audio.pretendHeadset
+
+For `flowship --audio-check`: with the microphone open, the engine decides again as if a Bluetooth headset had become the default input (the real devices, one pretend default). Result: `{ moved, open, device? }`; `moved` must be false. No device changes.
+
+### sound.status
+
+Result: `{ running, starts }`: whether the shared output is running and how many times it has started.
 
 ### audio.stop
 
@@ -448,7 +468,11 @@ No params. Replies `{}`, then stops any recording and exits with status 0.
 
 ### Capture pipeline
 
-AVAudioEngine's input node is tapped in the device's native format (for example 48 kHz, one or more channels). Each buffer is downmixed and resampled to 16 kHz mono Float32 (AVAudioConverter), metered, passed through automatic gain, appended to the WAV, and queued for the recognizer. Capture starts before the recognizer is ready; audio waits in a queue, so nothing is lost while models load. A selected device is applied to the input node's audio unit by its CoreAudio id.
+One long-lived AVAudioEngine is the microphone: recordings attach to it and detach, and it runs on for 1.5 s after the last recording ends, so listening in pieces, a dictation during a task or the next utterance never reopens the device. Its input node is tapped in the device's native format (for example 48 kHz, one or more channels); the engine never sets a device's sample rate or buffer size and never makes an aggregate device. Each buffer is downmixed and resampled to 16 kHz mono Float32 (AVAudioConverter), metered, passed through automatic gain, appended to the WAV, and queued for the recognizer. Capture starts before the recognizer is ready; audio waits in a queue, so nothing is lost while models load. A selected device is applied to the input node's audio unit by its CoreAudio id.
+
+### Microphone
+
+A recording always uses one named device, never "whatever the default is": the device the person chose (`deviceId`), else the default input, except that when the default input is a Bluetooth headset and the Mac has a built-in microphone, the built-in one (opening a headset's microphone switches it to call audio, which drops and muffles its music). When devices change while the microphone is open, the same choice is made again and the engine moves only if it changed: AirPods put in or taken out leave it on the built-in microphone. `flowship-engine selfcheck` checks these rules.
 
 ### Automatic gain
 
@@ -507,7 +531,7 @@ Original sounds synthesized in code from the shared recipes in `packages/ui/src/
 - Oscillators are band-limited, using the Fourier series of Web Audio's built-in square and triangle waves (square normalized by its peak as browsers do).
 - The envelope is stepped, not ramped: 60% at note start, 100% at 2 ms, then 60%, 30%, 10%, and 0% at 24, 16, 8, and 0 ms before the note ends. As in `sfx.ts`, release steps never land earlier than 4 ms into a note, and steps at the same instant resolve in order.
 - Notes play back to back (plus any gap). Square-wave recipes pass one lowpass biquad with Web Audio's coefficients (Q of 0.5 dB).
-- All six are rendered at 48 kHz when the engine starts and played on their own output engine, separate from capture. That engine starts on first use (or on `prewarm`, or when a session with `sounds` starts) and stops after 20 s of silence so it does not keep the audio hardware awake.
+- All six are rendered at 48 kHz when the engine starts and played on the shared output, separate from capture. The shared output is one AVAudioEngine for the sounds and Flow's streamed voice (`voice.begin`), so the output device opens once while FlowShip plays, not per sound or reply; its mixer converts every source to the device's own format, and nothing is ducked. It starts on first use (or on `prewarm`, or when a session with `sounds` starts), pauses after 20 s of silence with no reply playing so it does not keep the audio hardware or a headset awake, and after an output device change starts again on the new default.
 - With `sounds: true`, the engine plays `start`, `stop`, and `cancel` itself during sessions, so the app should not play them again. The app plays `lock`, `error`, and `done` with `sound.play`.
 - `flowship-engine sounds <dir>` writes all six as WAV files for auditioning.
 
