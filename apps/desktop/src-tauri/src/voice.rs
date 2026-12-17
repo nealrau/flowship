@@ -199,6 +199,16 @@ pub fn set_worker_idle(idle: Duration) {
     phonon::set_idle(idle);
 }
 
+/// Starts the voice worker with its voices loaded, ahead of the first reply (`crate::ready`). None when Flow's
+/// voices are not downloaded or cannot run here.
+pub async fn warm_worker(models_dir: &std::path::Path) -> Option<Result<(), String>> {
+    let dir = phonon::model_dir(models_dir)?;
+    if !phonon::available() {
+        return None;
+    }
+    Some(phonon::warm(&dir).await)
+}
+
 /// FlowShip is quitting: the voice worker goes with it.
 pub fn shutdown() {
     phonon::shutdown();

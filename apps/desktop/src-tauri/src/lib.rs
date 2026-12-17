@@ -34,6 +34,7 @@ mod motion_test;
 mod notch;
 mod paths;
 mod perception_test;
+mod ready;
 mod platform;
 mod refine;
 mod scribe;
@@ -388,6 +389,8 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     if !cfg!(debug_assertions) {
         sync_launch_at_login(&handle, current.launch_at_login);
     }
+    // Everything up in the background, in order, with one "ready in N ms" line (ready.rs).
+    ready::start(&handle);
     start_maintenance(handle);
     Ok(())
 }

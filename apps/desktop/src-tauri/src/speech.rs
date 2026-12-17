@@ -321,6 +321,16 @@ impl Speech {
         }
     }
 
+    /// The speech model for `engine_id` is in memory, or there is nothing to load (Apple speech, a model not
+    /// downloaded). For the launch's ready line (`crate::ready`).
+    pub fn model_ready(&self, engine_id: &str) -> bool {
+        match self.backend_for(engine_id) {
+            #[cfg(feature = "open-asr")]
+            Ok(Backend::Open(id)) => crate::models::ready_path(&self.models_dir, id).is_none() || !self.open.needs_load(id),
+            _ => true,
+        }
+    }
+
     /// Starts loading an open model on a blocking thread unless it is loaded
     /// or already loading. Key-down calls it too, so a model that is not
     /// loaded yet is ready by key-up.

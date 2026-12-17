@@ -376,16 +376,28 @@ pub async fn request(models_dir: &Path, method: &str, params: Value, wait: Durat
     *lock(&LAST_USE) = Some(Instant::now());
     // Close after a quiet spell, unless something used it meanwhile.
     let idle = tuning().idle;
-    tauri::async_runtime::spawn(async move {
+    tauri::async_runtime::spawn(close_when_idle(idle));
+    result
+}
+
+/// After a quiet spell the worker stays while the Mac has room and closes when memory is tight
+/// (`crate::ready::keep_warm`), unless something used it meanwhile.
+async fn close_when_idle(idle: Duration) {
+    loop {
         tokio::time::sleep(idle).await;
         let quiet = lock(&LAST_USE).is_some_and(|t| t.elapsed() >= idle);
-        if quiet && let Some(w) = WORKER.lock().await.take() {
-            let _ = w.call("shutdown", json!({}), Duration::from_secs(2)).await;
-            w.kill();
-            log::info!("llm: closed the model worker (idle)");
+        if !quiet || WORKER.lock().await.is_none() {
+            return;
         }
-    });
-    result
+        if let Err(why) = crate::ready::keep_warm("model worker") {
+            if let Some(w) = WORKER.lock().await.take() {
+                let _ = w.call("shutdown", json!({}), Duration::from_secs(2)).await;
+                w.kill();
+                log::info!("llm: closed the model worker ({why})");
+            }
+            return;
+        }
+    }
 }
 
 /// Loads the model ahead of the first dictation, so the first polish is not slow.
@@ -414,6 +426,7 @@ pub async fn warm(models_dir: &Path) {
     if let Err(e) = worker.load(&path).await {
         log::warn!("llm: {e}");
     }
+    tauri::async_runtime::spawn(close_when_idle(tuning().idle));
 }
 
 /// A stand-in for the model worker, for tests of what the app does with an answer, without a model file: a shell

@@ -53,8 +53,12 @@ pub struct CodeState {
 
 impl Default for CodeState {
     fn default() -> CodeState {
+        // Connections to the provider are kept open between tasks (`crate::ready` opens one at launch and
+        // refreshes it), so a task never waits for DNS, TCP and TLS.
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
+            .pool_idle_timeout(Duration::from_secs(15 * 60))
+            .tcp_keepalive(Duration::from_secs(30))
             .user_agent(format!("{}/{}", crate::brand::app_name(), env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| format!("The network client could not start: {e}"));
