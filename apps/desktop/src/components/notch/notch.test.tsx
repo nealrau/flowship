@@ -13,7 +13,7 @@ import { GROW, SHRINK, ShapeMotion, WATCHDOG_MS, outlineAt, type MotionClock, ty
 import { CLOSE_DELAY_MS, HoverMachine, OPEN_DELAY_MS, RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from './machine';
 import { NotchView, statusWord } from './notch-view';
 import { COMPANION_OFFSET, FLIGHT_MS, markAt, onOverlay } from './companion';
-import { companionOf } from './feed';
+import { companionActivity, companionOf } from './feed';
 import companionSource from './companion.tsx?raw';
 import overlaySource from '../agent-overlay.tsx?raw';
 import controllerSource from './controller.ts?raw';
@@ -1094,18 +1094,20 @@ describe('the pointer companion', () => {
   // The main display (the overlay covers it) and a second one to its right at another scale: AppKit's points either way.
   const MAIN = { x: 0, y: 0, width: 1512, height: 982 };
 
-  it('shows when the notch shows something, with the same line, and goes quiet with it', () => {
+  it('shows while Flow listens, works or speaks, and leaves with the task while the notch keeps the result', () => {
+    expect(companionOf('idle', emptyFeed)).toEqual({ shown: false, line: null });
+    expect(companionOf('listening', emptyFeed)).toEqual({ shown: true, line: null });
+    expect(companionOf('working', emptyFeed).shown).toBe(true);
+    expect(companionOf('speaking', { ...emptyFeed, speaking: true, spoken: 'Opening Safari.' })).toEqual({ shown: true, line: 'Opening Safari.' });
+    // A task's end is at once for the companion (the notch holds its shape for SETTLE_MS, then shows the result card).
+    expect(companionActivity('idle', 'working')).toBe('idle');
+    // A quick hand-over keeps it: you stop talking, Flow answers.
+    expect(companionActivity('idle', 'listening')).toBe('listening');
+    expect(companionActivity('speaking', 'speaking')).toBe('speaking');
+    // The result card is the notch's alone: the companion is not up for it.
     const result = { planId: 'p1', title: 'Find creators', text: 'Found 12 creators.', ok: true, at: 0 };
-    expect(companionOf('idle', emptyFeed, null)).toEqual({ shown: false, line: null });
-    expect(companionOf('listening', emptyFeed, null)).toEqual({ shown: true, line: null });
-    expect(companionOf('working', emptyFeed, null).shown).toBe(true);
-    expect(companionOf('speaking', { ...emptyFeed, speaking: true, spoken: 'Opening Safari.' }, null)).toEqual({ shown: true, line: 'Opening Safari.' });
-    // The result shows as the notch card and the companion's bubble, then both go quiet.
-    expect(companionOf('idle', emptyFeed, result)).toEqual({ shown: true, line: 'Found 12 creators.' });
-    // The same reading as the notch's own: any display but idle, or a result, shows it.
-    for (const activity of ['idle', 'listening', 'speaking', 'working'] as const) {
-      for (const r of [null, result]) expect(companionOf(activity, emptyFeed, r).shown).toBe(displayOf(activity, false, r !== null) !== 'idle');
-    }
+    expect(displayOf('idle', false, true)).toBe('card');
+    expect(companionOf('idle', { ...emptyFeed, result }).shown).toBe(false);
   });
 
   it('sits beside the pointer, down and right, never under the point that clicks', () => {

@@ -56,6 +56,7 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ### Changed
 
+- Flow leaves when it is done. When a task ends, the companion beside the pointer goes with the overlay at once instead of staying up for the result; only the notch keeps the result card for its four seconds. `flowship --transition-test` now requires the overlay and the companion to be gone within about a second of the end, and judges the notch once its result card and settle are over.
 - Flow answers sooner. A question that needs no action on the screen is answered in the one reply that writes it, with no second round trip only to close the task, and a task that acts sets its goal, takes its first steps and, when that is all it needs, finishes in its first reply.
 
 - Submitting always asks. Any action that hands work in or makes something public or final for other people (submit, turn in, send, post, publish, check out, an answer that locks once given) now waits for your OK in every permission mode, Rogue and Custom included. When your own request says to submit it ("and submit it"), a single submit runs under your mode's usual rule, but handing in a whole assignment, test or quiz still asks once.
