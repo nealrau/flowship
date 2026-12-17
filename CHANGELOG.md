@@ -56,6 +56,8 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ### Changed
 
+- Flow answers sooner. A question that needs no action on the screen is answered in the one reply that writes it, with no second round trip only to close the task, and a task that acts sets its goal, takes its first steps and, when that is all it needs, finishes in its first reply.
+
 - Submitting always asks. Any action that hands work in or makes something public or final for other people (submit, turn in, send, post, publish, check out, an answer that locks once given) now waits for your OK in every permission mode, Rogue and Custom included. When your own request says to submit it ("and submit it"), a single submit runs under your mode's usual rule, but handing in a whole assignment, test or quiz still asks once.
 
 - Flow arrives and leaves like a person. Its cursor comes out of the notch when a task starts and glides back into it when the task ends, then fades, instead of vanishing where it stopped. After a Watch task the app you were in comes back to the front with its focus as you left it, unless you asked Flow to open or show you something. `flowship --transition-test` starts and ends a pretend task on the running app (no model, no action) and checks that everything comes up and then goes: the overlay off the screen, the microphone closed, the live view and the Mac's sound capture stopped, nothing listening, and the notch at rest.

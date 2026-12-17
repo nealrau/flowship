@@ -2953,7 +2953,10 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
             }
             finish(usage);
             super::web::finish(&app, &start.plan_id);
-            return Ok(text);
+            // An answer finished in the turn that wrote it: the answer is the closing words, not finish's summary of it.
+            let answered = said.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
+            let answer = tracker.lock().unwrap_or_else(|p| p.into_inner()).goal.as_ref().is_none_or(flowship_core::goal::Goal::answer_only) && calls == 0;
+            return Ok(if answer && !answered.trim().is_empty() { answered } else { text });
         }
         if let Some(reason) = ended_without {
             finish(usage);
@@ -3035,6 +3038,24 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
             continue;
         }
         cut = 0;
+        // Agent speed: a turn that wrote the answer and only set a goal with no checks ends the task here,
+        // instead of a second turn whose only purpose is to call finish.
+        let answer_only = tracker.lock().unwrap_or_else(|p| p.into_inner()).goal.as_ref().is_some_and(flowship_core::goal::Goal::answer_only);
+        if answered_with_ceremony(&turn.tool_calls, answer_only, &whole) {
+            run.hold_for_note().await;
+            let late = notes.take_timed(&task_id);
+            if late.is_empty() {
+                log::info!("agent: answered in one turn; no turn only to finish");
+                finish(usage);
+                super::web::finish(&app, &start.plan_id);
+                return Ok(if last.trim().is_empty() { whole.trim().to_string() } else { last });
+            }
+            tracker.lock().unwrap_or_else(|p| p.into_inner()).note_came();
+            let mut blocks = answered_only(ran.blocks, &turn.tool_calls);
+            blocks.push(timed_notes_block(&late));
+            conversation.add(blocks);
+            continue;
+        }
         if turn.tool_calls.is_empty() && ran.blocks.is_empty() {
             // A note being written, or one that came in while Flow was wrapping up, gets its answer before the task ends.
             run.hold_for_note().await;
@@ -3106,6 +3127,12 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         conversation.add(blocks);
     }
     Err("The task went on for a very long time without finishing, so it was stopped.".into())
+}
+
+/// A turn that wrote its answer and called nothing but set_goal, for a goal with no checks:
+/// the answer ends the task, with no turn whose only purpose is to call finish.
+fn answered_with_ceremony(calls: &[ToolCall], answer_only: bool, said: &str) -> bool {
+    answer_only && !calls.is_empty() && calls.iter().all(|c| c.name == "set_goal") && !said.trim().is_empty()
 }
 
 /// Whether a turn that ended with no action stopped before the task was done and should go on,
@@ -3791,7 +3818,21 @@ mod tests {
         crate::code::Choice { provider: provider.into(), name: name.into(), base_url: base_url.into(), model: model.into(), ..Default::default() }
     }
 
-    /// The system text of a request body, for either provider's shape.
+    #[test]
+    fn an_answer_with_only_a_goal_of_no_checks_ends_in_its_own_turn() {
+        let call = |name: &str| ToolCall { id: name.into(), name: name.into(), input: Ok(json!({})) };
+        let answer = "Paris is the capital of France.";
+        assert!(answered_with_ceremony(&[call("set_goal")], true, answer), "no turn only to call finish");
+        assert!(!answered_with_ceremony(&[call("set_goal")], false, answer), "a goal with checks still needs finish");
+        assert!(!answered_with_ceremony(&[call("set_goal"), call("click")], true, answer), "an action needs its result read");
+        assert!(!answered_with_ceremony(&[call("set_goal")], true, "  "), "no answer written yet");
+        assert!(!answered_with_ceremony(&[], true, answer), "a turn with no calls ends on the usual path");
+        // The prompt lets a plain answer skip the goal, and lets set_goal, the first action and finish share a turn.
+        let prompt = system_prompt_for(false);
+        assert!(prompt.contains("No set_goal and no finish: the answer ends the task."));
+        assert!(prompt.contains("call finish in that same turn too"));
+    }
+
     #[test]
     fn an_offer_to_keep_going_goes_on_twice_in_a_row_at_most() {
         let said = "I've filled in 12 of the 33 questions. Tell me to keep going and I'll read the remaining questions.";
