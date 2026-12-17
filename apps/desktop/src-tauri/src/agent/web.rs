@@ -967,6 +967,21 @@ mod tests {
         assert_eq!(event, json!({ "kind": "sources", "planId": "p1", "sources": [{ "title": "A", "url": "https://a.com/" }] }));
     }
 
+    /// Live, on the network: a real search and a real page.
+    /// `cargo test -p flowship web_live -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn web_live_search_and_read() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let hits = rt.block_on(search("rust programming language")).expect("the search answers");
+        println!("{} results; first: {:?}", hits.len(), hits.first());
+        assert!(!hits.is_empty() && hits.len() <= MAX_RESULTS);
+        assert!(hits.iter().all(|h| h.url.starts_with("http") && !h.url.contains("duckduckgo.com")));
+        let (url, page) = rt.block_on(read("https://example.com/", Some("domain"))).expect("the page reads");
+        println!("{url}: {} / {}", page.title, page.text.chars().take(120).collect::<String>());
+        assert!(page.title.contains("Example") && page.text.contains("domain"));
+    }
+
     #[test]
     fn the_rules_say_to_look_things_up_without_asking() {
         assert!(PROMPT.contains("without asking") && PROMPT.contains("do not open a browser"));
