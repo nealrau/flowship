@@ -1,12 +1,17 @@
 /*
  * A screen task, live (decision D79): what Flow says as it works (its working
  * for each problem), each action with how it went, a question when an action
- * needs your OK, and how it ended. The latest entries stay in view; earlier
+ * needs your OK, a question Flow asks you with choices A to D (agent/ask.rs,
+ * the same one the notch shows), and how it ended. The latest entries stay in view; earlier
  * ones are counted above them. Events come from 'agent-task' and are kept per
  * plan in a module store, so the feed survives switching screens.
  */
 import { useState } from 'react';
 import { bridge } from '@/bridge';
+import type { AskAnswer, AskCard } from '@/bridge/areas/ask';
+import { Input } from '@ui/components/input';
+import { Keycap } from '@ui/components/keycap';
+import { letterOf } from '@/components/ask';
 import type { AgentTaskEvent } from '@/bridge/types';
 import type { WebSource } from '@/bridge/areas/abilities';
 import { Button } from '@ui/components/button';
@@ -69,6 +74,64 @@ function apply(event: AgentTaskEvent) {
 
 bridge.on('agent-task', apply);
 
+/** The question Flow asks the person now (the front one), or null. */
+const asking = createStore<AskCard | null>(null);
+bridge.on('agent-ask', (card) => asking.set(() => card));
+void bridge.ask
+  ?.now()
+  .then((card) => card && asking.set(() => card))
+  .catch(() => undefined);
+
+/** Flow's question, with its choices as lettered buttons, a field for your own answer, and Skip. */
+function AskQuestion({ card }: { card: AskCard }) {
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const answer = async (a: AskAnswer) => {
+    setBusy(true);
+    try {
+      await bridge.ask.answer(card.id, a);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-col gap-2 border-2 border-ink bg-paper px-3 py-2" role="group" aria-label={`${FLOW} asks: ${card.question}`} data-task-ask={card.id}>
+      <p className="flex items-start gap-2 text-[15px] leading-6 text-ink">
+        <PixelIcon name="help" className="mt-1 shrink-0" />
+        <span className="min-w-0 break-words">{card.question}</span>
+      </p>
+      {card.why && <p className="text-[13px] leading-5 text-ink-muted">{card.why}</p>}
+      <div className="flex flex-wrap gap-2">
+        {card.options.map((option, i) => (
+          <Button key={option} size="sm" variant="secondary" disabled={busy} onClick={() => void answer({ choice: i })} aria-label={`${letterOf(i)}: ${option}`}>
+            <Keycap k={letterOf(i)} size="sm" aria-hidden />
+            <span className="min-w-0 break-words">{option}</span>
+          </Button>
+        ))}
+      </div>
+      {card.allowTyped && (
+        <form
+          className="flex items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (draft.trim()) void answer({ text: draft.trim() });
+          }}
+        >
+          <Input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type your own" aria-label="Type your own answer" maxLength={500} wrapperClassName="min-w-0 flex-1" />
+          <Button size="sm" type="submit" disabled={busy || !draft.trim()}>
+            Send
+          </Button>
+        </form>
+      )}
+      <span className="flex items-center gap-2">
+        <Button size="sm" variant="secondary" disabled={busy} onClick={() => void answer({ skip: true })}>
+          Skip
+        </Button>
+      </span>
+    </div>
+  );
+}
+
 /** Entries shown at once; the rest are counted. */
 const SHOWN = 12;
 
@@ -96,6 +159,7 @@ function GoalCard({ goal }: { goal: Goal }) {
 export function TaskFeed({ planId }: { planId: string }) {
   const entries = useStore(store)[planId] ?? [];
   const goal = useStore(goals)[planId];
+  const ask = useStore(asking);
   const [busy, setBusy] = useState<string | null>(null);
   const hidden = Math.max(0, entries.length - SHOWN);
   const shown = entries.slice(hidden);
@@ -212,6 +276,7 @@ export function TaskFeed({ planId }: { planId: string }) {
           }
         })}
       </ol>
+      {ask && ask.planId === planId && !finished && <AskQuestion key={ask.id} card={ask} />}
     </section>
   );
 }

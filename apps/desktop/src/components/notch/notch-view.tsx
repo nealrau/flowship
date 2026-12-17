@@ -10,6 +10,9 @@
  *   microphone's level instead while Flow listens to the person during the
  *   task, and the Mac's own level while it listens to the Mac), the app Flow uses, and a short line under the camera on what it is
  *   doing, or why it is paused, or what the person just said to it.
+ * - A question Flow asks the person mid-task (agent/ask.rs): the open panel
+ *   shows its card (ask-card.tsx), the closed card its question and "Tab to
+ *   answer". An approval waiting at the same time comes first.
  * - A question waiting for the person (the approval queue's top card): the
  *   card with its title and "Tab to allow · Esc to deny" in key caps; after
  *   an answer, "Allowed" or "Denied" for a moment. Open, the panel has its
@@ -45,7 +48,9 @@ import { KillSwitchButton } from '../kill-switch';
 import type { NotchDisplay } from './machine';
 import type { WebSource } from '@/bridge/areas/abilities';
 import type { ApprovalCard, ApprovalChoice } from '@/bridge/areas/ghost';
-import { KeyHint, keyWords } from '../key-hint';
+import { KeyHint, keyWords, WHITE_CAPS } from '../key-hint';
+import { Keycap } from '@ui/components/keycap';
+import { NotchAsk, type NotchAskProps } from './ask-card';
 
 export interface NotchFieldProps {
   /** ask: a request to Flow. note: Tell Flow, while it works. off: another agent drives Flow. */
@@ -92,6 +97,8 @@ export interface NotchViewProps {
   answered?: { text: 'Allowed' | 'Denied'; title: string } | null;
   /** Answers the question on top of the approval queue (the open panel's Allow and Deny). */
   onAnswer?: (card: ApprovalCard, choice: ApprovalChoice) => void;
+  /** The question Flow asks the person: the card's keyboard state and answers (the card itself is `feed.ask`). */
+  ask?: Omit<NotchAskProps, 'card' | 'open'>;
   /** Opens FlowShip's settings (the panel's Settings). */
   onSettings: () => void;
   field: NotchFieldProps;
@@ -130,7 +137,7 @@ const NOTCH_VARS = {
 export function statusWord(activity: NotchActivity, feed: NotchFeed): string {
   if (activity === 'listening') return feed.bubble === 'processing' ? 'Writing' : 'Listening';
   if (activity === 'speaking') return 'Speaking';
-  if (activity === 'working') return feed.converse.paused ? 'Paused' : feed.wait.active || feed.question ? 'Waiting' : 'Working';
+  if (activity === 'working') return feed.converse.paused ? 'Paused' : feed.wait.active || feed.question || feed.ask ? 'Waiting' : 'Working';
   return 'Ready';
 }
 
@@ -303,16 +310,19 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
   }
   // A question waiting for the person comes first on the card; then, for a moment, how they answered it.
   const question = card && !result ? feed.question : null;
-  const answered = card && !result && !question ? (props.answered ?? null) : null;
+  // Flow's own question to the person, behind any approval.
+  const ask = card && !result && !question ? feed.ask : null;
+  const answered = card && !result && !question && !ask ? (props.answered ?? null) : null;
   if (question) left = <PixelIcon name="shield" title="Waiting for your OK" />;
+  else if (ask) left = <PixelIcon name="help" title={`${FLOW} has a question`} />;
   else if (answered) left = <PixelIcon name={answered.text === 'Allowed' ? 'check' : 'cancel'} title={answered.text} />;
   const task = result ? feed.tasks.find((t) => t.planId === result.planId) : (feed.tasks.find((t) => t.planId === feed.work.planId) ?? feed.tasks.find((t) => t.status === 'running' || t.status === 'waiting'));
   const goal = task ? feed.goals[task.planId] : undefined;
-  const title = question?.title ?? answered?.title ?? (continuation ? `Continue where ${FLOW} stopped?` : (result?.title ?? (feed.client ? `${feed.client} is using ${FLOW}` : (goal?.outcome || task?.title || `${FLOW} is working`))));
+  const title = question?.title ?? ask?.question ?? answered?.title ?? (continuation ? `Continue where ${FLOW} stopped?` : (result?.title ?? (feed.client ? `${feed.client} is using ${FLOW}` : (goal?.outcome || task?.title || `${FLOW} is working`))));
   const words = continuation ? continuation.line : result ? result.text : (cardLine(feed, props.now ?? Date.now()) ?? (task?.words?.trim() || workLine(feed)));
   const extra = continuation ? 'Point here to continue or discard' : feed.client ? null : goalLine(goal);
   const progress = !result && task && task.total > 0 ? Math.min(1, task.done / task.total) : null;
-  const chip = question ? 'Waiting' : answered ? answered.text : chipOf(task, result, feed);
+  const chip = question || ask ? 'Waiting' : answered ? answered.text : chipOf(task, result, feed);
   const fade = useFade('notch', shown, Boolean(reduced));
   const frozen = props.frozenOpacity;
   const drawn = shown || fade.present || frozen !== undefined;
@@ -346,6 +356,17 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
             <p role="status" className="flex min-w-0 items-center text-[12px] leading-4 text-white/70" data-notch-line data-notch-question={question.id}>
               {question.keys ? <KeyHint card={question} white /> : <span className="truncate">Waiting for your OK at the top right</span>}
             </p>
+          ) : ask ? (
+            <p role="status" className="flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-white/70" data-notch-line data-notch-ask-line={ask.id}>
+              {ask.keys ? (
+                <>
+                  <Keycap k="tab" size="sm" className={WHITE_CAPS} aria-hidden />
+                  <span aria-label="Tab to answer">to answer</span>
+                </>
+              ) : (
+                <span className="truncate">Point here to answer</span>
+              )}
+            </p>
           ) : answered ? (
             <p role="status" className="truncate text-[12px] leading-4 text-white/70" data-notch-line data-notch-answered={answered.text}>
               {answered.text === 'Allowed' ? `${FLOW} goes on.` : `${FLOW} will not do it.`}
@@ -355,12 +376,12 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
               <RichText key={continuation ? 'continuation' : result ? `r-${result.planId}` : 'work'} text={words} inline reveal={Boolean(result)} />
             </p>
           )}
-          {!question && !answered && extra && (
+          {!question && !ask && !answered && extra && (
             <p className="truncate text-[11px] leading-4 text-white/55" data-notch-goal-line>
               {extra}
             </p>
           )}
-          {!question && !answered && !continuation && <ProgressBar value={progress} running={!result && drawn} reduced={reduced} />}
+          {!question && !ask && !answered && !continuation && <ProgressBar value={progress} running={!result && drawn} reduced={reduced} />}
         </div>
       )}
     </div>
@@ -431,6 +452,8 @@ function Panel(props: NotchViewProps) {
       </div>
       <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2 px-4 pb-3" style={{ top: band + 6 }}>
         {feed.question && <QuestionRow card={feed.question} waiting={feed.waiting} open={open} onAnswer={props.onAnswer} />}
+        {/* Flow's question to the person takes the whole body, so it always fits under the camera; an approval comes first. */}
+        {feed.ask && !feed.question && props.ask ? <NotchAsk card={feed.ask} open={open} {...props.ask} /> : <>
         {!working && feed.continuation && (
           <div className="flex min-w-0 flex-col gap-1.5" data-notch-continuation>
             <p className="flex min-w-0 items-start gap-1.5 text-[13px] leading-5">
@@ -515,6 +538,7 @@ function Panel(props: NotchViewProps) {
             <NotchButton icon={converse.muted ? 'mic-off' : 'mic'} label={converse.muted ? `Let ${FLOW} hear you again` : `Stop ${FLOW} listening`} pressed={converse.muted} onClick={() => props.onMute?.(!converse.muted)} />
           )}
         </div>
+        </>}
       </div>
     </div>
   );

@@ -412,6 +412,11 @@ pub(crate) fn feel_allowed(app: &AppHandle) {
     feel(app, Haptic::Allowed);
 }
 
+/// Flow asks the person a question (agent/ask.rs): a tap as its card appears, when the setting is on.
+pub(crate) fn feel_question(app: &AppHandle) {
+    feel(app, Haptic::Question);
+}
+
 /// Plays a moment on the trackpad when the setting is on (Settings, Agent).
 fn feel(app: &AppHandle, haptic: Haptic) {
     let on = app.try_state::<crate::state::AppState>().is_none_or(|s| s.settings.get().ghost.haptics);

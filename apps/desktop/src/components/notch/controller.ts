@@ -10,6 +10,9 @@
  *   its next action until the note is sent or the field is left;
  * - otherwise as a plain request field (`typing(true)`).
  * Sending, Esc, a click elsewhere, and the panel closing all give it back.
+ * One more way in: Tab while Flow asks the person a question (src-tauri
+ * agent/ask.rs) opens the panel and takes the keyboard the same way
+ * (`questionKeys`), for the question's card; answering gives it back.
  *
  * A click away is decided by the app, from where the mouse went down against
  * the visible shape (src-tauri notch.rs `click_away`), never by the field's
@@ -34,6 +37,8 @@ export interface NotchPorts {
   ask(text: string): Promise<void>;
   /** A note for the task Flow works on. */
   note(planId: string | null, text: string): Promise<string>;
+  /** Tells the app the panel is open now, before the keyboard is asked for (it gives it only to an open panel). */
+  open?(open: boolean): Promise<void>;
 }
 
 export type FieldMode = 'none' | 'ask' | 'note';
@@ -112,6 +117,19 @@ export class NotchController {
         return true;
       });
     return this.asking;
+  }
+
+  /**
+   * Tab opened Flow's question (src-tauri agent/ask.rs): the panel opens and
+   * takes the keyboard as the request field does (never as Tell Flow: Flow
+   * already waits for the answer). Resolves true when the card may be focused.
+   */
+  async questionKeys(): Promise<boolean> {
+    if (this.mode === 'ask') return true;
+    if (this.mode === 'note') await this.fieldDone('closed');
+    this.hover.setPinned(true);
+    await this.ports.open?.(true).catch(() => undefined);
+    return this.fieldDown({ own: false, client: false, planId: null });
   }
 
   /** The field is done (sent, or the panel closed): the keyboard goes back. */

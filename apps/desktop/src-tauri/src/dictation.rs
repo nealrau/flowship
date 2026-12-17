@@ -339,6 +339,11 @@ impl Runtime {
                 crate::approvals::answer_key(&self.app, ticket, allow);
                 return;
             }
+            // Tab opened the question Flow asks the person (agent/ask.rs): its notch card takes the keyboard.
+            KeyEvent::OpenQuestion { ticket } => {
+                crate::agent::ask::open_from_key(&self.app, ticket);
+                return;
+            }
             KeyEvent::ListenerLost => {
                 log::warn!("the key listener stopped");
                 if let Some(state) = self.app.try_state::<AppState>() {

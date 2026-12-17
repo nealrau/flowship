@@ -25,6 +25,11 @@
 //!   nothing is taken.
 //! - A key whose press was taken has its repeats and its release taken too,
 //!   and a held key's repeats never answer anything.
+//! - A question Flow asks the person (`crate::ask`, choices A to D) waits
+//!   behind every approval (`pick`): while an approval waits, the keys answer
+//!   it first. Its Tab opens the question (`Answer::Open`: the notch's card
+//!   takes the keyboard, so A to D, 1 to 4, typing and Esc reach it there).
+//!   Before that Tab, Esc and every letter go to the app in front as usual.
 
 use crate::approvals::Request;
 
@@ -38,6 +43,8 @@ pub enum Keyboard {
     Tab,
     /// Allowing takes a click on the card; Esc still denies.
     ClickOnly,
+    /// A question Flow asks the person: Tab opens it; Esc passes on.
+    Question,
 }
 
 impl Keyboard {
@@ -50,6 +57,7 @@ impl Keyboard {
         match self {
             Keyboard::Tab => "tab",
             Keyboard::ClickOnly => "click",
+            Keyboard::Question => "question",
         }
     }
 }
@@ -75,6 +83,8 @@ pub enum Key {
 pub enum Answer {
     Allow,
     Deny,
+    /// Open the question Flow asks (`Keyboard::Question`): its card takes the keyboard.
+    Open,
 }
 
 /// What one key press does.
@@ -101,9 +111,17 @@ pub fn decide(front: Option<Front>, typing: bool, key: Key, modified: bool, now_
     let Some(front) = front else { return Decision::Pass };
     match (key, front.keyboard) {
         (Key::Tab, Keyboard::Tab) => Decision::Answer { ticket: front.ticket, answer: Answer::Allow },
-        (Key::Tab, Keyboard::ClickOnly) | (Key::Other, _) => Decision::Pass,
+        (Key::Tab, Keyboard::Question) => Decision::Answer { ticket: front.ticket, answer: Answer::Open },
+        (Key::Tab, Keyboard::ClickOnly) | (Key::Other, _) | (Key::Escape, Keyboard::Question) => Decision::Pass,
         (Key::Escape, _) => Decision::Answer { ticket: front.ticket, answer: Answer::Deny },
     }
+}
+
+/// What the key tap answers: the approval queue's front while any approval
+/// waits (even one whose card is not drawn yet, so a Tab meant for it never
+/// opens a question instead), else the question Flow asks the person.
+pub fn pick(approval_waiting: bool, approval: Option<Front>, question: Option<Front>) -> Option<Front> {
+    if approval_waiting { approval } else { question }
 }
 
 /// Which waiting request the keys answer, since when, and by what ticket.
@@ -293,6 +311,32 @@ mod tests {
         t.update(Some(("a", Keyboard::ClickOnly)));
         let again = t.seen("a", 3_000).unwrap();
         assert!(again.ticket > b.ticket && again.since_ms == 3_000 && again.keyboard == Keyboard::ClickOnly);
+    }
+
+    #[test]
+    fn answer_keys_open_a_question_with_tab_after_its_guard_and_leave_esc_and_letters() {
+        let ask = Some(Front { ticket: 3, since_ms: 1_000, keyboard: Keyboard::Question });
+        assert_eq!(decide(ask, false, Key::Tab, false, 1_000 + GUARD_MS - 1), Decision::Pass, "a Tab typed as the card comes up goes to the app");
+        assert_eq!(decide(ask, false, Key::Tab, false, 1_000 + GUARD_MS), Decision::Answer { ticket: 3, answer: Answer::Open });
+        assert_eq!(decide(ask, false, Key::Escape, false, 9_000), Decision::Pass, "Esc skips only once the card has the keyboard");
+        assert_eq!(decide(ask, false, Key::Other, false, 9_000), Decision::Pass, "letters reach the card only after Tab");
+        assert_eq!(decide(ask, false, Key::Tab, true, 9_000), Decision::Pass, "Shift-Tab and Command-Tab pass");
+        assert_eq!(decide(ask, true, Key::Tab, false, 9_000), Decision::Pass, "the card's field, or the person's own typing to Flow, has the keyboard");
+        assert_eq!(Keyboard::Question.id(), "question");
+        let mut held = Held::default();
+        assert_eq!(held.down(ask, false, Key::Tab, false, false, 9_000), Taken { swallow: true, answer: Some((3, Answer::Open)) });
+        assert!(held.up(Key::Tab));
+    }
+
+    #[test]
+    fn answer_keys_answer_an_approval_before_a_question() {
+        let ask = Some(Front { ticket: 3, since_ms: 1_000, keyboard: Keyboard::Question });
+        assert_eq!(pick(false, None, ask), ask, "only a question waits");
+        assert_eq!(pick(true, TAB, ask), TAB, "the approval comes first");
+        assert_eq!(pick(true, None, ask), None, "an approval whose card is not drawn yet still comes first: Tab goes to the app");
+        assert_eq!(pick(true, CLICK, ask), CLICK, "a click-only approval holds Tab too");
+        assert_eq!(decide(pick(true, CLICK, ask), false, Key::Tab, false, 9_000), Decision::Pass);
+        assert_eq!(pick(false, None, None), None);
     }
 
     #[test]

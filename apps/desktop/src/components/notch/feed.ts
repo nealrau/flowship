@@ -4,7 +4,8 @@
  * on what), Ghost mode waiting, another agent driving Flow, and the chat: what
  * the person asked, what Flow said back, and the steps of the task; the
  * question on top of the approval queue (Tab allows it, Esc denies it) and,
- * for a moment, how the person answered it. The chat
+ * for a moment, how the person answered it; a question Flow asks the person
+ * mid-task, with choices A to D (src-tauri agent/ask.rs). The chat
  * is the existing Agent conversation (the plan's reply and the task's events),
  * shown here; the notch sends nothing of its own except the person's request
  * and notes, through the same paths as the Agent screen and Tell Flow.
@@ -16,6 +17,7 @@ import type { ApprovalAnswered, ApprovalCard, GhostApp, GhostWait } from '@/brid
 import { converseIdle, type ConverseState, type NotchHint } from '@/bridge/areas/converse';
 import type { WebSource } from '@/bridge/areas/abilities';
 import type { HearState } from '@/bridge/areas/hear';
+import type { AskCard } from '@/bridge/areas/ask';
 import { indicatorText } from '@/components/ghost-indicator';
 import { FLOW } from '@/routes/main/agent/flow';
 import type { NotchSignals } from './machine';
@@ -109,6 +111,8 @@ export interface NotchFeed {
   waiting: number;
   /** How the person last answered a question, until when (milliseconds since 1970). */
   answered: { text: 'Allowed' | 'Denied'; title: string; until: number } | null;
+  /** A question Flow asks the person mid-task (choices A to D), or null. */
+  ask: AskCard | null;
   /** Each recent task's goal, by plan. */
   goals: Record<string, NotchGoal>;
   /** A task the Kill Switch ended, waiting at this launch to be continued or discarded. */
@@ -137,6 +141,7 @@ export const emptyFeed: NotchFeed = {
   question: null,
   waiting: 0,
   answered: null,
+  ask: null,
   goals: {},
   continuation: null,
   seq: 0,
@@ -165,6 +170,8 @@ export type FeedEvent = (
   | { type: 'answered'; answered: ApprovalAnswered }
   /** A task the Kill Switch ended waits to be continued (null: continued, discarded, or none). */
   | { type: 'continuation'; card: ContinuationCard | null }
+  /** The question Flow asks the person now, or null once answered. */
+  | { type: 'ask'; card: AskCard | null }
 ) & { at?: number };
 
 const trim = (chat: ChatEntry[]) => (chat.length > CHAT_KEEP ? chat.slice(chat.length - CHAT_KEEP) : chat);
@@ -395,6 +402,8 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
       return { ...feed, answered: { text: event.answered.answer === 'allowed' ? 'Allowed' : 'Denied', title: event.answered.title, until: (event.at ?? Date.now()) + ANSWERED_MS }, seq };
     case 'continuation':
       return { ...feed, continuation: event.card, seq };
+    case 'ask':
+      return { ...feed, ask: event.card, seq };
     case 'asked': {
       const text = event.text.trim();
       if (!text) return feed;
@@ -441,7 +450,7 @@ export function cardLine(feed: NotchFeed, now: number): string | null {
 
 /** The three signals the activity is read from. A question waiting for the person keeps the card up, as work does. */
 export function signalsOf(feed: NotchFeed): NotchSignals {
-  return { bubble: feed.bubble, speaking: feed.speaking, working: feed.work.active || Boolean(feed.client) || feed.wait.active || feed.question !== null };
+  return { bubble: feed.bubble, speaking: feed.speaking, working: feed.work.active || Boolean(feed.client) || feed.wait.active || feed.question !== null || feed.ask !== null };
 }
 
 /** "Allowed" or "Denied" while it shows at `now`. */
