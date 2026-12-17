@@ -3221,13 +3221,7 @@ struct Talk {
 impl Talk {
     fn open(app: &AppHandle, plan_id: &str, origin: Origin) -> Talk {
         crate::voice::stream_open(plan_id);
-        Talk {
-            app: app.clone(),
-            plan_id: plan_id.to_string(),
-            origin,
-            sentences: Arc::new(Mutex::new(flowship_core::spoken::Sentences::new(crate::voice::STREAM_BUDGET))),
-            acted: Arc::default(),
-        }
+        Talk { app: app.clone(), plan_id: plan_id.to_string(), origin, sentences: Arc::new(Mutex::new(flowship_core::spoken::Sentences::new(crate::voice::STREAM_BUDGET))), acted: Arc::default() }
     }
 
     /// The paragraph being written, so far.

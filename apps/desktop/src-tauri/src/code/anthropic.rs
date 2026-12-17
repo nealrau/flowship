@@ -844,7 +844,8 @@ mod tests {
     #[test]
     fn speed_the_first_action_goes_out_in_the_turn_that_sets_the_goal() {
         let mut events = vec![start(), json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "goal", "name": "set_goal", "input": {}}})];
-        events.push(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"outcome\": \"Open Safari\", \"done_when\": [\"Safari is in front\"]}"}}));
+        events
+            .push(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"outcome\": \"Open Safari\", \"done_when\": [\"Safari is in front\"]}"}}));
         events.push(json!({"type": "content_block_stop", "index": 0}));
         events.extend(call_events(1, "act", "{\"id\": \"e1\"}", true));
         let whole_at = events.len() - 1;
