@@ -48,6 +48,8 @@ enum CLI {
         case "--help", "-h", "help":
             print(usage)
             return 0
+        case "selfcheck":
+            return selfcheck()
         case "selftest":
             return await selftest(Arguments(rest))
         case "bench":
@@ -84,6 +86,38 @@ enum CLI {
             printError("\(error)")
             return 1
         }
+    }
+
+    // MARK: selfcheck
+
+    /// The pure audio rules, checked without a microphone: which device a recording uses and when a running
+    /// microphone moves (`AudioDevices.choose`, `moveTo`). Exit 0 when every check holds.
+    private static func selfcheck() -> Int32 {
+        typealias D = AudioDevices.Device
+        let builtIn = D(audioID: 77, uid: "BuiltInMic", name: "MacBook Pro Microphone", transport: "builtIn", isDefault: false)
+        let pods = D(audioID: 88, uid: "pods", name: "Eggpods", transport: "bluetooth", isDefault: true)
+        let usb = D(audioID: 90, uid: "usb", name: "USB Mic", transport: "usb", isDefault: false)
+        func def(_ d: D) -> D { D(audioID: d.audioID, uid: d.uid, name: d.name, transport: d.transport, isDefault: true) }
+        func off(_ d: D) -> D { D(audioID: d.audioID, uid: d.uid, name: d.name, transport: d.transport, isDefault: false) }
+        var results: [Bool] = []
+        func check(_ ok: Bool, _ what: String) {
+            print("\(ok ? "ok  " : "FAIL") \(what)")
+            results.append(ok)
+        }
+        check(AudioDevices.choose(explicit: nil, from: [builtIn, pods])?.audioID == 77, "AirPods are the default input: the built-in microphone is used, so music keeps its quality")
+        check(AudioDevices.choose(explicit: nil, from: [def(builtIn), off(pods)])?.audioID == 77, "the built-in microphone is the default: it is used")
+        check(AudioDevices.choose(explicit: nil, from: [builtIn, off(pods), def(usb)])?.audioID == 90, "a USB microphone is the default: it is used")
+        check(AudioDevices.choose(explicit: "pods", from: [builtIn, pods])?.audioID == 88, "the person chose the AirPods: their choice is kept")
+        check(AudioDevices.choose(explicit: nil, from: [pods])?.audioID == 88, "only a headset: it is used")
+        check(AudioDevices.choose(explicit: "gone", from: [def(builtIn)])?.audioID == 77, "a chosen microphone that is gone: the default")
+        check(AudioDevices.choose(explicit: nil, from: []) == nil, "no microphone: none")
+        check(AudioDevices.moveTo(current: 77, explicit: nil, inputs: [off(builtIn), pods]) == nil, "AirPods put in mid-task: the microphone stays on the built-in one, no reopen")
+        check(AudioDevices.moveTo(current: 77, explicit: nil, inputs: [def(builtIn)]) == nil, "AirPods taken out mid-task: it stays, no reopen")
+        check(AudioDevices.moveTo(current: 77, explicit: nil, inputs: [builtIn, def(usb)])?.audioID == 90, "a USB microphone becomes the default: it moves there")
+        check(AudioDevices.moveTo(current: 90, explicit: nil, inputs: [def(builtIn)])?.audioID == 77, "the USB microphone unplugged: it moves to the built-in one")
+        let failed = results.filter { !$0 }.count
+        print(failed == 0 ? "RESULT PASS" : "RESULT FAIL (\(failed))")
+        return failed == 0 ? 0 : 1
     }
 
     // MARK: selftest

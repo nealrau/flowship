@@ -95,6 +95,14 @@ final class Server: Sendable {
             return try await audio.cancel(p)
         case "audio.split":
             return try await audio.split(p)
+        case "audio.route":
+            return await audio.route()
+        case "audio.monitor":
+            return try p.string("action") == "start" ? AudioMonitor.shared.start() : AudioMonitor.shared.stop()
+        case "audio.pretendHeadset":
+            return await audio.pretendBluetoothDefault()
+        case "sound.status":
+            return ["running": .bool(SharedOutput.shared.running()), "starts": .int(SharedOutput.shared.starts)]
         case "transcribe.file":
             return try await transcribeFile(p)
         case "sound.play":
