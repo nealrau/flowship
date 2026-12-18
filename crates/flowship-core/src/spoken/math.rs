@@ -85,7 +85,7 @@ fn parts(text: &str) -> Option<Vec<Part>> {
             let end = (i..chars.len()).find(|j| !chars[*j].is_ascii_alphabetic()).unwrap_or(chars.len());
             let run: String = chars[i..end].iter().collect();
             match tables::function(&run) {
-                Some(name) if name == "the square root" => out.push(Part::Root),
+                Some("the square root") => out.push(Part::Root),
                 Some(name) => out.push(Part::Function(name)),
                 // "mx" is a product of variables; anything longer is a word.
                 None if run.len() <= 2 => out.extend(run.chars().map(|c| Part::Name(c.to_ascii_uppercase().to_string()))),

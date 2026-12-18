@@ -44,6 +44,12 @@ pub fn say_for_model(shown: &str) -> Said {
     spoken(shown, true)
 }
 
+/// The spoken form of one sentence, with a short pause before its key term when it teaches one.
+pub fn say_in_tone(shown: &str, tone: super::Tone, model: bool) -> Said {
+    let term = (tone == super::Tone::Teaching).then(|| super::key_term(shown)).flatten().map(|at| shown[..at].encode_utf16().count());
+    build(shown, model, term)
+}
+
 /// The respellings that are turned on.
 static LEXICON: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
     include_str!("lexicon.tsv")
@@ -145,6 +151,11 @@ type Rule = fn(&Text, usize) -> Option<Hit>;
 const RULES: &[Rule] = &[list_number, phone, date, time, money, height, fixed, chemical, shortcut, address, measure, formula, symbol, abbreviation, roman, variable, heteronym, identifier, capitals];
 
 fn spoken(shown: &str, model: bool) -> Said {
+    build(shown, model, None)
+}
+
+/// `term` is where the key term starts, in UTF-16 units of the shown text.
+fn build(shown: &str, model: bool, term: Option<usize>) -> Said {
     let text = Text { words: words(shown), model };
     let mut out = Said::default();
     let mut unit = 0;
@@ -161,8 +172,8 @@ fn spoken(shown: &str, model: bool) -> Said {
         if model && !said.is_empty() {
             said = respell(&said);
         }
-        // A bracket or a quote that opens here is a breath.
-        if word.open.contains(['(', '[', '{']) {
+        // A bracket that opens here is a breath, and so is the moment before a key term.
+        if word.open.contains(['(', '[', '{']) || term == Some(word.shown[0]) {
             pause(&mut out, &mut unit, ",");
         }
         let close = if hit.ate_stop { last.close.strip_prefix('.').unwrap_or(last.close) } else { last.close };
@@ -314,8 +325,7 @@ fn phone(t: &Text, i: usize) -> Option<Hit> {
     // Join up to four words of figures, "+", "-", "(" and ")": "+1 (555) 123-4567".
     let mut joined = String::new();
     let mut best = None;
-    for k in i..t.words.len().min(i + 5) {
-        let w = t.words[k];
+    for (k, w) in t.words.iter().enumerate().skip(i).take(5) {
         let figures = w.core.trim_start_matches('+');
         if figures.is_empty() || !figures.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'(' | b')' | b'.')) || (k > i && w.core.starts_with('+')) {
             break;
@@ -696,10 +706,12 @@ fn measure(t: &Text, i: usize) -> Option<Hit> {
         if matches!(rest, "s" | "'s") && whole % 10 == 0 && whole >= 20 && (n.whole.len() == 2 || is_year(&n.whole).is_some()) {
             return Hit::of(plural(&if n.whole.len() == 4 { year(whole) } else { cardinal(whole) }), 1);
         }
-        if rest.is_empty() && !n.grouped && !n.negative {
-            if let Some(said) = plain_number(t, i, &n.whole, whole) {
-                return Hit::of(format!("{lead}{said}"), 1);
-            }
+        if rest.is_empty()
+            && !n.grouped
+            && !n.negative
+            && let Some(said) = plain_number(t, i, &n.whole, whole)
+        {
+            return Hit::of(format!("{lead}{said}"), 1);
         }
     }
     // "Python 3.12" is a version; "3.12" alone is a decimal.
@@ -714,7 +726,7 @@ fn measure(t: &Text, i: usize) -> Option<Hit> {
 }
 
 fn plural(words: &str) -> String {
-    if words.ends_with('y') { format!("{}ies", &words[..words.len() - 1]) } else { format!("{words}s") }
+    words.strip_suffix('y').map_or_else(|| format!("{words}s"), |stem| format!("{stem}ies"))
 }
 
 /// What follows a number, with how many words were used: a percent sign, a unit, degrees, a scale.
@@ -757,7 +769,7 @@ fn suffix(t: &Text, i: usize, n: &Number, rest: &str) -> Option<(String, usize)>
         return Some((" plus".into(), 1));
     }
     if rest == "x" {
-        return Some((" times".into(), 1)).filter(|_| one_of(t.after(i), &["faster", "slower", "more", "less", "as", "the", "better", "larger", "smaller", "bigger", "cheaper"]));
+        return one_of(t.after(i), &["faster", "slower", "more", "less", "as", "the", "better", "larger", "smaller", "bigger", "cheaper"]).then(|| (" times".into(), 1));
     }
     let unit = rest.strip_prefix('-').unwrap_or(rest);
     if let Some(said) = measured(t, i, i, n, unit).map(|u| if rest.starts_with('-') { tables::unit(unit, true).unwrap_or(u) } else { u }) {
@@ -1461,6 +1473,13 @@ mod tests {
         assert!(states.iter().all(|s| matches!(*s, "on" | "try")));
         assert_eq!(states.iter().filter(|s| **s == "on").count(), LEXICON.len());
         assert_eq!(say_for_model("A polyatomic ion.").text, "A polyatomic ion.", "a candidate nobody measured is not used");
+    }
+
+    #[test]
+    fn a_key_term_gets_a_pause_before_it() {
+        let line = "It is called the hypotenuse.";
+        assert_eq!(say_in_tone(line, super::super::Tone::Teaching, true).text, "It is called, the hypotenuse.");
+        assert_eq!(say_in_tone(line, super::super::Tone::Plain, true).text, line);
     }
 
     /// Nothing written may stop the voice: odd input comes out as something, without a panic.

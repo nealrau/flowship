@@ -87,7 +87,15 @@ fn decode(text: &str) -> Vec<u8> {
 
 /// What builds before the spoken form sent: marks taken out wherever they stood.
 fn before(text: &str) -> String {
-    let text: String = text.replace("https://", "").split('/').take(if text.contains("https://") { 1 } else { usize::MAX }).collect::<Vec<_>>().join("/").chars().filter(|c| !matches!(c, '*' | '_' | '#' | '>')).collect();
+    let text: String = text
+        .replace("https://", "")
+        .split('/')
+        .take(if text.contains("https://") { 1 } else { usize::MAX })
+        .collect::<Vec<_>>()
+        .join("/")
+        .chars()
+        .filter(|c| !matches!(c, '*' | '_' | '#' | '>'))
+        .collect();
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

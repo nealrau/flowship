@@ -59,13 +59,13 @@ pub(crate) fn request(method: &str, params: &Value, emit: Emit) -> Result<Value,
             let id = string(params, "id")?;
             let rate = params.get("sampleRate").and_then(Value::as_f64).unwrap_or(24_000.0);
             let pace = params.get("rate").and_then(Value::as_f64).unwrap_or(1.0);
-            playback::voice_begin(id, rate as u32, pace, emit).map(|()| json!({})).map_err(|e| fail("voice_error", e))
+            playback::voice_begin(id, rate as u32, pace, params.get("after").and_then(Value::as_bool).unwrap_or(false), emit).map(|()| json!({})).map_err(|e| fail("voice_error", e))
         }
         "voice.chunk" => {
             let id = string(params, "id")?;
             let is_final = params.get("final").and_then(Value::as_bool).unwrap_or(false);
             let bytes = base64_decode(params.get("pcm").and_then(Value::as_str).unwrap_or(""));
-            playback::voice_chunk(id, &playback::pcm16(&bytes), is_final).map(|()| json!({})).map_err(|()| fail("voice_stopped", "That reply was stopped."))
+            playback::voice_chunk(id, &playback::pcm16(&bytes), params.get("rate").and_then(Value::as_f64), is_final).map(|()| json!({})).map_err(|()| fail("voice_stopped", "That reply was stopped."))
         }
         "voice.stop" => {
             playback::voice_stop();

@@ -14,6 +14,12 @@
 //! `settings::voices`), turned into what the model, the worker and the player
 //! are asked for in `delivery` (docs/voices.md).
 //!
+//! The caption shows a reply without its markdown (`spoken::for_speech`); the
+//! voice gets the words a person would say for it (`spoken::say`), sentence by
+//! sentence, each in the tone its words ask for. A reply of the same speaker
+//! can follow the one playing with no gap: it is made meanwhile and becomes the
+//! current one when it is heard.
+//!
 //! Progress goes out as 'speech' events (`SpeechState`); word ranges are
 //! UTF-16 offsets, the same as JavaScript string indices. Speech stops on
 //! Esc, on Stop, when the user starts dictating, and when a new reply starts.
@@ -25,18 +31,22 @@ mod delivery;
 mod phonon;
 mod stream;
 
+pub use flowship_core::spoken::Tone;
 pub use stream::{BUDGET as STREAM_BUDGET, open as stream_open, sentence as stream_sentence};
 
 use crate::settings::voices::VoiceTuning;
 use crate::state::AppState;
-use delivery::MacDelivery;
+use delivery::{Line, MacDelivery};
+use flowship_core::spoken::Span;
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::oneshot;
 
 pub const VOICE_MODEL_ID: &str = "phonon-31m-en";
 pub const APPLE_VOICE: &str = "apple-system";
@@ -112,18 +122,14 @@ const MAX_PREVIEW: usize = 600;
 pub struct SpeakRequest {
     /// This utterance's id for the helper and its events.
     pub token: String,
-    pub text: String,
+    /// Its sentences in the words to say, each with its tone.
+    pub lines: Vec<Line>,
+    /// It follows the reply playing instead of cutting it off.
+    pub after: bool,
     /// Which Phonon voice; the Mac voice is picked by the helper.
     pub voice_id: String,
     /// How the voice is set: pace, pitch, expressiveness and volume.
     pub tuning: VoiceTuning,
-}
-
-/// A way to speak. Progress comes back as events the module turns into 'speech'.
-pub trait Backend: Send + Sync {
-    fn ready(&self, app: &AppHandle, voice_id: &str) -> bool;
-    fn speak<'a>(&'a self, app: &'a AppHandle, request: &'a SpeakRequest) -> BoxFuture<'a, Result<(), String>>;
-    fn stop(&self, app: &AppHandle);
 }
 
 /// The Mac's voice through the Swift helper (`voice.speak` and friends).
@@ -145,7 +151,7 @@ async fn refresh_natural_mac_voice(app: &AppHandle) {
     }
 }
 
-impl Backend for AppleBackend {
+impl AppleBackend {
     fn ready(&self, app: &AppHandle, _voice_id: &str) -> bool {
         cfg!(target_os = "macos") && NATURAL_MAC_VOICE.load(Ordering::SeqCst) && app.try_state::<AppState>().is_some_and(|s| s.engine.is_available())
     }
@@ -154,8 +160,10 @@ impl Backend for AppleBackend {
         Box::pin(async move {
             let state = app.try_state::<AppState>().ok_or("The app is still starting.")?;
             // An older helper ignores `pitch` and `volume` and speaks at its own.
-            let mac = MacDelivery::of(&request.tuning);
-            let params = json!({ "id": request.token, "text": request.text, "rate": mac.rate, "pitch": mac.pitch, "volume": mac.volume });
+            let (text, _) = joined(&request.lines);
+            let tone = request.lines.first().map(|l| l.tone).filter(|t| request.lines.iter().all(|l| l.tone == *t)).unwrap_or_default();
+            let mac = MacDelivery::of(&request.tuning, tone);
+            let params = json!({ "id": request.token, "text": text, "rate": mac.rate, "pitch": mac.pitch, "volume": mac.volume });
             state.engine.request("voice.speak", params, Duration::from_secs(5)).await.map(|_| ()).map_err(|e| format!("The Mac voice could not speak: {e}"))
         })
     }
@@ -172,7 +180,7 @@ impl Backend for AppleBackend {
 /// downloaded, the worker has not failed to start, and the helper can play audio.
 pub struct PhononBackend;
 
-impl Backend for PhononBackend {
+impl PhononBackend {
     fn ready(&self, app: &AppHandle, voice_id: &str) -> bool {
         PHONON_RUNTIME
             && phonon::available()
@@ -181,14 +189,27 @@ impl Backend for PhononBackend {
             && app.try_state::<AppState>().is_some_and(|s| s.engine.is_available() && crate::models::ready_path(&s.paths.models(), VOICE_MODEL_ID).is_some())
     }
 
-    fn speak<'a>(&'a self, app: &'a AppHandle, request: &'a SpeakRequest) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(phonon::speak(app, request))
-    }
-
     /// Stops the reply being made; the helper stops playing on `voice.stop` or the next reply.
-    fn stop(&self, _app: &AppHandle) {
+    fn stop(&self) {
         phonon::cancel();
     }
+}
+
+/// The sentences as one text, with where its words came from, for the Mac voice.
+fn joined(lines: &[Line]) -> (String, Vec<Span>) {
+    let mut text = String::new();
+    let mut spans = Vec::new();
+    let mut units = 0;
+    for line in lines {
+        if !text.is_empty() {
+            text.push(' ');
+            units += 1;
+        }
+        spans.extend(line.spans.iter().map(|s| Span { shown: s.shown, said: [s.said[0] + units, s.said[1] + units] }));
+        text.push_str(&line.text);
+        units += line.text.encode_utf16().count();
+    }
+    (text, spans)
 }
 
 /// Called when the voice model's files were downloaded again or removed: the
@@ -231,22 +252,34 @@ pub fn shutdown() {
     phonon::shutdown();
 }
 
-/// What is being said now, with the helper's token for it.
+/// What is being said now or next, with the helper's token for it.
 struct Current {
     token: String,
     state: SpeechState,
+    /// Where the Mac voice's words came from in the shown text.
+    spans: Vec<Span>,
+    /// Told true when it was spoken to its end, false when it was cut off.
+    ended: Option<oneshot::Sender<bool>>,
 }
 
-/// Managed state: what is being said now.
+#[derive(Default)]
+struct Replies {
+    /// The reply being heard.
+    now: Option<Current>,
+    /// Replies made and queued behind it in the player, in order.
+    next: VecDeque<Current>,
+}
+
+/// Managed state: what is being said now, and what follows it.
 #[derive(Default)]
 pub struct VoiceState {
-    current: Mutex<Option<Current>>,
+    replies: Mutex<Replies>,
     listening: AtomicBool,
 }
 
 impl VoiceState {
-    fn current(&self) -> MutexGuard<'_, Option<Current>> {
-        self.current.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn replies(&self) -> MutexGuard<'_, Replies> {
+        self.replies.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -291,36 +324,94 @@ fn emit(app: &AppHandle, state: &SpeechState) {
     }
 }
 
-/// Ends the current reply locally (no engine call) with `status`, if it is
-/// the utterance `token` (or any reply, when `token` is None).
+/// Ends reply `token` locally (no engine call) with `status`, or, when `token` is None, the current one
+/// and every one behind it.
 fn finish(app: &AppHandle, token: Option<&str>, status: SpeechStatus) {
     let Some(voice) = app.try_state::<VoiceState>() else { return };
-    let ended = {
-        let mut current = voice.current();
-        match current.as_ref() {
-            Some(c) if token.is_none_or(|t| c.token == t) => current.take(),
-            _ => None,
-        }
+    let (heard, unheard, quiet) = {
+        let mut replies = voice.replies();
+        let heard = replies.now.take_if(|c| token.is_none_or(|t| c.token == t));
+        let unheard: Vec<Current> = match token {
+            None => replies.next.drain(..).collect(),
+            Some(t) => replies.next.iter().position(|c| c.token == t).and_then(|i| replies.next.remove(i)).into_iter().collect(),
+        };
+        (heard, unheard, replies.now.is_none() && replies.next.is_empty())
     };
-    if let Some(Current { mut state, .. }) = ended {
+    if let Some(Current { mut state, ended, .. }) = heard {
         state.state = status;
         state.range = None;
         emit(app, &state);
-        crate::escape::set_speaking(false);
+        // Flow goes on talking when another reply follows.
+        if quiet {
+            crate::escape::set_speaking(false);
+        }
+        if let Some(ended) = ended {
+            let _ = ended.send(status == SpeechStatus::Done);
+        }
+    }
+    for reply in unheard {
+        if let Some(ended) = reply.ended {
+            let _ = ended.send(false);
+        }
     }
 }
 
-/// True while utterance `token` is the one being spoken.
+/// A reply that waited behind another is heard now: it becomes the current one.
+fn heard(app: &AppHandle, token: &str) {
+    let Some(voice) = app.try_state::<VoiceState>() else { return };
+    let (before, state) = {
+        let mut replies = voice.replies();
+        let Some(i) = replies.next.iter().position(|c| c.token == token) else { return };
+        let Some(reply) = replies.next.remove(i) else { return };
+        let state = reply.state.clone();
+        (replies.now.replace(reply), state)
+    };
+    // The helper reports the end of the one before first; this is for a report that got lost.
+    if let Some(Current { mut state, ended, .. }) = before {
+        state.state = SpeechStatus::Done;
+        state.range = None;
+        emit(app, &state);
+        if let Some(ended) = ended {
+            let _ = ended.send(true);
+        }
+    }
+    emit(app, &state);
+    crate::escape::set_speaking(true);
+}
+
+/// True while utterance `token` is being spoken or waits for its turn.
 fn is_speaking(app: &AppHandle, token: &str) -> bool {
-    app.try_state::<VoiceState>().is_some_and(|v| v.current().as_ref().is_some_and(|c| c.token == token))
+    app.try_state::<VoiceState>().is_some_and(|v| {
+        let replies = v.replies();
+        replies.now.iter().chain(&replies.next).any(|c| c.token == token)
+    })
+}
+
+/// True while utterance `token` is the one being heard.
+fn is_heard(app: &AppHandle, token: &str) -> bool {
+    app.try_state::<VoiceState>().is_some_and(|v| v.replies().now.as_ref().is_some_and(|c| c.token == token))
+}
+
+/// How many replies wait behind the one being heard.
+fn waiting(app: &AppHandle) -> usize {
+    app.try_state::<VoiceState>().map_or(0, |v| v.replies().next.len())
+}
+
+/// True when a reply in `voice_id` may follow what is being said for `id` with no gap.
+fn can_follow(app: &AppHandle, id: &str, voice_id: &str) -> bool {
+    voice_id != APPLE_VOICE
+        && app.try_state::<VoiceState>().is_some_and(|v| {
+            let replies = v.replies();
+            replies.next.back().or(replies.now.as_ref()).is_some_and(|c| c.state.id == id && c.state.voice_id == voice_id)
+        })
 }
 
 /// Moves the caption highlight of utterance `token` to `range`.
 fn set_range(app: &AppHandle, token: &str, range: [usize; 2]) {
     let Some(voice) = app.try_state::<VoiceState>() else { return };
     let update = {
-        let mut current = voice.current();
-        match current.as_mut() {
+        let mut replies = voice.replies();
+        match replies.now.as_mut() {
             Some(c) if c.token == token && c.state.state == SpeechStatus::Speaking => {
                 c.state.range = Some(range);
                 Some(c.state.clone())
@@ -336,25 +427,86 @@ fn set_range(app: &AppHandle, token: &str, range: [usize; 2]) {
 /// Stops whatever Flow is saying, at once, and any reply being said as it is written.
 pub fn stop(app: &AppHandle) {
     stream::stopped();
-    let speaking = app.try_state::<VoiceState>().is_some_and(|v| v.current().is_some());
+    let speaking = app.try_state::<VoiceState>().is_some_and(|v| v.replies().now.is_some() || !v.replies().next.is_empty());
     finish(app, None, SpeechStatus::Stopped);
-    PhononBackend.stop(app);
+    PhononBackend.stop();
     if speaking {
         AppleBackend.stop(app);
     }
 }
 
-/// Makes `text` the reply being spoken, as a new utterance, and says so.
-fn start(app: &AppHandle, id: &str, text: &str, voice_id: &str, tuning: VoiceTuning) -> SpeakRequest {
+/// One thing to say.
+pub(crate) struct Ask<'a> {
+    pub id: String,
+    /// As Flow wrote it, markdown included.
+    pub raw: &'a str,
+    pub voice: Option<String>,
+    pub tuning: Option<VoiceTuning>,
+    /// How to say it; None reads each sentence's tone from its words.
+    pub tone: Option<Tone>,
+    /// Follow what is being said for the same id instead of cutting it off.
+    pub follow: bool,
+    /// Told how it ended.
+    pub ended: Option<oneshot::Sender<bool>>,
+}
+
+/// A reply as it will be said: what is shown, its sentences, the voice and its tuning.
+struct Plan {
+    text: String,
+    lines: Vec<Line>,
+    voice_id: &'static str,
+    tuning: VoiceTuning,
+}
+
+impl Plan {
+    /// None when there is nothing to say.
+    fn of(app: &AppHandle, raw: &str, voice: Option<String>, tuning: Option<VoiceTuning>, tone: Option<Tone>) -> Result<Option<Plan>, String> {
+        let text = flowship_core::spoken::for_speech(raw);
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let settings = app.try_state::<AppState>().ok_or("The app is still starting.")?.settings.get();
+        let chosen = voice.unwrap_or(settings.agent_voice);
+        let tuning = tuning.map_or_else(|| settings.voices.tuning(&chosen), VoiceTuning::normalized);
+        let voice_id = effective_voice(&chosen, PhononBackend.ready(app, &chosen), AppleBackend.ready(app, APPLE_VOICE)).ok_or("No voice can speak on this computer yet.")?;
+        let lines = Line::of(&text, tone, &tuning, voice_id != APPLE_VOICE);
+        Ok((!lines.is_empty()).then_some(Plan { text, lines, voice_id, tuning }))
+    }
+
+    /// What a prepared line is found by: the same words in the same voice, tone and tuning.
+    fn key(&self) -> String {
+        let tones: Vec<Tone> = self.lines.iter().map(|l| l.tone).collect();
+        format!("{}|{}|{tones:?}|{:?}", self.voice_id, self.text, self.tuning)
+    }
+
+    /// The same reply for the Mac voice, with no respellings.
+    fn for_mac(&self) -> Plan {
+        let lines = Line::of(&self.text, self.lines.first().map(|l| l.tone).filter(|t| self.lines.iter().all(|l| l.tone == *t)), &self.tuning, false);
+        Plan { text: self.text.clone(), lines, voice_id: APPLE_VOICE, tuning: self.tuning }
+    }
+}
+
+/// Makes `plan` the reply being spoken, as a new utterance, and says so; or, with `after`, the one that
+/// follows what is being said, announced when it is heard.
+fn start(app: &AppHandle, id: &str, plan: &Plan, after: bool, ended: Option<oneshot::Sender<bool>>) -> SpeakRequest {
     let token = crate::db::new_id();
-    let state = SpeechState { id: id.to_string(), text: text.to_string(), state: SpeechStatus::Speaking, range: None, voice_id: voice_id.to_string() };
+    let state = SpeechState { id: id.to_string(), text: plan.text.clone(), state: SpeechStatus::Speaking, range: None, voice_id: plan.voice_id.to_string() };
     if let Some(voice) = app.try_state::<VoiceState>() {
-        *voice.current() = Some(Current { token: token.clone(), state: state.clone() });
+        let reply = Current { token: token.clone(), state: state.clone(), spans: joined(&plan.lines).1, ended };
+        let mut replies = voice.replies();
+        if after {
+            replies.next.push_back(reply);
+        } else {
+            replies.now = Some(reply);
+        }
+        drop(replies);
         listen(app, &voice);
     }
-    emit(app, &state);
-    crate::escape::set_speaking(true);
-    SpeakRequest { token, text: text.to_string(), voice_id: voice_id.to_string(), tuning }
+    if !after {
+        emit(app, &state);
+        crate::escape::set_speaking(true);
+    }
+    SpeakRequest { token, lines: plan.lines.clone(), after, voice_id: plan.voice_id.to_string(), tuning: plan.tuning }
 }
 
 /// Says `raw` (rewritten for listening) with the chosen voice or the given one,
@@ -362,39 +514,108 @@ fn start(app: &AppHandle, id: &str, text: &str, voice_id: &str, tuning: VoiceTun
 /// last. When the Mac voice stands in for a voice that is not ready, it follows
 /// that voice's pace, pitch and volume.
 pub async fn speak(app: &AppHandle, id: String, raw: &str, voice: Option<String>, tuning: Option<VoiceTuning>) -> Result<(), String> {
-    speak_token(app, id, raw, voice, tuning).await.map(|_| ())
+    say(app, Ask { id, raw, voice, tuning, tone: None, follow: false, ended: None }).await.map(|_| ())
 }
 
-/// `speak`, returning the token of the utterance that was started (None when there was nothing to say).
-async fn speak_token(app: &AppHandle, id: String, raw: &str, voice: Option<String>, tuning: Option<VoiceTuning>) -> Result<Option<String>, String> {
-    let text = flowship_core::spoken::for_speech(raw);
-    // The helper cuts off its own last utterance when the next one starts; here
-    // the old reply just ends, and any Phonon generation stops.
-    finish(app, None, SpeechStatus::Stopped);
-    PhononBackend.stop(app);
-    if text.is_empty() {
-        return Ok(None);
+/// Says one thing and returns once all of it is on its way to the player: the token of the utterance and
+/// whether another can follow it with no gap. None when there was nothing to say.
+async fn say(app: &AppHandle, ask: Ask<'_>) -> Result<Option<(String, bool)>, String> {
+    let plan = Plan::of(app, ask.raw, ask.voice, ask.tuning, ask.tone);
+    let after = ask.follow && matches!(&plan, Ok(Some(p)) if can_follow(app, &ask.id, p.voice_id));
+    // A line made ahead of its time is taken out before the stop that would drop it.
+    let ready = match &plan {
+        Ok(Some(p)) if p.voice_id != APPLE_VOICE => phonon::take_prepared(&p.key()),
+        _ => None,
+    };
+    if !after {
+        // The helper cuts off its own last utterance when the next one starts; here
+        // the old reply just ends, and any Phonon generation stops.
+        finish(app, None, SpeechStatus::Stopped);
+        PhononBackend.stop();
     }
-    let settings = app.try_state::<AppState>().ok_or("The app is still starting.")?.settings.get();
-    let chosen = voice.unwrap_or(settings.agent_voice);
-    let tuning = tuning.map_or_else(|| settings.voices.tuning(&chosen), VoiceTuning::normalized);
-    let apple_ready = AppleBackend.ready(app, APPLE_VOICE);
-    let voice_id = effective_voice(&chosen, PhononBackend.ready(app, &chosen), apple_ready).ok_or("No voice can speak on this computer yet.")?;
-    let backend: &dyn Backend = if voice_id == APPLE_VOICE { &AppleBackend } else { &PhononBackend };
-    let request = start(app, &id, &text, voice_id, tuning);
-    match backend.speak(app, &request).await {
-        Ok(()) => Ok(Some(request.token)),
+    let Some(plan) = plan? else { return Ok(None) };
+    let request = start(app, &ask.id, &plan, after, ask.ended);
+    let spoken = if plan.voice_id == APPLE_VOICE { AppleBackend.speak(app, &request).await } else { phonon::speak(app, &request, ready).await };
+    match spoken {
+        Ok(()) => Ok(Some((request.token, plan.voice_id != APPLE_VOICE))),
         // Phonon could not start this reply (it played nothing): the Mac voice says it.
-        Err(e) if voice_id != APPLE_VOICE && apple_ready && is_speaking(app, &request.token) => {
+        Err(e) if plan.voice_id != APPLE_VOICE && AppleBackend.ready(app, APPLE_VOICE) && is_speaking(app, &request.token) => {
             log::info!("voice: {} did not speak ({e}); using the Mac voice", crate::brand::with_real(VOICE_MODEL_ID, "Phonon"));
-            let retry = start(app, &id, &text, APPLE_VOICE, tuning);
-            AppleBackend.speak(app, &retry).await.inspect_err(|_| finish(app, Some(&retry.token), SpeechStatus::Stopped)).map(|()| Some(retry.token))
+            let ended = take_ended(app, &request.token);
+            finish(app, Some(&request.token), SpeechStatus::Stopped);
+            let retry = start(app, &ask.id, &plan.for_mac(), false, ended);
+            AppleBackend.speak(app, &retry).await.inspect_err(|_| finish(app, Some(&retry.token), SpeechStatus::Stopped)).map(|()| Some((retry.token, false)))
         }
         Err(e) => {
             finish(app, Some(&request.token), SpeechStatus::Stopped);
             Err(e)
         }
     }
+}
+
+/// Takes over who is told how `token` ends, for the utterance that replaces it.
+fn take_ended(app: &AppHandle, token: &str) -> Option<oneshot::Sender<bool>> {
+    let voice = app.try_state::<VoiceState>()?;
+    let mut replies = voice.replies();
+    let Replies { now, next } = &mut *replies;
+    now.iter_mut().chain(next).find(|c| c.token == token)?.ended.take()
+}
+
+/// No one line is waited for longer than this.
+const LONGEST_LINE: Duration = Duration::from_secs(180);
+/// The id of lines said with `say_and_wait`, in the 'speech' events.
+const LINE_ID: &str = "line";
+
+/// Says one line in `tone` and waits for it. True when it was spoken to its end; false when spoken replies
+/// are off, it was cut off (Esc, Stop, barge-in, another reply), or nothing could speak. A line asked for
+/// while the one before is still being said follows it with no gap.
+#[allow(dead_code, reason = "Lessons says its lines with it")]
+pub async fn say_and_wait(app: &AppHandle, text: &str, tone: Tone) -> bool {
+    if !replies_on(app) {
+        return false;
+    }
+    let (tx, ended) = oneshot::channel();
+    let ask = Ask { id: LINE_ID.into(), raw: text, voice: None, tuning: None, tone: Some(tone), follow: true, ended: Some(tx) };
+    match say(app, ask).await {
+        Ok(Some(_)) => tokio::time::timeout(LONGEST_LINE, ended).await.is_ok_and(|r| r.unwrap_or(false)),
+        // Nothing to say is said.
+        Ok(None) => true,
+        Err(e) => {
+            log::info!("voice: a line was not spoken: {e}");
+            false
+        }
+    }
+}
+
+/// Makes the line that comes next while the one before is being said, so `say_and_wait` with the same
+/// text and tone starts at once. Any stop drops it.
+#[allow(dead_code, reason = "Lessons makes its next line with it")]
+pub fn prepare_line(app: &AppHandle, text: &str, tone: Tone) {
+    if !replies_on(app) {
+        return;
+    }
+    let Ok(Some(plan)) = Plan::of(app, text, None, None, Some(tone)) else { return };
+    let Some(dir) = app.try_state::<AppState>().and_then(|s| phonon::model_dir(&s.paths.models())) else { return };
+    if plan.voice_id != APPLE_VOICE {
+        phonon::prepare(dir, plan.key(), plan.voice_id, &plan.lines);
+    }
+}
+
+/// Starts the voice worker when Flow may speak soon and it is not running.
+pub fn warm_up(app: &AppHandle) {
+    if !replies_on(app) {
+        return;
+    }
+    let Some(state) = app.try_state::<AppState>() else { return };
+    if !PhononBackend.ready(app, &state.settings.get().agent_voice) {
+        return;
+    }
+    let Some(dir) = phonon::model_dir(&state.paths.models()) else { return };
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = phonon::warm(&dir).await {
+            log::info!("voice: the voice worker did not start ahead of time: {e}");
+        }
+    });
 }
 
 /// Whether Agent replies are spoken (Settings).
@@ -435,6 +656,7 @@ fn listen(app: &AppHandle, voice: &VoiceState) {
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             };
             match event.name.as_str() {
+                "voiceStart" => heard(&app, event.data.get("id").and_then(Value::as_str).unwrap_or("")),
                 "voiceWord" => word(&app, &event.data),
                 "voiceDone" => finish(&app, event.data.get("id").and_then(Value::as_str), SpeechStatus::Done),
                 "voiceStopped" => finish(&app, event.data.get("id").and_then(Value::as_str), SpeechStatus::Stopped),
@@ -448,8 +670,11 @@ fn listen(app: &AppHandle, voice: &VoiceState) {
 
 /// The word the Mac voice is saying now, for the caption highlight.
 fn word(app: &AppHandle, data: &Value) {
-    let Some(range) = word_range(data) else { return };
-    set_range(app, data.get("id").and_then(Value::as_str).unwrap_or(""), range);
+    let Some(said) = word_range(data) else { return };
+    let token = data.get("id").and_then(Value::as_str).unwrap_or("");
+    // The voice counts in the spoken words; the caption shows the written ones.
+    let shown = app.try_state::<VoiceState>().and_then(|v| v.replies().now.as_ref().and_then(|c| c.spans.iter().find(|s| said[0] < s.said[1]).map(|s| s.shown)));
+    set_range(app, token, shown.unwrap_or(said));
 }
 
 /// `{location, length}` (UTF-16, from NSRange) as `[start, end]`.

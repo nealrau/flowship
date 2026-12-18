@@ -10,7 +10,7 @@ mod say;
 mod tables;
 mod tone;
 
-pub use say::{Said, Span, say, say_for_model};
+pub use say::{Said, Span, say, say_for_model, say_in_tone};
 pub use tone::{Tone, key_term, tone_of};
 
 /// Rewrites text the way it should be shown while it is heard: no markdown,
@@ -27,7 +27,7 @@ pub fn for_speech(text: &str) -> String {
 /// One line without its markdown marks. A heading or a list item ends with a
 /// period, so the voice does not run it into the next line.
 fn plain_line(line: &str) -> String {
-    let line = line.trim().trim_start_matches(|c: char| c == '>' || c == ' ');
+    let line = line.trim().trim_start_matches(['>', ' ']);
     // A rule, or the line under a table's head.
     if line.len() >= 3 && line.chars().all(|c| matches!(c, '-' | '*' | '_' | '=' | '|' | ':' | ' ')) {
         return String::new();
@@ -206,18 +206,28 @@ pub fn one_breath(text: &str, max_chars: usize) -> String {
 /// `budget` characters in all (one breath); the first always comes, cut to
 /// the budget when it is longer. Code is never read aloud, so a paragraph
 /// with a fenced block ends the stream.
+///
+/// The very first sentence does not have to be whole: when it runs long, the
+/// part up to a comma comes out as soon as it is written, and the rest follows.
 #[derive(Clone, Debug)]
 pub struct Sentences {
     budget: usize,
     used: usize,
     /// Bytes of the paragraph being written already handed out (from its first non-space character).
     done: usize,
+    /// The first part of a sentence came out, and its rest is owed even past the budget.
+    midway: bool,
     spent: bool,
 }
 
+/// A first sentence is started before it is whole once its first part is this long (in characters)
+/// and this much of the rest is there, so both halves are worth saying.
+const FIRST_PART: usize = 32;
+const REST_STARTED: usize = 14;
+
 impl Sentences {
     pub fn new(budget: usize) -> Sentences {
-        Sentences { budget, used: 0, done: 0, spent: false }
+        Sentences { budget, used: 0, done: 0, midway: false, spent: false }
     }
 
     /// The paragraph being written, so far: the sentences in it that are now whole.
@@ -259,6 +269,14 @@ impl Sentences {
             self.give(piece, &mut out);
             self.done = p.len() - rest.len() + end;
         }
+        if !all && self.used == 0 && !self.spent {
+            let owed = &rest[self.done_in(rest, p)..];
+            if let Some(end) = first_part(owed) {
+                self.give(owed[..end].trim(), &mut out);
+                self.midway = true;
+                self.done += end;
+            }
+        }
         if all {
             let piece = rest[self.done_in(rest, p)..].trim();
             if !piece.is_empty() {
@@ -279,7 +297,12 @@ impl Sentences {
             return;
         }
         let n = piece.chars().count();
-        if self.used == 0 && n > self.budget {
+        let midway = std::mem::take(&mut self.midway);
+        if midway && self.used + n > self.budget {
+            // Never stop in the middle of a sentence that was started.
+            out.push(one_breath(piece, (self.budget - self.used.min(self.budget)).max(60)));
+            self.spent = true;
+        } else if self.used == 0 && n > self.budget {
             out.push(one_breath(piece, self.budget));
             self.spent = true;
         } else if self.used + n > self.budget {
@@ -289,6 +312,42 @@ impl Sentences {
             self.used += n + 1;
         }
     }
+}
+
+/// Where the first part of a long sentence ends: after a comma, semicolon or colon with enough on both sides.
+fn first_part(text: &str) -> Option<usize> {
+    let total = text.chars().count();
+    let mut count = 0;
+    for (i, c) in text.char_indices() {
+        count += 1;
+        let end = i + c.len_utf8();
+        if count >= FIRST_PART && matches!(c, ',' | ';' | ':') && text[end..].starts_with(' ') {
+            return (total - count >= REST_STARTED).then_some(end);
+        }
+    }
+    None
+}
+
+/// The sentences of a whole reply, each with where it starts (in UTF-16 units of `text`). A piece with
+/// no word in it ("1.") goes with the one after.
+pub fn sentences(text: &str) -> Vec<(usize, &str)> {
+    let mut out: Vec<(usize, &str)> = Vec::new();
+    let mut from = 0;
+    let mut at = 0;
+    while from < text.len() {
+        let end = sentence_end(&text[at..]).map_or(text.len(), |e| at + e);
+        let piece = &text[from..end];
+        at = end;
+        if end < text.len() && piece.chars().filter(|c| c.is_alphanumeric()).count() < 2 && !piece.trim().is_empty() {
+            continue;
+        }
+        let lead = piece.len() - piece.trim_start().len();
+        if !piece.trim().is_empty() {
+            out.push((text[..from + lead].encode_utf16().count(), piece.trim()));
+        }
+        from = end;
+    }
+    out
 }
 
 /// The byte just after the first sentence end in `text`: ".", "!" or "?" (and any closing quote,
@@ -388,6 +447,29 @@ mod tests {
         let mut q = Sentences::new(300);
         assert_eq!(q.partial("He said \"stop.\" Then left"), vec!["He said \"stop.\""]);
         assert!(q.partial("He said \"stop.\" Then left at 3.5 km").is_empty(), "a decimal point is not an end");
+    }
+
+    #[test]
+    fn a_long_first_sentence_starts_at_a_comma() {
+        let mut s = Sentences::new(300);
+        let start = "The longest side of a right triangle,";
+        assert!(s.partial(&format!("{start} the one")).is_empty(), "too little of the rest is there");
+        assert_eq!(s.partial(&format!("{start} the one across from")), vec![start]);
+        // The rest is one piece, and only the first sentence is split.
+        assert!(s.partial(&format!("{start} the one across from the right angle, has a name")).is_empty());
+        assert_eq!(s.whole(&format!("{start} the one across from the right angle, has a name.")), vec!["the one across from the right angle, has a name."]);
+        // A started sentence is never left hanging, even at the end of the budget.
+        let mut tight = Sentences::new(45);
+        assert_eq!(tight.partial(&format!("{start} the one across from")).len(), 1);
+        assert_eq!(tight.whole(&format!("{start} the one across from the right angle.")).len(), 1);
+        assert!(tight.spent());
+    }
+
+    #[test]
+    fn a_reply_splits_into_sentences_with_their_places() {
+        assert_eq!(sentences("All done. Dr. Lee wrote back! 1. Open it"), vec![(0, "All done."), (10, "Dr. Lee wrote back!"), (30, "1. Open it")]);
+        assert_eq!(sentences("\u{1F600} Hi. Yes"), vec![(0, "\u{1F600} Hi."), (7, "Yes")]);
+        assert!(sentences("  ").is_empty());
     }
 
     #[test]

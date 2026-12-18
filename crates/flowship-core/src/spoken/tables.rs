@@ -228,6 +228,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("macOS", "mac O S"),
     ("tvOS", "T V O S"),
     ("watchOS", "watch O S"),
+    ("src", "source"),
     ("pH", "P H"),
     ("mRNA", "M R N A"),
     ("tRNA", "T R N A"),
