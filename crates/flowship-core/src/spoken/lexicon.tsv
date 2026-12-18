@@ -1,0 +1,25 @@
+# How the Phonon voices are asked to say words they get wrong (docs/voices.md).
+# One line each: the state, the word in lowercase, and the spelling that is sent instead.
+#
+#   on     measured: the spelling was understood more often than the word itself, over several voices
+#   try    a candidate that nobody has measured. It is not used.
+#
+# Measure with the voice_roundtrip example in apps/desktop/src-tauri/examples, then turn a line on.
+try	polyatomic	polly atomic
+try	ammonium	uh moe nee um
+try	hypotenuse	high pot uh noose
+try	stoichiometry	stoy key ah muh tree
+try	isosceles	eye soss uh leez
+try	mitochondria	my toe con dree uh
+try	meiosis	my oh sis
+try	eukaryote	you carry oat
+try	euler	oiler
+try	kubernetes	koo ber net eez
+try	nginx	engine X
+try	gnome	nome
+try	worcestershire	wooster sheer
+try	siobhan	shiv on
+try	nguyen	win
+try	aoife	ee fuh
+try	xiaomi	shao me
+try	figma	fig muh

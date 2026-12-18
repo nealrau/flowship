@@ -4,13 +4,106 @@
 //! Mirrors `forSpeech` in apps/desktop/src/lib/voices.ts, except that
 //! punctuation right after an address (the period ending a sentence) is kept.
 
-/// Rewrites text the way it should be heard.
+mod math;
+mod numbers;
+mod say;
+mod tables;
+mod tone;
+
+pub use say::{Said, Span, say, say_for_model};
+pub use tone::{Tone, key_term, tone_of};
+
+/// Rewrites text the way it should be shown while it is heard: no markdown,
+/// no code, short addresses. `say` then turns it into the words a voice says.
 pub fn for_speech(text: &str) -> String {
     let text = drop_fenced_code(text);
     let text = unwrap_inline_code(&text);
+    let text = unwrap_links(&text);
     let text = shorten_urls(&text);
-    let text: String = text.chars().filter(|c| !matches!(c, '*' | '_' | '#' | '>')).collect();
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let lines: Vec<String> = text.lines().map(plain_line).filter(|l| !l.is_empty()).collect();
+    lines.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// One line without its markdown marks. A heading or a list item ends with a
+/// period, so the voice does not run it into the next line.
+fn plain_line(line: &str) -> String {
+    let line = line.trim().trim_start_matches(|c: char| c == '>' || c == ' ');
+    // A rule, or the line under a table's head.
+    if line.len() >= 3 && line.chars().all(|c| matches!(c, '-' | '*' | '_' | '=' | '|' | ':' | ' ')) {
+        return String::new();
+    }
+    let heading = line.trim_start_matches('#');
+    let is_heading = heading.len() < line.len() && heading.starts_with(' ');
+    let item = ["- [ ] ", "- [x] ", "- ", "* ", "+ ", "\u{2022} "].iter().find_map(|mark| line.strip_prefix(mark));
+    let numbered = line.split_once(['.', ')']).is_some_and(|(n, rest)| !n.is_empty() && n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit()) && rest.starts_with(' '));
+    let body = if is_heading { heading } else { item.unwrap_or(line) };
+    // A table's row is its cells, one after the other.
+    let cells = if body.starts_with('|') { body.trim_matches('|').split('|').map(str::trim).filter(|c| !c.is_empty()).collect::<Vec<_>>().join(", ") } else { body.to_string() };
+    let mut out = unmark(cells.trim());
+    if (is_heading || item.is_some() || numbered || body.starts_with('|')) && out.ends_with(|c: char| c.is_alphanumeric() || matches!(c, ')' | '%' | '"' | '\'')) {
+        out.push('.');
+    }
+    out
+}
+
+/// Takes off the marks for emphasis (`*`, `_`, `~~`) and keeps those that mean
+/// something: "2 * 3", "snake_case", "C#".
+fn unmark(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mark = |c: char| matches!(c, '*' | '_');
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let end = (i..chars.len()).find(|j| chars[*j] != c).unwrap_or(chars.len());
+        let before = i.checked_sub(1).map(|p| chars[p]);
+        let after = chars.get(end).copied();
+        let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
+        let inside = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        let lone = space(before) && space(after);
+        let drop = match c {
+            '*' => end - i >= 2 || !(lone || (inside(before) && inside(after))),
+            '_' => !lone && !(inside(before) && inside(after)),
+            '~' => end - i == 2,
+            _ => false,
+        };
+        if mark(c) || c == '~' {
+            if !drop {
+                out.extend(&chars[i..end]);
+            }
+            i = end;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// [text](address) becomes text, and a picture goes.
+fn unwrap_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let found = after.find("](").and_then(|mid| after[mid + 2..].find(')').map(|end| (mid, mid + 2 + end))).filter(|(mid, _)| !after[..*mid].contains(['[', '\n']));
+        match found {
+            Some((mid, end)) => {
+                let picture = rest[..open].ends_with('!');
+                out.push_str(rest[..open].strip_suffix('!').filter(|_| picture).unwrap_or(&rest[..open]));
+                if !picture {
+                    out.push_str(&after[..mid]);
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[..=open]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// ```fenced``` blocks become a space; code is never read aloud.
@@ -218,7 +311,7 @@ fn sentence_end(text: &str) -> Option<usize> {
                 break;
             }
         }
-        if chars.peek().is_some_and(|&(_, d)| d.is_whitespace()) {
+        if chars.peek().is_some_and(|&(_, d)| d.is_whitespace()) && !(c == '.' && say::goes_on(&text[..end], text[end..].trim_start())) {
             return Some(end);
         }
     }
@@ -248,7 +341,10 @@ mod tests {
     fn markdown_and_code_are_not_read_aloud() {
         assert_eq!(for_speech("**Done.** I renamed `fetchProfile` in _two_ files."), "Done. I renamed fetchProfile in two files.");
         assert_eq!(for_speech("Here it is:\n```rust\nfn main() {}\n```\nAll set."), "Here it is: All set.");
-        assert_eq!(for_speech("# Plan\n> one\n> two"), "Plan one two");
+        assert_eq!(for_speech("# Plan\n> one\n> two"), "Plan. one two");
+        assert_eq!(for_speech("Steps:\n- Open it\n- Save it!\n1. Go"), "Steps: Open it. Save it! 1. Go.");
+        assert_eq!(for_speech("Use snake_case, 2 * 3 and C# in [the docs](https://a.com/x)."), "Use snake_case, 2 * 3 and C# in the docs.");
+        assert_eq!(for_speech("| Name | Size |\n|---|---|\n| Safari | 5 MB |"), "Name, Size. Safari, 5 MB.");
         assert_eq!(for_speech("a `` b"), "a `` b");
         assert_eq!(for_speech("unclosed ```code"), "unclosed ```code");
         assert_eq!(for_speech("  lots \n\n of   space "), "lots of space");
@@ -292,6 +388,16 @@ mod tests {
         let mut q = Sentences::new(300);
         assert_eq!(q.partial("He said \"stop.\" Then left"), vec!["He said \"stop.\""]);
         assert!(q.partial("He said \"stop.\" Then left at 3.5 km").is_empty(), "a decimal point is not an end");
+    }
+
+    #[test]
+    fn a_short_form_does_not_end_the_sentence() {
+        let mut s = Sentences::new(300);
+        assert!(s.partial("Dr. Smith and J. Doe met at St. Mary's, e.g. on").is_empty());
+        assert_eq!(s.partial("Dr. Smith and J. Doe met at St. Mary's, e.g. on Monday. Then"), vec!["Dr. Smith and J. Doe met at St. Mary's, e.g. on Monday."]);
+        let mut q = Sentences::new(300);
+        assert_eq!(q.partial("It ended at 5 p.m. We left"), vec!["It ended at 5 p.m."]);
+        assert!(Sentences::new(300).partial("It ended at 5 p.m. and we left").is_empty());
     }
 
     #[test]
