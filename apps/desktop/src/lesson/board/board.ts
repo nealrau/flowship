@@ -10,8 +10,8 @@ import type { Action, AskOp, Clock, Stage } from '../player';
 import { buildDiagram, buildLewis, buildPlot, buildWrite, CAPS, PEN, str } from './build';
 import { Camera } from './camera';
 import { TeachingCursor } from './cursor';
-import { Flow } from './flow';
-import { box, centre, pad, scribble, random, union, type Box, type Pt } from './geometry';
+import { Flow, LINE_GAP, ROW_GAP } from './flow';
+import { bounds, box, centre, pad, scribble, random, union, type Box, type Pt } from './geometry';
 import { handwrite, plain } from './hand';
 import { buildConnect, buildMark, leaderLine, type Marked } from './marks';
 import { fittsMs, motionPoint } from '../../components/cursor-motion';
@@ -101,6 +101,8 @@ export class Board implements Stage {
   private room = new Room(0);
   private entries: Entry[] = [];
   private byId = new Map<string, Piece>();
+  /** Shapes that have arrived for each sketch, drawn or not. */
+  private coming = new Map<string, unknown[]>();
   private title: TitlePiece | null = null;
   private width = 0;
   private count = 0;
@@ -177,6 +179,12 @@ export class Board implements Stage {
   }
 
   preload(op: LessonOp): void {
+    if (op.op === 'draw' && Array.isArray(op.shapes)) {
+      const on = str(op.on);
+      this.coming.set(on, [...(this.coming.get(on) ?? []), ...op.shapes]);
+      const sketch = this.find(on);
+      if (sketch instanceof SketchPiece) sketch.expect(op.shapes, this.room);
+    }
     library.need(op)?.catch(() => undefined);
   }
 
@@ -272,13 +280,16 @@ export class Board implements Stage {
   /* ---------------------------------------------------------------- pieces */
 
   private make(op: LessonOp): Action | null {
+    // The title arrives during the first sentence. It takes no time and lets the pencil be.
+    if (op.op === 'title') {
+      this.retitle(str(op.text), Array.isArray(op.plan) ? op.plan.map(str).filter(Boolean) : []);
+      return null;
+    }
     this.settleLoose();
     const id = 'id' in op ? str(op.id) : '';
     switch (op.op) {
-      case 'title':
-        return this.retitle(str(op.text), Array.isArray(op.plan) ? op.plan.map(str).filter(Boolean) : []);
       case 'write':
-        return str(op.text) ? this.add(new DrawnPiece(id, op.place, this.desk, (room) => buildWrite(op, room))) : null;
+        return str(op.text) ? this.add(new DrawnPiece(id, op.place, this.desk, (room) => buildWrite(op, room), false, op.as !== 'heading')) : null;
       case 'eq':
         return this.add(this.equation(op, id));
       case 'model':
@@ -293,11 +304,12 @@ export class Board implements Stage {
         }
       }
       case 'sketch':
-        return this.add(new SketchPiece(op, this.desk));
+        return this.add(new SketchPiece(op, this.desk, this.coming.get(id)));
       case 'draw': {
         const sketch = this.find(str(op.on));
         if (!(sketch instanceof SketchPiece)) return null;
-        this.camera.watch(sketch.drawn, this.top());
+        if (sketch.outgrows(op.shapes)) this.relay();
+        this.camera.watch(this.focus(sketch.drawn), this.top());
         return sketch.add(op.shapes, this.room);
       }
       case 'diagram':
@@ -363,17 +375,21 @@ export class Board implements Stage {
         piece.build(room);
       }
     }
-    piece.put(this.flow.add(piece.w, piece.h, place));
+    // Lines of writing under each other belong together.
+    const before = this.entries.findLast((e): e is { piece: Piece } => 'piece' in e && e.piece !== piece)?.piece;
+    piece.put(this.flow.add(piece.w, piece.h, place, piece.line && before?.line ? LINE_GAP : ROW_GAP));
     this.grow();
   }
 
-  private retitle(text: string, plan: string[]): Action | null {
+  private retitle(text: string, plan: string[]): void {
     const title = this.title;
-    if (title && text && text !== title.title && this.entries.length === 1) {
+    if (title && text && text !== title.title) {
       title.title = text;
       this.relay();
+      // The pencil was under the old words.
+      if (this.cursor.visible) this.cursor.to({ x: title.box.x + title.box.w + 8, y: title.box.y + title.box.h }, 'pencil');
     }
-    if (!plan.length) return null;
+    if (!plan.length || this.byId.has('plan')) return;
     // What is coming, in small writing under the title.
     const make = (room: number) => {
       const lines = plan.slice(0, 6).map((line, i) => ({ n: handwrite(`${i + 1}`, { cap: CAPS.note }), text: handwrite(line, { cap: CAPS.note, maxWidth: Math.min(room, 560) - 30 }) }));
@@ -387,7 +403,14 @@ export class Board implements Stage {
       }
       return { w: 30 + Math.max(...lines.map((l) => l.text.w)), h: y, items, parts: [], texts, alt: `Plan: ${plan.map(plain).join(', ')}` };
     };
-    return this.add(new DrawnPiece('plan', undefined, this.desk, make));
+    const piece = new DrawnPiece('plan', undefined, this.desk, make);
+    piece.el.classList.add('lesson-appear');
+    this.pieces.append(piece.el);
+    this.entries.push({ piece });
+    this.byId.set(piece.id, piece);
+    this.settle(piece);
+    new Track(piece.ground, piece.items).finish();
+    piece.occupy(this.room);
   }
 
   private find(id: string): Piece | undefined {
@@ -414,7 +437,17 @@ export class Board implements Stage {
     if (op.op === 'mark') {
       target = look(op.on);
       if (!target) return null;
-      made = buildMark(op, target, this.room, seed);
+      let how = op.how;
+      const asked = target.part === null && str(op.on) !== target.piece;
+      if (asked && target.box.h > 120) {
+        // The part is not there. Its note may name one that is; failing that, the note points at the piece instead of ringing all of it.
+        const id = target.piece;
+        const named = plain(str(op.note)).match(/[\p{L}\p{N}]{3,}/gu)?.map((word) => look(`${id}.${word}`)).find((t) => t?.part);
+        if (named) target = named;
+        else if (!str(op.note)) return null;
+        else how = 'arrow';
+      }
+      made = buildMark({ ...op, how }, target, this.room, seed);
     } else {
       target = look(op.from);
       const to = look(op.to);
@@ -439,6 +472,8 @@ export class Board implements Stage {
       this.grow();
     }
     for (const i of made.items) if (i.kind === 'ink') this.room.ink(i.line);
+    // A ring may reach out of its piece; what comes next starts below it.
+    if (op.op === 'mark') this.flow.keep(union([target.box, ...made.items.flatMap((i) => (i.kind === 'ink' ? [bounds(i.line)] : []))]));
     if (watch) this.camera.watch(this.focus(made.box), this.top());
 
     const still = this.host.still();
@@ -522,6 +557,7 @@ export class Board implements Stage {
     this.eachPiece((p) => p.dispose());
     this.entries = [];
     this.byId.clear();
+    this.coming.clear();
     this.title = null;
     this.count = 0;
     this.under.replaceChildren();
@@ -566,6 +602,8 @@ export class Board implements Stage {
       } else this.mark(e.mark, false)?.finish();
     }
     this.grow();
+    const end = this.entries.findLast((e): e is { piece: Piece } => 'piece' in e)?.piece;
+    if (end && this.cursor.visible) this.cursor.to({ x: Math.min(this.width - 24, end.box.x + end.box.w + 10), y: end.box.y + end.box.h }, 'pencil');
   }
 
   private grow(): void {
@@ -632,7 +670,8 @@ export class Board implements Stage {
 
   /** When nothing follows for a moment, the hand moves off what it just drew. */
   private unhand(): void {
-    if (this.host.still() || this.stopped || !this.cursor.visible) return;
+    // A pointer stays on what it points at.
+    if (this.host.still() || this.stopped || !this.cursor.visible || this.cursor.pointing) return;
     const from = { ...this.cursor.at };
     const to = { x: Math.min(this.width + 20, from.x + 20), y: from.y + 24 };
     const wait = 420;

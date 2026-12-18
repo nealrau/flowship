@@ -5,9 +5,9 @@
  */
 import type { CreateModel, ModelPart, ModelView } from '../models/types';
 import type { LessonOp, ModelSpec, Place } from '../ops';
-import { CAPS, buildShapes, captionItems, findPart, inkOf, PEN, sketchFrame, str, type Built, type Part, type SketchFrame } from './build';
-import { box, handBox, random, seedOf, shift, union, type Box, type Pt } from './geometry';
-import { findWords, handwrite, type HandText } from './hand';
+import { CAPS, buildShapes, captionItems, findPart, inkOf, PEN, sketchFrame, sketchRoom, str, type Built, type Part, type SketchFrame } from './build';
+import { bounds, box, handBox, random, seedOf, shift, union, type Box, type Pt } from './geometry';
+import { findWords, handwrite, plain, type HandText } from './hand';
 import { judge, underline } from './marks';
 import { svg, Track, writeItems, type Item, type PenMoved } from './pen';
 import type { Room } from './room';
@@ -35,6 +35,8 @@ export abstract class Piece implements Targetable {
   protected svg = svg('svg');
   protected layer = svg('g');
   box: Box = box(0, 0, 0, 0);
+  /** A line of writing, which stands close to the one above it. */
+  readonly line: boolean = false;
   w = 0;
   h = 0;
 
@@ -52,8 +54,13 @@ export abstract class Piece implements Targetable {
   /** Works the piece out for this much width. */
   abstract build(room: number): void;
   abstract play(): Action;
-  abstract part(name: string): { box: Box; round?: boolean } | null;
-  abstract words(text: string): Box | null;
+  /** What is drawn of it, without the space around: a mark fits this. */
+  get ink(): Box {
+    return this.box;
+  }
+
+  abstract part(name: string): { box: Box; round?: boolean; frame?: Box } | null;
+  abstract words(text: string): Box[] | null;
   /** Fills in what it covers. */
   occupy(room: Room): void {
     room.solid(this.box);
@@ -103,6 +110,7 @@ export class DrawnPiece extends Piece {
     desk: Desk,
     private readonly make: (room: number) => Built,
     private readonly solid = false,
+    override readonly line = false,
   ) {
     super(id, place, desk);
   }
@@ -115,6 +123,21 @@ export class DrawnPiece extends Piece {
     this.name(this.built.alt);
   }
 
+  get items(): readonly Item[] {
+    return this.built?.items ?? [];
+  }
+
+  /** The layer it is drawn on. */
+  get ground(): SVGGElement {
+    return this.layer;
+  }
+
+  override get ink(): Box {
+    const lines = this.built!.items.flatMap((i) => (i.kind === 'ink' && !i.group?.startsWith('resonance') ? [bounds(i.line)] : []));
+    const all = [...lines, ...this.built!.texts.flatMap((t) => t.text.words.map((w) => shift(w.box, t.x, t.y)))];
+    return all.length ? shift(union(all), this.box.x, this.box.y) : this.box;
+  }
+
   play(): Action {
     return this.track(this.built!.items);
   }
@@ -124,10 +147,10 @@ export class DrawnPiece extends Piece {
     return p ? { box: shift(p.box, this.box.x, this.box.y), round: p.round } : null;
   }
 
-  words(text: string): Box | null {
+  words(text: string): Box[] | null {
     for (const t of this.built!.texts) {
       const found = findWords(t.text, text);
-      if (found) return shift(found, this.box.x + t.x, this.box.y + t.y);
+      if (found) return found.map((b) => shift(b, this.box.x + t.x, this.box.y + t.y));
     }
     return null;
   }
@@ -139,38 +162,62 @@ export class DrawnPiece extends Piece {
   }
 }
 
-/** A drawing that grows: `draw` ops add shapes to it. */
+/**
+ * A drawing that grows: `draw` ops add shapes to it. Models sometimes draw
+ * outside the space they asked for, so the frame shows everything that is
+ * known to come, and grows if something later still does not fit.
+ */
 export class SketchPiece extends Piece {
   private shapes: unknown[] = [];
-  private frame: SketchFrame = { w: 0, h: 0, scale: 1 };
+  private frame: SketchFrame = { w: 0, h: 0, scale: 1, x: 0, y: 0 };
   private parts: Part[] = [];
   private texts: Built['texts'] = [];
   private items: Item[] = [];
   private caption: ReturnType<typeof captionItems> = null;
+  private taken = sketchRoom();
+  private readonly coming: unknown[];
   private readonly seed: number;
 
   constructor(
     private readonly op: Extract<LessonOp, { op: 'sketch' }>,
     desk: Desk,
+    /** Shapes that have arrived and are not drawn yet. */
+    coming: readonly unknown[] = [],
   ) {
     super(str(op.id), op.place, desk);
+    this.coming = [...coming];
     this.seed = seedOf(`${op.id}${op.w}`) % 100_000;
   }
 
   build(room: number): void {
-    this.clear();
-    this.frame = sketchFrame(this.op, room);
+    this.frame = sketchFrame(this.op, room, [...this.shapes, ...this.coming]);
     this.caption = captionItems(this.op.caption, this.frame.w, this.frame.h + 8);
     this.w = this.frame.w;
     this.h = this.frame.h + (this.caption ? this.caption.h + 8 : 0);
-    const all = buildShapes(this.shapes, this.frame, this.seed);
-    this.parts = all.parts;
-    this.texts = all.texts;
-    this.items = [...(this.caption?.items ?? []), ...all.items];
+    this.redo();
     this.name(this.alt());
   }
 
-  /** Everything so far at once (a board laid out again), or the caption of a new sketch. */
+  /** These shapes reach outside the frame. They are kept in mind for the next `build`. */
+  outgrows(shapes: unknown): boolean {
+    const list = Array.isArray(shapes) ? shapes : [];
+    const now = sketchFrame(this.op, this.frame.w, [...this.shapes, ...this.coming]);
+    const then = sketchFrame(this.op, this.frame.w, [...this.shapes, ...this.coming, ...list]);
+    if (then.x === now.x && then.y === now.y && Math.abs(then.scale - now.scale) < now.scale * 0.005 && Math.abs(then.h - now.h) < 1) return false;
+    this.coming.push(...list);
+    return true;
+  }
+
+  private redo(): void {
+    this.clear();
+    this.taken = sketchRoom();
+    const all = buildShapes(this.shapes, this.frame, this.seed, this.taken);
+    this.parts = all.parts;
+    this.texts = all.texts;
+    this.items = [...all.items, ...(this.shapes.length ? (this.caption?.items ?? []) : [])];
+  }
+
+  /** Everything so far at once (a board laid out again). A new sketch is an empty space: nothing to draw yet. */
   play(): Action {
     return this.track(this.items);
   }
@@ -178,16 +225,18 @@ export class SketchPiece extends Piece {
   add(shapes: unknown, room: Room): Action {
     const list = Array.isArray(shapes) ? shapes : [];
     const first = this.shapes.length;
+    // The caption is written once there is something over it.
+    const caption = first === 0 ? (this.caption?.items ?? []) : [];
     this.shapes.push(...list);
-    const more = buildShapes(list, this.frame, this.seed + first);
+    const more = buildShapes(list, this.frame, this.seed + first, this.taken);
     this.parts.push(...more.parts);
     this.texts.push(...more.texts);
-    this.items.push(...more.items);
-    this.ink(more.items, more.texts, room);
+    this.items.push(...more.items, ...caption);
+    this.fill(more.items, more.texts, room);
     this.name(this.alt());
     const layer = svg('g');
     this.layer.append(layer);
-    return this.track(more.items, layer);
+    return this.track([...more.items, ...caption], layer);
   }
 
   /** Where the shapes just added are, for the camera. */
@@ -197,17 +246,24 @@ export class SketchPiece extends Piece {
 
   private alt(): string {
     const said = this.texts.map((t) => t.text.words.map((w) => w.text).join(' '));
-    return [str(this.op.caption) || 'Sketch', said.length ? `Labels: ${said.join(', ')}` : ''].filter(Boolean).join('. ');
+    return [plain(str(this.op.caption)) || 'Sketch', said.length ? `Labels: ${said.join(', ')}` : ''].filter(Boolean).join('. ');
   }
 
-  private ink(items: readonly Item[], texts: Built['texts'], room: Room): void {
+  private fill(items: readonly Item[], texts: Built['texts'], room: Room): void {
     for (const i of items) if (i.kind === 'ink' && !i.under) room.ink(i.line, this.box.x, this.box.y);
     for (const t of texts) for (const w of t.text.words) room.solid(shift(w.box, this.box.x + t.x, this.box.y + t.y));
   }
 
   override occupy(room: Room): void {
     room.soft(box(this.box.x, this.box.y, this.frame.w, this.frame.h));
-    this.ink(this.items, this.texts, room);
+    this.fill(this.items, this.texts, room);
+    this.expect(this.coming, room);
+  }
+
+  /** Shapes on their way: notes keep clear of where they will be. */
+  expect(shapes: readonly unknown[], room: Room): void {
+    const next = buildShapes(shapes, this.frame, this.seed);
+    this.fill(next.items, next.texts, room);
   }
 
   part(name: string) {
@@ -215,14 +271,14 @@ export class SketchPiece extends Piece {
     return p ? { box: shift(p.box, this.box.x, this.box.y), round: p.round } : null;
   }
 
-  words(text: string): Box | null {
+  words(text: string): Box[] | null {
     for (const t of this.texts) {
       const found = findWords(t.text, text);
-      if (found) return shift(found, this.box.x + t.x, this.box.y + t.y);
+      if (found) return found.map((b) => shift(b, this.box.x + t.x, this.box.y + t.y));
     }
     if (!this.caption) return null;
     const found = findWords(this.caption.text, text);
-    return found ? shift(found, this.box.x + this.caption.x, this.box.y + this.frame.h + 8) : null;
+    return found?.map((b) => shift(b, this.box.x + this.caption!.x, this.box.y + this.frame.h + 8)) ?? null;
   }
 }
 
@@ -265,9 +321,9 @@ export class TitlePiece extends Piece {
     return null;
   }
 
-  words(text: string): Box | null {
+  words(text: string): Box[] | null {
     const found = this.text ? findWords(this.text, text) : null;
-    return found ? shift(found, this.box.x, this.box.y) : null;
+    return found?.map((b) => shift(b, this.box.x, this.box.y)) ?? null;
   }
 }
 
@@ -337,12 +393,22 @@ export class EquationPiece extends Piece {
   }
 
   build(room: number): void {
-    this.math.style.fontSize = '';
-    const w = this.math.offsetWidth;
+    Object.assign(this.math.style, { fontSize: '', marginLeft: '' });
+    const w = this.width();
     if (w > room) this.math.style.fontSize = `${Math.max(14, Math.floor((31 * room) / w))}px`;
-    this.w = Math.ceil(this.math.offsetWidth);
+    this.w = this.width();
     this.h = Math.ceil(this.math.offsetHeight);
     this.name(`Equation: ${this.tex}`);
+  }
+
+  /** The width of what is drawn, moved to start at the left edge. WebKit centres a formula with a root in a box wider than it. */
+  private width(): number {
+    this.math.style.marginLeft = '';
+    const all = [...this.math.querySelectorAll('mi, mn, mo, mtext, msqrt, mfrac')].map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0);
+    if (!all.length) return Math.ceil(this.math.offsetWidth);
+    const left = Math.min(...all.map((r) => r.left));
+    this.math.style.marginLeft = `${(this.math.getBoundingClientRect().left - left).toFixed(1)}px`;
+    return Math.ceil(Math.max(...all.map((r) => r.right)) - left);
   }
 
   play(): Action {
@@ -360,8 +426,9 @@ export class EquationPiece extends Piece {
     return this.find(name);
   }
 
-  words(text: string): Box | null {
-    return this.find(text)?.box ?? null;
+  words(text: string): Box[] | null {
+    const found = this.find(text);
+    return found ? [found.box] : null;
   }
 
   /** A symbol or a group in the equation, by how it reads: "c", "c^2". */
@@ -438,7 +505,7 @@ export class ModelPiece extends Piece {
     this.items = [{ kind: 'ink', line: handBox(box(1, 1, w - 2, h - 2), random(seedOf(this.id)), 8), color: 'var(--ink-faint)', width: 1.6, speed: 3.4 }, ...(this.caption?.items ?? [])];
     Object.assign(this.stage.style, { width: `${w - FRAME_INSET * 2}px`, height: `${h - FRAME_INSET * 2}px`, left: `${FRAME_INSET}px`, top: `${FRAME_INSET}px` });
     this.view?.resize(w - FRAME_INSET * 2, h - FRAME_INSET * 2);
-    this.name(this.view?.summary || this.label || '3D model', 'group');
+    this.name(this.view?.summary || plain(this.label) || '3D model', 'group');
   }
 
   play(): Action {
@@ -468,7 +535,7 @@ export class ModelPiece extends Piece {
       this.again.hidden = false;
       canvas.setAttribute('aria-label', `${this.view.summary}. Drag to turn it.`);
       canvas.setAttribute('role', 'img');
-      this.name(this.view.summary || this.label, 'group');
+      this.name(this.view.summary || plain(this.label), 'group');
       this.drive();
       this.desk.onModel();
     } catch (e) {
@@ -514,12 +581,16 @@ export class ModelPiece extends Piece {
     const p = this.locate(name);
     if (!p) return null;
     const r = Math.max(6, p.r);
-    return { box: box(p.x - r, p.y - r, r * 2, r * 2), round: true };
+    return { box: box(p.x - r, p.y - r, r * 2, r * 2), round: true, frame: box(this.box.x, this.box.y, this.size.w, this.size.h) };
   }
 
-  words(text: string): Box | null {
-    const found = this.caption ? findWords(this.caption.text, text) : null;
-    return found ? shift(found, this.box.x + this.caption!.x, this.box.y + this.size.h + 8) : null;
+  override occupy(room: Room): void {
+    room.veil(box(this.box.x, this.box.y, this.size.w, this.size.h));
+    if (this.caption) for (const w of this.caption.text.words) room.solid(shift(w.box, this.box.x + this.caption.x, this.box.y + this.size.h + 8));
+  }
+
+  words() {
+    return null;
   }
 
   override resume(): void {
@@ -593,7 +664,7 @@ export class AskPiece extends Piece {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'lesson-choice';
-      b.setAttribute('aria-label', str(choice));
+      b.setAttribute('aria-label', plain(str(choice)));
       b.addEventListener('click', () => this.picked === undefined && desk.onChoose(i));
       return b;
     });
@@ -609,14 +680,14 @@ export class AskPiece extends Piece {
     let w = question.w;
     this.choices = this.op.choices.map((choice, i) => {
       const letter = handwrite(String.fromCharCode(65 + i), { cap: 17 });
-      const text = handwrite(str(choice), { cap: 18, maxWidth: Math.min(room, 600) - 60 });
+      const text = handwrite(str(choice), { cap: 18, maxWidth: Math.min(room, 600) - 66 });
       const ink = union(text.words.map((b) => b.box));
-      this.items.push(...writeItems(letter, 'var(--ink-faint)', PEN.note, 10, y + 4, `k${i}`, 1.6), ...writeItems(text, inkOf('ink'), PEN.note, 42, y + 2, `c${i}`, 1.6));
-      const row = box(0, y, 42 + text.w + 20, Math.max(40, text.h + 6));
+      this.items.push(...writeItems(letter, 'var(--ink-faint)', PEN.note, 6, y + 4, `k${i}`, 1.6), ...writeItems(text, inkOf('ink'), PEN.note, 46, y + 2, `c${i}`, 1.6));
+      const row = box(0, y, 46 + text.w + 22, Math.max(40, text.h + 6));
       Object.assign(this.buttons[i]!.style, { left: '0px', top: `${row.y}px`, width: `${row.w}px`, height: `${row.h}px` });
       y += row.h + 2;
       w = Math.max(w, row.w);
-      return shift(ink, 42, row.y + 2);
+      return shift(ink, 46, row.y + 2);
     });
     const why = str(this.op.why);
     const said = why ? handwrite(why, { cap: CAPS.note + 1, maxWidth: Math.min(room, 600) }) : null;
@@ -624,7 +695,7 @@ export class AskPiece extends Piece {
     this.w = w;
     // Room for the answer is kept from the start, so nothing moves when it comes.
     this.h = y + (this.why?.h ?? 0);
-    this.name(str(this.op.text), 'group');
+    this.name(plain(str(this.op.text)), 'group');
   }
 
   play(): Action {
@@ -639,7 +710,7 @@ export class AskPiece extends Piece {
     this.picked = picked;
     this.buttons.forEach((b, i) => {
       b.disabled = true;
-      if (i === this.op.answer) b.setAttribute('aria-label', `${str(this.op.choices[i])}, the answer`);
+      if (i === this.op.answer) b.setAttribute('aria-label', `${plain(str(this.op.choices[i]))}, the answer`);
     });
     return this.verdict();
   }

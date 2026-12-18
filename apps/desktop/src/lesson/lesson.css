@@ -6,6 +6,14 @@
 .lesson-piece > svg, .lesson-layer { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
 .lesson-cursor { position: absolute; left: 0; top: 0; width: 48px; height: 48px; pointer-events: none; will-change: transform; }
 
+/* How strongly the highlighter and a yellow fill cover. At night the highlight is paler, so ivory words stay readable on it, and a yellow sun is brighter. */
+.lesson-page { --lesson-highlight: 0.62; --lesson-wash: 0.55; }
+:root[data-theme="dark"] .lesson-page { --lesson-highlight: 0.34; --lesson-wash: 0.78; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .lesson-page { --lesson-highlight: 0.34; --lesson-wash: 0.78; } }
+
+@keyframes lesson-appear { from { opacity: 0; } }
+.lesson-appear { animation: lesson-appear 320ms ease-out; }
+
 /* Waiting: the pencil sways a little, as a hand does. */
 @keyframes lesson-sway {
   0%, 100% { transform: translate(0, 0); }
@@ -21,7 +29,7 @@
 
 .lesson-math { width: max-content; font-size: 31px; color: var(--ink); }
 .lesson-math math { font-family: "STIX Two Math", "STIXTwoMath-Regular", "Cambria Math", math; line-height: normal; }
-.lesson-math math.tml-display { display: block; width: max-content; }
+.lesson-math math.tml-display { display: inline math !important; width: auto; }
 
 .lesson-model { position: absolute; }
 .lesson-model canvas { display: block; touch-action: none; cursor: grab; }
@@ -29,7 +37,7 @@
 .lesson-model-empty { display: flex; align-items: center; justify-content: center; padding: 0 28px; text-align: center; }
 .lesson-model-empty .lesson-problem { width: auto; }
 .lesson-model-part { position: absolute; left: 10px; bottom: 8px; margin: 0; font-size: 14px; line-height: 20px; color: var(--ink); pointer-events: none; }
-.lesson-model-reset { position: absolute; right: 2px; top: 2px; display: grid; place-items: center; width: 32px; height: 32px; color: var(--ink-faint); cursor: pointer; }
+.lesson-model-reset { position: absolute; right: 2px; bottom: 2px; display: grid; place-items: center; width: 32px; height: 32px; color: var(--ink-faint); cursor: pointer; }
 .lesson-model-reset[hidden], .lesson-model-part[hidden] { display: none; }
 .lesson-model-reset:hover { color: var(--ink); }
 .lesson-model-show { font-size: 14px; line-height: 20px; padding: 6px 10px; color: var(--ink); text-decoration: underline; text-decoration-color: var(--ink-faint); text-underline-offset: 4px; cursor: pointer; }

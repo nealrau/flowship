@@ -123,7 +123,8 @@ function directions(groups: number, bonds: number, taken: number[]): number[] {
     if (bonds === 1) return [0];
     if (groups === 3) return bonds === 3 ? [up, Math.PI / 6, (Math.PI * 5) / 6] : [(Math.PI * 5) / 6, Math.PI / 6];
     if (bonds === 2) return [Math.PI, 0];
-    if (groups <= 4) return [up, 0, Math.PI / 2, Math.PI].slice(0, bonds === 3 ? 4 : bonds).filter((a) => bonds !== 3 || a !== up);
+    // The first to be placed is a heavy neighbour, so a chain runs to the right.
+    if (groups <= 4) return bonds === 3 ? [0, Math.PI, Math.PI / 2] : [0, up, Math.PI / 2, Math.PI];
     return Array.from({ length: bonds }, (_, k) => up + (TAU * k) / bonds);
   }
   const from = taken[0]!;

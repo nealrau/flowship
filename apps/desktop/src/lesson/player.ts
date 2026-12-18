@@ -7,6 +7,7 @@
  * that could outlive a stop: `halt` cancels the one frame there is, and a
  * late answer from the voice or the board is ignored.
  */
+import { readable, spoken } from './board/hand';
 import type { LessonEvent, LessonMark, LessonOp, LessonState } from './ops';
 
 export interface Clock {
@@ -87,6 +88,8 @@ interface Beat {
   ops: Queued[];
   /** Nothing more belongs to it. */
   closed: boolean;
+  /** It asks something, so the next words are not its own. */
+  asks?: boolean;
   /** Flow's answer to a choice, which a new turn does not cut off. */
   feedback: boolean;
 }
@@ -353,9 +356,11 @@ export class Player {
         this.said ||= e.op.op === 'say';
         if (e.op.op === 'title') this.set({ title: e.op.text });
         if (e.op.op === 'next') ideas.splice(0, ideas.length, ...e.op.ideas);
-        const action = await this.stage.begin(e.op);
-        if (run !== this.run) return;
-        action?.finish();
+        if (e.op.op !== 'say' && e.op.op !== 'next') {
+          const action = await this.stage.begin(e.op);
+          if (run !== this.run) return;
+          action?.finish();
+        }
         if (e.op.op === 'ask') asked = e.op;
         this.show(e.n);
       }
@@ -410,12 +415,15 @@ export class Player {
   private add(turn: number, q: Queued): void {
     const tail = this.queue.at(-1) ?? (this.beat?.feedback ? null : this.beat);
     if (q.op.op !== 'say') {
-      if (tail && !tail.closed) tail.ops.push(q);
-      else this.queue.push({ turn, say: null, sayN: -1, ops: [q], closed: false, feedback: false });
+      const asks = q.op.op === 'ask';
+      if (tail && !tail.closed) {
+        tail.ops.push(q);
+        tail.asks ||= asks;
+      } else this.queue.push({ turn, say: null, sayN: -1, ops: [q], closed: false, asks, feedback: false });
       return;
     }
     // Lines before the first words (the title) are drawn while those words are said.
-    if (tail && !tail.closed && tail.say === null && !this.said) {
+    if (tail && !tail.closed && tail.say === null && !tail.asks && !this.said) {
       this.said = true;
       tail.say = q.op.text;
       tail.sayN = q.n;
@@ -532,9 +540,9 @@ export class Player {
   private speak(text: string): void {
     const id = ++this.sayRun;
     this.speech = 'saying';
-    this.voice.say(text).then(
-      (spoken) => {
-        if (id === this.sayRun) this.speech = spoken ? 'done' : 'reading';
+    this.voice.say(spoken(text)).then(
+      (said) => {
+        if (id === this.sayRun) this.speech = said ? 'done' : 'reading';
       },
       () => {
         if (id === this.sayRun) this.speech = 'reading';
@@ -676,7 +684,7 @@ export class Player {
 
   private caption(text: string): void {
     this.mark('firstText');
-    this.set({ caption: text, partial: false });
+    this.set({ caption: readable(text), partial: false });
   }
 
   mark(name: LessonMark): void {

@@ -61,6 +61,11 @@ export class TeachingCursor {
     return this.seen;
   }
 
+  /** It is Flow's pointer now, held on something. */
+  get pointing(): boolean {
+    return this.tool === 'pointer';
+  }
+
   private hold(tool: Tool): void {
     this.tool = tool;
     this.el.dataset.tool = tool;

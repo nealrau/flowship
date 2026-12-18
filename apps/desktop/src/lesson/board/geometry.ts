@@ -118,6 +118,13 @@ function bezierInto(out: Line, a: Pt, b: Pt, c: Pt, d: Pt, step: number) {
   }
 }
 
+/** One bezier curve from `a` to `d`. */
+export function cubic(a: Pt, b: Pt, c: Pt, d: Pt, step = 4): Line {
+  const out: Line = [a.x, a.y];
+  bezierInto(out, a, b, c, d, step);
+  return out;
+}
+
 function straight(a: Pt, b: Pt, step: number): Line {
   const n = Math.max(1, Math.min(600, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / step)));
   const out: Line = [];
@@ -155,8 +162,13 @@ export function handLine(a: Pt, b: Pt, rand: () => number, loose = 1): Line {
   return out;
 }
 
-/** An ellipse in one go: the pen starts near the top, goes round, and overlaps its start a little. */
-export function handEllipse(c: Pt, rx: number, ry: number, rand: () => number, loose = 1): Line {
+/**
+ * An ellipse in one go: the pen starts near the top, goes round, and overlaps
+ * its start a little. `square` above 2 fills out its corners, for a ring
+ * round a line of words.
+ */
+export function handEllipse(c: Pt, rx: number, ry: number, rand: () => number, loose = 1, square = 2): Line {
+  const round = (v: number) => (square === 2 ? v : Math.sign(v) * Math.abs(v) ** (2 / square));
   const r = Math.max(rx, ry);
   const from = -Math.PI * (0.62 + rand() * 0.18);
   const sweep = Math.PI * 2 + 0.16 + rand() * 0.14;
@@ -164,15 +176,32 @@ export function handEllipse(c: Pt, rx: number, ry: number, rand: () => number, l
   const p1 = rand() * 6.28;
   const p2 = rand() * 6.28;
   const drift = Math.min(3, r * 0.028) * loose * (rand() > 0.5 ? 1 : -1);
-  const n = Math.max(16, Math.min(360, Math.ceil((sweep * r) / 2.5)));
+  const n = Math.max(24, Math.min(360, Math.ceil((sweep * r) / 2.5)));
   const out: Line = [];
   for (let k = 0; k <= n; k++) {
     const t = k / n;
     const a = from + sweep * t;
     const w = wob * (0.6 * Math.sin(a * 2 + p1) + 0.4 * Math.sin(a * 3 + p2)) + drift * (t - 0.5);
-    out.push(c.x + Math.cos(a) * (rx + w), c.y + Math.sin(a) * (ry + w));
+    out.push(c.x + round(Math.cos(a)) * (rx + w), c.y + round(Math.sin(a)) * (ry + w));
   }
   return out;
+}
+
+/** A ring round a box of words or a drawing: an oval, fuller when the box is wide. */
+export function ring(b: Box, rand: () => number, tight = false): { line: Line; box: Box } {
+  const wide = b.w > b.h * 2;
+  const small = Math.max(b.w, b.h) < 60;
+  const [rx, ry] = wide ? (tight ? [b.w / 2 + 8, b.h / 2 + 6] : [b.w / 2 + 13, b.h / 2 + 10]) : small ? [b.w * 0.6 + 9, b.h * 0.6 + 7] : [b.w * 0.56 + 10, b.h * 0.56 + 9];
+  const c = centre(b);
+  return { line: handEllipse(c, rx, ry, rand, 1.3, wide ? 4.6 : small ? 2.2 : 3), box: box(c.x - rx, c.y - ry, rx * 2, ry * 2) };
+}
+
+/** Where a line from `from` meets the oval that fills a box. */
+export function onOval(b: Box, from: Pt, gap = 0): Pt {
+  const c = centre(b);
+  const [dx, dy] = [from.x - c.x, from.y - c.y];
+  const t = Math.hypot(dx / (b.w / 2 + gap || 1), dy / (b.h / 2 + gap || 1)) || 1;
+  return { x: c.x + dx / t, y: c.y + dy / t };
 }
 
 /** The corners joined by hand-drawn lines, in one stroke. The pen lands on every corner. */

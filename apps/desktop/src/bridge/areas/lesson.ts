@@ -5,7 +5,7 @@
  */
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { LessonBridge, LessonEvent, LessonSnapshot } from '@/lesson/ops';
+import type { LessonBridge, LessonEvent, LessonOp, LessonSnapshot } from '@/lesson/ops';
 
 export type { LessonBridge, LessonEvent, LessonSnapshot };
 
@@ -51,7 +51,8 @@ const spokenMs = (text: string) => Math.max(700, (text.split(/\s+/).length / 165
 /**
  * Browser preview: `?demo=ions`, `pythagoras`, `revolution` or `eclipse`
  * streams a written lesson line by line at a model's pace (lesson/demos.ts).
- * `&speed=` runs it faster, `&voice=0` without voice. Without `?demo` there is
+ * `?script=<url>` plays a recorded one ({ topic, title, ops: [{ at, op }] })
+ * with its own timing. `&speed=` runs it faster, `&voice=0` without voice. Without `?demo` there is
  * no lesson until one is started.
  */
 export function lessonMock(): LessonBridge {
@@ -70,7 +71,7 @@ export function lessonMock(): LessonBridge {
   };
 
   /** Streams one turn the way a model writes it: a wait, then a line every so often. */
-  async function stream(lines: readonly import('@/lesson/ops').LessonOp[]) {
+  async function stream(lines: readonly LessonOp[]) {
     const me = ++run;
     const lessonId = snapshot!.lessonId;
     await pause(700);
@@ -93,15 +94,41 @@ export function lessonMock(): LessonBridge {
     if (me === run) send({ kind: 'turnEnd', lessonId, turn, ok: true, error: null });
   }
 
+  /** A recorded lesson (`?script=<url>`), its lines at the times they came. Development only. */
+  async function replay(url: string) {
+    const recorded = (await (await fetch(url)).json()) as { topic: string; title: string; ops: { at: number; op: LessonOp }[] };
+    const me = begin(recorded.topic, recorded.title);
+    const lessonId = snapshot!.lessonId;
+    const from = performance.now();
+    for (const [n, { at, op }] of recorded.ops.entries()) {
+      const left = () => at - (performance.now() - from) * previewSpeed();
+      if (op.op === 'say') {
+        await pause(left() * 0.6);
+        if (me !== run) return;
+        listeners.forEach((cb) => cb({ kind: 'partial', lessonId, turn, text: op.text.slice(0, op.text.length >> 1) }));
+      }
+      await pause(Math.max(0, left()));
+      if (me !== run) return;
+      send({ kind: 'op', lessonId, turn, n, op });
+    }
+    send({ kind: 'turnEnd', lessonId, turn, ok: true, error: null });
+  }
+
+  /** Opens the board. Returns the run its lines belong to. */
+  function begin(topic: string, title: string): number {
+    run += 1;
+    turn = 0;
+    snapshot = { lessonId: `preview-${Math.random().toString(36).slice(2, 8)}`, topic, title, events: [], voice };
+    const { lessonId } = snapshot;
+    send({ kind: 'open', lessonId, topic, title });
+    send({ kind: 'turn', lessonId, turn, request: null });
+    return run;
+  }
+
   async function open(topic: string) {
     const { demoFor } = await import('@/lesson/demos');
     const demo = demoFor(topic);
-    run += 1;
-    turn = 0;
-    snapshot = { lessonId: `preview-${Math.random().toString(36).slice(2, 8)}`, topic, title: demo.title, events: [], voice };
-    const { lessonId } = snapshot;
-    send({ kind: 'open', lessonId, topic, title: demo.title });
-    send({ kind: 'turn', lessonId, turn, request: null });
+    begin(topic, demo.title);
     void stream(demo.lines);
   }
 
@@ -113,7 +140,13 @@ export function lessonMock(): LessonBridge {
   return {
     async ready() {
       const demo = param('demo');
-      if (!snapshot && demo) await (opening ??= open(demo));
+      const script = import.meta.env.DEV ? param('script') : null;
+      if (!snapshot && script) {
+        if (!opening) {
+          opening = Promise.resolve();
+          void replay(script);
+        }
+      } else if (!snapshot && demo) await (opening ??= open(demo));
       return snapshot && { ...snapshot, events: [...snapshot.events], voice };
     },
     async ask(text) {

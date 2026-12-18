@@ -34,6 +34,8 @@ export interface HandWord {
   /** The word as it reads, without the script marks: "SO42-". */
   text: string;
   box: Box;
+  /** The line it is on. */
+  row: number;
   /** Where each of its characters sits. */
   chars: { ch: string; box: Box }[];
 }
@@ -248,6 +250,28 @@ export const plain = (text: string): string =>
     .join('')
     .replace(/−/g, '-');
 
+const flip = (table: Record<string, string>) => new Map(Object.entries(table).map(([small, full]) => [full, small]));
+const TO_SUB = flip(SUB);
+const TO_SUP = flip(SUP);
+
+/** The same words for the interface's font: "SO_4^{2-}" is "SO₄²⁻". */
+export const readable = (text: string): string =>
+  scripts(text)
+    .map((p) => {
+      const table = p.level === 'sub' ? TO_SUB : p.level === 'sup' ? TO_SUP : null;
+      const small = table ? [...p.text].map((ch) => table.get(ch)) : [];
+      return table && small.every(Boolean) ? small.join('') : p.text;
+    })
+    .join('');
+
+/** The same words for a voice: "SO_4^{2-}" is "SO 4 2 minus". */
+export const spoken = (text: string): string =>
+  scripts(text)
+    .map((p) => (p.level === 'base' ? p.text : ` ${p.text.replace(/[−-]/g, ' minus').replace(/\+/g, ' plus')} `))
+    .join('')
+    .replace(/ +([.,;:!?)]|$)/g, '$1')
+    .replace(/ {2,}/g, ' ');
+
 /* ------------------------------------------------------------------- layout */
 
 interface Laid {
@@ -350,31 +374,34 @@ export function handwrite(text: string, options: HandOptions): HandText {
   // Lines of words; neighbouring words the hand cannot write stay one run, so Arabic keeps its order.
   const rows: { items: { laid: Laid; x: number }[]; w: number }[] = [];
   for (const paragraph of text.replace(/\t/g, ' ').split('\n')) {
-    const tokens: { text: string; system: boolean }[] = [];
-    for (const token of paragraph.split(/\s+/).filter(Boolean)) {
+    const tokens: { text: string; system: boolean; wide: boolean }[] = [];
+    for (const [, gap = '', token = ''] of paragraph.matchAll(/(\s*)(\S+)/g)) {
+      // Two spaces or more were meant as a gap.
+      const wide = gap.length > 1 && tokens.length > 0;
       const system = [...plain(token)].some((ch) => !writes(ch) && !writes(ch.normalize('NFC')));
       const last = tokens.at(-1);
-      if (system && last?.system) last.text += ` ${token}`;
-      else tokens.push({ text: system ? token : token.normalize('NFC'), system });
+      if (system && last?.system && !wide) last.text += ` ${token}`;
+      else tokens.push({ text: system ? token : token.normalize('NFC'), system, wide });
     }
     let row: (typeof rows)[number] = { items: [], w: 0 };
     rows.push(row);
-    const place = (laid: Laid) => {
-      if (row.items.length > 0 && row.w + space + laid.w > max) {
+    const place = (laid: Laid, wide: boolean) => {
+      const gap = space * (wide ? 3 : 1);
+      if (row.items.length > 0 && row.w + gap + laid.w > max) {
         row = { items: [], w: 0 };
         rows.push(row);
       }
-      const x = row.items.length ? row.w + space : 0;
+      const x = row.items.length ? row.w + gap : 0;
       row.items.push({ laid, x });
       row.w = x + laid.w;
     };
     for (const token of tokens) {
       if (!token.system) {
-        for (const part of fit(token.text, scale, max)) place(word(part, scale, rand));
+        for (const part of fit(token.text, scale, max)) place(word(part, scale, rand), token.wide);
         continue;
       }
       for (const part of cut(token.text, size, max, measure)) {
-        place({ strokes: [], chars: [], run: { text: part, size, rtl: RTL.test(part) }, w: measure(part, size), text: part });
+        place({ strokes: [], chars: [], run: { text: part, size, rtl: RTL.test(part) }, w: measure(part, size), text: part }, token.wide);
       }
     }
   }
@@ -393,12 +420,12 @@ export function handwrite(text: string, options: HandOptions): HandText {
       const dy = base + x * tilt;
       if (laid.run) {
         ink.push({ text: laid.run.text, x: dx, y: dy, w: laid.w, size: laid.run.size, rtl: laid.run.rtl, word: index });
-        words.push({ text: laid.text, box: box(dx, dy - laid.run.size * 0.86, laid.w, laid.run.size * 1.1), chars: [] });
+        words.push({ text: laid.text, box: box(dx, dy - laid.run.size * 0.86, laid.w, laid.run.size * 1.1), row: r, chars: [] });
         continue;
       }
       for (const line of laid.strokes) ink.push({ line: line.map((v, i) => (i % 2 ? v + dy : v + dx)), word: index });
       const chars = laid.chars.map((c) => ({ ch: c.ch, box: { ...c.box, x: c.box.x + dx, y: c.box.y + dy } }));
-      words.push({ text: laid.text, box: chars.length ? union(chars.map((c) => c.box)) : box(dx, dy - options.cap, laid.w, options.cap), chars });
+      words.push({ text: laid.text, box: chars.length ? union(chars.map((c) => c.box)) : box(dx, dy - options.cap, laid.w, options.cap), row: r, chars });
     }
   });
   return { w, h: options.cap * 1.74 + (rows.length - 1) * lead, ink, words, lines: rows.length };
@@ -432,25 +459,29 @@ function cut(text: string, size: number, max: number, measure: (text: string, si
   return out;
 }
 
-/** Where `wanted` sits in the text, any letter case and without script marks: whole words first, then part of one. */
-export function findWords(text: HandText, wanted: string): Box | null {
+/** Where `wanted` sits in the text, any letter case and without script marks: whole words first, then part of one. One box for each line it runs over. */
+export function findWords(text: HandText, wanted: string): Box[] | null {
   const clean = (s: string) => plain(s).toLowerCase().normalize('NFC').replace(/^[\s"'.,;:!?()[\]]+|[\s"'.,;:!?()[\]]+$/g, '');
   const want = clean(wanted).split(/\s+/).map(clean).filter(Boolean);
   if (want.length === 0) return null;
   const have = text.words.map((w) => clean(w.text));
   for (let i = 0; i + want.length <= have.length; i++) {
     if (!want.every((w, k) => have[i + k] === w)) continue;
-    const found = text.words.slice(i, i + want.length).map((w) => w.box);
-    // Words that wrapped onto the next line: mark the ones on the first.
-    const first = found[0]!;
-    return union(found.filter((b) => Math.abs(b.y + b.h / 2 - first.y - first.h / 2) < first.h * 1.2));
+    const lines: HandWord[][] = [];
+    for (const w of text.words.slice(i, i + want.length)) {
+      if (lines.at(-1)?.[0]?.row === w.row) lines.at(-1)!.push(w);
+      else lines.push([w]);
+    }
+    return lines.map((l) => union(l.map((w) => w.box)));
   }
+  // Part of a word, for "w1:NO3" in "NO3-". A single letter would match anywhere.
   const one = want.join('');
+  if ([...one].length < 2) return null;
   for (const w of text.words) {
     const letters = w.chars.map((c) => (c.ch === '−' ? '-' : c.ch.toLowerCase())).join('');
     const at = w.chars.length ? letters.indexOf(one) : -1;
-    if (at >= 0 && letters.length === w.chars.length) return union(w.chars.slice(at, at + one.length).map((c) => c.box));
-    if (clean(w.text).includes(one)) return w.box;
+    if (at >= 0 && letters.length === w.chars.length) return [union(w.chars.slice(at, at + one.length).map((c) => c.box))];
+    if (clean(w.text).includes(one)) return [w.box];
   }
   return null;
 }
