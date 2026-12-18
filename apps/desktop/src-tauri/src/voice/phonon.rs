@@ -19,8 +19,14 @@
 //!   spread over the words by length, with a little extra for pauses.
 //! - A stop (Esc, Stop, barge-in, a newer reply) ends forwarding at once and
 //!   tells the worker to stop making audio.
+//! - A reply is made sentence by sentence, each with its own tone, by a task of
+//!   its own (`make`) that runs ahead of the sound: the worker makes audio many
+//!   times faster than it plays. One sentence is made at a time (`TURN`).
+//! - The next reply of the same speaker can be made while one plays and follows
+//!   it with no gap (`SpeakRequest::after`), and a line can be made before
+//!   anyone asks to hear it (`prepare`). A stop drops both.
 
-use super::delivery::Delivery;
+use super::delivery::Line;
 use super::{SpeakRequest, VOICE_MODEL_ID};
 use crate::engine::Engine;
 use crate::state::AppState;
@@ -51,9 +57,14 @@ const LOAD_WAIT: Duration = Duration::from_secs(20);
 const IDLE_MS: u64 = 90_000;
 
 static LOAD_FAILED: AtomicBool = AtomicBool::new(false);
-/// Moves on with every new reply and every stop; forwarding for an older
-/// number ends at its next piece of audio.
-static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The replies being made, waiting or prepared: true while each is still wanted. A stop clears them all.
+static WANTED: Mutex<Vec<Arc<AtomicBool>>> = Mutex::new(Vec::new());
+/// Held while a sentence is being made: the worker makes one at a time, and a second would end the first.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// The line made ahead of its time, if any.
+static PREPARED: Mutex<Option<Prepared>> = Mutex::new(None);
+/// The sample rate of the model, remembered so playback can be readied while the worker starts.
+static SAMPLE_RATE: AtomicU64 = AtomicU64::new(24_000);
 /// The running worker. A tokio mutex, because starting one waits for the model.
 static WORKER: tokio::sync::Mutex<Option<Arc<Worker>>> = tokio::sync::Mutex::const_new(None);
 /// Replies being made now, and when the last one ended, for the idle close.
@@ -61,9 +72,6 @@ static BUSY: AtomicUsize = AtomicUsize::new(0);
 static LAST_USE: Mutex<Option<Instant>> = Mutex::new(None);
 /// `IDLE_MS`, shortened by tests.
 static IDLE: AtomicU64 = AtomicU64::new(IDLE_MS);
-/// The worker's request id for the reply being made (0 for none), so a stop
-/// reaches that reply and never the one after it.
-static MAKING: AtomicU64 = AtomicU64::new(0);
 
 /// How long the worker stays after the last reply (the device setup sets it, idea 10).
 pub fn set_idle(idle: Duration) {
@@ -80,26 +88,28 @@ pub fn load_failed() -> bool {
     LOAD_FAILED.load(Ordering::SeqCst)
 }
 
-fn is_current(generation: u64) -> bool {
-    GENERATION.load(Ordering::SeqCst) == generation
+/// A new reply's mark: true until it is stopped.
+fn wanted() -> Arc<AtomicBool> {
+    let mark = Arc::new(AtomicBool::new(true));
+    let mut all = lock(&WANTED);
+    // Marks nobody else holds belong to replies long over.
+    all.retain(|m| Arc::strong_count(m) > 1);
+    all.push(mark.clone());
+    mark
 }
 
-/// Stops the reply being made, if any.
+/// Stops every reply being made and drops what was prepared. Each maker tells the worker at its next piece.
 pub fn cancel() {
-    GENERATION.fetch_add(1, Ordering::SeqCst);
-    let making = MAKING.swap(0, Ordering::SeqCst);
-    if making != 0
-        && let Ok(slot) = WORKER.try_lock()
-        && let Some(worker) = slot.clone()
-    {
-        tauri::async_runtime::spawn(async move { worker.stop(making).await });
+    for mark in lock(&WANTED).drain(..) {
+        mark.store(false, Ordering::SeqCst);
     }
+    lock(&PREPARED).take();
 }
 
 /// The model's files were downloaded again or removed: the worker goes (it
 /// loaded the old files) and a failed start is forgotten.
 pub fn forget() {
-    GENERATION.fetch_add(1, Ordering::SeqCst);
+    cancel();
     LOAD_FAILED.store(false, Ordering::SeqCst);
     tauri::async_runtime::spawn(close("the voice files changed", false));
 }
@@ -185,7 +195,6 @@ struct Worker {
     next_id: AtomicU64,
     child: Mutex<Option<Child>>,
     pid: Option<u32>,
-    sample_rate: OnceLock<f64>,
 }
 
 impl Worker {
@@ -204,14 +213,7 @@ impl Worker {
         let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
             return Err("the voice worker could not start".into());
         };
-        let worker = Arc::new(Worker {
-            stdin: tokio::sync::Mutex::new(stdin),
-            pending: Mutex::new(HashMap::new()),
-            next_id: AtomicU64::new(1),
-            pid: child.id(),
-            child: Mutex::new(Some(child)),
-            sample_rate: OnceLock::new(),
-        });
+        let worker = Arc::new(Worker { stdin: tokio::sync::Mutex::new(stdin), pending: Mutex::new(HashMap::new()), next_id: AtomicU64::new(1), pid: child.id(), child: Mutex::new(Some(child)) });
         tauri::async_runtime::spawn(read_replies(worker.clone(), stdout));
         tauri::async_runtime::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
@@ -225,13 +227,9 @@ impl Worker {
             worker.kill();
             return Err(loaded.err().unwrap_or_else(|| "the voice worker did not report its sample rate".into()));
         };
-        let _ = worker.sample_rate.set(sample_rate);
+        SAMPLE_RATE.store(sample_rate as u64, Ordering::SeqCst);
         log::info!("voice: the voice worker (pid {}) is ready after {} ms", worker.pid.unwrap_or(0), started.elapsed().as_millis());
         Ok(worker)
-    }
-
-    fn sample_rate(&self) -> f64 {
-        self.sample_rate.get().copied().unwrap_or(24_000.0)
     }
 
     /// Sends a request; the receiver gets its result. `audio` receives the
@@ -388,8 +386,9 @@ impl Drop for InUse {
     }
 }
 
-/// The words of a reply as UTF-16 ranges, each with a share of the speaking
-/// time: its length, plus a little for the pause after commas and sentences.
+/// The shown words of a reply as UTF-16 ranges, each with a share of the
+/// speaking time: how long its spoken form is, plus a little for the pause
+/// after commas and sentences.
 pub struct Words {
     spans: Vec<[usize; 2]>,
     /// Running total of the shares, at the end of each word.
@@ -397,29 +396,14 @@ pub struct Words {
 }
 
 impl Words {
-    pub fn new(text: &str) -> Words {
+    pub fn new(lines: &[Line]) -> Words {
         let mut words = Words { spans: Vec::new(), ends: Vec::new() };
-        let mut unit = 0;
-        let mut start: Option<usize> = None;
-        let mut chars = 0;
-        let mut last = ' ';
-        for c in text.chars() {
-            if c.is_whitespace() {
-                if let Some(s) = start.take() {
-                    words.push([s, unit], chars, last);
-                }
-            } else {
-                if start.is_none() {
-                    start = Some(unit);
-                    chars = 0;
-                }
-                chars += 1;
-                last = c;
+        for line in lines {
+            let units: Vec<u16> = line.text.encode_utf16().collect();
+            for span in &line.spans {
+                let last = units.get(span.said[1].saturating_sub(1)).and_then(|u| char::from_u32(u32::from(*u))).unwrap_or(' ');
+                words.push(span.shown, span.said[1] - span.said[0], last);
             }
-            unit += c.len_utf16();
-        }
-        if let Some(s) = start {
-            words.push([s, unit], chars, last);
         }
         words
     }
@@ -445,7 +429,7 @@ impl Words {
 }
 
 /// How far through the reply playback is (0 to 1). `played` and `made` are
-/// seconds of audio; until the last piece is made, the length is estimated
+/// seconds of playing; until the last piece is made, the length is estimated
 /// from the text, and playback can never be past what was made.
 pub fn spoken_fraction(played: f64, made: f64, finished: bool, estimate: f64) -> f64 {
     let position = played.min(made);
@@ -455,109 +439,210 @@ pub fn spoken_fraction(played: f64, made: f64, finished: bool, estimate: f64) ->
 
 #[derive(Default)]
 struct Progress {
-    /// When the first audio went to the player.
-    started: Option<Instant>,
-    /// Seconds of audio sent so far.
+    /// Seconds of playing sent so far.
     made: f64,
     finished: bool,
 }
 
 /// What a reply needs from the rest of the app while it plays.
 pub struct Hooks {
-    /// True while this reply is still the one being spoken.
+    /// True until this reply ended or was stopped; it may still be waiting behind another.
+    pub alive: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// True while this reply is the one being heard.
     pub speaking: Arc<dyn Fn() -> bool + Send + Sync>,
     /// Moves the caption highlight.
     pub range: Arc<dyn Fn([usize; 2]) + Send + Sync>,
 }
 
-/// Says one reply. Returns an error only when nothing was played, so the
-/// caller can say it with the Mac voice instead; a stop is not an error.
-pub async fn speak(app: &AppHandle, request: &SpeakRequest) -> Result<(), String> {
-    let state = app.try_state::<AppState>().ok_or("The app is still starting.")?;
-    let dir = model_dir(&state.paths.models()).ok_or("The voices are not downloaded.")?;
-    let (speaking_app, range_app) = (app.clone(), app.clone());
-    let (speaking_token, range_token) = (request.token.clone(), request.token.clone());
-    let hooks = Hooks { speaking: Arc::new(move || super::is_speaking(&speaking_app, &speaking_token)), range: Arc::new(move |range| super::set_range(&range_app, &range_token, range)) };
-    stream_reply(&state.engine, dir, request, hooks).await
+/// What a maker hands over, in order.
+enum Made {
+    /// A piece of the sentence at this place.
+    Audio(usize, Piece),
+    /// Every sentence was made.
+    Whole,
+    /// The worker failed; nothing more comes.
+    Failed(String),
 }
 
-/// Starts the worker if needed, then has it make the reply and streams the
-/// audio to the helper as it comes.
-pub async fn stream_reply(engine: &Engine, dir: PathBuf, request: &SpeakRequest, hooks: Hooks) -> Result<(), String> {
-    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    let _in_use = InUse::new();
-    let worker = running(&dir).await.inspect_err(|e| {
+/// A reply being made, or already made, and waiting to be played.
+struct Making {
+    parts: mpsc::UnboundedReceiver<Made>,
+    wanted: Arc<AtomicBool>,
+}
+
+/// A line made before it is asked for.
+struct Prepared {
+    key: String,
+    making: Making,
+}
+
+/// Starts making `lines` in `voice`, one after the other, ahead of the sound.
+fn make(dir: PathBuf, voice_id: &str, lines: &[Line]) -> Making {
+    let wanted = wanted();
+    let (tx, parts) = mpsc::unbounded_channel();
+    let voice = voice_id.strip_prefix("phonon-").unwrap_or(voice_id).to_string();
+    let center = super::center_hz(voice_id);
+    let asks: Vec<Value> = lines.iter().map(|l| l.delivery.speak_params(&l.text, &voice, center)).collect();
+    let mark = wanted.clone();
+    tauri::async_runtime::spawn(async move {
+        let _in_use = InUse::new();
+        for (place, ask) in asks.into_iter().enumerate() {
+            let _turn = TURN.lock().await;
+            if !mark.load(Ordering::SeqCst) {
+                return;
+            }
+            match make_one(&dir, ask, place, &mark, &tx).await {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(e) => {
+                    let _ = tx.send(Made::Failed(e));
+                    return;
+                }
+            }
+        }
+        let _ = tx.send(Made::Whole);
+    });
+    Making { parts, wanted }
+}
+
+/// Has the worker make one sentence. False when the reply is not wanted any more.
+async fn make_one(dir: &Path, ask: Value, place: usize, wanted: &AtomicBool, to: &mpsc::UnboundedSender<Made>) -> Result<bool, String> {
+    let worker = running(dir).await.inspect_err(|e| {
         log::warn!("voice: {e}");
         LOAD_FAILED.store(true, Ordering::SeqCst);
     })?;
-    if !is_current(generation) {
-        return Ok(());
+    let (tx, mut pieces) = mpsc::unbounded_channel::<Piece>();
+    let id = worker.next_id.fetch_add(1, Ordering::Relaxed);
+    let done = worker.send_as(id, "speak", ask, Some(tx)).await?;
+    while let Some(piece) = pieces.recv().await {
+        if !wanted.load(Ordering::SeqCst) || to.send(Made::Audio(place, piece)).is_err() {
+            worker.stop(id).await;
+            return Ok(false);
+        }
     }
-    let sample_rate = worker.sample_rate();
-    let delivery = Delivery::of(&request.tuning);
-    let begin = json!({ "id": request.token, "sampleRate": sample_rate, "rate": delivery.rate });
-    engine.request("voice.begin", begin, HELPER_WAIT).await.map_err(|e| format!("audio output could not start: {e}"))?;
+    match done.await {
+        Ok(result) => result.map(|_| true),
+        Err(_) => Err("the voice worker stopped".into()),
+    }
+}
 
-    let (tx, mut rx) = mpsc::unbounded_channel::<Piece>();
-    let voice = request.voice_id.strip_prefix("phonon-").unwrap_or(&request.voice_id);
-    let speak_id = worker.next_id.fetch_add(1, Ordering::Relaxed);
-    MAKING.store(speak_id, Ordering::SeqCst);
-    let made = worker.send_as(speak_id, "speak", delivery.speak_params(&request.text, voice, super::center_hz(&request.voice_id)), Some(tx)).await?;
-    if !is_current(generation) {
-        // A stop came between asking and sending.
-        worker.stop(speak_id).await;
-        return Ok(());
+/// Makes a line before it is needed, so it starts at once when it is asked for with the same `key`.
+/// Only the last one is kept.
+pub fn prepare(dir: PathBuf, key: String, voice_id: &str, lines: &[Line]) {
+    if lock(&PREPARED).as_ref().is_some_and(|p| p.key == key && p.making.wanted.load(Ordering::SeqCst)) {
+        return;
     }
+    let making = make(dir, voice_id, lines);
+    if let Some(old) = lock(&PREPARED).replace(Prepared { key, making }) {
+        old.making.wanted.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The line prepared under `key`, kept from the next `cancel`. Anything else prepared stays for that to drop.
+pub fn take_prepared(key: &str) -> Option<Ready> {
+    let mut slot = lock(&PREPARED);
+    let making = slot.take_if(|p| p.key == key && p.making.wanted.load(Ordering::SeqCst))?.making;
+    drop(slot);
+    lock(&WANTED).retain(|m| !Arc::ptr_eq(m, &making.wanted));
+    Some(Ready(making))
+}
+
+/// A prepared line taken out to be played.
+pub struct Ready(Making);
+
+impl Ready {
+    /// Playing starts: a stop reaches it again.
+    fn into_making(self) -> Making {
+        lock(&WANTED).push(self.0.wanted.clone());
+        self.0
+    }
+}
+
+/// Says one reply, returning once all of it has been handed to the player. Returns an error only when
+/// nothing was played, so the caller can say it with the Mac voice instead; a stop is not an error.
+pub async fn speak(app: &AppHandle, request: &SpeakRequest, ready: Option<Ready>) -> Result<(), String> {
+    let state = app.try_state::<AppState>().ok_or("The app is still starting.")?;
+    let dir = model_dir(&state.paths.models()).ok_or("The voices are not downloaded.")?;
+    let hook = |test: fn(&AppHandle, &str) -> bool| {
+        let (app, token) = (app.clone(), request.token.clone());
+        Arc::new(move || test(&app, &token)) as Arc<dyn Fn() -> bool + Send + Sync>
+    };
+    let (range_app, range_token) = (app.clone(), request.token.clone());
+    let hooks = Hooks { alive: hook(super::is_speaking), speaking: hook(super::is_heard), range: Arc::new(move |range| super::set_range(&range_app, &range_token, range)) };
+    stream_reply(&state.engine, dir, request, ready, hooks).await
+}
+
+/// Has the worker make the reply (or takes it ready made) and streams the audio to the helper as it comes.
+pub async fn stream_reply(engine: &Engine, dir: PathBuf, request: &SpeakRequest, ready: Option<Ready>, hooks: Hooks) -> Result<(), String> {
+    let Some(first) = request.lines.first() else { return Err("there is nothing to say".into()) };
+    // The worker starts on the words while the player gets ready.
+    let Making { mut parts, wanted } = ready.map_or_else(|| make(dir, &request.voice_id, &request.lines), Ready::into_making);
+    let rate = SAMPLE_RATE.load(Ordering::SeqCst);
+    let begin = |rate: u64| json!({ "id": request.token, "sampleRate": rate, "rate": first.delivery.rate, "after": request.after });
+    let drop_it = |message: String| {
+        wanted.store(false, Ordering::SeqCst);
+        message
+    };
+    engine.request("voice.begin", begin(rate), HELPER_WAIT).await.map_err(|e| drop_it(format!("audio output could not start: {e}")))?;
 
     let progress = Arc::new(Mutex::new(Progress::default()));
-    follow_words(request, delivery.rate, progress.clone(), hooks);
-    let mut sent = false;
-    let mut stopped = false;
-    while let Some(mut batch) = rx.recv().await {
+    follow_words(request, progress.clone(), hooks);
+    let mut sent: Option<usize> = None;
+    let mut waiting = None;
+    loop {
+        let part = match waiting.take() {
+            Some(part) => part,
+            None => match parts.recv().await {
+                Some(part) => part,
+                // The maker ended early: stopped.
+                None => return Ok(()),
+            },
+        };
+        if !wanted.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let (place, mut batch) = match part {
+            Made::Audio(place, piece) => (place, piece),
+            Made::Whole => break,
+            Made::Failed(e) if sent.is_none() => return Err(e),
+            Made::Failed(e) => {
+                log::warn!("voice: {e}");
+                break;
+            }
+        };
         while batch.can_take_more() {
-            match rx.try_recv() {
-                Ok(more) => {
+            match parts.try_recv() {
+                Ok(Made::Audio(next, more)) if next == place => {
                     batch.pcm.push_str(&more.pcm);
                     batch.samples += more.samples;
+                }
+                Ok(other) => {
+                    waiting = Some(other);
+                    break;
                 }
                 Err(_) => break,
             }
         }
-        if !is_current(generation) {
-            stopped = true;
-            break;
+        let now = SAMPLE_RATE.load(Ordering::SeqCst);
+        if sent.is_none() && now != rate {
+            // A model with another rate than the last one: the player starts over for it.
+            engine.request("voice.begin", begin(now), HELPER_WAIT).await.map_err(|e| drop_it(format!("audio output could not start: {e}")))?;
         }
-        let chunk = json!({ "id": request.token, "pcm": batch.pcm, "final": false });
+        let pace = request.lines.get(place).map_or(first.delivery.rate, |l| l.delivery.rate);
+        let mut chunk = json!({ "id": request.token, "pcm": batch.pcm, "final": false });
+        if sent.is_some_and(|last| last != place) {
+            chunk["rate"] = json!(pace);
+        }
         if let Err(e) = engine.request("voice.chunk", chunk, HELPER_WAIT).await {
             // "voice_stopped": Esc, Stop, or a newer reply got there first.
             if e.code() != "voice_stopped" {
                 log::info!("voice: the helper did not take the audio ({})", e.code());
             }
-            stopped = true;
-            break;
+            wanted.store(false, Ordering::SeqCst);
+            return Ok(());
         }
-        sent = true;
-        let mut p = lock(&progress);
-        p.made += batch.samples as f64 / sample_rate;
-        p.started.get_or_insert_with(Instant::now);
-    }
-    if stopped || !is_current(generation) {
-        // A stop already told the worker; a refusal from the helper has not.
-        if is_current(generation) {
-            worker.stop(speak_id).await;
-        }
-        return Ok(());
-    }
-    let made = match made.await {
-        Ok(result) => result,
-        Err(_) => Err("the voice worker stopped".to_string()),
-    };
-    let _ = MAKING.compare_exchange(speak_id, 0, Ordering::SeqCst, Ordering::SeqCst);
-    if let Err(e) = &made {
-        if !sent {
-            return Err(e.clone());
-        }
-        log::warn!("voice: {e}");
+        sent = Some(place);
+        lock(&progress).made += batch.samples as f64 / now as f64 / pace;
     }
     lock(&progress).finished = true;
     // The helper reports voiceDone once the last of it has played.
@@ -565,25 +650,27 @@ pub async fn stream_reply(engine: &Engine, dir: PathBuf, request: &SpeakRequest,
     Ok(())
 }
 
-/// Moves the caption highlight while the reply plays.
-/// `rate` is the player's: how many seconds of the audio made play each second.
-fn follow_words(request: &SpeakRequest, rate: f64, progress: Arc<Mutex<Progress>>, hooks: Hooks) {
-    let words = Words::new(&request.text);
-    // The audio is as long as the voice's natural pace makes it, times what the pitch change adds or removes.
-    let estimate = request.text.chars().count() as f64 / CHARS_PER_SECOND * (request.tuning.pace / rate);
-    let pace = rate;
+/// Moves the caption highlight while the reply plays, from the moment it is heard.
+fn follow_words(request: &SpeakRequest, progress: Arc<Mutex<Progress>>, hooks: Hooks) {
+    let words = Words::new(&request.lines);
+    // As long as the voice's natural pace makes each sentence, at the sentence's own pace.
+    let estimate: f64 = request.lines.iter().map(|l| (l.text.chars().count() as f64 / CHARS_PER_SECOND + l.delivery.after_ms / 1000.0) / (l.delivery.rate * 2f64.powf(l.delivery.pitch / 12.0))).sum();
     tauri::async_runtime::spawn(async move {
         let mut shown = None;
+        let mut started: Option<Instant> = None;
         loop {
             tokio::time::sleep(TICK).await;
-            if !(hooks.speaking)() {
+            if !(hooks.alive)() {
                 break;
             }
-            let (played, made, finished) = {
+            let (made, finished) = {
                 let p = lock(&progress);
-                let Some(started) = p.started else { continue };
-                (started.elapsed().as_secs_f64() * pace, p.made, p.finished)
+                (p.made, p.finished)
             };
+            if made <= 0.0 || !(hooks.speaking)() {
+                continue;
+            }
+            let played = started.get_or_insert_with(Instant::now).elapsed().as_secs_f64();
             let range = words.at(spoken_fraction(played, made, finished, estimate));
             if range != shown
                 && let Some(range) = range
@@ -627,16 +714,49 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn lines(text: &str) -> Vec<Line> {
+        Line::of(text, None, &VoiceTuning::default(), true)
+    }
+
+    /// The same reply with its sound turned all the way down: the whole path runs and nothing is heard.
+    fn silent(token: &str, text: &str, voice: &str, tuning: VoiceTuning, after: bool) -> SpeakRequest {
+        let mut lines = Line::of(text, None, &tuning, true);
+        lines.iter_mut().for_each(|l| l.delivery.gain = 0.0);
+        SpeakRequest { token: token.into(), lines, after, voice_id: voice.into(), tuning }
+    }
+
+    fn no_hooks() -> Hooks {
+        Hooks { alive: Arc::new(|| false), speaking: Arc::new(|| false), range: Arc::new(|_| {}) }
+    }
+
     #[test]
     fn words_are_utf16_ranges_weighted_by_length() {
-        let words = Words::new("Hi, I'm Flow. \u{1F600} ok");
-        assert_eq!(words.spans, vec![[0, 3], [4, 7], [8, 13], [14, 16], [17, 19]]);
+        let words = Words::new(&lines("Hi, I'm Flow. \u{1F600} It's 5."));
+        // The face says nothing, and "5" is marked while "five" is said.
+        assert_eq!(words.spans, vec![[0, 3], [4, 7], [8, 13], [17, 21], [22, 24]]);
         assert_eq!(words.at(0.0), Some([0, 3]));
-        assert_eq!(words.at(1.0), Some([17, 19]));
+        assert_eq!(words.at(1.0), Some([22, 24]));
         // "Flow." carries a sentence pause, so it holds longer than "I'm".
         let share = |i: usize| words.ends[i] - if i == 0 { 0.0 } else { words.ends[i - 1] };
         assert!(share(2) > share(1));
-        assert_eq!(Words::new("   ").at(0.5), None);
+        assert_eq!(Words::new(&[]).at(0.5), None);
+    }
+
+    #[test]
+    fn a_stop_reaches_every_reply_but_a_line_taken_out_to_be_played() {
+        let playing = wanted();
+        let (_tx, parts) = mpsc::unbounded_channel();
+        let making = Making { parts, wanted: wanted() };
+        let mark = making.wanted.clone();
+        *lock(&PREPARED) = Some(Prepared { key: "next".into(), making });
+        assert!(take_prepared("another line").is_none());
+        let ready = take_prepared("next").expect("the prepared line");
+        cancel();
+        assert!(!playing.load(Ordering::SeqCst), "the reply playing is stopped");
+        assert!(mark.load(Ordering::SeqCst), "the line about to be played is kept");
+        let _making = ready.into_making();
+        cancel();
+        assert!(!mark.load(Ordering::SeqCst), "once it plays, a stop reaches it too");
     }
 
     #[test]
@@ -662,6 +782,7 @@ mod tests {
         let _in_use = InUse::new();
         let worker = running(dir).await.unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel::<Piece>();
+        let _turn = TURN.lock().await;
         let done = worker.send("speak", json!({ "text": text, "voice": voice }), Some(tx)).await.unwrap();
         let mut first = None;
         let mut samples = 0;
@@ -670,7 +791,7 @@ mod tests {
             samples += piece.samples;
         }
         done.await.unwrap().unwrap();
-        (first.unwrap(), samples as f64 / worker.sample_rate())
+        (first.unwrap(), samples as f64 / SAMPLE_RATE.load(Ordering::SeqCst) as f64)
     }
 
     /// FlowShip's memory with Phonon in the worker: the app process before
@@ -712,8 +833,7 @@ mod tests {
 
     /// Time from asking for a reply to its first sound, through the whole path
     /// (the worker, the real Swift helper, the audio output): once with no
-    /// worker running, then warm. Each reply is stopped the moment it sounds,
-    /// so almost nothing is heard. Needs FLOWSHIP_PHONON_DIR,
+    /// worker running, then warm. Played silently. Needs FLOWSHIP_PHONON_DIR,
     /// FLOWSHIP_ENGINE_PATH and a built worker.
     /// `cargo test -p flowship phonon_first_sound -- --ignored --nocapture`
     #[test]
@@ -732,10 +852,10 @@ mod tests {
                 let token = format!("first-{n}");
                 let (voice, text) = if n % 2 == 0 { ("phonon-hadley", plan) } else { ("phonon-zoey", crate::voice::SAMPLE_LINE) };
                 let request = first_sound_request(&token, text, voice);
-                let hooks = Hooks { speaking: Arc::new(|| true), range: Arc::new(|_| {}) };
+                let hooks = no_hooks();
                 let (engine_for_reply, dir) = (engine.clone(), dir.clone());
                 let started = Instant::now();
-                let reply = tokio::spawn(async move { stream_reply(&engine_for_reply, dir, &request, hooks).await });
+                let reply = tokio::spawn(async move { stream_reply(&engine_for_reply, dir, &request, None, hooks).await });
                 loop {
                     let event = tokio::time::timeout(Duration::from_secs(20), events.recv()).await.expect("no event").expect("events closed");
                     if event.name == "voiceStart" && event.data.get("id").and_then(Value::as_str) == Some(token.as_str()) {
@@ -766,12 +886,91 @@ mod tests {
             Ok("1") => VoiceTuning { pace: 1.2, pitch: 2.0, expressiveness: 1.0, volume: 0.8 },
             _ => VoiceTuning::default(),
         };
-        SpeakRequest { token: token.into(), text: text.into(), voice_id: voice.into(), tuning }
+        silent(token, text, voice, tuning, false)
+    }
+
+    /// Two replies one after the other, the second made while the first plays: how long after the first
+    /// ends the second starts, how soon a stop cuts both off, and how soon a prepared line starts. Played
+    /// silently. Needs FLOWSHIP_PHONON_DIR, FLOWSHIP_ENGINE_PATH and a built worker.
+    /// `cargo test -p flowship phonon_follows_without_a_gap -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn phonon_follows_without_a_gap() {
+        let dir = PathBuf::from(std::env::var("FLOWSHIP_PHONON_DIR").expect("FLOWSHIP_PHONON_DIR"));
+        assert!(std::env::var_os("FLOWSHIP_ENGINE_PATH").is_some(), "set FLOWSHIP_ENGINE_PATH");
+        assert!(available(), "no voice worker was built");
+        tauri::async_runtime::block_on(async move {
+            let engine = Engine::start(std::env::temp_dir());
+            let mut events = engine.subscribe();
+            engine.request("voice.list", json!({}), HELPER_WAIT).await.unwrap();
+            let median = |v: &mut Vec<f64>| {
+                v.sort_by(f64::total_cmp);
+                v[v.len() / 2]
+            };
+            let (mut gaps, mut stops, mut prepared) = (Vec::new(), Vec::new(), Vec::new());
+            for n in 0..10 {
+                let (a, b) = (format!("a{n}"), format!("b{n}"));
+                // A plain sentence, then a calm one: the pace changes between them.
+                let first = silent(&a, "It is open.", "phonon-hadley", VoiceTuning::default(), false);
+                let second = silent(&b, "I could not save it.", "phonon-hadley", VoiceTuning::default(), true);
+                stream_reply(&engine, dir.clone(), &first, None, no_hooks()).await.unwrap();
+                stream_reply(&engine, dir.clone(), &second, None, no_hooks()).await.unwrap();
+                let mut ended = None;
+                loop {
+                    let event = tokio::time::timeout(Duration::from_secs(20), events.recv()).await.expect("no event").expect("events closed");
+                    match (event.name.as_str(), event.data.get("id").and_then(Value::as_str)) {
+                        ("voiceDone", Some(id)) if id == a => ended = Some(Instant::now()),
+                        ("voiceStart", Some(id)) if id == b => {
+                            gaps.push(ended.expect("the first ends before the second is heard").elapsed().as_secs_f64() * 1000.0);
+                            break;
+                        }
+                        ("voiceStopped", _) => panic!("a reply was cut off"),
+                        _ => {}
+                    }
+                }
+                // A third waits behind it; a stop ends both.
+                let third = silent(&format!("c{n}"), "And that is all.", "phonon-hadley", VoiceTuning::default(), true);
+                stream_reply(&engine, dir.clone(), &third, None, no_hooks()).await.unwrap();
+                let asked = Instant::now();
+                cancel();
+                engine.request("voice.stop", json!({}), HELPER_WAIT).await.unwrap();
+                let mut left = 2;
+                while left > 0 {
+                    let event = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.expect("no event").expect("events closed");
+                    assert_ne!(event.name, "voiceDone", "nothing plays on after a stop");
+                    left -= usize::from(event.name == "voiceStopped");
+                }
+                stops.push(asked.elapsed().as_secs_f64() * 1000.0);
+                // A line made ahead of its time.
+                let line = silent(&format!("d{n}"), "Here is the next line of the lesson.", "phonon-hadley", VoiceTuning::default(), false);
+                prepare(dir.clone(), "line".into(), &line.voice_id, &line.lines);
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                let asked = Instant::now();
+                let ready = take_prepared("line");
+                assert!(ready.is_some(), "the line was prepared");
+                stream_reply(&engine, dir.clone(), &line, ready, no_hooks()).await.unwrap();
+                while tokio::time::timeout(Duration::from_secs(5), events.recv()).await.expect("no event").expect("events closed").name != "voiceStart" {}
+                prepared.push(asked.elapsed().as_secs_f64() * 1000.0);
+                cancel();
+                engine.request("voice.stop", json!({}), HELPER_WAIT).await.unwrap();
+                while tokio::time::timeout(Duration::from_secs(5), events.recv()).await.expect("no event").expect("events closed").name != "voiceStopped" {}
+            }
+            println!(
+                "between replies: median {:.1} ms; a stop: median {:.1} ms, slowest {:.1} ms; a prepared line: median {:.0} ms",
+                median(&mut gaps),
+                median(&mut stops),
+                stops[stops.len() - 1],
+                median(&mut prepared)
+            );
+            assert!(stops[stops.len() - 1] < 50.0, "a stop cuts the sound within 50 ms");
+            close("test", false).await;
+            engine.shutdown();
+        });
     }
 
     /// How long a short reply plays through the real helper at each end of
     /// Pace, and with the pitch moved: pace changes the time, pitch does not.
-    /// Played quietly (volume 0.1), about five seconds in all. Needs
+    /// Played silently. Needs
     /// FLOWSHIP_PHONON_DIR, FLOWSHIP_ENGINE_PATH and a built worker.
     /// `cargo test -p flowship phonon_pace_and_pitch -- --ignored --nocapture`
     #[test]
@@ -787,10 +986,10 @@ mod tests {
             let mut seconds = Vec::new();
             for (n, (pace, pitch)) in [(0.8, 0.0), (1.6, 0.0), (1.2, 0.0), (1.2, 3.0), (1.2, -3.0)].into_iter().enumerate() {
                 let token = format!("pace-{n}");
-                let request = SpeakRequest { token: token.clone(), text: "All done.".into(), voice_id: "phonon-hadley".into(), tuning: VoiceTuning { pace, pitch, expressiveness: 0.5, volume: 0.1 } };
-                let hooks = Hooks { speaking: Arc::new(|| true), range: Arc::new(|_| {}) };
+                let request = silent(&token, "All done.", "phonon-hadley", VoiceTuning { pace, pitch, expressiveness: 0.5, volume: 0.1 }, false);
+                let hooks = no_hooks();
                 let (engine_for_reply, dir) = (engine.clone(), dir.clone());
-                let reply = tokio::spawn(async move { stream_reply(&engine_for_reply, dir, &request, hooks).await });
+                let reply = tokio::spawn(async move { stream_reply(&engine_for_reply, dir, &request, None, hooks).await });
                 let mut started = None;
                 loop {
                     let event = tokio::time::timeout(Duration::from_secs(20), events.recv()).await.expect("no event").expect("events closed");
@@ -822,7 +1021,7 @@ mod tests {
     }
 
     /// The whole path a reply takes in FlowShip: the worker, the real Swift
-    /// helper, playback (it is audible), the caption clock, a stop partway
+    /// helper, playback (silent), the caption clock, a stop partway
     /// through, the idle close, and a reply from a closed worker. Needs
     /// FLOWSHIP_PHONON_DIR, FLOWSHIP_ENGINE_PATH (a built flowship-engine),
     /// and a built worker.
@@ -845,7 +1044,8 @@ mod tests {
         }
         let hooks = |speaking: &Arc<AtomicBool>, ranges: &Arc<Mutex<Vec<[usize; 2]>>>| {
             let (speaking, ranges) = (speaking.clone(), ranges.clone());
-            Hooks { speaking: Arc::new(move || speaking.load(Ordering::SeqCst)), range: Arc::new(move |r| lock(&ranges).push(r)) }
+            let alive = speaking.clone();
+            Hooks { alive: Arc::new(move || alive.load(Ordering::SeqCst)), speaking: Arc::new(move || speaking.load(Ordering::SeqCst)), range: Arc::new(move |r| lock(&ranges).push(r)) }
         };
         tauri::async_runtime::block_on(async move {
             let engine = Engine::start(std::env::temp_dir());
@@ -854,9 +1054,9 @@ mod tests {
             engine.request("voice.list", json!({}), HELPER_WAIT).await.unwrap();
 
             let speak = |token: &'static str, text: &'static str, pace: f64, voice: &'static str, speaking: &Arc<AtomicBool>, ranges: &Arc<Mutex<Vec<[usize; 2]>>>| {
-                let request = SpeakRequest { token: token.into(), text: text.into(), voice_id: voice.into(), tuning: VoiceTuning { pace, ..VoiceTuning::default() } };
+                let request = silent(token, text, voice, VoiceTuning { pace, ..VoiceTuning::default() }, false);
                 let (engine, dir, hooks) = (engine.clone(), dir.clone(), hooks(speaking, ranges));
-                tokio::spawn(async move { stream_reply(&engine, dir, &request, hooks).await })
+                tokio::spawn(async move { stream_reply(&engine, dir, &request, None, hooks).await })
             };
 
             // A whole reply, with no worker running yet.

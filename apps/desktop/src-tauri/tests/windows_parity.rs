@@ -113,6 +113,10 @@ const PLATFORM: &[Row] = &[
     done("insert_text_only", "src/platform/windows/insert.rs", "insert_text_only"),
     done("replace_selection", "src/platform/windows/insert.rs", "replace_selection"),
     done("copy_to_clipboard", "src/platform/windows/insert.rs", "copy_to_clipboard"),
+    not_yet(
+        "take_out_text",
+        "Undo of text Flow wrote by itself (Obvious mode, agent/write.rs), which writes on the Mac only: on Windows it answers no and the app's own Undo is the way. It waits for that writing on Windows, through the ValuePattern.",
+    ),
     done("permission_state", "src/platform/windows/system.rs", "permission_state"),
     done("request_permission", "src/platform/windows/system.rs", "request_permission"),
     not_needed("globe_key_action", "PC keyboards have no Globe key; the default talk key is Ctrl + Win, which Windows does not use alone."),

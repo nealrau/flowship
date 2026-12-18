@@ -11,6 +11,9 @@
 //!   job AVAudioUnitTimePitch does on macOS), resampled to the device rate,
 //!   and queued. `voiceStart` is sent when its first sample plays and
 //!   `voiceDone` when the last queued sample has played after `final`.
+//! - A reply begun with `after` waits behind the one playing and follows it
+//!   with no gap. A chunk may change the pace from there on. A stop drops
+//!   everything that waits.
 //! - The output callback never blocks: it skips a period (silence) when the
 //!   queue is busy.
 //! - cpal ends the stream after any error. A lost device (headphones
@@ -39,6 +42,8 @@ struct Sound {
 
 struct Voice {
     id: String,
+    /// The rate its audio comes at, for a new time stretch when the pace changes.
+    rate: u32,
     queue: VecDeque<f32>,
     /// Taken out while a chunk is processed outside the lock.
     stretch: Option<Stretch>,
@@ -53,11 +58,25 @@ struct Mixer {
     device_rate: u32,
     sound: Option<Sound>,
     voice: Option<Voice>,
+    /// Replies that follow the one playing, in order.
+    waiting: VecDeque<Voice>,
     last_active: Option<Instant>,
 }
 
-static MIXER: Mutex<Mixer> = Mutex::new(Mixer { device_rate: 0, sound: None, voice: None, last_active: None });
+static MIXER: Mutex<Mixer> = Mutex::new(Mixer { device_rate: 0, sound: None, voice: None, waiting: VecDeque::new(), last_active: None });
 static RUNNING: AtomicBool = AtomicBool::new(false);
+
+impl Mixer {
+    /// The reply `id`, playing or waiting.
+    fn reply(&mut self, id: &str) -> Option<&mut Voice> {
+        self.voice.iter_mut().chain(self.waiting.iter_mut()).find(|v| v.id == id)
+    }
+
+    /// Takes out every reply, the one playing first.
+    fn take_replies(&mut self) -> Vec<Voice> {
+        self.voice.take().into_iter().chain(self.waiting.drain(..)).collect()
+    }
+}
 
 fn lock() -> MutexGuard<'static, Mixer> {
     MIXER.lock().unwrap_or_else(|p| p.into_inner())
@@ -114,11 +133,11 @@ fn open_output(stop: &Arc<AtomicU8>) -> Result<(cpal::Stream, u32), String> {
 fn end_output() {
     let mut mixer = lock();
     mixer.sound = None;
-    let lost = mixer.voice.take();
+    let lost = mixer.take_replies();
     mixer.device_rate = 0;
     RUNNING.store(false, Ordering::SeqCst);
     drop(mixer);
-    if let Some(voice) = lost {
+    for voice in lost {
         (voice.emit)("voiceStopped", &voice.id);
     }
 }
@@ -226,7 +245,7 @@ fn fill<T: Copy>(out: &mut [T], channels: usize, convert: impl Fn(f32) -> T) {
                         v += s;
                     } else if voice.final_queued {
                         events.push(("voiceDone", voice.id.clone(), voice.emit.clone()));
-                        mixer.voice = None;
+                        mixer.voice = mixer.waiting.pop_front();
                     }
                 }
                 let v = convert(v.clamp(-1.0, 1.0));
@@ -253,50 +272,66 @@ pub(crate) fn play_sound(samples: &[f32], rate: u32, gain: f32) -> Result<(), St
     Ok(())
 }
 
-/// Starts a streamed reply, stopping (and reporting) any reply still playing.
-pub(crate) fn voice_begin(id: &str, rate: u32, pace: f64, emit: Emit) -> Result<(), String> {
+/// Starts a streamed reply. It stops (and reports) any reply still playing, or, with `after`,
+/// waits behind it and follows it with no gap.
+pub(crate) fn voice_begin(id: &str, rate: u32, pace: f64, after: bool, emit: Emit) -> Result<(), String> {
     if !(8_000..=96_000).contains(&rate) {
         return Err("sampleRate must be between 8000 and 96000.".into());
     }
     let device_rate = ensure_output()?;
     let mut mixer = lock();
-    if let Some(old) = mixer.voice.take() {
-        (old.emit)("voiceStopped", &old.id);
+    let behind = after && mixer.voice.is_some();
+    if !behind {
+        for old in mixer.take_replies() {
+            (old.emit)("voiceStopped", &old.id);
+        }
     }
-    mixer.voice = Some(Voice {
+    let voice = Voice {
         id: id.to_string(),
+        rate,
         queue: VecDeque::new(),
         stretch: Some(Stretch::new(rate, pace.clamp(0.5, 2.0))),
         resample: Some(Linear::new(rate, device_rate)),
         final_queued: false,
         started: false,
         emit,
-    });
+    };
+    if behind {
+        mixer.waiting.push_back(voice);
+    } else {
+        mixer.voice = Some(voice);
+    }
     mixer.last_active = Some(Instant::now());
     Ok(())
 }
 
-/// Queues one piece of the reply. Err(()) when that reply was stopped or replaced.
+/// Queues one piece of the reply, at `pace` from here on when it is given. Err(()) when that reply was stopped or replaced.
 /// The time stretch runs outside the mixer lock, so the output callback never
 /// waits for it (a wait there is a gap of silence and a click).
-pub(crate) fn voice_chunk(id: &str, samples: &[f32], is_final: bool) -> Result<(), ()> {
-    let (mut stretch, mut resample) = {
+pub(crate) fn voice_chunk(id: &str, samples: &[f32], pace: Option<f64>, is_final: bool) -> Result<(), ()> {
+    let (mut stretch, mut resample, rate) = {
         let mut mixer = lock();
-        let Some(voice) = mixer.voice.as_mut().filter(|v| v.id == id) else { return Err(()) };
+        let Some(voice) = mixer.reply(id) else { return Err(()) };
         match (voice.stretch.take(), voice.resample.take()) {
-            (Some(s), Some(r)) => (s, r),
+            (Some(s), Some(r)) => (s, r, voice.rate),
             // Another chunk of this reply is being processed: chunks come one at a time.
             _ => return Err(()),
         }
     };
-    let mut stretched = stretch.process(samples);
+    let mut stretched = Vec::new();
+    if let Some(pace) = pace {
+        // What was held of the old pace goes out first.
+        stretched.extend(stretch.finish());
+        stretch = Stretch::new(rate, pace.clamp(0.5, 2.0));
+    }
+    stretched.extend(stretch.process(samples));
     if is_final {
         stretched.extend(stretch.finish());
     }
     let out = resample.process(&stretched);
     let mut mixer = lock();
     // Stopped or replaced while processing: drop the audio.
-    let Some(voice) = mixer.voice.as_mut().filter(|v| v.id == id) else { return Err(()) };
+    let Some(voice) = mixer.reply(id) else { return Err(()) };
     voice.stretch = Some(stretch);
     voice.resample = Some(resample);
     voice.queue.extend(out);
@@ -311,10 +346,10 @@ pub(crate) fn play_named(name: &str, volume: f64) -> Result<(), String> {
     play_sound(samples, super::sounds::RATE as u32, volume.clamp(0.0, 1.0) as f32)
 }
 
-/// Stops the reply at once and reports it as stopped.
+/// Stops the reply and all that wait behind it, at once, and reports each as stopped.
 pub(crate) fn voice_stop() {
-    let stopped = lock().voice.take();
-    if let Some(voice) = stopped {
+    let stopped = lock().take_replies();
+    for voice in stopped {
         (voice.emit)("voiceStopped", &voice.id);
     }
 }

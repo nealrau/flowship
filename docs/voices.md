@@ -55,11 +55,76 @@ The Mac voice follows pace, pitch and volume (`AVSpeechUtterance` rate, `pitchMu
 - The model's duration setting (`duration_delta`): it does change how fast the model speaks (the sample line ran from 4.9 s to 8.8 s), but it does the same job as Pace over a smaller range, and changing it makes the model prepare the voice again before the next reply.
 - The random seed: it gives a different reading of the same line, about as different as a change of temperature. It is not a control a person can aim.
 
+## What Flow says for what it writes
+
+The caption shows a reply without its markdown. The voice gets the words a person would say for it, made in `crates/flowship-core/src/spoken/` (`say`): pure rules, no network, no model. Examples:
+
+| Written | Said |
+|---|---|
+| Due Dec 18, 2026 at 3:05 PM | Due December eighteenth, twenty twenty six at three oh five P M |
+| $5.99, $1.5M, $10/month | five dollars and ninety nine cents, one point five million dollars, ten dollars per month |
+| 72°F, 9.8 m/s^2, 16 GB | seventy two degrees Fahrenheit, nine point eight meters per second squared, sixteen gigabytes |
+| x^2 + 3x = 10, sqrt(16), 10^-3 | X squared plus three X equals ten, the square root of sixteen, ten to the negative three |
+| SO4 2-, Ca2+, H2O | S O four, two minus, C A two plus, H two O |
+| src/main.rs, sam@example.com | source slash main dot R S, sam at example dot com |
+| Cmd+Shift+4, v0.2.5, GPT-4 | command shift four, version zero point two point five, G P T four |
+| API, NASA, SQL, JPEG | A P I, NASA, sequel, jay peg |
+| Dr. Smith, Oak St., e.g. | Doctor Smith, Oak Street, for example |
+| Henry VIII, World War II | Henry the eighth, World War two |
+
+Every spoken stretch remembers which written words it came from, so the caption marks "72°F" while "seventy two degrees Fahrenheit" is heard.
+
+Measured on a list of 153 hard words and sentences (names, science, code, numbers, formulas) in three voices, said by the real worker and written down by the app's own speech model (2026-12-18):
+
+| | Words wrong | Lines with no mistake |
+|---|---|---|
+| Before | 9.9% (256 of 2,580) | 324 of 459 |
+| Spoken form | 3.7% (96 of 2,580) | |
+| Spoken form and respellings | 2.9% (74 of 2,580) | 409 of 459 |
+
+Some of what is left is the listener: it writes "8,100,000,000" with three zeros too many and drops "plus plus" after C in every voice.
+
+Words the Phonon voices get wrong are respelled for them in `lexicon.tsv`, and only there: the Mac voice knows them. A respelling is on only when it was measured to help. `off` lines were measured and did not help enough, and `try` lines are ideas nobody has measured. The words that are on were then said in a new sentence each, in five voices: with "anode", which did worse there and was turned off, 43 of 85 readings were understood before and 81 after. Still said wrong: Siobhan, Vercel and Supabase; no spelling tried fixed them.
+
+## Tones
+
+Each sentence gets a tone from its words (`spoken::tone_of`), or the one the caller gives (`voice::say_and_wait`, for Lessons). At the middle of Expressiveness:
+
+| Tone | When | Pitch | Melody | Pace | Pauses between clauses | Quiet after it |
+|---|---|---|---|---|---|---|
+| Plain | no sign of anything else | as set | as set | as set | as made | 180 ms |
+| Warm | greetings, thanks, something worked | +0.3 semitones | x 1.12 | as set | as made | 170 ms |
+| Calm | a problem, bad news | -0.4 | x 0.82 | x 0.93 | x 1.2 | 260 ms |
+| Curious | a question | +0.5 | x 1.2 | as set | as made | 220 ms |
+| Teaching | an explanation | as set | x 1.1 | x 0.95 | x 1.3 | 260 ms, and a short pause before the key term |
+| Bright | praise, encouragement | +0.6 | x 1.25 | x 1.03 | as made | 160 ms |
+
+Expressiveness scales all of it: at the calm end a tone changes only the pauses, and at the lively end it goes half as far again. A plain sentence is exactly what the sliders say.
+
+The Mac voice takes the pace and pitch of a tone when every sentence of the reply shares it.
+
+TONE_NUMBERS
+
 ## Speed
+
+A reply is made sentence by sentence, ahead of the sound, and the player gets the next one before the last has ended (`voice.begin` with `after`), so no time passes between them but the pause the tone asks for. The worker takes the model's own silence off both ends. A stop drops everything that waits.
+
+Old and new measured in turn on the same load, with other builds running (2026-12-18, Apple M6, through the worker and the helper, played silently, median of 12; cold, of 10):
+
+| | Before | Now |
+|---|---|---|
+| Asking to the first audible sound, warm | 143 ms | 113 ms |
+| The same from a closed worker | 143 ms | 152 ms |
+| From the end of one reply to the start of the next | 49 ms | 0 ms |
+| Silence heard between two sentences | 608 ms | 243 ms |
+
+A line made with `prepare_line` starts 18 ms after it is asked for, and a stop takes under 1 ms to reach every queued reply (`cargo test -p flowship phonon_follows_without_a_gap -- --ignored --nocapture`, silent). A task starts the worker when it begins, so a reply seldom meets a closed one.
+
+The worker gathers 180 ms of audio before it lets the first piece go, counting the model's own opening silence. The model hands its first pieces over unevenly: in 360 recorded replies, starting on 120 ms ran dry 21 times, on 150 ms three times, and on 180 ms never.
 
 Shaping does not wait for the whole reply. Measuring the melody needs 24 ms of audio ahead of the point being shaped, and the model makes 80 ms at a time, so the first piece of a reply goes out with the model's first piece.
 
-Time from asking for a reply to its first sound, through the worker, the helper and the audio output, warm (median of 12 replies, several runs, Apple M6, dev build):
+Time from asking for a reply to the start of its audio (not yet its first audible sound), before sentences and tones, through the worker, the helper and the audio output, warm (median of 12 replies, several runs, Apple M6, dev build):
 
 | | First sound |
 |---|---|
@@ -95,6 +160,8 @@ A settings file from before tunings had one pace for every voice (`voicePace`). 
 
 ## For developers
 
-- Worker protocol: `speak` takes `temperature`, `pitch`, `range`, `dynamics`, `gain` and `center` (the voice's middle pitch in Hz). All are optional, and without them a reply is exactly what the model makes. See the top of `crates/flowship-voice/src/main.rs`.
-- Helper protocol: `voice.speak` takes `pitch` and `volume`; an older helper ignores them. See `docs/engine-protocol.md`.
+- `voice::say_and_wait(app, text, tone)` says one line and resolves true when it was spoken to its end. `voice::prepare_line(app, text, tone)` makes the next line meanwhile.
+- Measure pronunciation with `apps/desktop/src-tauri/examples/voice_roundtrip.rs` and its list: it says each line with the real worker, writes down what the app's own speech model heard, and counts the words that differ. Nothing is played. Hear the words without a voice with `echo "72°F" | cargo run -q -p flowship-core --example say`.
+- Worker protocol: `trim`, `pauses` and `pauseAfterMs` set the quiet parts (`crates/flowship-voice/src/pauses.rs`). `speak` also takes `temperature`, `pitch`, `range`, `dynamics`, `gain` and `center` (the voice's middle pitch in Hz). All are optional, and without them a reply is exactly what the model makes. See the top of `crates/flowship-voice/src/main.rs`.
+- Helper protocol: `voice.begin` takes `after` and `voice.chunk` takes `rate`. `voice.speak` takes `pitch` and `volume`; an older helper ignores them. See `docs/engine-protocol.md`.
 - `voice_preview` takes `voiceId`, an optional `text`, and an optional `tuning`.

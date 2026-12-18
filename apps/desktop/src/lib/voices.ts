@@ -42,13 +42,39 @@ export function effectiveVoice(chosen: string, voices: VoiceInfo[]): VoiceInfo {
   return pick ?? { ...APPLE_VOICE, ready: true };
 }
 
-/** Writes a reply the way it should be heard: no markdown, no code, no URLs read out letter by letter. */
+/** One line without its markdown marks. A heading or a list item ends with a period, so it does not run into the next line. */
+function plainLine(raw: string): string {
+  const line = raw.trim().replace(/^[> ]+/, '');
+  if (/^[-*_=|: ]{3,}$/.test(line)) return '';
+  const body = line.replace(/^#+ +/, '').replace(/^(?:[-*+] (?:\[[ x]\] )?|\u2022 )/, '');
+  const listed = body !== line || /^\d{1,2}[.)] /.test(line) || line.startsWith('|');
+  const cells = body.startsWith('|')
+    ? body
+        .split('|')
+        .map((c) => c.trim())
+        .filter(Boolean)
+        .join(', ')
+    : body;
+  const text = cells
+    .replace(/\*{2,}|~~/g, '')
+    .replace(/(^|[^\p{L}\p{N}\s])\*|\*($|[^\p{L}\p{N}\s])|(?<=\s)\*(?=\S)|(?<=\S)\*(?=\s)/gu, '$1$2')
+    .replace(/(?<![\p{L}\p{N}])_+(?=\S)|(?<=\S)_+(?![\p{L}\p{N}])/gu, '');
+  return listed && /[\p{L}\p{N})%"']$/u.test(text) ? `${text}.` : text;
+}
+
+/**
+ * Writes a reply the way it is shown while it is heard: no markdown, no code, short addresses.
+ * Mirrors `for_speech` in crates/flowship-core/src/spoken.rs.
+ */
 export function forSpeech(text: string): string {
   return text
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]+)`/g, '$1')
+    .replace(/(!?)\[([^[\]\n]*)\]\([^)]*\)/g, (_, picture: string, label: string) => (picture ? '' : label))
     .replace(/https?:\/\/(?:www\.)?([^/\s]+)\S*/g, '$1')
-    .replace(/[*_#>]+/g, '')
+    .split('\n')
+    .map(plainLine)
+    .join(' ')
     .replace(/\s+/g, ' ')
     .trim();
 }

@@ -3,8 +3,10 @@
 //! (`flowship_core::spoken::Sentences`), so Flow starts talking about one
 //! sentence after the first words arrive, not after the whole reply and the
 //! end of the task. Sentences are said in order, one utterance after the
-//! other, never cutting each other off; sentences that came while one was
-//! being said go together as the next.
+//! other, never cutting each other off. The next one is made while the one
+//! before is being said and follows it with no gap; the Mac voice, which
+//! cannot be queued that way, takes them one at a time. Sentences that came
+//! meanwhile go together as the next.
 //!
 //! The reply the run gives at the end (`super::say_reply`) is not said again
 //! when the stream already said it; otherwise it is said after the stream.
@@ -21,6 +23,8 @@ use tauri::AppHandle;
 pub const BUDGET: usize = 300;
 /// How often a sentence being said is checked for its end.
 const POLL: Duration = Duration::from_millis(25);
+/// How many utterances are made ahead of the one being heard.
+const AHEAD: usize = 2;
 /// No one sentence holds the stream longer than this.
 const LONGEST: Duration = Duration::from_secs(45);
 /// Streams of tasks long over are forgotten.
@@ -45,8 +49,13 @@ fn streams() -> MutexGuard<'static, HashMap<String, Stream>> {
     STREAMS.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// A task begins: its sentences may be spoken as they are written.
-pub fn open(plan_id: &str) {
+/// A task begins: its sentences may be spoken as they are written. The voice gets ready meanwhile.
+pub fn open(app: &AppHandle, plan_id: &str) {
+    super::warm_up(app);
+    track(plan_id);
+}
+
+fn track(plan_id: &str) {
     let mut all = streams();
     all.retain(|_, s| s.began.elapsed() < KEEP);
     all.insert(plan_id.to_string(), Stream { began: Instant::now(), queue: VecDeque::new(), running: false, spoken: String::new(), stops: STOPS.load(Ordering::SeqCst) });
@@ -58,11 +67,6 @@ pub(super) fn stopped() {
     for s in streams().values_mut() {
         s.queue.clear();
     }
-}
-
-/// How often Flow's voice has been stopped.
-pub(super) fn stops() -> u64 {
-    STOPS.load(Ordering::SeqCst)
 }
 
 /// A whole sentence of the reply being written, to be said after the ones before it.
@@ -142,10 +146,12 @@ async fn say_queued(app: &AppHandle, plan_id: &str) {
         if let Some(after) = first {
             log::info!("agent: first words spoken {} ms after the request", after.as_millis());
         }
-        match super::speak_token(app, plan_id.to_string(), &text, None, None).await {
-            Ok(Some(token)) => {
+        let ask = super::Ask { id: plan_id.to_string(), raw: &text, voice: None, tuning: None, tone: None, follow: true, ended: None };
+        match super::say(app, ask).await {
+            Ok(Some((token, follows))) => {
+                // On its way: the next can be made now, unless enough waits already or the voice cannot queue.
                 let began = Instant::now();
-                while super::is_speaking(app, &token) && began.elapsed() < LONGEST {
+                while super::is_speaking(app, &token) && (!follows || super::waiting(app) >= AHEAD) && began.elapsed() < LONGEST {
                     tokio::time::sleep(POLL).await;
                 }
             }
@@ -171,7 +177,7 @@ mod tests {
 
     #[test]
     fn a_stop_ends_every_stream() {
-        open("p-stop");
+        track("p-stop");
         let before = streams().get("p-stop").map(|s| s.stops).unwrap();
         streams().get_mut("p-stop").unwrap().queue.push_back("One.".into());
         stopped();

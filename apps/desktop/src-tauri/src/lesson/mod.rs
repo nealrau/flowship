@@ -21,6 +21,7 @@ use crate::code::anthropic::AnthropicConversation;
 use crate::code::openai::OpenAiConversation;
 use crate::code::session::{Conversation, ModelTurn, Stop};
 use crate::state::AppState;
+use flowship_core::spoken::Tone;
 use script::{Out, Script};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -311,7 +312,8 @@ pub fn start(app: &AppHandle, topic: &str) -> Result<(), String> {
         tell(app, lesson, event);
     }
     log::info!("lesson: a new lesson ({} characters asked)", topic.chars().count());
-    // The request goes out before the window is even up: neither waits for the other.
+    // The request goes out before the window is even up: neither waits for the other, nor for the voice.
+    crate::voice::warm_up(app);
     turn(app, None, None);
     show(app)
 }
@@ -407,6 +409,12 @@ fn put(app: &AppHandle, lesson: &mut Lesson, writing: &mut Writing, out: Out) {
         Out::Op(op) => {
             if writing.first_op.is_none() {
                 writing.first_op = Some(lesson.began.elapsed());
+                // Flow's first words are made while the page gets ready for them.
+                if op["op"] == "say"
+                    && let Some(text) = op["text"].as_str()
+                {
+                    crate::voice::prepare_line(app, text, Tone::Teaching);
+                }
             }
             if op["op"] == "title"
                 && let Some(text) = op["text"].as_str()
@@ -516,7 +524,23 @@ pub async fn lesson_say(app: AppHandle, text: String) -> bool {
     if !app.state::<AppState>().settings.get().speak_replies || !PLAYING.load(Ordering::SeqCst) {
         return false;
     }
-    crate::voice::say_and_wait(&app, &text).await
+    // The line after this one is made while this one is said, so it follows with no gap.
+    if let Some(next) = lock().lesson.as_ref().and_then(|l| line_after(&l.events, &text)) {
+        crate::voice::prepare_line(&app, &next, Tone::Teaching);
+    }
+    crate::voice::say_and_wait(&app, &text, Tone::Teaching).await
+}
+
+/// The next line to say after `text` (the last time it came).
+fn line_after(events: &[Event], text: &str) -> Option<String> {
+    let mut said = events.iter().rev().filter_map(|e| if let Event::Op { op, .. } = e { (op["op"] == "say").then(|| op["text"].as_str()).flatten() } else { None });
+    let mut later = None;
+    loop {
+        match said.next()? {
+            line if line == text => return later,
+            line => later = Some(line.to_string()),
+        }
+    }
 }
 
 /// Pause: only the voice stops.
@@ -587,6 +611,9 @@ mod tests {
         assert_eq!(cut_at(&[], 0, false), None);
         assert!(prompt::follow_up("Why?", Some("One.")).contains("everything up to: \"One.\""));
         assert_eq!(prompt::follow_up("Why?", None), "Why?");
+        assert_eq!(line_after(&events, "One.").as_deref(), Some("Two."));
+        assert_eq!(line_after(&events, "Two."), None);
+        assert_eq!(line_after(&events, "Three."), None);
     }
 
     #[test]
