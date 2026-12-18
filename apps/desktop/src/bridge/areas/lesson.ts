@@ -118,7 +118,7 @@ export function lessonMock(): LessonBridge {
   function begin(topic: string, title: string): number {
     run += 1;
     turn = 0;
-    snapshot = { lessonId: `preview-${Math.random().toString(36).slice(2, 8)}`, topic, title, events: [], voice };
+    snapshot = { lessonId: `preview-${crypto.randomUUID().slice(0, 8)}`, topic, title, events: [], voice };
     const { lessonId } = snapshot;
     send({ kind: 'open', lessonId, topic, title });
     send({ kind: 'turn', lessonId, turn, request: null });

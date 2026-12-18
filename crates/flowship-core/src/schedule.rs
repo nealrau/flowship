@@ -117,7 +117,7 @@ impl When {
 
     /// "Weekdays at 9:00 AM", "Tomorrow at 3:30 PM".
     pub fn words(&self, now: Wall) -> String {
-        let clock = |h: u8, m: u8| format!("{}:{m:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" });
+        let clock = |h: u8, m: u8| format!("{}:{m:02} {}", if h.is_multiple_of(12) { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" });
         match self {
             When::Once { at } => {
                 let away = days(at.year, at.month, at.day) - days(now.year, now.month, now.day);

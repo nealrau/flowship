@@ -46,7 +46,7 @@ function emit<K extends keyof BridgeEvents>(event: K, payload: BridgeEvents[K]) 
 const mockConverse = converseMock(emit);
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const id = () => Math.random().toString(36).slice(2, 10);
+const id = () => crypto.randomUUID().slice(0, 8);
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 /* ---------- Seed data ---------- */
