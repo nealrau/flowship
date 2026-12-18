@@ -26,7 +26,9 @@ mod interview;
 mod keys;
 mod kill;
 mod knowledge;
+mod latency_test;
 mod layers;
+mod lesson;
 mod listen;
 mod llm;
 mod logging;
@@ -77,6 +79,10 @@ pub fn run() {
     if let Some(code) = audio_check::from_args(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
     }
+    // `--latency-test [runs]`: how long a person waits when they ask to be taught something.
+    if let Some(code) = latency_test::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     // `--transition-test`: a pretend task starts and ends on the running app; everything must come up and go.
     if let Some(code) = transition_test::from_args(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
@@ -120,6 +126,7 @@ pub fn run() {
                 && !audio_check::start_from_args(app, &args)
                 && !course_test::start_from_args(app, &args, false)
                 && !transition_test::start_from_args(app, &args)
+                && !latency_test::start_from_args(app, &args, false)
             {
                 ui::reopen(app);
             }
@@ -387,6 +394,7 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     audio_check::start_from_args(&handle, &first_args);
     course_test::start_from_args(&handle, &first_args, true);
     transition_test::start_from_args(&handle, &first_args);
+    latency_test::start_from_args(&handle, &first_args, true);
     if notch::parse_demo(&first_args).is_some() {
         let demo = handle.clone();
         tauri::async_runtime::spawn(async move {

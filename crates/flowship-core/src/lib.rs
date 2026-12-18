@@ -22,6 +22,7 @@ pub mod intent;
 pub mod interview;
 pub mod known;
 pub mod learn;
+pub mod lesson;
 pub mod listen;
 pub mod live;
 pub mod model_pick;
