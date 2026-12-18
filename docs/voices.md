@@ -57,7 +57,7 @@ The Mac voice follows pace, pitch and volume (`AVSpeechUtterance` rate, `pitchMu
 
 ## What Flow says for what it writes
 
-The caption shows a reply without its markdown. The voice gets the words a person would say for it, made in `crates/flowship-core/src/spoken/` (`say`): pure rules, no network, no model. Examples:
+The caption shows a reply without its markdown. The voice gets the words a person would say for it, made in `crates/flowship-core/src/spoken/` (`say`): pure rules, no network, no model, about 3 microseconds for a sentence. Examples:
 
 | Written | Said |
 |---|---|
@@ -103,7 +103,18 @@ Expressiveness scales all of it: at the calm end a tone changes only the pauses,
 
 The Mac voice takes the pace and pitch of a tone when every sentence of the reply shares it.
 
-TONE_NUMBERS
+The same six neutral sentences in each tone, at the default tuning (2026-12-18). Range is how far the pitch moves, from its 10th to its 90th percentile:
+
+| Tone | Hadley | Hugh | Zoey |
+|---|---|---|---|
+| Plain | 8.8 semitones, 275 words a minute | 13.5, 298 | 8.4, 315 |
+| Warm | 9.4, 276 | 14.2, 294 | 9.3, 314 |
+| Calm | 6.7, 254 | 11.6, 277 | 6.7, 290 |
+| Curious | 9.9, 276 | 15.0, 290 | 9.3, 313 |
+| Teaching | 9.2, 258 | 14.6, 271 | 8.7, 285 |
+| Bright | 10.2, 284 | 14.1, 297 | 9.5, 323 |
+
+Warm and Curious differ from each other mostly on paper: their pitch changes are near the smallest step this measurement can tell apart. Hugh's Bright is no livelier than his Warm. No tone made the words harder to understand: on the list of hard words, Hadley had 2.6 to 2.9% of words wrong in each tone, against 2.7% when plain.
 
 ## Speed
 
