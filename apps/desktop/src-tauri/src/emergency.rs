@@ -267,6 +267,7 @@ static THREAD: OnceLock<Sender<Signal>> = OnceLock::new();
 static PRACTICE_UNTIL: AtomicU64 = AtomicU64::new(0);
 
 /// From the key tap, on its own thread: a clean tap, or the last one. Never waits.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn from_key(step: Tapped, at_ms: u64) {
     if let Some(thread) = THREAD.get() {
         let _ = thread.send(Signal::Tap(step, at_ms));

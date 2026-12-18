@@ -115,7 +115,8 @@ mod tests {
 
     #[test]
     fn each_cause_has_its_own_reason() {
-        let table: &[(&str, bool, bool, bool, Option<bool>, NetFail)] = &[
+        type Row = (&'static str, bool, bool, bool, Option<bool>, NetFail);
+        let table: &[Row] = &[
             ("error sending request: client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known", true, false, false, None, NetFail::Dns),
             // The same words while the system says there is no way out: offline, not DNS.
             ("client error (Connect): dns error: failed to lookup address information", true, false, false, Some(false), NetFail::Offline),

@@ -906,7 +906,7 @@ mod tests {
     fn writes_until_it_is_killed() {
         let Some(path) = std::env::var_os("FLOWSHIP_TEST_KILLED_DB") else { return };
         let db = Db::open(Path::new(&path)).unwrap();
-        for i in 0u64.. {
+        for i in 0..1_000_000u64 {
             let words = format!("entry {i} {}", "with enough words to fill a page of the log ".repeat(40));
             db.history_insert(&entry(&format!("h{i}"), &now_iso(), &words, "Notes"), None).unwrap();
             db.usage_add("2026-12-18", 1, 1, 1).unwrap();

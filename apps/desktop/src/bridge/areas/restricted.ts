@@ -90,7 +90,6 @@ const HELD: Held = {
     'Open the Apple menu and choose Force Quit or Restart.',
     'If neither works, hold the power button until the Mac turns off, then turn it on again.',
     'To start without other apps, start the Mac in safe mode.',
-    'Do not call a number or pay because a screen tells you to.',
   ],
   supportUrl: 'https://support.apple.com/guide/mac-help/mh21245/mac',
 };

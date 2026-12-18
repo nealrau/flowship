@@ -7,7 +7,7 @@ import { overlayScreen, overlaySurface } from '@/components/agent-overlay';
 import { demoFeed, voiceLevel } from '@/routes/notch';
 import { NotchController, type NotchPorts } from './controller';
 import { CLICK_AWAY_STEPS, onShape, runClickAwayCheck } from './click-away-check';
-import { ANSWERED_MS, answeredAt, cardLine, emptyFeed, hintAt, pausedLine, reduce, signalsOf, workLine, workSentence, type FeedEvent, type NotchFeed } from './feed';
+import { ANSWERED_MS, answeredAt, noticeAt, cardLine, emptyFeed, hintAt, pausedLine, reduce, signalsOf, workLine, workSentence, type FeedEvent, type NotchFeed } from './feed';
 import { BUBBLE_TOP, EDGE, IDLE_INSET, IDLE_LIP, MODE_WING, OPEN_WIDTH, RADII, SLACK, WING, centreOf, holds, inside, layoutFor, outlineOf, outlinePath, outlinePolygon, surfaceFrame, variantOf, type NotchLayout, type Outline } from './geometry';
 import { GROW, SHRINK, ShapeMotion, WATCHDOG_MS, outlineAt, type MotionClock, type MotionReport } from './motion';
 import { CLOSE_DELAY_MS, HoverMachine, OPEN_DELAY_MS, RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from './machine';
@@ -1054,6 +1054,48 @@ describe('the notch view', () => {
     expect(open).toContain('Continue');
     expect(open).toContain('Discard');
     expect(displayOf('idle', false, feed.continuation !== null)).toBe('card');
+  });
+});
+
+describe('the app\'s own line', () => {
+  const notice = { text: 'Something is still running. The Kill Switch ends it.', action: 'kill' as const, until: 10 };
+
+  it('shows for its moment, also while Flow is idle, and then goes', () => {
+    const feed = reduce(emptyFeed, { type: 'notice', notice: { text: 'Stopped everything.', ms: 3000 }, at: 1000 });
+    expect(noticeAt(feed, 3999)?.text).toBe('Stopped everything.');
+    expect(noticeAt(feed, 4000)).toBeNull();
+    expect(noticeAt(reduce(feed, { type: 'notice', notice: null }), 1001)).toBeNull();
+    expect(displayOf('idle', false, noticeAt(feed, 1001) !== null)).toBe('card');
+  });
+
+  it('offers the Kill Switch, or System Settings, in the open panel', () => {
+    const layout = layoutFor(MBP, { activity: 'idle', open: true });
+    const draw = (n: NotchFeed['notice']) =>
+      renderToStaticMarkup(
+        <NotchView
+          layout={layout}
+          box={{ width: layout.frame.width, height: layout.frame.height }}
+          still
+          compact={layoutFor(MBP, { activity: 'working', open: false })}
+          panel={layout}
+          feed={emptyFeed}
+          activity="idle"
+          open
+          micLevel={() => 0}
+          voiceLevel={() => 0}
+          onStop={() => {}}
+          onUseNow={() => {}}
+          onQuiet={() => {}}
+          onSettings={() => {}}
+          notice={n}
+          display="open"
+          field={{ mode: 'ask', draft: '', onDraft: () => {}, onDown: () => {}, onSubmit: () => {}, onKeyDown: () => {}, onBlur: () => {} }}
+        />,
+      );
+    expect(draw(notice)).toContain('data-kill-switch="notch"');
+    const pane = draw({ text: 'Flow lost Screen Recording.', action: 'pane', pane: 'screenRecording', until: 10 });
+    expect(pane).toContain('Open System Settings');
+    expect(pane).not.toContain('data-kill-switch');
   });
 });
 

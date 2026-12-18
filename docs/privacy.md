@@ -1,6 +1,6 @@
 # FlowShip privacy policy
 
-Last updated: 2026-12-17
+Last updated: 2026-12-18
 
 FlowShip is a free, open-source app that runs on your Mac. It has no analytics and no telemetry, and it needs no account. The people who make FlowShip receive nothing from it: not your voice, not your text, not your screen, not usage statistics. The exceptions are an account, if you make one (see Your FlowShip account below), and Premium, if you buy it: then a task's requests pass through FlowShip's service on their way to the model (see Premium below).
 
@@ -43,6 +43,14 @@ If you turn on "Let other agents use Flow" and allow an agent app such as Claude
 Microphone (to hear you), Accessibility (to type into other apps and to read and operate them for Agent and Flow MCP), and Screen Recording (so Flow can see the window a task works in). The setup asks for all three in one pass, so a task never stops to ask; macOS applies Screen Recording only after FlowShip restarts, and the setup offers that restart. Input Monitoring is optional. If you allow What Flow knows, macOS also asks for Contacts and for your Desktop, Documents, and Downloads folders, and Safari's history needs Full Disk Access, which is up to you. You can change each one in System Settings, Privacy and Security.
 
 Accessibility also lets FlowShip watch the keyboard for the keys it answers to. Besides your talk key and its combinations, and Esc while Flow works or speaks, that is Tab and Esc while Flow waits for your OK in the approval queue: Tab allows the question on top and Esc denies it, and only those two keys are kept from the app in front. FlowShip only checks which key it is, keeps no key press, and sends none anywhere. You can turn this off in Settings, Permissions ("Answer Flow's questions with Tab and Esc").
+
+The emergency stop counts quick taps of one key (right Command unless you choose another). FlowShip keeps only the times of those taps, for about a second; it passes every key on, and it notices that another key or a mouse button was pressed, never which. Turn it off in Settings, Flow, Emergency stop.
+
+## When macOS or another app limits FlowShip
+
+FlowShip notices which app is in front and whether that app turned off app switching or Force Quit, as an exam or a kiosk does. Then Flow pauses: it reads nothing from your screen, does nothing in your apps and does not listen for the wake word. Dictation with your own key keeps working and reads no text around the cursor. For the Mac access page in Settings, FlowShip also asks macOS how that app is signed, whether this device is managed, whether an app hides typing (as for a password), and which proxy your network settings name. None of it is stored or sent. Copy details puts states and versions on your clipboard, without the name of any app.
+
+FlowShip follows your system's proxy settings. If they name a proxy file, macOS runs it with the address of the service FlowShip is about to reach, and nothing else of the request.
 
 ## Data map
 

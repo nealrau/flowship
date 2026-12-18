@@ -787,12 +787,10 @@ fn edit_outcome(answer: Result<Value, String>) -> EditOutcome {
     }
 }
 
-/// The field under the cursor. In a controlled session (`crate::restricted`) only which app it is and whether it is
-/// a password field: none of the text around it is kept.
+/// The field under the cursor. In a controlled session (`crate::restricted`) the platform reads only which app it is
+/// and whether it takes text or is a password field.
 async fn capture(max_chars: usize) -> FieldContext {
-    let look = crate::restricted::may_look();
-    let ctx = tauri::async_runtime::spawn_blocking(move || platform::capture_context(if look { max_chars } else { 0 })).await.unwrap_or_default();
-    if look { ctx } else { FieldContext { app: ctx.app, editable: ctx.editable, secure: ctx.secure, ..FieldContext::default() } }
+    tauri::async_runtime::spawn_blocking(move || platform::capture_context(max_chars)).await.unwrap_or_default()
 }
 
 fn app_ref(ctx: &FieldContext) -> Option<AppRef> {

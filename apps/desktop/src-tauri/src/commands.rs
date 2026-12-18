@@ -176,7 +176,7 @@ pub async fn settings_get(state: State<'_, AppState>) -> Res<Settings> {
 #[tauri::command]
 pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Value) -> Res<Settings> {
     if let Some(why) = crate::settings::emergency::refused(&patch, state.settings.get().push_key) {
-        return Err(why.into());
+        return Err(why);
     }
     let (previous, next) = state.settings.apply_patch(&patch)?;
     apply_side_effects(&app, &state, &previous, &next);

@@ -320,12 +320,11 @@ pub fn offer_advice(signed: Signed) -> bool {
 }
 
 /// Apple's own ways out, for a session the person did not start.
-pub const ADVICE: [&str; 5] = [
+pub const ADVICE: [&str; 4] = [
     "Press Option, Command and Esc together, choose the app, and click Force Quit.",
     "Open the Apple menu and choose Force Quit or Restart.",
     "If neither works, hold the power button until the Mac turns off, then turn it on again.",
     "To start without other apps, start the Mac in safe mode.",
-    "Do not call a number or pay because a screen tells you to.",
 ];
 /// Apple's page on safe mode.
 pub const SUPPORT_URL: &str = "https://support.apple.com/guide/mac-help/mh21245/mac";

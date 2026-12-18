@@ -113,8 +113,8 @@ describe('the settings sections', () => {
     // Short tab words for General so its five pages fit one row; the full names stay in the command menu and the sidebar.
     expect(tabs('general')).toEqual(['Account', 'Keyboard', 'Sound and feel', 'Appearance', 'Updates']);
     expect(tabs('dictation')).toEqual(['Speech engine and language', 'Cleanup', 'Polish model', 'Speech bubble']);
-    expect(tabs('flow')).toEqual(['Behavior', 'Abilities', 'The notch', 'Voice', 'Wake word', 'Models']);
-    expect(tabs('access')).toEqual(['Permissions', 'Custom rules', 'Folders', 'Other agents']);
+    expect(tabs('flow')).toEqual(['Behavior', 'Abilities', 'The notch', 'Voice', 'Wake word', 'Emergency stop', 'Models']);
+    expect(tabs('access')).toEqual(['Permissions', 'Mac access', 'Custom rules', 'Folders', 'Other agents']);
     expect(tabs('privacy')).toEqual(['Privacy', 'History', 'What Flow knows']);
     expect(tabs('performance')).toHaveLength(1);
     expect(tabs('about')).toHaveLength(1);

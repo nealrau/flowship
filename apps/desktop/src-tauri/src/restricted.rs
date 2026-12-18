@@ -497,6 +497,7 @@ fn managed() -> Option<bool> {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 /// Reads "MDM enrollment: Yes (User Approved)" or "MDM enrollment: No".
 fn managed_from(text: &str) -> Option<bool> {
     let line = text.lines().find_map(|l| l.trim().strip_prefix("MDM enrollment:"))?.trim().to_ascii_lowercase();
@@ -613,6 +614,9 @@ mod tests {
         }
         assert!(include_str!("uia/mod.rs").contains("if let Some(line) = crate::restricted::refusal()"));
         assert!(include_str!("mcp/server.rs").contains("crate::restricted::refusal()"));
+        let context = include_str!("platform/macos/context.rs");
+        let read = context.split("pub(crate) fn capture_context(").nth(1).unwrap().split("read_text_around(").next().unwrap();
+        assert!(read.contains("if !look {\n        return ctx;"), "nothing around the cursor is read in a controlled session");
         assert!(include_str!("approvals.rs").contains("crate::restricted::may_show()"));
     }
 }
