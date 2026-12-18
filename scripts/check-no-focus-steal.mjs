@@ -98,6 +98,7 @@ const CALLS = [
   ['lib.rs run', 'reopen', 1, 'activates', 'a second launch opens the window'],
   ['lib.rs on_run_event', 'reopen', 1, 'activates', 'a click on the Dock icon opens the window'],
   ['lib.rs setup', 'show_onboarding', 1, 'activates', 'first launch: onboarding'],
+  ['latency_test.rs run', 'show_main', 1, 'activates', 'a developer ran `flowship --latency-test`: the window it measures comes up; nothing in the app calls it'],
   ['tray.rs on_menu', 'show_main', 1, 'activates', "the menu bar's Open"],
   ['updater.rs check_in_background', 'show_main', 1, 'activates', 'an update the user asked about'],
   ['updater.rs install_in_background', 'show_main', 1, 'activates', "the menu bar's update item the user pressed; shows why an install failed"],

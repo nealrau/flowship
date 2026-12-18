@@ -88,6 +88,22 @@ const PLATFORM: &[Row] = &[
         "set_answer_typing",
         "Goes with set_answer_front: while dictation records or the person types to Flow, Tab and Esc stay theirs. It waits for the same WH_KEYBOARD_LL hook work as keyboard answers on Windows.",
     ),
+    not_yet(
+        "set_emergency",
+        "The emergency stop's taps are counted on the Mac key tap only; on Windows the stop is in the tray menu, and Settings says so. It waits for the WH_KEYBOARD_LL hook (windows/keys.rs) to feed flowship_core::emergency::Recognizer, which is platform-neutral.",
+    ),
+    not_yet("key_listener_running", "It says yes on Windows without asking the hook. Only the emergency stop's page reads it, after set_emergency is built there; it waits for that."),
+    not_yet(
+        "watch_system",
+        "Nothing watches for an app that limits the computer on Windows (Assigned Access, a lockdown browser), so Flow does not pause for one. It waits for a documented way to tell, and for the Mac access page's Windows counterpart.",
+    ),
+    not_needed("secure_input", "Secure Event Input is a Mac feature; Windows has no mode in which an app hides typing from a low-level keyboard hook in the same session."),
+    not_yet(
+        "session_state",
+        "On Windows it answers from user_present (locked or not) and takes the session for active; another user's session on the console waits for the Mac access page's Windows counterpart.",
+    ),
+    not_yet("signed", "How the app in front is signed is asked only during a controlled session, which Windows does not recognize yet (watch_system). It waits for that, then for WinVerifyTrust."),
+    not_needed("proxy_for", "On Windows the HTTP client reads the system's HTTP and HTTPS proxy itself (reqwest's system-proxy, src/net.rs)."),
     done("clock_ms", "src/platform/mod.rs", "clock_ms"),
     done("capture_context", "src/platform/windows/context.rs", "capture_context"),
     done("read_focused_text", "src/platform/windows/context.rs", "read_focused_text"),

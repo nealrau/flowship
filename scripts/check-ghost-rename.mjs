@@ -14,6 +14,7 @@ const allowFiles = new Set([
   'crates/flowship-mcp/src/render.rs', // an older app's "ninja" status is passed on as "ghost", and its test
   'crates/flowship-mcp/tests/relay.rs', // the same, end to end
   'apps/desktop/src/routes/main/routes.ts', // hidden search keyword
+  'apps/desktop/src/routes/main/routes.test.ts', // its test: the old name still finds the page
   'docs/decisions.md',
   'CHANGELOG.md',
   'scripts/check-ghost-rename.mjs',
