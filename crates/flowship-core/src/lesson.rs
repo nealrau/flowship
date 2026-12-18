@@ -66,12 +66,36 @@ const LEADS: &[&str] = &["hey", "flow", "ok", "okay", "please", "can you", "coul
 
 /// The rest is about something on the screen or on this Mac, so it is work for Flow, not a lesson.
 const HERE: &[&str] = &[
-    "this", "that", "these", "those", "it", "here", "my", "our", "the screen", "on screen", "on my screen", "the page", "this page", "the email", "the error", "the document", "the file", "the window", "the tab",
-    "the article", "the video", "the code", "the homework", "the assignment", "flowship",
+    "this",
+    "that",
+    "these",
+    "those",
+    "it",
+    "here",
+    "my",
+    "our",
+    "the screen",
+    "on screen",
+    "on my screen",
+    "the page",
+    "this page",
+    "the email",
+    "the error",
+    "the document",
+    "the file",
+    "the window",
+    "the tab",
+    "the article",
+    "the video",
+    "the code",
+    "the homework",
+    "the assignment",
+    "flowship",
 ];
 
 /// A second request in the same breath: Flow's whole agent takes it.
-const ALSO: &[&str] = &[" and then ", " and open ", " and send ", " and email ", " and write ", " and make ", " and do ", " and create ", " and reply ", " then open ", " and put ", " and add ", " and save "];
+const ALSO: &[&str] =
+    &[" and then ", " and open ", " and send ", " and email ", " and write ", " and make ", " and do ", " and create ", " and reply ", " then open ", " and put ", " and add ", " and save "];
 
 /// The longest topic sent on.
 const MAX_TOPIC: usize = 300;

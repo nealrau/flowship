@@ -1,14 +1,17 @@
 //! Obvious mode: requests whose meaning is plain and whose action is harmless
 //! and easy to undo run from a fixed recipe, with no model planning them.
 //! "Play some Christmas music" is one: search Apple Music, play the best
-//! match. This module only reads the words. It says which recipe a request
+//! match. So is "write a warm greeting to Ashlee", which the on-device model
+//! writes (`write`), "what is 15 percent of 80", which is worked out here
+//! (`compute`), and "turn on dark mode" (`system`). This module only reads
+//! the words. It says which recipe a request
 //! is (`recognize`) and cuts a longer request into its parts in the order
 //! they were said (`split`), so "play some Christmas music, and then write
 //! my essay" plays the music at once and hands the essay to the full agent.
 //!
 //! Careful on purpose. A request is obvious only when all of it fits one of
-//! the patterns below. Anything that sends, buys, deletes, posts or changes
-//! a setting has no pattern here, and neither has a request with a
+//! the patterns below. Anything that sends, buys, deletes or posts has no
+//! pattern here, no setting but dark mode has, and neither has a request with a
 //! condition, a time, a negation, another device or another player in it.
 //! When unsure, it is not obvious, and the full agent takes it as before.
 //! English only, like the wake word's own command list.
@@ -21,8 +24,15 @@ use crate::agent::StepDraft;
 use crate::known::{Known, KnownKind, squash};
 use crate::wake::{BROWSERS, COMMANDS};
 
+pub mod compute;
+pub mod system;
+pub mod write;
+
+use system::Action;
+use write::Writing;
+
 /// The catalog tools only Obvious mode plans with. No model is offered them.
-pub const TOOLS: &[&str] = &["music.play", "music.control", "volume.set"];
+pub const TOOLS: &[&str] = &["music.play", "music.control", "volume.set", "text.write", "answer.compute", "system.quick", "note.add", "reminder.add"];
 
 /// What kind of music a request names, as far as the words say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +124,20 @@ pub enum Quick {
         url: String,
         browser: Option<String>,
     },
+    /// Short text from the on-device model, typed where the caret is.
+    Write(Writing),
+    /// A question with one certain answer, in the person's words; `compute::read` reads it.
+    Answer(String),
+    System(Action),
+    /// A page of System Settings, by the name `open.settings` takes.
+    Settings(String),
+    /// A new note in Notes.
+    Note(String),
+    /// A reminder in Reminders. `when` as it was said; `system::due` reads it.
+    Reminder {
+        what: String,
+        when: Option<String>,
+    },
 }
 
 impl Quick {
@@ -122,7 +146,7 @@ impl Quick {
     /// follows is meant to happen, so a request that opens something and
     /// then asks for more is not cut apart (`split`).
     pub fn standalone(&self) -> bool {
-        !matches!(self, Quick::OpenApp { .. } | Quick::OpenSite { .. })
+        !matches!(self, Quick::OpenApp { .. } | Quick::OpenSite { .. } | Quick::Settings(_) | Quick::System(Action::Lock))
     }
 
     /// The step's title: "Play Christmas music in Apple Music".
@@ -141,6 +165,15 @@ impl Quick {
             Quick::OpenApp { name } => format!("Open {name}"),
             Quick::OpenSite { name, browser: Some(browser), .. } => format!("Open {name} in {browser}"),
             Quick::OpenSite { name, .. } => format!("Open {name}"),
+            Quick::Write(writing) => writing.title(),
+            Quick::Answer(asked) => format!("Answer \u{201c}{asked}\u{201d}"),
+            Quick::System(Action::DarkMode(true)) => "Turn on dark mode".into(),
+            Quick::System(Action::DarkMode(false)) => "Turn off dark mode".into(),
+            Quick::System(Action::Screenshot) => "Take a screenshot".into(),
+            Quick::System(Action::Lock) => "Lock the screen".into(),
+            Quick::Settings(page) => format!("Open the {page} settings"),
+            Quick::Note(_) => "Make a note in Notes".into(),
+            Quick::Reminder { what, .. } => format!("Remind you to {what}"),
         }
     }
 
@@ -161,6 +194,15 @@ impl Quick {
             Quick::OpenApp { name } => format!("Opened {name}"),
             Quick::OpenSite { name, browser: Some(browser), .. } => format!("Opened {name} in {browser}"),
             Quick::OpenSite { name, .. } => format!("Opened {name}"),
+            Quick::Write(writing) => writing.line(),
+            Quick::Answer(_) => "Answered".into(),
+            Quick::System(Action::DarkMode(true)) => "Dark mode is on".into(),
+            Quick::System(Action::DarkMode(false)) => "Dark mode is off".into(),
+            Quick::System(Action::Screenshot) => "Took a screenshot".into(),
+            Quick::System(Action::Lock) => "Locked the screen".into(),
+            Quick::Settings(page) => format!("Opened the {page} settings"),
+            Quick::Note(_) => "Made a note in Notes".into(),
+            Quick::Reminder { .. } => "Added to Reminders".into(),
         }
     }
 
@@ -185,6 +227,18 @@ impl Quick {
             Quick::OpenApp { name } => ("open.app", vec![pair("name", name)]),
             Quick::OpenSite { url, browser: Some(browser), .. } => ("browser.open_tab", vec![pair("browser", browser), pair("url", url)]),
             Quick::OpenSite { url, .. } => ("open.url", vec![pair("url", url)]),
+            Quick::Write(writing) => ("text.write", writing.args()),
+            Quick::Answer(asked) => ("answer.compute", vec![pair("question", asked)]),
+            Quick::System(action) => ("system.quick", vec![pair("action", action.id())]),
+            Quick::Settings(page) => ("open.settings", vec![pair("page", page)]),
+            Quick::Note(text) => ("note.add", vec![pair("text", text)]),
+            Quick::Reminder { what, when } => {
+                let mut args = vec![pair("what", what)];
+                if let Some(when) = when {
+                    args.push(pair("when", when));
+                }
+                ("reminder.add", args)
+            }
         };
         StepDraft { title: self.title(), tool: tool.to_string(), args }
     }
@@ -212,6 +266,8 @@ pub enum Part {
 /// A clause as words: the person's spelling, and lowercase without the
 /// punctuation around each word, for matching.
 struct Words {
+    /// The text the words came from.
+    text: String,
     raw: Vec<String>,
     low: Vec<String>,
     /// Whether a comma or a semicolon followed the word.
@@ -224,7 +280,7 @@ impl Words {
     fn of(text: &str) -> Words {
         let (mut raw, mut low, mut ends, mut stops) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for word in text.split_whitespace() {
-            let core = word.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '!' | '?' | '"' | '\u{201c}' | '\u{201d}' | '(' | ')')).trim_end_matches('.');
+            let core = Words::of_one(word);
             if core.is_empty() {
                 continue;
             }
@@ -233,7 +289,7 @@ impl Words {
             ends.push(word.ends_with([',', ';']));
             stops.push(word.ends_with(['!', '?']) || (word.ends_with('.') && !ABBREVIATIONS.contains(&core.to_lowercase().as_str())));
         }
-        Words { raw, low, ends, stops }
+        Words { text: text.to_string(), raw, low, ends, stops }
     }
 
     fn len(&self) -> usize {
@@ -243,6 +299,16 @@ impl Words {
     /// The words from `from` to `to`, as the person wrote them.
     fn said(&self, from: usize, to: usize) -> String {
         self.raw[from..to].join(" ")
+    }
+
+    /// The text from word `from` to the end, with its punctuation.
+    fn said_whole(&self, from: usize) -> String {
+        self.text.split_whitespace().filter(|word| !Words::of_one(word).is_empty()).skip(from).collect::<Vec<_>>().join(" ")
+    }
+
+    /// A word without the punctuation around it; empty when it is only punctuation.
+    fn of_one(word: &str) -> &str {
+        word.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '!' | '?' | '"' | '\u{201c}' | '\u{201d}' | '(' | ')')).trim_end_matches('.')
     }
 
     /// How many words `phrase` takes at `at`, when it is there.
@@ -876,18 +942,37 @@ fn open(w: &Words, look: &Lookup) -> Option<Quick> {
 
 /* ------------------------------------------------------------- recognize */
 
+/// The longest request read, in characters. Music, the volume and opening are never near it.
+const MAX_REQUEST: usize = 300;
+const MAX_SHORT: usize = 160;
+
 /// The recipe a request is, when all of it is one obvious thing. None means
 /// the full agent takes it, as before.
 pub fn recognize(text: &str, look: &Lookup) -> Option<Quick> {
     let said = clean(text);
-    if said.is_empty() || said.chars().count() > 160 {
+    let chars = said.chars().count();
+    // A lesson opens its own window (`lesson`).
+    if said.is_empty() || chars > MAX_REQUEST || crate::lesson::topic(text).is_some() {
         return None;
     }
     let w = Words::of(&said);
     if w.len() == 0 {
         return None;
     }
-    volume(&w).map(Quick::Volume).or_else(|| control(&w).map(Quick::Control)).or_else(|| play(&w)).or_else(|| open(&w, look))
+    let short = || {
+        volume(&w)
+            .map(Quick::Volume)
+            .or_else(|| control(&w).map(Quick::Control))
+            .or_else(|| play(&w))
+            .or_else(|| system::action(&without_filler(&w)).map(Quick::System))
+            .or_else(|| system::settings_page(&w).map(|page| Quick::Settings(page.into())))
+            .or_else(|| open(&w, look))
+            .or_else(|| compute::read(&said).map(|_| Quick::Answer(said.clone())))
+    };
+    (if chars <= MAX_SHORT { short() } else { None })
+        .or_else(|| system::note(&w).map(Quick::Note))
+        .or_else(|| system::reminder(&w).map(|(what, when)| Quick::Reminder { what, when }))
+        .or_else(|| write::read(&said, look).map(Quick::Write))
 }
 
 /* ------------------------------------------------------------------ split */
@@ -929,6 +1014,9 @@ const DEPENDS: &[&str] =
 /// Words in the part right after an obvious one that point back at it: a
 /// pronoun, or the music itself ("email the playlist to Mom").
 const BACK: &[&str] = &["it", "its", "them", "that", "there", "one", "song", "songs", "music", "playlist", "album", "track", "artist", "station", "tune"];
+
+/// The same after something was written, noted or worked out.
+const BACK_TEXT: &[&str] = &["note", "message", "greeting", "text", "reminder", "answer", "result", "title", "screenshot", "this"];
 
 /// Whether what follows a separator starts a request.
 fn starts_request(rest: &str) -> bool {
@@ -984,6 +1072,16 @@ pub fn split(request: &str, look: &Lookup) -> Option<Vec<Part>> {
     for (start, end) in pieces(request, THEN) {
         let piece = &request[start..end];
         let loose = pieces(piece, AND);
+        // "New note saying call Mom and buy milk" is one note, and "... and play some jazz" may be another request.
+        if loose.len() > 1
+            && let Some(quick @ (Quick::Write(_) | Quick::Note(_) | Quick::Reminder { .. } | Quick::Answer(_))) = recognize(piece, look)
+        {
+            if loose[1..].iter().any(|(s, e)| recognize(&piece[*s..*e], look).is_some()) {
+                return None;
+            }
+            found.push((start, end, Some(quick)));
+            continue;
+        }
         let all: Option<Vec<Quick>> = if loose.len() > 1 { loose.iter().map(|(s, e)| recognize(&piece[*s..*e], look)).collect() } else { None };
         match all {
             Some(quicks) => found.extend(loose.iter().zip(quicks).map(|((s, e), quick)| (start + s, start + e, Some(quick)))),
@@ -997,6 +1095,7 @@ pub fn split(request: &str, look: &Lookup) -> Option<Vec<Part>> {
     // The span of the rest being gathered: neighbours that go to the agent stay one request.
     let mut rest: Option<(usize, usize)> = None;
     let mut after_obvious = false;
+    let mut after_text = false;
     let words = |text: &str| -> Vec<String> { Words::of(&clean(text)).low };
     for (start, end, quick) in found {
         match quick {
@@ -1004,6 +1103,7 @@ pub fn split(request: &str, look: &Lookup) -> Option<Vec<Part>> {
                 if let Some((s, e)) = rest.take() {
                     parts.push(Part::Rest { text: clean_rest(&request[s..e]) });
                 }
+                after_text = !matches!(quick, Quick::Play { .. } | Quick::Control(_) | Quick::Volume(_));
                 parts.push(Part::Obvious { text: clean_rest(&request[start..end]), quick });
                 after_obvious = true;
             }
@@ -1017,7 +1117,8 @@ pub fn split(request: &str, look: &Lookup) -> Option<Vec<Part>> {
                 // Only its first clause is read: "find a flight and add it to my calendar" points at the flight.
                 let piece = &request[start..end];
                 let first = pieces(piece, AND).first().map_or(piece, |(s, e)| &piece[*s..*e]);
-                if after_obvious && words(first).iter().any(|word| BACK.contains(&word.as_str())) {
+                let back = |word: &String| BACK.contains(&word.as_str()) || (after_text && BACK_TEXT.contains(&word.as_str()));
+                if after_obvious && words(first).iter().any(back) {
                     return None;
                 }
                 rest = Some(match rest {
@@ -1033,6 +1134,8 @@ pub fn split(request: &str, look: &Lookup) -> Option<Vec<Part>> {
     }
     for (i, part) in parts.iter().enumerate() {
         match part {
+            // What the agent does first may move the caret, and then it is not certain where the text goes.
+            Part::Obvious { quick: Quick::Write(_), .. } if parts[..i].iter().any(|earlier| matches!(earlier, Part::Rest { .. })) => return None,
             // Something opened may be where what follows is meant to happen ("open Spotify and play jazz"):
             // the agent takes all of it. Only more opening, or the volume, may follow.
             Part::Obvious { quick, .. } if !quick.standalone() => {
@@ -1309,7 +1412,6 @@ mod tests {
             "play jazz quietly",
             "change my default music app",
             "set an alarm",
-            "remind me to play music",
         ] {
             assert_eq!(see(said), None, "{said}");
             assert_eq!(cut(said), None, "{said}");
@@ -1541,6 +1643,12 @@ mod tests {
             Quick::Volume(Volume::Set(40)),
             Quick::OpenApp { name: "Safari".into() },
             Quick::OpenSite { name: "github.com".into(), url: "https://github.com".into(), browser: None },
+            see("write a warm greeting to Ashlee").unwrap(),
+            see("what is 15 percent of 80").unwrap(),
+            see("turn on dark mode").unwrap(),
+            see("new note saying milk and eggs").unwrap(),
+            see("remind me to call Dad at 5").unwrap(),
+            see("open the sound settings").unwrap(),
         ];
         let drafts: Vec<StepDraft> = quicks.iter().map(Quick::step).collect();
         let valid = validate(&drafts, false).expect("every recipe is in the catalog");
@@ -1552,7 +1660,7 @@ mod tests {
         }
         // The music and volume recipes are macOS only.
         assert!(validate(&drafts[..3], true).is_err());
-        assert!(validate(&drafts[3..], true).is_ok());
+        assert!(validate(&drafts[3..5], true).is_ok());
         for tool in TOOLS {
             assert!(crate::agent::tool(tool).is_some(), "{tool}");
             assert!(planner_tools().all(|t| t.name != *tool), "{tool} is not offered to a model");

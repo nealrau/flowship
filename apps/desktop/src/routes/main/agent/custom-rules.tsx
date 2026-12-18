@@ -53,6 +53,11 @@ export const KNOWN_TOOLS = [
   'music.play',
   'music.control',
   'volume.set',
+  'text.write',
+  'answer.compute',
+  'system.quick',
+  'note.add',
+  'reminder.add',
 ];
 
 function joinTitles(titles: string[]): string {

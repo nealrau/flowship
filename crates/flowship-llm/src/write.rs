@@ -107,12 +107,16 @@ pub fn clean_written(raw: &str) -> Result<String, TaskError> {
     while lines.last().is_some_and(|l| l.trim().is_empty() || (blank_at(l).is_some_and(|(start, end)| l[..start].trim().is_empty() && l[end..].trim_matches([' ', '.', ',']).is_empty()))) {
         lines.pop();
     }
-    // "Hi [Name]," is "Hi there,".
+    // "Hi [Name]," is "Hi there,", and "Dear [Name]," is "Hello,".
     if let Some(first) = lines.iter_mut().find(|l| !l.trim().is_empty())
         && let Some((start, end)) = blank_at(first)
-        && start <= 20
     {
-        *first = format!("{}there{}", &first[..start], &first[end..]);
+        let greeting = first[..start].trim().to_lowercase();
+        if ["hi", "hey", "hello", "good morning", "good afternoon", "good evening"].contains(&greeting.as_str()) {
+            *first = format!("{}there{}", &first[..start], &first[end..]);
+        } else if greeting == "dear" {
+            *first = format!("Hello{}", &first[end..]);
+        }
     }
     let mut out = plain_dashes(lines.join("\n").trim());
     let wrapped = |s: &str| {
@@ -174,6 +178,7 @@ mod tests {
             ("\"Hi Ashlee!\"", "Hi Ashlee!"),
             ("\u{201c}Hi Ashlee!\u{201d}", "Hi Ashlee!"),
             ("Hi [Name],\n\nThank you so much.\n\nBest,\n[Your Name]", "Hi there,\n\nThank you so much.\n\nBest,"),
+            ("Dear [Recipient's Name],\n\nThank you.", "Hello,\n\nThank you."),
             ("Thank you \u{2014} it means a lot.", "Thank you, it means a lot."),
             ("Thank you\u{2014}really.", "Thank you, really."),
             ("<think>\n\n</think>\n\n**Bake Sale**", "Bake Sale"),
