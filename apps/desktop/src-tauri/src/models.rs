@@ -1612,6 +1612,12 @@ mod tests {
         assert!(!file_ready(&dir, file), "no record now: checked again before it counts");
         assert!(wait_until(|| file_ready(&dir, file)));
         assert_eq!(hashes_of(&path), before + 1);
+        // The file is trusted for this launch just before its record is written, so wait for the record itself.
+        let signed_again = || {
+            let now: Option<serde_json::Value> = std::fs::read(&record).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            now.is_some_and(|now| now["signature"].is_string() && now["signature"] != v["signature"])
+        };
+        assert!(wait_until(signed_again), "the record is signed again");
         forget_this_launch(&dir);
         assert!(file_ready(&dir, file), "signed again");
         std::fs::remove_dir_all(&dir).ok();

@@ -33,14 +33,14 @@ Stop, Esc twice, the emergency stop and closing the window all end in `lesson::h
 
 ## Which model writes
 
-The strong model of the person's key, at low effort. Both were asked for the same three lessons on 2026-12-18 (`flowship --lesson-check`, Anthropic, one run each, so read them as rough):
+The strong model of the person's key, at low effort. Both were asked for the same three lessons on 2026-12-18 (`flowship --lesson-check`, Anthropic). The strong model's row is the 0.3.0 release build, three runs of each lesson, median and range; the fast model's is one run each on an earlier build that wrote the title before the first words, so read it as rough. These are times until the model has written the line, not until a person sees or hears it:
 
 | | First words | First drawing | Whole lesson written | Lines dropped |
 |---|---|---|---|---|
 | Fast (Haiku 5.5) | 1.05 to 1.16 s | 1.4 to 1.7 s | 4.4 to 6.2 s | 0 |
-| Strong (Opus 5.5) | 1.26 to 2.10 s | 2.0 to 3.5 s | 12 to 16 s | 0 |
+| Strong (Opus 5.5) | 1.2 s (1.0 to 2.0) | 3.3 s (2.4 to 3.8) | 12.6 s (10.9 to 16.1) | 0 |
 
-The strong one's lessons were better taught (an exception to the rule, a Lewis structure, a question worth asking), and a lesson takes two minutes to play, so twelve seconds of writing is never waited for. Those runs wrote the title line first; since then the first line is spoken words.
+The strong one's lessons were better taught (an exception to the rule, a Lewis structure, a question worth asking), and a lesson takes two minutes to play, so twelve seconds of writing is never waited for.
 
 ## Checking lessons without a window
 
