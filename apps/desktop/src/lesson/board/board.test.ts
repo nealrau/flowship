@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GLYPHS } from './hand-glyphs';
-import { buildShapes, buildWrite, fillItems, sketchFrame, sketchRoom } from './build';
+import { molecule } from '../models/chem';
+import { buildLewis, buildShapes, buildWrite, fillItems, sketchFrame, sketchRoom } from './build';
 import { layoutDiagram, type DiagramNode } from './diagram';
 import { Flow } from './flow';
 import { arrowHead, box, bounds, handLine, overlaps, pad, random, ring, type Box } from './geometry';
@@ -146,6 +147,21 @@ describe('places on the board', () => {
     const at = room.near(target, 100, 20);
     expect(room.cost(at)).toBe(0);
     expect(overlaps(at, target)).toBe(false);
+  });
+
+  it('ends an arrow just clear of the nearest side of its target', () => {
+    const room = new Room(900);
+    const [from, frame, to] = [box(480, 60, 60, 24), box(0, 0, 430, 330), box(10, 380, 160, 150)];
+    room.solid(from);
+    room.veil(frame);
+    room.solid(to);
+    const line = route(from, to, room);
+    const [x, y] = [line.at(-2)!, line.at(-1)!];
+    const gap = Math.hypot(Math.max(to.x - x, 0, x - to.x - to.w), Math.max(to.y - y, 0, y - to.y - to.h));
+    expect(gap).toBeGreaterThan(4);
+    expect(gap).toBeLessThan(12);
+    // It never enters the target or the model on its way.
+    expect(line.some((v, i) => i % 2 === 0 && [to, frame].some((b) => v > b.x && v < b.x + b.w && line[i + 1]! > b.y && line[i + 1]! < b.y + b.h))).toBe(false);
   });
 
   it('leads an arrow round words instead of across them', () => {
@@ -300,6 +316,20 @@ describe('Lewis structures', () => {
     expect(new Set(ethanol.order).size).toBe(9);
     const benzene = layoutLewis({ atoms: [...Array.from({ length: 6 }, () => atom('C', 0)), ...Array.from({ length: 6 }, () => atom('H', 0))], bonds: Array.from({ length: 6 }, (_, i) => [bond(i, (i + 1) % 6), bond(i, i + 6)]).flat() });
     expect(apart(benzene.at)).toBeGreaterThan(0.95);
+  });
+
+  it('draws one true structure: whole bonds that match the lone pairs, and says when others are possible', () => {
+    const electrons: [string, number, number, boolean][] = [['NO3', -1, 24, true], ['SO4', -2, 32, true], ['CO3', -2, 24, true], ['NO2', -1, 18, true], ['O3', 0, 18, true], ['NH4', 1, 8, false], ['C6H6', 0, 30, true]];
+    for (const [formula, charge, count, resonance] of electrons) {
+      const m = molecule({ formula, charge });
+      const built = buildLewis(m, '', 900);
+      const lines = new Set(built.items.flatMap((i) => (i.kind === 'ink' && i.group?.startsWith('b') && i.group !== 'bracket' ? [i] : []))).size;
+      // A lone pair is two dots: strokes as short as a touch of the pen.
+      const dots = built.items.filter((i) => i.kind === 'ink' && i.line.length === 4 && i.width === 4.4).length;
+      expect(lines * 2 + dots, formula).toBe(count);
+      expect(built.items.some((i) => i.kind === 'ink' && i.group === 'resonance'), formula).toBe(resonance);
+      expect(built.parts.some((p) => p.names.includes('charge')), formula).toBe(charge !== 0);
+    }
   });
 
   it('points lone pairs away from bonds', () => {

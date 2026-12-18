@@ -340,6 +340,7 @@ describe('a page that loads late or again', () => {
     expect(t.actions[0]!.finished).toBe(true);
     expect(t.log.some((l) => l.startsWith('say One.'))).toBe(false);
     expect(t.log.some((l) => l.startsWith('say Two.'))).toBe(true);
+    await t.clock.run(50);
     expect(t.actions[1]!.finished).toBe(false);
   });
 

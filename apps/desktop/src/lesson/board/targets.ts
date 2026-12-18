@@ -14,6 +14,8 @@ export interface Target {
   lines: Box[];
   /** The part is round (an atom, a circle), so a circle fits it better than its box. */
   round: boolean;
+  /** The frame of the 3D model it is in. */
+  frame?: Box;
 }
 
 export interface Targetable {
@@ -21,7 +23,7 @@ export interface Targetable {
   box: Box;
   /** What is drawn of it, without the space around. */
   ink?: Box;
-  part(name: string): { box: Box; round?: boolean } | null;
+  part(name: string): { box: Box; round?: boolean; frame?: Box } | null;
   words(text: string): Box[] | null;
 }
 
@@ -50,7 +52,7 @@ export function resolveTarget(on: unknown, find: (id: string) => Targetable | un
     const words = piece.words(name);
     const part = piece.part(name);
     if (words?.length && (want.words !== undefined || !part)) return { piece: piece.id, part: name, box: union(words), lines: words, round: false };
-    if (part) return { piece: piece.id, part: name, box: part.box, lines: [part.box], round: part.round === true };
+    if (part) return { piece: piece.id, part: name, box: part.box, lines: [part.box], round: part.round === true, frame: part.frame };
   }
   const all = piece.ink ?? piece.box;
   return { piece: piece.id, part: null, box: all, lines: [all], round: false };

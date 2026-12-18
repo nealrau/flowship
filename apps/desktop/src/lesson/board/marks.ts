@@ -8,7 +8,7 @@ import { CAPS, inkOf, PEN, str } from './build';
 import { arrowHead, bend, bounds, box, centre, corners, edgeToward, handBox, handEllipse, handLine, handPoly, onOval, pad, random, ring, scribble, seedOf, union, type Box, type Line, type Pt } from './geometry';
 import { handwrite, type HandText } from './hand';
 import { writeItems, type Item } from './pen';
-import { route, type Room } from './room';
+import { route, ways, type Room } from './room';
 import type { Target } from './targets';
 
 type MarkOp = Extract<LessonOp, { op: 'mark' }>;
@@ -70,13 +70,16 @@ export function buildMark(op: MarkOp, target: Target, room: Room, seed: string):
   }
 
   const said = str(op.note);
-  const text = said ? handwrite(said, { cap: CAPS.note, maxWidth: Math.min(220, room.width * 0.45), seed: seedOf(said) }) : null;
+  const { frame } = target;
+  // Beside a model's frame a note may be narrow; anywhere else it keeps a comfortable width.
+  const beside = frame ? room.width - frame.x - frame.w - 18 : 0;
+  const text = said ? handwrite(said, { cap: CAPS.note, maxWidth: beside >= 90 ? Math.min(220, beside) : Math.min(220, room.width * 0.45), seed: seedOf(said) }) : null;
   const size = text ? { w: text.w, h: union(text.words.map((w) => w.box)).h } : { w: 8, h: 8 };
   let note: Marked['note'] = null;
   const leader: Item[] = [];
   let place: Box | null = null;
   if (text || how === 'arrow') {
-    place = room.near(edge, size.w, size.h, { gap: how === 'arrow' ? 40 : 16 });
+    place = frame && text ? room.besideFrame(frame, edge, size.w, size.h) : room.near(edge, size.w, size.h, { gap: how === 'arrow' ? 40 : 16 });
     if (text) note = { items: writeText(text, place, color), box: place };
   }
   if (how === 'arrow' && place) {
@@ -114,23 +117,48 @@ export function leaderLine(note: Box, mark: Box, round: boolean): Line {
 export function buildConnect(op: Extract<LessonOp, { op: 'connect' }>, from: Target, to: Target, room: Room, seed: string): Marked {
   const rand = random(seedOf(seed));
   const color = markInk(op.color);
-  const line = route(from.box, to.box, room);
+  const said = str(op.note);
+  const text = said ? handwrite(said, { cap: CAPS.note, maxWidth: 200, seed: seedOf(said) }) : null;
+  const size = text ? union(text.words.map((w) => w.box)) : null;
+  // The way and the note are chosen together: a short way with no room for its words is not the best one.
+  let line: Line = [];
+  let at: Box | null = null;
+  let best = Infinity;
+  for (const way of ways(from.box, to.box, room).slice(0, size ? 14 : 1)) {
+    if (way.cost >= best) break;
+    if (!size) {
+      line = way.line;
+      break;
+    }
+    const spot = beside(way.line, size.w, size.h, room);
+    if (way.cost + spot.cost >= best) continue;
+    best = way.cost + spot.cost;
+    line = way.line;
+    at = spot.box;
+  }
+  if (!line.length) line = route(from.box, to.box, room);
   const items: Item[] = [
     { kind: 'ink', line, color, width: 2.3, group: 'mark', speed: 2.2 },
     { kind: 'ink', line: arrowHead(line, 11, rand), color, width: 2.3, group: 'mark', speed: 1.6 },
   ];
-  const said = str(op.note);
-  let note: Marked['note'] = null;
-  if (said) {
-    const text = handwrite(said, { cap: CAPS.note, maxWidth: 200, seed: seedOf(said) });
-    const k = Math.floor(line.length / 4) * 2;
-    const ink = union(text.words.map((w) => w.box));
-    // The arrow itself is in the way of its own note.
-    room.ink(line);
-    const at = room.near(box(line[k]! - 1, line[k + 1]! - 1, 2, 2), ink.w, ink.h, { gap: 10 });
-    note = { items: writeText(text, at, color), box: at };
-  }
+  const note = text && at ? { items: writeText(text, at, color), box: at } : null;
   return { items, under: [], note, leader: [], box: union([bounds(line), ...(note ? [note.box] : [])]) };
+}
+
+/** Room for words along a line: close to it, on either side, and not on it. */
+function beside(line: Line, w: number, h: number, room: Room): { box: Box; cost: number } {
+  let best = { box: box(0, 0, w, h), cost: Infinity };
+  const on = (b: Box) => line.some((v, i) => i % 2 === 0 && v > b.x && v < b.x + b.w && line[i + 1]! > b.y && line[i + 1]! < b.y + b.h);
+  for (const t of [0.5, 0.4, 0.6, 0.28, 0.72]) {
+    const k = Math.floor((line.length / 2 - 1) * t) * 2;
+    const [x, y] = [line[k]!, line[k + 1]!];
+    for (const b of [box(x + 12, y - h / 2, w, h), box(x - 12 - w, y - h / 2, w, h), box(x - w / 2, y - 10 - h, w, h), box(x - w / 2, y + 10, w, h)]) {
+      if (b.x < 0 || b.x + w > room.width || b.y < 0 || on(pad(b, 5))) continue;
+      const cost = room.cost(pad(b, 4)) * 8 + Math.abs(t - 0.5) * 20;
+      if (cost < best.cost) best = { box: b, cost };
+    }
+  }
+  return best;
 }
 
 /** The pencil's verdict on an answer: a ring round the right one, a line through the wrong one. */

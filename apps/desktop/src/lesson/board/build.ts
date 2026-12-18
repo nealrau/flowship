@@ -277,7 +277,7 @@ export function buildLewis(molecule: Molecule, name: string, room: number): Buil
     molecule.bonds.forEach((bond, b) => {
       const other = bond.a === i ? bond.b : bond.b === i ? bond.a : -1;
       if (other < 0 || laid.order.indexOf(other) > laid.order.indexOf(i)) return;
-      items.push(...bondItems(at[other]!, at[i]!, bond.order, bond.resonant, rand, `b${b}`));
+      items.push(...bondItems(at[other]!, at[i]!, bond.order, rand, `b${b}`));
       const line = box(Math.min(at[other]!.x, at[i]!.x), Math.min(at[other]!.y, at[i]!.y), Math.abs(at[other]!.x - at[i]!.x), Math.abs(at[other]!.y - at[i]!.y));
       parts.push({ names: [`bond${b + 1}`, `${molecule.atoms[other]!.id}-${atom.id}`, `${atom.id}-${molecule.atoms[other]!.id}`], box: pad(line, 6) });
     });
@@ -307,30 +307,44 @@ export function buildLewis(molecule: Molecule, name: string, room: number): Buil
     parts.push({ names: ['charge'], box: { ...ink, x: ink.x + x, y: ink.y + y }, round: true });
     right = w + 4 + ink.w;
   }
-  const caption = captionItems(name, right, h + 6);
+  // The double bond could stand elsewhere: said in words under the structure, where it is in nobody's way.
+  let foot = h;
+  if (molecule.bonds.some((b) => b.resonant)) {
+    const text = handwrite('resonance', { cap: CAPS.label });
+    const ink = union(text.words.map((x) => x.box));
+    const arrow = 30;
+    const x = Math.max(0, (w - arrow - 9 - ink.w) / 2);
+    const y = foot + 4 + ink.h / 2;
+    const line = handLine({ x, y }, { x: x + arrow, y }, rand, 0.5);
+    const back = handLine({ x: x + arrow, y }, { x, y }, rand, 0.5);
+    for (const l of [line, arrowHead(line, 7, rand), arrowHead(back, 7, rand)]) items.push({ kind: 'ink', line: l, color: MUTED, width: PEN.note, group: 'resonance', speed: 2 });
+    items.push(...writeItems(text, MUTED, PEN.note, x + arrow + 9 - ink.x, y - ink.h / 2 - ink.y, 'resonance', 1.5));
+    foot += ink.h + 14;
+  }
+  const caption = captionItems(name, right, foot + 6);
   if (caption) items.push(...caption.items);
   const pairs = molecule.atoms.filter((a) => a.lonePairs).map((a) => `${a.id} has ${a.lonePairs} lone ${a.lonePairs === 1 ? 'pair' : 'pairs'}`);
   return {
     w: Math.max(right, caption ? caption.x + caption.text.w : 0),
-    h: h + (caption ? caption.h + 6 : 0),
+    h: foot + (caption ? caption.h + 6 : 0),
     items,
     parts,
-    texts: caption ? [{ text: caption.text, x: caption.x, y: h + 6 }] : [],
-    alt: `Lewis structure of ${name || molecule.name || molecule.formula}${charged ? `, charge ${chargeText(molecule.charge)}` : ''}. ${pairs.join(', ')}`,
+    texts: caption ? [{ text: caption.text, x: caption.x, y: foot + 6 }] : [],
+    alt: `Lewis structure of ${name || molecule.name || molecule.formula}${charged ? `, charge ${chargeText(molecule.charge)}` : ''}. ${pairs.join(', ')}${foot > h ? '. One of several resonance structures' : ''}`,
   };
 }
 
-function bondItems(from: Pt, to: Pt, order: number, resonant: boolean, rand: () => number, group: string): Item[] {
+/** One line for each pair of electrons. A Lewis structure shows one way to share them, so nothing here is dashed. */
+function bondItems(from: Pt, to: Pt, order: number, rand: () => number, group: string): Item[] {
   const d = Math.hypot(to.x - from.x, to.y - from.y) || 1;
   const u = { x: (to.x - from.x) / d, y: (to.y - from.y) / d };
   const clear = Math.min(19, d * 0.32);
-  // A shared double bond: one whole line, one dashed.
-  const lines = resonant ? 2 : Math.max(1, Math.min(3, Math.round(order)));
+  const lines = Math.max(1, Math.min(3, Math.round(order)));
   return Array.from({ length: lines }, (_, k): Item => {
     const off = (k - (lines - 1) / 2) * 7;
     const a = { x: from.x + u.x * clear - u.y * off, y: from.y + u.y * clear + u.x * off };
     const b = { x: to.x - u.x * clear - u.y * off, y: to.y - u.y * clear + u.x * off };
-    return { kind: 'ink', line: handLine(a, b, rand, 0.5), color: inkOf('ink'), width: PEN.shape, group: resonant && k === 1 ? `${group}d` : group, speed: 1.2, dash: resonant && k === 1 ? '3.5 6' : undefined };
+    return { kind: 'ink', line: handLine(a, b, rand, 0.5), color: inkOf('ink'), width: PEN.shape, group, speed: 1.2 };
   });
 }
 

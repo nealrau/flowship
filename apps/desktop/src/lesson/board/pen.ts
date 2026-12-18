@@ -23,7 +23,6 @@ export type Item =
       /** Strokes of one group share one path: a word, a shape. */
       group?: string;
       opacity?: number | string;
-      dash?: string;
       tool?: Tool;
       /** The outline it stays inside: a wash in its shape. */
       within?: Line;
@@ -258,7 +257,7 @@ export class Track implements Action {
     this.drawn = 0;
     this.liveD = '';
     // Only strokes that look alike can share a path.
-    const key = `${item.group ?? ''}|${item.color}|${item.width}|${item.opacity ?? 1}|${item.within ? clipFor(item.within) : ''}|${item.dash ?? ''}`;
+    const key = `${item.group ?? ''}|${item.color}|${item.width}|${item.opacity ?? 1}|${item.within ? clipFor(item.within) : ''}`;
     let g = this.groups.get(key);
     if (!g) {
       this.clip(item);
@@ -348,7 +347,6 @@ function inkPath(item: Extract<Item, { kind: 'ink' }>): SVGPathElement {
   el.style.stroke = item.color;
   if (item.opacity !== undefined) el.style.opacity = String(item.opacity);
   if (item.within) el.setAttribute('clip-path', `url(#${clipFor(item.within)})`);
-  if (item.dash) el.setAttribute('stroke-dasharray', item.dash);
   return el;
 }
 

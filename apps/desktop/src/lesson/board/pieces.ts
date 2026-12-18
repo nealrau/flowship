@@ -59,7 +59,7 @@ export abstract class Piece implements Targetable {
     return this.box;
   }
 
-  abstract part(name: string): { box: Box; round?: boolean } | null;
+  abstract part(name: string): { box: Box; round?: boolean; frame?: Box } | null;
   abstract words(text: string): Box[] | null;
   /** Fills in what it covers. */
   occupy(room: Room): void {
@@ -133,7 +133,7 @@ export class DrawnPiece extends Piece {
   }
 
   override get ink(): Box {
-    const lines = this.built!.items.flatMap((i) => (i.kind === 'ink' ? [bounds(i.line)] : []));
+    const lines = this.built!.items.flatMap((i) => (i.kind === 'ink' && !i.group?.startsWith('resonance') ? [bounds(i.line)] : []));
     const all = [...lines, ...this.built!.texts.flatMap((t) => t.text.words.map((w) => shift(w.box, t.x, t.y)))];
     return all.length ? shift(union(all), this.box.x, this.box.y) : this.box;
   }
@@ -581,7 +581,12 @@ export class ModelPiece extends Piece {
     const p = this.locate(name);
     if (!p) return null;
     const r = Math.max(6, p.r);
-    return { box: box(p.x - r, p.y - r, r * 2, r * 2), round: true };
+    return { box: box(p.x - r, p.y - r, r * 2, r * 2), round: true, frame: box(this.box.x, this.box.y, this.size.w, this.size.h) };
+  }
+
+  override occupy(room: Room): void {
+    room.veil(box(this.box.x, this.box.y, this.size.w, this.size.h));
+    if (this.caption) for (const w of this.caption.text.words) room.solid(shift(w.box, this.box.x + this.caption.x, this.box.y + this.size.h + 8));
   }
 
   words() {
