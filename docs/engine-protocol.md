@@ -227,13 +227,14 @@ Result: `{ voice }`, the identifier that will speak, as soon as speaking is sche
 
 ### voice.begin
 
-Starts a reply whose audio comes from the caller (Hailer's voices, made by the `flowship-voice` worker and forwarded by the app). Cuts off whatever is playing.
+Starts a reply whose audio comes from the caller (Hailer's voices, made by the `flowship-voice` worker and forwarded by the app). Cuts off whatever is playing, unless `after` is true.
 
 | Param | Type | Default |
 |---|---|---|
 | `id` | string | required; echoed in this reply's events |
 | `sampleRate` | number | `24000` (8000 to 96000) |
 | `rate` | number | `1`: the playback rate (clamped to 0.5..2), applied with a time-pitch unit so the voice keeps its pitch. The app sends the pace divided by 2^(semitones/12) when the worker moved the pitch, because that audio is shorter or longer by the same factor (docs/voices.md) |
+| `after` | bool | `false`; `true` waits behind the streamed reply that plays and follows it with no gap. With nothing playing it starts at once |
 
 Result: `{}` once the output is running. Errors: `invalid_params` (sample rate), `voice_error` (no audio output).
 
@@ -245,13 +246,14 @@ One piece of the reply started by `voice.begin`, played right after the piece be
 |---|---|---|
 | `id` | string | required; the id given to `voice.begin` |
 | `pcm` | string | none: base64 16-bit little-endian mono samples at `sampleRate` |
+| `rate` | number | none: a new playback rate from this piece on. It takes hold when the audio before has gone through |
 | `final` | bool | `false`; `true` marks the end (it may carry the last samples or none) |
 
 Result: `{}` once the samples are scheduled. Playback starts with the first chunk (`voiceStart`), and `voiceDone` follows once everything up to the final chunk has played. Errors: `voice_stopped` when the reply is no longer playing (a stop, or a newer reply), which tells the caller to stop making audio for it.
 
 ### voice.stop
 
-No params. Stops the Mac voice and any streamed reply at once; each reports `voiceStopped`. Result: `{}`.
+No params. Stops the Mac voice, the streamed reply and every one waiting behind it at once; each reports `voiceStopped`. Result: `{}`.
 
 ### screen.permission, screen.requestPermission
 

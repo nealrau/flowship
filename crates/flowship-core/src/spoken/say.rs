@@ -1470,16 +1470,18 @@ mod tests {
     #[test]
     fn only_measured_respellings_are_used() {
         let states: Vec<&str> = include_str!("lexicon.tsv").lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split('\t').next()).collect();
-        assert!(states.iter().all(|s| matches!(*s, "on" | "try")));
+        assert!(states.iter().all(|s| matches!(*s, "on" | "off" | "try")));
         assert_eq!(states.iter().filter(|s| **s == "on").count(), LEXICON.len());
-        assert_eq!(say_for_model("A polyatomic ion.").text, "A polyatomic ion.", "a candidate nobody measured is not used");
+        assert_eq!(say_for_model("A polyatomic ion.").text, "A polyatomic ion.", "one that did not help enough is not used");
+        assert_eq!(say_for_model("The cosine's sign, and the Cation.").text, "The co sine's sign, and the cat ion.");
+        assert_eq!(say("The cosine.").text, "The cosine.", "the Mac voice knows these words");
     }
 
     #[test]
     fn a_key_term_gets_a_pause_before_it() {
         let line = "It is called the hypotenuse.";
-        assert_eq!(say_in_tone(line, super::super::Tone::Teaching, true).text, "It is called, the hypotenuse.");
-        assert_eq!(say_in_tone(line, super::super::Tone::Plain, true).text, line);
+        assert_eq!(say_in_tone(line, super::super::Tone::Teaching, false).text, "It is called, the hypotenuse.");
+        assert_eq!(say_in_tone(line, super::super::Tone::Plain, false).text, line);
     }
 
     /// Nothing written may stop the voice: odd input comes out as something, without a panic.

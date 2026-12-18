@@ -4,8 +4,10 @@
 //! sentences can follow each other at a chosen distance, makes the pauses in
 //! between longer when asked, and adds the pause that follows the sentence.
 //!
-//! It also holds the first piece back until a little audio has gathered, so
-//! the player does not run dry on a busy Mac.
+//! The model hands its first pieces over with gaps of up to about 130 ms
+//! between them, so a reply that started on the first sound would stutter.
+//! `START_SECONDS` of audio is gathered first, and the model's own opening
+//! silence counts toward it: sound starts as early as it safely can.
 
 use serde_json::Value;
 
@@ -20,8 +22,9 @@ const TAIL_SECONDS: f64 = 0.060;
 const CLAUSE_SECONDS: f64 = 0.070;
 /// No pause grows by more than this.
 const MAX_ADDED_SECONDS: f64 = 0.250;
-/// Audio gathered before the first piece goes out.
-const START_SECONDS: f64 = 0.100;
+/// Audio gathered before the first piece goes out, opening silence included. The least that never ran
+/// dry in 360 recorded replies on a busy Mac; 120 ms ran dry in 21 of them (docs/voices.md).
+const START_SECONDS: f64 = 0.180;
 
 /// What a request asks for. Without any of it the audio passes through as made.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -61,6 +64,8 @@ pub struct Pacer {
     quiet: Vec<f32>,
     /// Audio ready to go out, held until enough has gathered to start.
     ready: Vec<f32>,
+    /// The silence the reply opened with, until it starts.
+    opening: Vec<f32>,
     heard: bool,
     started: bool,
 }
@@ -68,7 +73,7 @@ pub struct Pacer {
 impl Pacer {
     pub fn new(pauses: Pauses, sample_rate: u32) -> Pacer {
         let rate = f64::from(sample_rate);
-        Pacer { pauses, rate, block: ((rate * BLOCK_SECONDS) as usize).max(1), rest: Vec::new(), quiet: Vec::new(), ready: Vec::new(), heard: false, started: false }
+        Pacer { pauses, rate, block: ((rate * BLOCK_SECONDS) as usize).max(1), rest: Vec::new(), quiet: Vec::new(), ready: Vec::new(), opening: Vec::new(), heard: false, started: false }
     }
 
     fn samples(&self, seconds: f64) -> usize {
@@ -86,11 +91,22 @@ impl Pacer {
         for block in blocks.chunks(self.block) {
             self.take(block);
         }
-        if !self.started && self.ready.len() < self.samples(START_SECONDS) {
-            return Vec::new();
+        if !self.started {
+            let enough = self.samples(START_SECONDS);
+            if self.ready.is_empty() || self.ready.len() + self.opening.len() < enough {
+                return Vec::new();
+            }
+            self.open(enough);
         }
-        self.started |= !self.ready.is_empty();
         std::mem::take(&mut self.ready)
+    }
+
+    /// The reply starts: as much of its opening silence as makes `enough` audio, and never less than a soft edge needs.
+    fn open(&mut self, enough: usize) {
+        self.started = true;
+        let opening = std::mem::take(&mut self.opening);
+        let keep = enough.saturating_sub(self.ready.len()).max(self.samples(LEAD_SECONDS)).min(opening.len());
+        self.ready.splice(0..0, opening[opening.len() - keep..].iter().copied());
     }
 
     /// The end of the reply: its last sound, and the pause after it.
@@ -101,6 +117,9 @@ impl Pacer {
         let rest = std::mem::take(&mut self.rest);
         if !rest.is_empty() {
             self.take(&rest);
+        }
+        if !self.started {
+            self.open(0);
         }
         let mut quiet = std::mem::take(&mut self.quiet);
         if self.pauses.trim {
@@ -124,8 +143,7 @@ impl Pacer {
         }
         let quiet = std::mem::take(&mut self.quiet);
         if !self.heard && self.pauses.trim {
-            let keep = quiet.len().saturating_sub(self.samples(LEAD_SECONDS));
-            self.ready.extend_from_slice(&quiet[keep..]);
+            self.opening = quiet;
         } else {
             self.ready.extend_from_slice(&quiet);
             if self.heard && quiet.len() >= self.samples(CLAUSE_SECONDS) {
@@ -179,11 +197,14 @@ mod tests {
     fn the_silence_around_a_reply_goes_and_its_pause_is_exact() {
         let audio = [quiet(200), tone(300), quiet(200)].concat();
         let (out, first) = run(Pauses { trim: true, stretch: 1.0, after_ms: 100.0 }, &audio);
-        // 15 ms before, 300 ms of sound, 60 ms after and the pause of 100 ms, to a block.
+        // The third piece brings the first 40 ms of sound: 140 ms of silence goes with it to make 180.
         let ms = out.len() / 24;
-        assert!((470..=485).contains(&ms), "{ms}");
-        assert!(out[..15 * 24].iter().all(|s| s.abs() < 0.01) && out[25 * 24..30 * 24].iter().any(|s| s.abs() > 0.1));
-        assert!(first >= 100 * 24, "the first piece waits for a little audio");
+        assert!((595..=610).contains(&ms), "{ms}");
+        assert_eq!(first, 180 * 24, "the first piece is enough to start on");
+        assert!(out[..135 * 24].iter().all(|s| s.abs() < 0.01) && out[145 * 24..150 * 24].iter().any(|s| s.abs() > 0.1));
+        // Sound from the very start needs none of it.
+        let (loud, _) = run(Pauses { trim: true, stretch: 1.0, after_ms: 0.0 }, &[quiet(20), tone(300)].concat());
+        assert!((310..=325).contains(&(loud.len() / 24)), "{}", loud.len() / 24);
         // A reply with no sound in it makes no pause either.
         assert!(run(Pauses { trim: true, stretch: 1.0, after_ms: 100.0 }, &quiet(50)).0.len() <= 60 * 24);
     }
@@ -203,6 +224,7 @@ mod tests {
     #[test]
     fn a_short_reply_is_sent_whole() {
         let (out, _) = run(Pauses { trim: true, stretch: 1.0, after_ms: 0.0 }, &[quiet(80), tone(60), quiet(80)].concat());
-        assert!((110..=140).contains(&(out.len() / 24)), "{}", out.len() / 24);
+        // Less than it would wait for: a soft edge, the sound, and the soft end.
+        assert!((130..=140).contains(&(out.len() / 24)), "{}", out.len() / 24);
     }
 }
