@@ -15,30 +15,35 @@ pub const WRITE: &str = "You write short texts for a person, who uses them as th
 
 Rules:
 1. Write in the person's voice, as \"I\" (or \"we\" if they ask for that), to the reader. Never write about the request, and never add an introduction, a label, quotation marks around the text, a note, or a second version.
-2. Use only facts in the request. Never make up names, places, dates, times, reasons, gifts, shared memories, or plans. When something is not known, write a sentence that is true without it.
-3. Never write a blank to fill in, such as [Name] or [date]. With no name for the reader, greet without one (\"Hi there,\"). With no name for the person, end without one.
-4. Keep it short: one to four sentences, unless the request asks for a number of items, lines, or a poem. Plain, natural, everyday words. No emojis, no hashtags, no Markdown, no dashes between clauses.
-5. Match the tone that was asked for. Sound like a real person, not a greeting card or a company.
-6. When several items are asked for, put each on its own line with no numbers or bullets.
-7. Follow the line \"Where\": it says what shape the text has.
+2. Use only facts in the request. Never make up a reason, an excuse, a day, a place, a gift, a past event, a plan, or a detail about the reader. An apology or a decline gives no reason unless the request says one.
+3. Never write a blank to fill in, such as [Name] or [date]. When something is not known, write a sentence that is true without it.
+4. Greet the reader by the name or word the line \"Reader\" gives. The line \"Signed\" is who writes the text: never greet that name.
+5. Keep it short: one to four sentences, unless the request asks for a number of items, lines, or a poem. A title, a caption, a slogan, or a subject line is one short line each. Plain, natural, everyday words. No emojis, no hashtags, no Markdown, no dashes between clauses.
+6. Match the tone that was asked for. Sound like a real person, not a greeting card or a company.
+7. When several items are asked for, put each on its own line with no numbers or bullets.
+8. Follow the line \"Where\": it says what shape the text has.
 
 Examples
 Request: a warm greeting to Priya
+Reader: Priya (the writer's own words; no other name is known)
 Where: a chat. One or two sentences, no sign-off.
-Hi Priya! It's so good to hear from you, and I hope your day is going well.
+Hi Priya! It's so good to talk to you, and I hope your day is going well.
 
-Request: a thank you note to my coach
-Where: an email body. Start with a greeting line, then the text, then a closing line and the name Dana on its own line.
-Hi Coach,
+Request: a thank you note
+Reader: not known, so greet with \"Hi there,\"
+Signed: Morgan
+Where: an email body. A greeting line, then the text, then \"Best,\" and the name Morgan on the line under it.
+Hi there,
 
-Thank you for all your time and patience. I really appreciate everything you do for us.
+Thank you so much for your help. I really appreciate it.
 
 Best,
-Dana
+Morgan
 
-Request: a polite decline
+Request: an apology for missing the call
+Reader: not known, so use no name
 Where: a text field. Only the text, no sign-off.
-Thank you so much for thinking of me. Unfortunately, I won't be able to make it this time, but I really appreciate you asking.";
+I'm really sorry I missed the call. That was my mistake, and I'll make sure it doesn't happen again.";
 
 pub const TRANSLATE: &str = "You translate. Reply with the translation only: no quotation marks, no pronunciation, no notes, no second version. Use the everyday wording a native speaker would use, and keep names and numbers.";
 
@@ -49,10 +54,22 @@ pub const SUMMARY: &str = "You summarize the text between <selection> and </sele
 /// What shape the text has, by where it goes.
 fn place_line(place: Option<&str>, sender: Option<&str>) -> String {
     match (place, sender) {
-        (Some("email"), Some(name)) => format!("an email body. Start with a greeting line, then the text, then a closing line and the name {name} on its own line."),
-        (Some("email"), None) => "an email body. Start with a greeting line, then the text, then a closing line (\"Thank you,\" or \"Best,\") and no name after it.".into(),
+        (Some("email"), Some(name)) => format!("an email body. A greeting line, then the text, then \"Best,\" and the name {name} on the line under it."),
+        (Some("email"), None) => "an email body. A greeting line, then the text, then \"Best,\" with no name under it.".into(),
         (Some("chat"), _) => "a chat. One or two sentences, no sign-off.".into(),
         _ => "a text field. Only the text, no sign-off.".into(),
+    }
+}
+
+/// Whom to greet: the name the app read from the field, whom the request
+/// says it is to, or nobody by name.
+fn reader_line(params: &Value, place: Option<&str>) -> String {
+    match (text(params, "recipient"), text(params, "to")) {
+        (Some(name), _) => name.to_string(),
+        // "My team", "the Parkers", "Ashlee": the model may shape it, never replace it by names.
+        (None, Some(to)) => format!("{to} (the writer's own words; no other name is known)"),
+        (None, None) if place == Some("email") => "not known, so greet with \"Hi there,\"".into(),
+        (None, None) => "not known, so use no name".into(),
     }
 }
 
@@ -68,10 +85,16 @@ pub fn write_prompt(params: &Value) -> Result<(&'static str, String), TaskError>
         "write" => {
             // One line, several items or a poem have a shape of their own; a sign-off would only be in the way.
             let place = if params.get("items").and_then(Value::as_bool).unwrap_or(false) { None } else { text(params, "place") };
-            let mut user = format!("Request: {request}\nWhere: {}", place_line(place, text(params, "sender")));
-            if let Some(name) = text(params, "recipient") {
-                user.push_str(&format!("\nThe reader's name: {name}"));
+            let items = params.get("items").and_then(Value::as_bool).unwrap_or(false);
+            let mut user = format!("Request: {request}");
+            if !items {
+                user.push_str(&format!("\nReader: {}", reader_line(params, place)));
             }
+            let sender = text(params, "sender").filter(|_| place == Some("email"));
+            if let Some(name) = sender {
+                user.push_str(&format!("\nSigned: {name}"));
+            }
+            user.push_str(&format!("\nWhere: {}", place_line(place, sender)));
             if let Some(language) = text(params, "language") {
                 user.push_str(&format!("\nWrite all of it in {language}."));
             }
@@ -83,12 +106,96 @@ pub fn write_prompt(params: &Value) -> Result<(&'static str, String), TaskError>
 
 pub(crate) fn write(generator: &mut dyn Generator, params: &Value) -> Result<Value, TaskError> {
     let (system, user) = write_prompt(params)?;
-    let answer = generator.generate(&Generate { system: system.into(), user, max_tokens: WRITE_ROOM, json_schema: None })?;
-    if answer.stop == Stop::OutOfRoom {
-        return Err(cut_off());
+    let request = required(params, "request")?;
+    let checked = text(params, "task").unwrap_or("write") == "write";
+    let mut asked = user.clone();
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let answer = generator.generate(&Generate { system: system.into(), user: asked, max_tokens: WRITE_ROOM, json_schema: None })?;
+        if answer.stop == Stop::OutOfRoom {
+            return Err(cut_off());
+        }
+        let cleaned = clean_written(&answer.text);
+        // A blank, or a day nobody mentioned: told what was wrong, the model writes it once more.
+        let wrong = match &cleaned {
+            Err(e) if e.message == BLANK => Some("Leave no blank such as [date] or [Name]: say it in a way that is true without it.".to_string()),
+            Ok(written) if checked && text(params, "language").is_none() => made_up_day(written, request).map(|day| format!("Do not write \"{day}\": the request does not say it.")),
+            _ => None,
+        };
+        match wrong {
+            Some(wrong) if tries == 1 => asked = format!("{user}\n{wrong}"),
+            Some(_) if cleaned.is_ok() => return Err(TaskError::output("The model made up a day.")),
+            _ => {
+                let written = cleaned?;
+                let written = if checked { true_greeting(&written, request, text(params, "recipient"), text(params, "sender")) } else { written };
+                return Ok(json!({ "text": written }));
+            }
+        }
     }
-    Ok(json!({ "text": clean_written(&answer.text)? }))
 }
+
+/// A day or a time in the text that the request does not have.
+fn made_up_day(written: &str, request: &str) -> Option<&'static str> {
+    const DAYS: &[&str] = &[
+        "yesterday",
+        "tomorrow",
+        "tonight",
+        "last night",
+        "last week",
+        "next week",
+        "weekend",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "january",
+        "february",
+        "april",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
+    let spaced = |s: &str| format!(" {} ", crate::words(s).join(" "));
+    let (written, request) = (spaced(written), spaced(request));
+    DAYS.iter().find(|day| written.contains(&format!(" {day} ")) && !request.contains(&format!(" {day} "))).copied()
+}
+
+/// The greeting names only a reader who is known. A name the model made up
+/// ("Hi Jim and Lisa,"), or the writer's own ("Hi Dana," signed Dana), is
+/// put right.
+fn true_greeting(written: &str, request: &str, reader: Option<&str>, sender: Option<&str>) -> String {
+    let known = crate::words(&format!("{request} {}", reader.unwrap_or_default()));
+    let own = sender.map(crate::words).unwrap_or_default();
+    for greeting in ["Hi", "Hey", "Hello", "Dear"] {
+        let Some(rest) = written.strip_prefix(greeting).and_then(|rest| rest.strip_prefix(' ')) else { continue };
+        let Some(end) = rest.find([',', '!', '.', '\n']) else { return written.to_string() };
+        let named = &rest[..end];
+        if named.split_whitespace().count() > 5 {
+            return written.to_string();
+        }
+        let unknown = named.split_whitespace().filter(|w| w.starts_with(char::is_uppercase)).any(|w| {
+            let w = crate::words(w).concat();
+            !known.contains(&w) || (own.contains(&w) && reader.is_none() && !crate::words(request).contains(&w))
+        });
+        if !unknown {
+            return written.to_string();
+        }
+        let greeting = if greeting == "Dear" { "Hello" } else { greeting };
+        return format!("{greeting} {}{}", reader.unwrap_or("there"), &rest[end..]);
+    }
+    written.to_string()
+}
+
+/// The refusal when a blank is left; `write` then asks once more.
+const BLANK: &str = "The model left a blank to fill in.";
 
 /// Openings that talk about the text instead of being it ("Sure! Here's a warm greeting:").
 const PREAMBLES: &[&str] = &["sure", "of course", "certainly", "absolutely", "here is", "here's", "here are", "here\u{2019}s"];
@@ -118,7 +225,8 @@ pub fn clean_written(raw: &str) -> Result<String, TaskError> {
             *first = format!("Hello{}", &first[end..]);
         }
     }
-    let mut out = plain_dashes(lines.join("\n").trim());
+    // One kind of apostrophe, as a keyboard types it: the model mixes both in one text.
+    let mut out = plain_dashes(lines.join("\n").trim()).replace('\u{2019}', "'");
     let wrapped = |s: &str| {
         let inner = s.strip_prefix(['"', '\u{201c}']).and_then(|s| s.strip_suffix(['"', '\u{201d}']));
         inner.filter(|i| !i.contains(['"', '\u{201c}', '\u{201d}'])).map(str::to_string)
@@ -130,7 +238,7 @@ pub fn clean_written(raw: &str) -> Result<String, TaskError> {
         return Err(TaskError::output("The model returned no text."));
     }
     if out.lines().any(|l| blank_at(l).is_some()) {
-        return Err(TaskError::output("The model left a blank to fill in."));
+        return Err(TaskError::output(BLANK));
     }
     Ok(out)
 }
@@ -192,14 +300,54 @@ mod tests {
     }
 
     #[test]
+    fn the_greeting_names_only_a_known_reader() {
+        let greet = |written: &str, request: &str, reader: Option<&str>| true_greeting(written, request, reader, Some("Dana"));
+        assert_eq!(greet("Hi Dana,\n\nSorry.\n\nBest,\nDana", "an apology", None), "Hi there,\n\nSorry.\n\nBest,\nDana");
+        assert_eq!(greet("Hi Dana,", "a greeting", Some("Ashlee")), "Hi Ashlee,");
+        assert_eq!(greet("Hi Jim and Lisa,\n\nSorry.", "a sympathy note to the Parkers", None), "Hi there,\n\nSorry.");
+        for (written, request) in [
+            ("Hi Parkers,", "a note to the Parkers"),
+            ("Hi Dana!", "a greeting to Dana"),
+            ("Hi team,", "a note to my team"),
+            ("Hi Mom!", "a birthday message for Mom"),
+            ("Happy birthday, Sam!", "a wish"),
+        ] {
+            assert_eq!(greet(written, request, None), written);
+        }
+    }
+
+    #[test]
+    fn a_made_up_day_or_a_blank_is_written_once_more() {
+        struct Says(Vec<&'static str>, Vec<String>);
+        impl Generator for Says {
+            fn generate(&mut self, request: &Generate) -> Result<crate::Answer, TaskError> {
+                self.1.push(request.user.clone());
+                Ok(crate::Answer::finished(self.0.remove(0)))
+            }
+        }
+        let ask = json!({ "request": "an apology for the noise" });
+        let mut g = Says(vec!["Sorry about the noise yesterday.", "Sorry about the noise."], Vec::new());
+        assert_eq!(write(&mut g, &ask).unwrap()["text"], "Sorry about the noise.");
+        assert!(g.1[1].contains("Do not write \"yesterday\""), "{:?}", g.1);
+        let mut g = Says(vec!["Back on [date].", "Back soon."], Vec::new());
+        assert_eq!(write(&mut g, &ask).unwrap()["text"], "Back soon.");
+        // Twice wrong is refused, never typed.
+        assert!(write(&mut Says(vec!["Back on [date].", "Back on [date]."], Vec::new()), &ask).is_err());
+        assert!(write(&mut Says(vec!["See you Monday.", "See you Monday."], Vec::new()), &ask).is_err());
+        assert_eq!(made_up_day("The bake sale is on Saturday.", "a message saying the bake sale moved to Saturday"), None);
+    }
+
+    #[test]
     fn the_request_says_where_the_text_goes_and_nothing_more() {
         let (system, user) = write_prompt(&json!({ "request": "a thank you note to my team", "place": "email", "sender": "Neal" })).unwrap();
         assert_eq!(system, WRITE);
-        assert!(user.contains("Request: a thank you note to my team") && user.contains("the name Neal on its own line"), "{user}");
+        assert!(user.contains("Request: a thank you note to my team") && user.contains("the name Neal on the line under it") && user.contains("\nSigned: Neal"), "{user}");
         let (_, user) = write_prompt(&json!({ "request": "a warm greeting", "place": "chat", "recipient": "Ashlee", "sender": "Neal" })).unwrap();
-        assert!(user.contains("The reader's name: Ashlee") && !user.contains("Neal"), "{user}");
+        assert!(user.contains("Reader: Ashlee") && !user.contains("Neal"), "{user}");
         let (_, user) = write_prompt(&json!({ "request": "three subject lines about the bake sale", "place": "email", "sender": "Neal", "items": true })).unwrap();
-        assert!(!user.contains("closing line"), "{user}");
+        assert!(!user.contains("Best,") && !user.contains("Reader"), "{user}");
+        let (_, user) = write_prompt(&json!({ "request": "a polite decline", "place": "email" })).unwrap();
+        assert!(user.contains("Hi there,"), "{user}");
         let (system, user) = write_prompt(&json!({ "task": "translate", "request": "hello", "language": "Spanish" })).unwrap();
         assert!(system == TRANSLATE && user.ends_with("Spanish:\nhello"));
         assert!(write_prompt(&json!({ "task": "translate", "request": "hello" })).is_err());

@@ -12,7 +12,7 @@
 //! | `llm.edit` | `instruction`, `selection`, `appName?` | `{text}` |
 //! | `llm.plan` | `request`, `tools[]`, `context{}`, `maxSteps?` | `{summary, reasoning, steps[]}` |
 //! | `llm.shapeTask` | `spoken` | `{goal, context, constraints[], doneWhen[]}` |
-//! | `llm.write` | `request`, `task?`, `place?`, `sender?`, `recipient?`, `language?`, `items?` | `{text}` |
+//! | `llm.write` | `request`, `task?`, `to?`, `recipient?`, `place?`, `sender?`, `language?`, `items?` | `{text}` |
 //!
 //! A [`Generator`] turns one system and one user message into text; plans and
 //! shaped tasks pass a JSON schema the runtime turns into a grammar, so their

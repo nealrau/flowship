@@ -52,6 +52,8 @@ pub struct Writing {
     pub message: bool,
     /// Several short items or a poem: no greeting or sign-off around it.
     pub items: bool,
+    /// Whom it is to, in the person's words ("my team", "Ashlee").
+    pub to: Option<String>,
     /// It is written to someone and the request does not say whom ("write a warm greeting to").
     pub open: bool,
     /// The answer to a question ("how do you say hello in Spanish"): shown, never typed.
@@ -60,7 +62,7 @@ pub struct Writing {
 
 impl Writing {
     fn new(task: Task, ask: impl Into<String>) -> Writing {
-        Writing { task, ask: ask.into(), language: None, selection: false, message: false, items: false, open: false, show: false }
+        Writing { task, ask: ask.into(), language: None, selection: false, message: false, items: false, to: None, open: false, show: false }
     }
 
     pub fn title(&self) -> String {
@@ -90,6 +92,9 @@ impl Writing {
         if let Some(language) = &self.language {
             args.push(("language".into(), language.clone()));
         }
+        if let Some(to) = &self.to {
+            args.push(("to".into(), to.clone()));
+        }
         for (name, on) in [("selection", self.selection), ("message", self.message), ("items", self.items), ("open", self.open), ("show", self.show)] {
             if on {
                 args.push((name.into(), "yes".into()));
@@ -108,6 +113,7 @@ impl Writing {
             selection: on("selection"),
             message: on("message"),
             items: on("items"),
+            to: get("to").map(str::to_string),
             open: on("open"),
             show: on("show"),
         })
@@ -671,7 +677,7 @@ fn artifact(w: &Words, at: usize) -> Option<Artifact> {
     let occasion = w.any_at(at, OCCASIONS).unwrap_or(0);
     let away = w.any_at(at, AWAY).is_some();
     if away {
-        take(Artifact { words: occasion, message: false, items: false, bare: false, away, form: true });
+        take(Artifact { words: occasion, message: false, items: false, bare: false, away, form: false });
     }
     for (forms, message) in [(FORMS, false), (MESSAGE_FORMS, true)] {
         if let Some(form) = w.any_at(at + occasion, forms) {
@@ -705,6 +711,13 @@ fn is_reader(w: &Words, from: usize, to: usize, look: &Lookup) -> bool {
         && !look.apps.iter().any(|a| squash(a) == key)
         && !SITES.iter().any(|(site, _, _)| *site == key)
         && !look.known.iter().any(|k| matches!(k.kind, KnownKind::App | KnownKind::Site) && squash(&k.name) == key)
+}
+
+/// After "for": someone ("Mom", "my teacher"), not a reason ("the gift", "being late", "my mistake").
+fn is_someone(w: &Words, from: usize, to: usize) -> bool {
+    const REASONS: &[&str] =
+        &["mistake", "behavior", "behaviour", "absence", "lateness", "part", "party", "birthday", "graduation", "wedding", "gift", "help", "error", "tone", "delay", "class", "order"];
+    w.raw[from].starts_with(char::is_uppercase) || (matches!(w.low[from].as_str(), "my" | "our") && to - from >= 2 && !REASONS.contains(&w.low[to - 1].as_str()))
 }
 
 /// "In two sentences", "in one line", "in a friendly tone".
@@ -805,7 +818,8 @@ fn new_text(w: &Words, look: &Lookup) -> Option<Writing> {
     while let Some(cut) = w.ends_with(end, DANGLING).filter(|cut| *cut >= at) {
         end = cut;
     }
-    let (mut reader, mut content, mut topic, mut holder) = (false, false, false, false);
+    let mut reader: Option<String> = None;
+    let (mut content, mut topic, mut holder) = (false, false, false);
     let mut to_language = None;
     while at < end {
         // What it has to say: the person's own words, to the end.
@@ -831,7 +845,8 @@ fn new_text(w: &Words, look: &Lookup) -> Option<Writing> {
             return None;
         }
         match clause {
-            "to" if !what.items && is_reader(w, start, next, look) => reader = true,
+            "to" if !what.items && is_reader(w, start, next, look) => reader = Some(w.said(start, next)),
+            "for" if is_reader(w, start, next, look) && is_someone(w, start, next) => reader = Some(w.said(start, next)),
             // "For Mom", "for being late", "for my essay about bees".
             "for" if what.items => {
                 holder |= w.low[start..next].iter().any(|word| HOLDERS.contains(&word.as_str()));
@@ -840,10 +855,7 @@ fn new_text(w: &Words, look: &Lookup) -> Option<Writing> {
                     return None;
                 }
             }
-            "for" if is_reader(w, start, next, look) || plain(w, start, next) => {
-                reader = true;
-                topic = true;
-            }
+            "for" if plain(w, start, next) => topic = true,
             "about" if !what.bare && plain(w, start, next) => topic = true,
             "in" => {
                 let rest = &w.low[start..next];
@@ -860,7 +872,7 @@ fn new_text(w: &Words, look: &Lookup) -> Option<Writing> {
         at = next;
     }
     // "A message to Sam" says nothing yet; "a nice message to Grandma" does.
-    let enough = !what.bare || content || (toned && reader && !topic);
+    let enough = !what.bare || content || (toned && reader.is_some() && !topic);
     // A title for "my essay" needs the essay, unless the request says what it is about.
     let about = w.low[..end].iter().any(|word| word == "about");
     if !enough || (holder && !about) || (what.items && !topic && needs_topic(w, from, end)) {
@@ -874,14 +886,35 @@ fn needs_topic(w: &Words, from: usize, to: usize) -> bool {
     w.low[from..to].iter().any(|word| ["title", "headline", "caption", "tagline", "slogan", "line"].iter().any(|t| word.trim_end_matches('s') == *t))
 }
 
-fn finish(w: &Words, from: usize, end: usize, what: &Artifact, several: bool, reader: bool, language: Option<&'static str>) -> Option<Writing> {
-    let ask = w.said(from, end);
+fn finish(w: &Words, from: usize, end: usize, what: &Artifact, several: bool, reader: Option<String>, language: Option<&'static str>) -> Option<Writing> {
+    let mut ask = w.said(from, end);
+    // "An out of office" is the reply an email account sends.
+    if what.away && !what.form {
+        ask = format!("{ask} reply");
+    }
     // "About 500 words": long, which is the agent's work.
     let long = w.low[from..end].windows(2).any(|pair| pair[1].starts_with("word") && pair[0].replace(',', "").parse::<u32>().is_ok_and(|n| n > 150));
     if long {
         return None;
     }
-    Some(Writing { language: language.map(str::to_string), message: what.message, items: what.items || several, open: !reader && !what.items && !what.away, ..Writing::new(Task::Write, ask) })
+    Some(Writing {
+        language: language.map(str::to_string),
+        message: what.message,
+        items: what.items || several,
+        open: reader.is_none() && !what.items && !what.away,
+        to: reader,
+        ..Writing::new(Task::Write, ask)
+    })
+}
+
+/// The changed text without the emojis the model added to it.
+pub fn without_new_emoji(changed: &str, original: &str) -> String {
+    let emoji = |c: char| matches!(c as u32, 0x2600..=0x27BF | 0x1F000..=0x1FAFF | 0xFE0F | 0x200D);
+    if original.chars().any(emoji) || !changed.chars().any(emoji) {
+        return changed.to_string();
+    }
+    let kept: String = changed.chars().filter(|c| !emoji(*c)).collect();
+    kept.lines().map(|l| l.trim_end().replace("  ", " ")).collect::<Vec<_>>().join("\n").trim().to_string()
 }
 
 /* ------------------------------------------------------------ the reader */

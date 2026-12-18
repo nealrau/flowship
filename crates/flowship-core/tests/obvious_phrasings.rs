@@ -63,7 +63,7 @@ const WRITES: &[(&str, &str)] = &[
     ("write an out of office reply", "an out of office reply"),
     ("write an out of office message until Monday", "an out of office message until Monday"),
     ("write an out of offers reply", "an out of office reply"),
-    ("draft an out of office", "an out of office"),
+    ("draft an out of office", "an out of office reply"),
     ("write a get well soon message for Grandpa", "a get well soon message for Grandpa"),
     ("write a good morning message", "a good morning message"),
     ("write a congratulations message to Priya", "a congratulations message to Priya"),
@@ -109,6 +109,17 @@ fn obvious_writing_is_recognized() {
     assert!(open.open && !open.message, "it is to someone, and the request does not say whom");
     let Some(Quick::Write(named)) = see("write a warm greeting to Ashlee in French") else { panic!() };
     assert!(!named.open && named.language.as_deref() == Some("French"));
+    for (said, to) in [
+        ("write a birthday message for Mom", Some("Mom")),
+        ("write a thank you note for my teacher", Some("my teacher")),
+        ("write a sympathy note to the Parkers", Some("the Parkers")),
+        ("make a short apology for being late", None),
+        ("write a thank you note for the gift", None),
+        ("write an apology for my mistake", None),
+    ] {
+        let Some(Quick::Write(w)) = see(said) else { panic!("{said}") };
+        assert_eq!((w.to.as_deref(), w.open), (to, to.is_none()), "{said}");
+    }
     let Some(Quick::Write(items)) = see("write three subject lines about the bake sale") else { panic!() };
     assert!(items.items && !items.open);
     // An email or a text: obvious only in a message field, which the app looks at.
@@ -543,6 +554,12 @@ fn the_reader_is_named_only_when_the_field_says_so() {
     assert_eq!(who(AppKind::WorkChat, "Priya Shah (DM) - Acme - Slack", ""), Some("Priya".into()));
     assert_eq!(who(AppKind::WorkChat, "general (Channel) - Acme - Slack", ""), None);
     assert_eq!(who(AppKind::Notes, "Ashlee Kim", "To: Ashlee Kim"), None);
+}
+
+#[test]
+fn an_emoji_the_model_adds_is_taken_out() {
+    assert_eq!(flowship_core::obvious::write::without_new_emoji("That would be great! \u{1F60A}", "that would be great"), "That would be great!");
+    assert_eq!(flowship_core::obvious::write::without_new_emoji("Great \u{1F60A}", "great \u{1F60A}"), "Great \u{1F60A}", "the person's own stay");
 }
 
 /// Reading a request costs microseconds. The bound is wide because other
