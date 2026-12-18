@@ -324,6 +324,7 @@ fn judge(target: &UiTarget, server: &Server) -> Verdict {
         text: &target.text,
         action: &target.action,
         secure: target.secure,
+        in_sidebar: target.in_sidebar,
     };
     let (mode, rules) = server.side().permission();
     ui_risk::decide_ui(&action, mode, &rules)

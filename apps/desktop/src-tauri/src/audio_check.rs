@@ -38,7 +38,14 @@ pub struct Event {
 impl Event {
     fn from(v: &Value) -> Event {
         let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-        Event { ms: v.get("ms").and_then(Value::as_i64).unwrap_or(0), device: s("device"), transport: s("transport"), what: s("what"), value: s("value"), input: v.get("input").and_then(Value::as_bool).unwrap_or(false) }
+        Event {
+            ms: v.get("ms").and_then(Value::as_i64).unwrap_or(0),
+            device: s("device"),
+            transport: s("transport"),
+            what: s("what"),
+            value: s("value"),
+            input: v.get("input").and_then(Value::as_bool).unwrap_or(false),
+        }
     }
 }
 
@@ -301,10 +308,18 @@ mod tests {
     fn a_device_starting_to_play_is_fine_and_any_reconfiguration_fails() {
         let facts = Facts { mic: "MacBook Pro Microphone".into(), mic_transport: "builtIn".into(), ..Facts::default() };
         // The headset's output starting for a sound, the built-in microphone opening: the normal path.
-        let fine = [ev("runningSomewhere", "bluetooth", "1", false), Event { device: "MacBook Pro Microphone".into(), ..ev("runningSomewhere", "builtIn", "1", true) }, ev("defaultOutput", "", "", false)];
+        let fine =
+            [ev("runningSomewhere", "bluetooth", "1", false), Event { device: "MacBook Pro Microphone".into(), ..ev("runningSomewhere", "builtIn", "1", true) }, ev("defaultOutput", "", "", false)];
         let (text, pass) = verdict(&fine, &facts);
         assert!(pass, "{text}");
-        for bad in [ev("sampleRate", "bluetooth", "24000", false), ev("streamConfig", "bluetooth", "", false), ev("overload", "builtIn", "", false), ev("bufferFrames", "builtIn", "512", false), ev("dataSource", "builtIn", "", false), ev("runningSomewhere", "bluetooth", "1", true)] {
+        for bad in [
+            ev("sampleRate", "bluetooth", "24000", false),
+            ev("streamConfig", "bluetooth", "", false),
+            ev("overload", "builtIn", "", false),
+            ev("bufferFrames", "builtIn", "512", false),
+            ev("dataSource", "builtIn", "", false),
+            ev("runningSomewhere", "bluetooth", "1", true),
+        ] {
             let (text, pass) = verdict(std::slice::from_ref(&bad), &facts);
             assert!(!pass, "{bad:?}\n{text}");
             assert!(text.contains("NOT OK"));

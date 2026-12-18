@@ -214,7 +214,7 @@ impl<P: Platform> Uia<P> {
             .map(|(x, y)| match self.platform.element_at(x, y, Some(pid)) {
                 Some((handle, info, app)) => {
                     refuse_secret(&info, "click")?;
-                    Ok(target_for(act, &info, &app, self.platform.context(&handle), secure))
+                    Ok(UiTarget { in_sidebar: self.sidebar_item(&handle), ..target_for(act, &info, &app, self.platform.context(&handle), secure) })
                 }
                 None => Err(UiaError::NotPossible(format!(
                     "Flow cannot tell what is at {x:.0}, {y:.0} in that window, so it does not click there blind. Read the screen again, or act on an element by id."
@@ -487,6 +487,7 @@ mod tests {
                 text: &t.text,
                 action: &t.action,
                 secure: t.secure,
+                in_sidebar: t.in_sidebar,
             };
             decide_ui(&action, mode, &CustomRules::default())
         };

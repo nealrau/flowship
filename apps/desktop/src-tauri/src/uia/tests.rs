@@ -4115,4 +4115,10 @@ fn click_picks_the_action_by_role() {
     // Selecting and opening are judged as a press.
     let target = u.describe(&Act::Press { element: finder_id(&u, "Downloads"), action: "select".into() }).unwrap();
     assert_eq!(target.action, "");
+    // An item of a sidebar says so (System Settings' sidebar items only open panes); the picture outside it does not.
+    assert!(target.in_sidebar);
+    assert!(!u.describe(&press(&finder_id(&u, "Preview"))).unwrap().in_sidebar);
+    let list = Info { description: "Wi-Fi networks".into(), ..info("AXOutline", "") };
+    assert!(!is_sidebar(&list) && is_sidebar(&Info { subrole: "AXSourceList".into(), ..list.clone() }));
+    assert!(is_sidebar(&Info { identifier: "com.apple.settings.sidebar.collectionView".into(), ..list }));
 }

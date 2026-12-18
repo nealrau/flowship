@@ -606,7 +606,11 @@ pub fn parse(input: &Value) -> Result<Request, String> {
         None | Some("") | Some("screen") | Some("points") => SpaceName::Screen,
         Some("picture") | Some("look") => SpaceName::Look,
         Some("window") => SpaceName::Window,
-        Some(other) => return Err(format!("There is no space called {other}: use \"screen\" (screen points), \"window\" (window picture pixels, as zoom and locate give) or \"picture\" (pixels of your last look).")),
+        Some(other) => {
+            return Err(format!(
+                "There is no space called {other}: use \"screen\" (screen points), \"window\" (window picture pixels, as zoom and locate give) or \"picture\" (pixels of your last look)."
+            ));
+        }
     };
     let life = input.get("seconds").and_then(Value::as_f64).filter(|s| s.is_finite() && *s > 0.0).map(|s| Duration::from_secs_f64(s.min(MAX_LIFE.as_secs_f64())));
     let shapes = list

@@ -1089,6 +1089,7 @@ impl Run {
             text: &target.text,
             action: &target.action,
             secure: target.secure,
+            in_sidebar: target.in_sidebar,
         };
         // The stricter of the mode the task started with and the mode set now (L33).
         let modes = self.modes();
@@ -1828,7 +1829,8 @@ impl Run {
                     let v = s.view();
                     (v.origin, v.scale, v.size, s.window)
                 });
-                let (said, failed) = if draws { super::draw::call(&self.app, &self.plan_id, &call.name, &input, window).await } else { super::web::call(&self.app, &self.plan_id, &call.name, &input).await };
+                let (said, failed) =
+                    if draws { super::draw::call(&self.app, &self.plan_id, &call.name, &input, window).await } else { super::web::call(&self.app, &self.plan_id, &call.name, &input).await };
                 self.end_step(&step, &title, if failed { "failed" } else { "done" }, failed.then(|| said.clone()));
                 (text(said), failed)
             }

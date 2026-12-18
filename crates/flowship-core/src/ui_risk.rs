@@ -141,6 +141,10 @@ pub struct UiAction<'a> {
     pub action: &'a str,
     /// The target is a secure text field, or Secure Event Input is on.
     pub secure: bool,
+    /// The target is an item of a sidebar (a source list, or an outline or
+    /// list the app describes as a sidebar). In System Settings a sidebar item
+    /// only opens a pane, so it is navigation there.
+    pub in_sidebar: bool,
 }
 
 /// The modes a running task is judged in (lead decision L33): the one it started with and the one set now, each
@@ -579,6 +583,10 @@ fn assess_press(a: &UiAction, role: &str, label: &str, context: &str, what: &str
     if any_phrase(&w, PASSWORD_WORDS) {
         return unsure(format!("{what} touches a password, so Flow checks with you first."));
     }
+    if settings_app && a.in_sidebar {
+        // A sidebar item opens a pane: looking at a setting is not changing it.
+        return navigate("Opens a pane of System Settings: nothing changes until a setting there is changed.");
+    }
     if settings_app && !NAV_ROLES.contains(&role) && !SETTINGS_NAV_LABELS.contains(&trimmed) {
         return settings_change();
     }
@@ -608,6 +616,10 @@ fn assess_confirm(label: &str, context: &str, what: &str) -> Assessment {
 fn assess_menu(a: &UiAction, role: &str) -> Assessment {
     let what = quoted(a.label);
     let item = assess_press(a, role, a.label, "", &what);
+    if item.class == Class::Settings && SETTINGS_NAV_MENUS.contains(&first_menu(a.context).as_str()) {
+        // System Settings' View, Window and Help menus open panes and windows; they change no setting.
+        return navigate("Opens a pane or a window of System Settings: nothing changes until a setting there is changed.");
+    }
     if item.class.always_asks() {
         return item;
     }
@@ -1564,6 +1576,14 @@ const NAV_ROLES: &[&str] = &[
 ];
 
 /// System Settings buttons that only move around.
+/// Menus of System Settings whose commands only open a pane or a window.
+const SETTINGS_NAV_MENUS: &[&str] = &["view", "window", "help"];
+
+/// The top menu of a menu command's parents ("View > Sort By" gives "view").
+fn first_menu(context: &str) -> String {
+    words(context.split('>').next().unwrap_or_default()).trim().to_string()
+}
+
 const SETTINGS_NAV_LABELS: &[&str] =
     &["back", "forward", "done", "cancel", "close", "details", "learn more", "show", "open", "search", "info", "help", "about", "show all", "more info", "show details"];
 
@@ -1998,6 +2018,47 @@ mod tests {
         assert!(runs(&auto(&search)));
         let name = UiAction { kind: UiKind::SetValue, role: "AXTextField", label: "Name", text: "Ada's Mac", app: "System Settings", ..UiAction::default() };
         assert!(auto(&name).pauses());
+        // macOS 26: a sidebar item is a button in a cell of the sidebar's outline. It opens a pane.
+        let sidebar = |label: &'static str| UiAction { in_sidebar: true, ..settings("AXButton", "", label) };
+        assert!(runs(&auto(&sidebar("Wi-Fi"))));
+        assert!(runs(&auto(&sidebar("Appearance"))));
+        assert!(runs(&auto(&UiAction { in_sidebar: true, ..settings("AXRow", "AXOutlineRow", "Bluetooth") })));
+        // The same button words outside the sidebar, and every change inside a pane, still ask.
+        assert!(auto(&settings("AXButton", "", "Dark")).pauses(), "a pane's appearance button changes a setting");
+        assert!(auto(&settings("AXButton", "", "Wi-Fi")).pauses());
+        assert!(runs(&auto(&settings("AXPopUpButton", "", "Highlight color"))), "a pop-up only opens its menu; its item asks");
+        let switch = UiAction {
+            kind: UiKind::SetValue,
+            role: "AXCheckBox",
+            subrole: "AXSwitch",
+            label: "Wi-Fi",
+            text: "0",
+            app: "System Settings",
+            bundle_id: "com.apple.systempreferences",
+            ..UiAction::default()
+        };
+        assert!(auto(&switch).pauses(), "turning Wi-Fi off asks");
+        let slider = UiAction {
+            kind: UiKind::SetValue,
+            role: "AXSlider",
+            label: "Liquid Glass Tint Amount",
+            text: "0.5",
+            app: "System Settings",
+            bundle_id: "com.apple.systempreferences",
+            ..UiAction::default()
+        };
+        assert!(auto(&slider).pauses(), "a slider asks");
+        let pick =
+            UiAction { kind: UiKind::Menu, role: "AXMenuItem", label: "Purple", context: "Highlight color", app: "System Settings", bundle_id: "com.apple.systempreferences", ..UiAction::default() };
+        assert!(auto(&pick).pauses(), "a pop-up's item asks");
+        // Its View and Window menus open panes and windows.
+        let view = UiAction { kind: UiKind::Menu, role: "AXMenuItem", label: "Wi-Fi", context: "View", app: "System Settings", bundle_id: "com.apple.systempreferences", ..UiAction::default() };
+        assert!(runs(&auto(&view)));
+        assert!(runs(&auto(&UiAction { label: "Bring All to Front", context: "Window", ..view })));
+        assert!(auto(&UiAction { label: "Erase All Content and Settings", context: "System Settings", ..view }).pauses());
+        // A sidebar item that names passwords still asks; a sidebar in Manual still asks.
+        assert!(auto(&sidebar("Passwords")).pauses());
+        assert!(matches!(decide_ui(&sidebar("Wi-Fi"), PermissionMode::Manual, &CustomRules::default()), Verdict::Pause(_)));
         let update = settings("AXButton", "", "Update Now");
         assert_eq!(decide_ui(&update, PermissionMode::Rogue, &CustomRules::default()), Verdict::Pause(INSTALL_REASON.into()));
     }

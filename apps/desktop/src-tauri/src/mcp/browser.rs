@@ -1110,6 +1110,7 @@ fn field_guard(d: &Value, text: &str) -> Result<UiTarget, String> {
         text: &target.text,
         action: &target.action,
         secure: target.secure,
+        in_sidebar: target.in_sidebar,
     };
     // A block does not depend on the permission mode.
     match decide_ui(&action, PermissionMode::Manual, &CustomRules::default()) {

@@ -493,7 +493,7 @@ impl Act {
 /// caller builds `UiAction { kind: UiKind::parse(t.kind), role: &t.role,
 /// subrole: &t.subrole, label: &t.label, context: &t.context, app: &t.app,
 /// bundle_id: &t.bundle_id, keys: &t.keys, text: &t.text, action: &t.action,
-/// secure: t.secure }` from it.
+/// secure: t.secure, in_sidebar: t.in_sidebar }` from it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct UiTarget {
     pub kind: &'static str,
@@ -518,6 +518,16 @@ pub struct UiTarget {
     /// `Uia::person_allowed` before `Uia::act`.
     #[serde(skip)]
     pub person: Option<FieldQuestion>,
+    /// The target is an item of a sidebar (`sidebar_item`): in System Settings it only opens a pane.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_sidebar: bool,
+}
+
+/// A list that is a sidebar: a source list, or an outline, list or table the app names a sidebar
+/// (System Settings' is an outline described "Sidebar", id `com.apple.settings.sidebar.collectionView`).
+pub fn is_sidebar(info: &Info) -> bool {
+    matches!(info.role.as_str(), "AXOutline" | "AXList" | "AXTable")
+        && (info.subrole == "AXSourceList" || [&info.description, &info.identifier, &info.title].iter().any(|s| s.to_lowercase().contains("sidebar")))
 }
 
 /// " in the window \"Reply to Ada\"", for the question about a menu command
@@ -2506,6 +2516,22 @@ impl<P: Platform> Uia<P> {
         true
     }
 
+    /// The element is an item of a sidebar: within five levels up (button, cell, row) sits a list
+    /// that `is_sidebar`. Only the nearest list counts, so a pane's own list is never a sidebar.
+    pub fn sidebar_item(&self, handle: &P::Handle) -> bool {
+        let mut current = self.platform.parent(handle);
+        for _ in 0..5 {
+            let Some(up) = current else { return false };
+            if let Some(info) = self.platform.read(&up)
+                && matches!(info.role.as_str(), "AXOutline" | "AXList" | "AXTable")
+            {
+                return is_sidebar(&info);
+            }
+            current = self.platform.parent(&up);
+        }
+        false
+    }
+
     /// What `ui_risk::decide_ui` needs to judge `act`. Errors such as an
     /// expired id surface here, before anyone is asked.
     pub fn describe(&self, act: &Act) -> Result<UiTarget, UiaError> {
@@ -2520,6 +2546,7 @@ impl<P: Platform> Uia<P> {
             app: app.name.clone(),
             bundle_id: app.bundle_id.clone(),
             secure: password_like(info) || self.platform.secure_input(),
+            in_sidebar: self.sidebar_item(handle),
             ..UiTarget::default()
         };
         Ok(match act {

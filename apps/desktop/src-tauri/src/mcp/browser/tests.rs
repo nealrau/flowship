@@ -321,6 +321,7 @@ fn verdict(target: &UiTarget, mode: PermissionMode) -> Verdict {
         text: &target.text,
         action: &target.action,
         secure: target.secure,
+        in_sidebar: target.in_sidebar,
     };
     decide_ui(&action, mode, &CustomRules::default())
 }
@@ -1246,6 +1247,7 @@ fn verdict_in(modes: &RunningModes, target: &UiTarget) -> Verdict {
         text: &target.text,
         action: &target.action,
         secure: target.secure,
+        in_sidebar: target.in_sidebar,
     };
     modes.decide(&action)
 }
