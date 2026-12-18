@@ -36,7 +36,7 @@ mod proxy;
 mod session;
 mod system;
 
-pub(super) use context::{capture_context, default_browser, frontmost_app, read_focused_text};
+pub(super) use context::{capture_context, default_browser, frontmost_app, read_focused_text, take_out_text};
 pub(super) use hands::watch_user_input;
 pub(super) use haptics::play as play_haptic;
 pub(super) use insert::{copy_to_clipboard, insert_text, insert_text_only, replace_selection};

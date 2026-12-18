@@ -251,6 +251,8 @@ pub fn ready(models_dir: &Path) -> bool {
 struct Worker {
     stdin: tokio::sync::Mutex<ChildStdin>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
+    /// Requests that want to know when their answer begins (`stream`).
+    begun: Mutex<HashMap<u64, oneshot::Sender<()>>>,
     next_id: AtomicU64,
     child: Mutex<Option<Child>>,
     loaded: Mutex<Option<PathBuf>>,
@@ -280,8 +282,14 @@ impl Worker {
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err("the model worker could not start".into());
         };
-        let worker =
-            Arc::new(Worker { stdin: tokio::sync::Mutex::new(stdin), pending: Mutex::new(HashMap::new()), next_id: AtomicU64::new(1), child: Mutex::new(Some(child)), loaded: Mutex::new(None) });
+        let worker = Arc::new(Worker {
+            stdin: tokio::sync::Mutex::new(stdin),
+            pending: Mutex::new(HashMap::new()),
+            begun: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            child: Mutex::new(Some(child)),
+            loaded: Mutex::new(None),
+        });
         tauri::async_runtime::spawn(read_replies(worker.clone(), stdout));
         Ok(worker)
     }
@@ -303,6 +311,43 @@ impl Worker {
             Ok(Err(_)) => Err("the model worker stopped".into()),
             Err(_) => Err(format!("the on-device model did not answer {method} in time")),
         }
+    }
+
+    /// `call` for an answer that has to begin soon: when nothing is written
+    /// `first` after it was asked, it is given up on (`timed_out`), and the
+    /// worker stops by itself at `wait`.
+    async fn call_soon(&self, method: &str, mut params: Value, first: Duration, wait: Duration) -> Result<Value, String> {
+        params["stream"] = json!(true);
+        params["timeoutMs"] = json!(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX));
+        // The id `call` takes next would be a guess with two requests at once, so the request is sent here.
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        let (began_tx, began) = oneshot::channel();
+        lock(&self.pending).insert(id, tx);
+        lock(&self.begun).insert(id, began_tx);
+        let line = json!({ "id": id, "method": method, "params": params }).to_string() + "\n";
+        let sent = {
+            let mut stdin = self.stdin.lock().await;
+            stdin.write_all(line.as_bytes()).await.is_ok() && stdin.flush().await.is_ok()
+        };
+        let late = || format!("the on-device model did not answer {method} in time");
+        let result = if !sent {
+            Err("the model worker stopped".to_string())
+        } else {
+            let answer = async { rx.await.unwrap_or_else(|_| Err("the model worker stopped".into())) };
+            tokio::pin!(answer);
+            tokio::select! {
+                result = &mut answer => result,
+                begun = tokio::time::timeout(first, began) => match begun {
+                    // Writing (or its answer is already there, which dropped the sender).
+                    Ok(_) => tokio::time::timeout(wait, answer).await.unwrap_or_else(|_| Err(late())),
+                    Err(_) => Err(late()),
+                },
+            }
+        };
+        lock(&self.pending).remove(&id);
+        lock(&self.begun).remove(&id);
+        result
     }
 
     /// Loads `path` unless it is loaded already.
@@ -329,6 +374,13 @@ async fn read_replies(worker: Arc<Worker>, stdout: tokio::process::ChildStdout) 
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
         let Some(id) = message.get("id").and_then(Value::as_u64) else { continue };
+        if message.get("piece").is_some() {
+            // A piece of an answer still being written: the first one says it began.
+            if let Some(begun) = lock(&worker.begun).remove(&id) {
+                let _ = begun.send(());
+            }
+            continue;
+        }
         let Some(done) = lock(&worker.pending).remove(&id) else { continue };
         let result = match (message.get("result"), message.get("error")) {
             (Some(result), _) => Ok(result.clone()),
@@ -377,6 +429,52 @@ pub async fn request(models_dir: &Path, method: &str, params: Value, wait: Durat
     // Close after a quiet spell, unless something used it meanwhile.
     let idle = tuning().idle;
     tauri::async_runtime::spawn(close_when_idle(idle));
+    result
+}
+
+/// Flow's model is loaded, or is within `limit`. Obvious mode asks before it
+/// takes a request to write something: without the model, with memory tight,
+/// or with a load that takes longer, the request goes to the full agent
+/// instead of waiting. The load then carries on, so the next request finds it.
+pub async fn ready_within(models_dir: &Path, limit: Duration) -> Result<(), &'static str> {
+    let path = if available() { model_path(models_dir) } else { None };
+    let Some(path) = path else { return Err("the model is not here") };
+    let loaded = || async { WORKER.lock().await.as_ref().is_some_and(|w| lock(&w.loaded).as_deref() == Some(path.as_path())) };
+    let is_loaded = loaded().await;
+    may_write(is_loaded, crate::ready::pressure())?;
+    if is_loaded {
+        return Ok(());
+    }
+    let dir = models_dir.to_path_buf();
+    let load = tauri::async_runtime::spawn(async move { warm(&dir).await });
+    let _ = tokio::time::timeout(limit, load).await;
+    if loaded().await { Ok(()) } else { Err("the model is still loading") }
+}
+
+/// Whether the memory pressure leaves room: a loaded model works until it is
+/// critical, and nothing is loaded while it is raised.
+fn may_write(loaded: bool, pressure: crate::ready::Pressure) -> Result<(), &'static str> {
+    use crate::ready::Pressure;
+    match (pressure, loaded) {
+        (Pressure::Critical, _) | (Pressure::Warn, false) => Err("memory is tight"),
+        _ => Ok(()),
+    }
+}
+
+/// `request` for a short answer that has to begin within `first` (`Worker::call_soon`).
+pub async fn request_soon(models_dir: &Path, method: &str, params: Value, first: Duration, wait: Duration) -> Result<Value, String> {
+    let path = model_path(models_dir).ok_or("Flow's on-device model is not downloaded yet.")?;
+    let (worker, _busy) = {
+        let slot = WORKER.lock().await;
+        (slot.as_ref().cloned().ok_or("the model worker stopped")?, Busy::new())
+    };
+    if lock(&worker.loaded).as_deref() != Some(path.as_path()) {
+        return Err("the model worker stopped".into());
+    }
+    *lock(&LAST_USE) = Some(Instant::now());
+    let result = worker.call_soon(method, params, first, wait).await;
+    *lock(&LAST_USE) = Some(Instant::now());
+    tauri::async_runtime::spawn(close_when_idle(tuning().idle));
     result
 }
 
@@ -576,6 +674,38 @@ mod tests {
         let cut = "cut_off: The answer ran out of room before it was finished.";
         assert!(cut_off(cut) && too_long_message(cut).is_none() && !timed_out(cut));
         assert!(!cut_off("too_long: That selection is too long") && !cut_off("the model worker stopped"));
+    }
+
+    #[test]
+    fn writing_never_loads_the_model_while_memory_is_tight() {
+        use crate::ready::Pressure;
+        assert!(may_write(false, Pressure::Normal).is_ok() && may_write(true, Pressure::Warn).is_ok() && may_write(false, Pressure::Unknown).is_ok());
+        assert!(may_write(false, Pressure::Warn).is_err() && may_write(true, Pressure::Critical).is_err());
+        // No model here: at once, without starting anything.
+        let empty = std::env::temp_dir().join("flowship-no-models-here");
+        let started = Instant::now();
+        assert!(tauri::async_runtime::block_on(ready_within(&empty, Duration::from_secs(5))).is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    /// The answer begins in time and is the result; one that does not begin is given up on.
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_that_does_not_begin_in_time_is_given_up_on() {
+        let worker = |script: &str| {
+            let child = Command::new("/bin/sh").arg("-c").arg(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn().expect("a shell starts");
+            Worker::adopt(child).expect("its pipes are there")
+        };
+        tauri::async_runtime::block_on(async {
+            let writes = worker(r#"read -r line; printf '{"id":1,"piece":"Hi"}\n'; sleep 0.3; printf '{"id":1,"result":{"text":"Hi there!"}}\n'; sleep 5"#);
+            let answer = writes.call_soon("llm.write", json!({}), Duration::from_millis(200), Duration::from_secs(4)).await;
+            assert_eq!(answer.expect("the answer")["text"], "Hi there!", "it began in time, so it may take longer");
+            let silent = worker("read -r line; sleep 5");
+            let why = silent.call_soon("llm.write", json!({}), Duration::from_millis(100), Duration::from_secs(4)).await.unwrap_err();
+            assert!(timed_out(&why), "{why}");
+            writes.kill();
+            silent.kill();
+        });
     }
 
     #[test]

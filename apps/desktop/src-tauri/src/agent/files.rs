@@ -45,6 +45,12 @@ pub enum UndoAction {
     RemoveFolder { path: PathBuf },
     /// Bring an item back from the Trash or the Recycle Bin.
     Untrash { trashed: PathBuf, original: PathBuf, info: Option<PathBuf> },
+    /// Take a text Obvious mode typed out of its field. The text itself is in memory only (`write::take_out`).
+    TakeOut { key: String },
+    /// Take away a note Obvious mode made in Notes.
+    RemoveNote { id: String },
+    /// Take away a reminder Obvious mode made in Reminders.
+    RemoveReminder { id: String },
 }
 
 pub fn home_dir() -> Option<PathBuf> {
@@ -355,6 +361,9 @@ pub fn undo(action: &UndoAction) -> Result<String, String> {
     let app = crate::brand::app_name();
     let exists = |p: &Path| std::fs::symlink_metadata(p).is_ok();
     match action {
+        UndoAction::TakeOut { key } => super::write::take_out(key),
+        UndoAction::RemoveNote { id } => super::quick::remove_note(&super::tools::SystemHost, id),
+        UndoAction::RemoveReminder { id } => super::quick::remove_reminder(&super::tools::SystemHost, id),
         UndoAction::MoveBack { from, to } => {
             if !exists(from) {
                 return Err(format!("{} is no longer at {}, so nothing was moved.", name_of(from), show(from)));

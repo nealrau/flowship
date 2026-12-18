@@ -55,7 +55,7 @@ On Windows, Ghost mode does not open apps, pages, or Settings yet. Those steps s
 
 ## Obvious mode
 
-A plain request, such as "play some Christmas music" or "open Safari", runs from a fixed recipe instead of being planned by a model. Its steps are ordinary steps: they follow Watch or Ghost and your permission mode, and one that needs your OK waits in the approval queue like any other. See [Obvious mode](obvious-mode.md).
+A plain request, such as "play some Christmas music" or "open Safari", runs from a fixed recipe instead of being planned by a model, and short writing ("write a warm greeting to Ashlee") is done by the model on your Mac and goes in where your own cursor is. Its steps are ordinary steps: they follow Watch or Ghost and your permission mode, and one that needs your OK waits in the approval queue like any other. See [Obvious mode](obvious-mode.md).
 
 ## The approval queue
 

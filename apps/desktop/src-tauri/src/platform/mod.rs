@@ -293,6 +293,13 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), PlatformError> {
     imp::copy_to_clipboard(text)
 }
 
+/// Takes `text` out of the field that has the focus in the app `pid` and puts
+/// `before` in its place, for Undo. Only where the field still holds exactly
+/// that text, once. False when it does not, or when the app does not say.
+pub fn take_out_text(pid: i32, text: &str, before: &str) -> bool {
+    imp::take_out_text(pid, text, before)
+}
+
 /* ------------------------------------------------------------ permissions */
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

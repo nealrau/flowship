@@ -31,6 +31,7 @@ mod music;
 pub mod obvious;
 mod overlay;
 mod plan;
+mod quick;
 mod runtime;
 mod screen;
 mod settle;
@@ -39,6 +40,7 @@ mod tools;
 mod types;
 pub mod visual;
 pub mod web;
+mod write;
 
 use crate::db::{Db, new_id, now_iso};
 use crate::settings::SettingsStore;
@@ -104,6 +106,7 @@ impl AgentState {
             say: Arc::new(move |plan_id: &str, reply: &str| crate::voice::say_reply(&say_app, plan_id, reply)),
             front_wait: FRONT_WAIT,
             task: Some(task_hook(app.clone())),
+            write: Some(write::hook(app.clone())),
             present: Arc::new(crate::platform::user_present),
         };
         let folders = settings.clone();

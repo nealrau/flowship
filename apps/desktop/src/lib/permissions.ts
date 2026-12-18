@@ -130,6 +130,15 @@ export function classifyAuto(step: StepLike): Decision {
       if (step.tool === 'volume.set') {
         return { verdict: 'run', reason: 'Only changes how loud the sound is. Set it back at any time.' };
       }
+      if (step.tool === 'text.write') {
+        return { verdict: 'run', reason: 'Only types or copies a short text you asked for. It is never sent, and Undo takes it out.' };
+      }
+      if (step.tool === 'system.quick') {
+        return { verdict: 'run', reason: 'Only changes light or dark mode, saves a screenshot or locks the screen, as you asked.' };
+      }
+      if (step.tool === 'note.add' || step.tool === 'reminder.add') {
+        return { verdict: 'run', reason: 'Only adds a note or a reminder you asked for. Undo takes it away.' };
+      }
       if (step.tool === 'shortcuts.run') {
         return { verdict: 'pause', reason: 'Shortcuts can do anything they are built to do, so Flow checks with you first.' };
       }

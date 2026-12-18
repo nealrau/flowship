@@ -221,6 +221,35 @@ pub(crate) fn ax_replace_selection(text: &str) -> bool {
     write_took_effect(before, after)
 }
 
+/// Undo for text Flow wrote (`platform::take_out_text`).
+pub(crate) fn take_out_text(pid: i32, text: &str, before: &str) -> bool {
+    if text.is_empty() || secure_input_enabled() || flowship_in_front(pid) {
+        return false;
+    }
+    let reader = AxReader::new(Duration::from_millis(500));
+    let Some(element) = AxElement::application(pid).and_then(|app| reader.element(&app, "AXFocusedUIElement")) else { return false };
+    if is_secure_role(reader.string(&element, "AXRole").as_deref(), reader.string(&element, "AXSubrole").as_deref()) || !element.is_settable("AXSelectedText") {
+        return false;
+    }
+    let Some(units) = reader.utf16(&element, "AXValue", MAX_FULL_VALUE_UNITS) else { return false };
+    let wanted: Vec<u16> = text.encode_utf16().collect();
+    let Some(at) = only_place(&units, &wanted) else { return false };
+    if !element.set_range("AXSelectedTextRange", at, wanted.len()) || reader.range(&element, "AXSelectedTextRange") != Some((at, wanted.len())) {
+        return false;
+    }
+    element.set_string("AXSelectedText", before) && reader.utf16(&element, "AXValue", MAX_FULL_VALUE_UNITS).is_some_and(|now| now != units)
+}
+
+/// Where `wanted` is in `units`, when it is there exactly once.
+fn only_place(units: &[u16], wanted: &[u16]) -> Option<usize> {
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut places = units.windows(wanted.len()).enumerate().filter(|(_, w)| *w == wanted).map(|(i, _)| i);
+    let first = places.next()?;
+    places.next().is_none().then_some(first)
+}
+
 /* ------------------------------------------------------- internal helpers */
 
 /// FlowShip itself is the front app. The system-wide element would then ask
@@ -489,6 +518,16 @@ mod tests {
 
     fn utf16(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn undo_takes_out_a_text_only_when_it_is_there_once() {
+        let find = |field: &str, text: &str| only_place(&field.encode_utf16().collect::<Vec<_>>(), &text.encode_utf16().collect::<Vec<_>>());
+        assert_eq!(find("Dear all, Hi there! Bye", "Hi there!"), Some(10));
+        assert_eq!(find("\u{1F600} Hi", "Hi"), Some(3), "counted as the field counts");
+        assert_eq!(find("Hi Hi", "Hi"), None, "which one is not certain");
+        assert_eq!(find("Hi ther", "Hi there!"), None, "changed since");
+        assert_eq!(find("Hi", ""), None);
     }
 
     #[test]
