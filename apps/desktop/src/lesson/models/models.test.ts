@@ -331,6 +331,14 @@ describe('geometry', () => {
   });
 });
 
+describe('atoms', () => {
+  it('names ions as chemists do', () => {
+    const says = (element: string, charge: number) => build(new Kit(false), { kind: 'atom', element, charge }).summary;
+    expect(says('Cl', -1)).toMatch(/^Chloride ion, Cl -: 17 protons, 18 electrons in shells of 2, 8, 8/);
+    expect(says('Na', 1)).toMatch(/^Sodium ion, Na \+: 11 protons, 10 electrons in shells of 2, 8;/);
+  });
+});
+
 describe('physics', () => {
   it('times a pendulum', () => {
     expect(pendulumPeriod(1, 1, 9.8)).toBeCloseTo(2 * Math.PI * Math.sqrt(1 / 9.8), 3);

@@ -9,6 +9,9 @@ import { circle, fade, grow, scatter } from './common';
 
 const ORDINAL = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth'];
 
+/** Negative ions have names of their own. */
+const NEGATIVE: Record<string, string> = { H: 'hydride', C: 'carbide', N: 'nitride', O: 'oxide', F: 'fluoride', P: 'phosphide', S: 'sulfide', Cl: 'chloride', Se: 'selenide', Br: 'bromide', Te: 'telluride', I: 'iodide' };
+
 export function buildAtom(kit: Kit, spec: Extract<ModelSpec, { kind: 'atom' }>): Built {
   const symbol = findElement(String(spec.element ?? '').replace(/[^A-Za-z]/g, ''));
   if (!symbol) throw new Error(`There is no element "${String(spec.element ?? '')}".`);
@@ -72,7 +75,7 @@ export function buildAtom(kit: Kit, spec: Extract<ModelSpec, { kind: 'atom' }>):
   const edgeOf = counts.length ? radius(counts.length - 1) + 0.15 : 0.8;
   const electrons = counts.reduce((a, b) => a + b, 0);
   const last = counts[counts.length - 1] ?? 0;
-  const name = cap(elementName(symbol));
+  const name = cap((charge < 0 && NEGATIVE[symbol]) || elementName(symbol));
   const summary = `${name}${charge ? ` ion, ${symbol} ${chargeText(charge)}` : `, ${symbol}`}: ${z} proton${z > 1 ? 's' : ''}, ${electrons ? `${electrons} electron${electrons > 1 ? 's' : ''} in shells of ${counts.join(', ')}; ${last} in the outer shell` : 'no electrons left'} (a simplified shell model)`;
   const rim = circle(edgeOf, 12).map((p) => {
     const g = new Group();
