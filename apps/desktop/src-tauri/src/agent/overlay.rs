@@ -166,12 +166,7 @@ impl Overlay {
     }
 
     fn wants(&self) -> Wants {
-        Wants {
-            acting: self.acting.load(Ordering::SeqCst),
-            working: self.is_working(),
-            companion: self.companion.load(Ordering::SeqCst),
-            testing: self.testing.load(Ordering::SeqCst),
-        }
+        Wants { acting: self.acting.load(Ordering::SeqCst), working: self.is_working(), companion: self.companion.load(Ordering::SeqCst), testing: self.testing.load(Ordering::SeqCst) }
     }
 
     /// Something is drawn now: the window is on screen (ordered in if it was not), and a pending order-out is dropped.
@@ -483,12 +478,7 @@ mod tests {
     #[test]
     fn the_overlay_is_on_screen_only_while_something_is_drawn_on_it() {
         assert!(!Wants::default().on_screen(), "idle: off the screen, so video goes straight to the display");
-        for w in [
-            Wants { acting: true, ..Wants::default() },
-            Wants { working: true, ..Wants::default() },
-            Wants { companion: true, ..Wants::default() },
-            Wants { testing: true, ..Wants::default() },
-        ] {
+        for w in [Wants { acting: true, ..Wants::default() }, Wants { working: true, ..Wants::default() }, Wants { companion: true, ..Wants::default() }, Wants { testing: true, ..Wants::default() }] {
             assert!(w.on_screen(), "{w:?}");
         }
     }

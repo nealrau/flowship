@@ -952,6 +952,11 @@ fn run(app: &AppHandle, wake: Wake, dictated: Dictated) {
         };
         crate::agent::mark_wake(&plan.id);
         let _ = app.emit("agent-wake", json!({ "plan": plan, "running": !plan.steps.is_empty() }));
+        if crate::agent::is_said(&plan) {
+            // Saved for later: one line where they spoke, and no window.
+            app.state::<crate::state::AppState>().bubble.set_message(plan.reply.unwrap_or(plan.summary));
+            return;
+        }
         if plan.steps.is_empty() {
             // Flow cannot do it, or it needs a key: say so where the user can act on it.
             crate::agent::show_wake_plan(&app);

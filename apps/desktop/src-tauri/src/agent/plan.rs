@@ -540,6 +540,21 @@ pub fn screen_task_plan(request: &str, goal: &str, model: &str, id: String, crea
     }
 }
 
+/// What "made" a plan that only says what was settled as the request was read.
+const SAID: &str = "Scheduled";
+
+/// A request that was settled as it was read (a session saved for later): no steps, one line.
+pub fn said_plan(request: &str, line: &str, id: String, created_at: String) -> BuiltPlan {
+    let mut built = needs_key_plan(request, line, id, created_at);
+    built.plan.model = SAID.into();
+    built
+}
+
+/// Nothing is left to do or to show a window for.
+pub fn is_said(plan: &AgentPlan) -> bool {
+    plan.steps.is_empty() && plan.model == SAID
+}
+
 /// A lesson (docs/lessons.md): one step that opens the lesson window. `topic` is empty for a question about the
 /// lesson that is open.
 pub fn lesson_plan(request: &str, topic: &str, id: String, created_at: String) -> BuiltPlan {

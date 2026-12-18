@@ -34,6 +34,7 @@ pub mod plan;
 pub mod prompt;
 pub mod providers;
 pub mod refusal;
+pub mod schedule;
 pub mod smart;
 pub mod sound;
 pub mod spoken;

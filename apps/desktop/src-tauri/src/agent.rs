@@ -474,6 +474,14 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
         return Err("That request is very long.".into());
     }
     let windows = cfg!(target_os = "windows");
+    // "Every weekday at 9 ...": saved for later, never done now (docs/schedule.md). Only the person's own words schedule.
+    if !origin.heard()
+        && context.is_none()
+        && let Some(scheduled) = crate::schedule::from_words(app, &request).await
+    {
+        let built = plan::said_plan(&request, &scheduled?, new_id(), now_iso());
+        return Ok(agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin));
+    }
     // A lesson: decided from the words alone, so its window opens at once (docs/lessons.md).
     if state.settings.get().abilities.lessons
         && let Some(topic) = lesson_topic(app, &request, origin)
@@ -815,6 +823,11 @@ pub fn stop_plan(app: &AppHandle, plan_id: &str) {
     let _ = agent.runtime.stop(plan_id, run_prefs(&state, plan_id).mode);
     // Nothing of a stopped request waits in the approval queue.
     crate::approvals::forget_scope(app, &format!("task:{plan_id}"));
+}
+
+/// The plan only says what was settled (a session saved for later).
+pub fn is_said(plan: &AgentPlan) -> bool {
+    plan::is_said(plan)
 }
 
 pub fn mark_wake(plan_id: &str) {
@@ -1325,13 +1338,13 @@ mod origin_tests {
         // Every plan `plan_request` stores carries the origin: an obvious one, a built-in plan, a screen task planned inline (no separate
         // planning call), a screen task or its needs-a-key note, a screen task as the fallback, and a planned one. So does the plan
         // `quick_plan` stores for an obvious part of a longer request.
-        // And `continue_task` (a task continued after the Kill Switch, the person's own).
-        assert_eq!(agent.matches("agent.runtime.insert_from(").count(), 8);
+        // And `continue_task` (a task continued after the Kill Switch, the person's own), a lesson, and a session saved for later.
+        assert_eq!(agent.matches("agent.runtime.insert_from(").count(), 10);
         for call in agent.split("agent.runtime.insert_from(").skip(1) {
             let args = call.split([';', '}']).next().unwrap_or_default();
             assert!(args.trim_end().ends_with("origin))") || args.trim_end().ends_with("origin)"), "a plan stored without its origin: {args}");
         }
-        assert_eq!(agent.matches("agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin)").count(), 3, "both of Obvious mode's plans and the built-in one, each with its origin");
+        assert_eq!(agent.matches("agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin)").count(), 4, "both of Obvious mode's plans, the built-in one and a session saved for later, each with its origin");
         assert!(!agent.contains("agent.runtime.insert("), "no plan is stored without its origin");
         assert_eq!(agent.matches("origin }").count(), 2, "the dictated context and the remote planner both ask with the origin");
         assert!(agent.contains("plan::build_plan_from(origin,"));

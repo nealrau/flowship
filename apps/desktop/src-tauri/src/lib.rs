@@ -41,6 +41,7 @@ mod perception_test;
 mod platform;
 mod ready;
 mod refine;
+mod schedule;
 mod scribe;
 mod settings;
 mod speech;
@@ -215,6 +216,13 @@ pub fn run() {
             agent::ask::agent_ask_answer,
             agent::ask::agent_ask_seen,
             agent::ask::agent_ask_now,
+            schedule::schedule_list,
+            schedule::schedule_read,
+            schedule::schedule_add,
+            schedule::schedule_set,
+            schedule::schedule_remove,
+            schedule::schedule_run,
+            schedule::schedule_lid,
             lesson::lesson_ready,
             lesson::lesson_start,
             lesson::lesson_ask,
@@ -420,6 +428,8 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     }
     // Everything up in the background, in order, with one "ready in N ms" line (ready.rs).
     ready::start(&handle);
+    // Scheduled sessions (docs/schedule.md): due ones run from now on.
+    schedule::start(&handle);
     start_maintenance(handle);
     Ok(())
 }

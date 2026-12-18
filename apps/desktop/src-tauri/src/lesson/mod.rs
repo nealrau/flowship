@@ -234,7 +234,7 @@ pub fn halt(app: &AppHandle, why: Halt) -> bool {
     drop(inner);
     if was {
         crate::voice::stop(app);
-            log::info!("lesson: stopped ({})", why.word());
+        log::info!("lesson: stopped ({})", why.word());
     }
     was
 }
@@ -398,7 +398,7 @@ fn turn(app: &AppHandle, request: Option<String>, played: Option<usize>) {
         let event = Event::TurnEnd { lesson_id: lesson.id.clone(), turn: number, ok: error.is_none(), error };
         tell(&app, lesson, event);
         drop(inner);
-        });
+    });
 }
 
 /// One line for the board.
@@ -545,7 +545,7 @@ pub fn lesson_mark(name: String, ms: f64) {
     }
     if name == "turnPlayed" {
         PLAYING.store(false, Ordering::SeqCst);
-        }
+    }
     log::info!("lesson: {name} {} ms", ms.round());
     if let Some(sink) = MARKS.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
         sink(&name, ms);
@@ -578,7 +578,8 @@ mod tests {
 
     #[test]
     fn the_model_hears_where_it_was_cut_off() {
-        let events = [op(0, json!({ "op": "title", "text": "T" })), op(1, json!({ "op": "say", "text": "One." })), op(2, json!({ "op": "write", "text": "w" })), op(3, json!({ "op": "say", "text": "Two." }))];
+        let events =
+            [op(0, json!({ "op": "title", "text": "T" })), op(1, json!({ "op": "say", "text": "One." })), op(2, json!({ "op": "write", "text": "w" })), op(3, json!({ "op": "say", "text": "Two." }))];
         assert_eq!(cut_at(&events, 2, true).as_deref(), Some("One."));
         assert_eq!(cut_at(&events, 3, false).as_deref(), Some("Two."), "it was still writing");
         assert_eq!(cut_at(&events, 3, true), None, "all of it was shown");

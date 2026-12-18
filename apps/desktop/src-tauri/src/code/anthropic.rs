@@ -502,10 +502,7 @@ pub fn search_not_enabled(error: &str) -> bool {
 fn server_call_waits(message: &Value) -> bool {
     let content = message.get("content").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     message["role"] == "assistant"
-        && content
-            .iter()
-            .filter(|b| kind(b) == "server_tool_use")
-            .any(|call| !content.iter().any(|b| kind(b).ends_with("_tool_result") && b.get("tool_use_id") == call.get("id")))
+        && content.iter().filter(|b| kind(b) == "server_tool_use").any(|call| !content.iter().any(|b| kind(b).ends_with("_tool_result") && b.get("tool_use_id") == call.get("id")))
 }
 
 /// The same blocks as tool results only: what is not a result goes at the end of the last one.
