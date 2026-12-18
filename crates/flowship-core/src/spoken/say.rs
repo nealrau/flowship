@@ -1484,6 +1484,25 @@ mod tests {
         assert_eq!(say_in_tone(line, super::super::Tone::Plain, false).text, line);
     }
 
+    /// How long a sentence takes, on the hard list: `cargo test --release -p flowship-core say_speed -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn say_speed() {
+        let list = include_str!("../../../../apps/desktop/src-tauri/examples/voice_roundtrip.tsv");
+        let lines: Vec<&str> = list.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split('\t').next()).collect();
+        let _ = say_for_model("The first reads the lexicon.");
+        let mut times: Vec<f64> = (0..20)
+            .flat_map(|_| lines.iter())
+            .map(|line| {
+                let started = std::time::Instant::now();
+                let _ = std::hint::black_box(say_for_model(std::hint::black_box(line)));
+                started.elapsed().as_secs_f64() * 1e6
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        println!("{} sentences: median {:.0} microseconds, 99th percentile {:.0}, slowest {:.0}", times.len(), times[times.len() / 2], times[times.len() * 99 / 100], times[times.len() - 1]);
+    }
+
     /// Nothing written may stop the voice: odd input comes out as something, without a panic.
     #[test]
     fn odd_text_is_survived() {
