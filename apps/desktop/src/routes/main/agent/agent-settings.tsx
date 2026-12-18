@@ -70,7 +70,6 @@ export function BehaviorPage() {
   const execution = settings?.agentExecution ?? 'watch';
   const permission = useAgentPermission();
   const executionLineId = useId();
-  const permissionLineId = useId();
   const paceLineId = useId();
   const pace = settings?.agentPace ?? 'fast';
   return (
@@ -97,22 +96,10 @@ export function BehaviorPage() {
           </p>
         </div>
         <Rule />
-        <div className="flex flex-col gap-2">
-          <PermissionPicker
-            permission={permission}
-            label={`When ${FLOW} pauses`}
-            describedBy={permissionLineId}
-            className="justify-between"
-            extra={
-              permission.mode === 'custom' ? (
-                <Button size="sm" variant="ghost" icon={<PixelIcon name="sliders" />} onClick={() => go('settings', { section: 'access', page: 'rules' })}>
-                  Edit rules
-                </Button>
-              ) : null
-            }
-          />
-          <PermissionLine mode={permission.mode} id={permissionLineId} />
-        </div>
+        <p className="text-[13px] leading-5 text-ink-muted">
+          <span className="text-ink">When {FLOW} asks first:</span> {PERMISSION_INFO[permission.mode].label}.{' '}
+          <LinkButton onClick={() => go('settings', { section: 'access', focus: true })}>Change</LinkButton>
+        </p>
         <Rule />
         <ConverseSwitches
           listen={settings?.agentListenDuringTasks ?? true}
@@ -123,21 +110,7 @@ export function BehaviorPage() {
         />
         <Rule />
         <ObviousSwitch on={settings?.obviousMode ?? true} ready={Boolean(settings)} onChange={(obviousMode) => void updateSettings({ obviousMode })} />
-      </Panel>
-      <Note icon="lock">In every mode: {HARD_LIMITS}</Note>
-    </SettingsPageBody>
-  );
-}
-
-/* ------------------------------------------------------------ Flow > The notch */
-
-/** Flow beside the pointer. The notch's taps on the trackpad live in General > Sound and feel, linked from here. */
-export function NotchPage() {
-  const { settings, updateSettings, go } = useMain();
-  const haptics = settings?.ghost?.haptics ?? true;
-  return (
-    <SettingsPageBody titleId={pageTitleId('notch')} title="The notch" description={`${FLOW} lives in the notch at the top of your screen. It listens, works and answers there.`}>
-      <Panel tone="quiet" className="px-4 py-4">
+        <Rule />
         <Switch
           checked={settings?.ghost?.companion ?? true}
           disabled={!settings}
@@ -146,24 +119,20 @@ export function NotchPage() {
           description={`While ${FLOW} listens, works or speaks, its mark sits beside your pointer with its short answers, and shows where it acts. It never takes a click.`}
         />
       </Panel>
-      <Note icon="notch">
-        {HAPTICS_LABEL} is {haptics ? 'on' : 'off'}: taps on the trackpad at the notch.{' '}
-        <LinkButton onClick={() => go('settings', { section: 'general', page: 'sound', focus: true })}>Change it in Sound and feel</LinkButton>
-      </Note>
     </SettingsPageBody>
   );
 }
 
-/* ------------------------------------------------------------ Flow > Models */
+/* ------------------------------------------------------------ Models and speed > In the cloud */
 
-/** The remote model switch, and where the models on this Mac are chosen (Dictation > Polish model, Performance). */
+/** The remote model switch. The models on this Mac have the page beside it. */
 export function ModelsPage() {
   const { go } = useMain();
   const [remote, setRemote] = useAgentRemoteModel();
   const key = useCodeKey(remote);
   const descriptionId = useId();
   return (
-    <SettingsPageBody titleId={pageTitleId('models')} title="Models">
+    <SettingsPageBody titleId={pageTitleId('models')} title="In the cloud">
       <Panel tone="quiet" className="flex flex-col gap-3 px-4 py-4">
         <Switch
           checked={remote}
@@ -196,23 +165,23 @@ export function ModelsPage() {
           <span>Without a remote model, Agent works with the models on this Mac.</span>
         </p>
         <p className="flex flex-wrap gap-x-4 gap-y-1 pl-7 text-[13px] leading-5 text-ink-muted">
-          <LinkButton onClick={() => go('settings', { section: 'dictation', page: 'polish', focus: true })}>Polish model</LinkButton>
-          <LinkButton onClick={() => go('settings', { section: 'performance', focus: true })}>Performance</LinkButton>
+          <LinkButton onClick={() => go('settings', { section: 'performance', page: 'polish', focus: true })}>On this device</LinkButton>
+          <LinkButton onClick={() => go('settings', { section: 'performance', focus: true })}>Speed and battery</LinkButton>
         </p>
       </Panel>
     </SettingsPageBody>
   );
 }
 
-/* ------------------------------------------------------------ Rules and access */
+/* ------------------------------------------------------------ Permissions and safety */
 
-/** The four permission modes, each in a line, and the mode in use. Flow > Behavior has the same picker. */
+/** The four permission modes, each in a line, and the mode in use. The one place it is set. */
 export function PermissionsPage() {
   const { go, settings, updateSettings } = useMain();
   const permission = useAgentPermission();
   const lineId = useId();
   return (
-    <SettingsPageBody titleId={pageTitleId('permissions')} title="Permissions" description={`How often ${FLOW} stops for your OK before a step.`}>
+    <SettingsPageBody titleId={pageTitleId('permissions')} title={`When ${FLOW} asks`} description={`How often ${FLOW} stops for your OK before a step.`}>
       <Panel tone="quiet" className="flex flex-col gap-3 px-4 py-4">
         <PermissionPicker permission={permission} label={`When ${FLOW} pauses`} describedBy={lineId} className="justify-between" />
         <PermissionLine mode={permission.mode} id={lineId} />

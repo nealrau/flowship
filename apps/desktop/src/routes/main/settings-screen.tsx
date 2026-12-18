@@ -26,7 +26,7 @@ import {
   UpdatesSection,
 } from './settings-sections';
 import { AbilitiesPage } from './agent/abilities';
-import { BehaviorPage, FlowMarker, FoldersPage, ModelsPage, NotchPage, PermissionsPage, RulesPage } from './agent/agent-settings';
+import { BehaviorPage, FlowMarker, FoldersPage, ModelsPage, PermissionsPage, RulesPage } from './agent/agent-settings';
 import { EmergencyPage } from './agent/emergency-settings';
 import { OtherAgentsMarker, OtherAgentsSection } from './agent/other-agents';
 import { VoiceSettings } from './agent/voice-settings';
@@ -60,7 +60,7 @@ function pageBody(section: SettingsSection, page: string): ReactNode {
       return <SpeechSection />;
     case 'dictation/cleanup':
       return <CleanupSection />;
-    case 'dictation/polish':
+    case 'performance/polish':
       return <PolishSection />;
     case 'dictation/bubble':
       return <BubbleSection />;
@@ -68,15 +68,13 @@ function pageBody(section: SettingsSection, page: string): ReactNode {
       return <BehaviorPage />;
     case 'flow/abilities':
       return <AbilitiesPage />;
-    case 'flow/notch':
-      return <NotchPage />;
     case 'flow/voice':
       return <VoiceSettings />;
     case 'flow/wake':
       return <WakeSettings />;
-    case 'flow/emergency':
+    case 'access/emergency':
       return <EmergencyPage />;
-    case 'flow/models':
+    case 'performance/models':
       return <ModelsPage />;
     case 'access/permissions':
       return <PermissionsPage />;
@@ -106,11 +104,11 @@ function pageBody(section: SettingsSection, page: string): ReactNode {
 }
 
 /** Pages that run on this Mac only, marked after the section's heading. */
-const LOCAL_PAGES = new Set(['dictation/speech', 'dictation/cleanup', 'dictation/polish', 'privacy/history', 'privacy/knows', 'performance/performance']);
+const LOCAL_PAGES = new Set(['dictation/speech', 'dictation/cleanup', 'performance/polish', 'privacy/history', 'privacy/knows', 'performance/performance']);
 
 /** Where the shown page runs, after the section's heading. */
 function pageMarker(section: SettingsSection, page: string, tab: string): ReactNode {
-  if (section === 'flow') return <FlowMarker page={page} />;
+  if (section === 'flow' || page === 'models') return <FlowMarker page={page} />;
   if (section === 'general' && page === 'account') return <AccountMarker />;
   if (section === 'access' && tab === 'other-agents') return <OtherAgentsMarker />;
   if (LOCAL_PAGES.has(`${section}/${page}`)) return <RunsWhere where="local" />;

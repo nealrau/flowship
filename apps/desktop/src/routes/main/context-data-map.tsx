@@ -135,7 +135,7 @@ export function KnowsSettingsPage() {
         <Button ref={button} size="sm" icon={<PixelIcon name="lock" />} onClick={() => setOpen(true)}>
           Where your data is
         </Button>
-        <LinkButton onClick={() => go('context', { focus: true })}>Open What Flow knows</LinkButton>
+        <LinkButton onClick={() => go('agent', { page: 'knows', focus: true })}>Open What Flow knows</LinkButton>
       </div>
       <DataMapDialog open={open} onOpenChange={setOpen} origin={button} />
     </SettingsPageBody>

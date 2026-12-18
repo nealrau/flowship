@@ -97,7 +97,7 @@ export function AbilitiesPage() {
   return (
     <div className="flex flex-col gap-4">
       <AbilityRows />
-      <CapabilityNote cloudProvider={cloud} onOpenSettings={() => go('settings', { section: 'flow', page: 'models', focus: true })} />
+      <CapabilityNote cloudProvider={cloud} onOpenSettings={() => go('settings', { section: 'performance', page: 'models', focus: true })} />
     </div>
   );
 }

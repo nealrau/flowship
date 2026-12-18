@@ -1,8 +1,8 @@
 /*
  * The main window's sidebar: the ship and the FlowShip wordmark, the command
- * menu trigger, the Scribe / Agent / Code switcher, the current mode's views
- * right under it (Scribe's in groups split by a rule), or, while Settings is
- * open, its seven sections. At the bottom: the streak, a reminder of the talk
+ * menu trigger, the Scribe / Agent / Code switcher, and the current mode's
+ * views right under it (Scribe's in groups split by a rule). While Settings is
+ * open: the way back, and its seven sections. At the bottom: the streak, a reminder of the talk
  * key (hidden on a short window), and Settings and Account side by side.
  */
 import type { MouseEvent } from 'react';
@@ -141,6 +141,9 @@ export function Sidebar({
         <Keys keys={[key(apple ? 'command' : 'ctrl'), key('k')]} size="sm" />
       </button>
 
+      {inSettings ? (
+        <NavItem href={hrefFor({ view: backView })} label={`Back to ${VIEWS[backView].label}`} icon="chevron-left" compact active={false} onActivate={() => onNavigate(backView)} />
+      ) : (
       <div
         className="shrink-0"
         onClickCapture={(event) => {
@@ -150,6 +153,7 @@ export function Sidebar({
       >
         <ModeSwitcher size="sm" fill idPrefix={MODE_ID_PREFIX} value={mode} onValueChange={onModeChange} aria-label="Mode" />
       </div>
+      )}
 
       {inSettings ? (
         <div className="flex flex-col">
@@ -216,9 +220,7 @@ export function Sidebar({
             <span>to talk in any app.</span>
           </p>
         )}
-        {inSettings ? (
-          <NavItem href={hrefFor({ view: backView })} label={`Back to ${VIEWS[backView].label}`} icon="chevron-left" active={false} onActivate={() => onNavigate(backView)} />
-        ) : (
+        {!inSettings && (
           // Settings and Account side by side, so the bottom of the sidebar stays one row.
           <ul aria-label="Settings and account" className="grid grid-cols-2 gap-1">
             <li className="min-w-0">

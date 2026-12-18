@@ -9,6 +9,7 @@ import { fuzzyMatch } from '@ui/components/fuzzy';
 import screenSource from './settings-screen.tsx?raw';
 import {
   LEGACY_SETTINGS,
+  MOVED_PAGES,
   SCRIBE_GROUPS,
   SCRIBE_VIEWS,
   SECTION_PAGES,
@@ -45,7 +46,7 @@ const OLD: OldSection[] = [
   { id: 'cleanup', label: 'Cleanup', command: 'Cleanup settings', keywords: 'filler words backtrack spoken formatting learn corrections', now: 'dictation/cleanup' },
   { id: 'language', label: 'Language', command: 'Language settings', keywords: 'english spanish locale', now: 'dictation/speech' },
   { id: 'speech', label: 'Speech engine and models', command: 'Speech engine and models', keywords: 'sounder parakeet whisper apple speech download model engine', now: 'dictation/speech' },
-  { id: 'polish', label: 'Polish model', command: 'Polish model', keywords: 'helm tiller language model apple intelligence foundation', now: 'dictation/polish' },
+  { id: 'polish', label: 'Polish model', command: 'Polish model', keywords: 'helm tiller language model apple intelligence foundation', now: 'performance/polish' },
   { id: 'performance', label: 'Performance', command: 'Performance: quality, balanced, or battery', keywords: 'battery quality balanced speed memory laptop older low power device model size download', now: 'performance/performance' },
   { id: 'history', label: 'History', command: 'History retention', keywords: 'retention keep delete days', now: 'privacy/history' },
   { id: 'appearance', label: 'Appearance and startup', command: 'Theme and launch at login', keywords: 'theme dark light launch at login', now: 'general/appearance' },
@@ -89,7 +90,7 @@ const OLD_PAGES_NOW: Record<string, string> = {
   'agent/voice': 'flow/voice',
   'agent/wake': 'flow/wake',
   'agent/folders': 'access/folders',
-  'agent/remote': 'flow/models',
+  'agent/remote': 'performance/models',
   'other-agents/connection': 'access/other-agents',
   'other-agents/apps': 'access/apps',
   'other-agents/connect': 'access/connect',
@@ -108,15 +109,15 @@ const commandWords = (at: string) => {
 
 describe('the settings sections', () => {
   it('are seven, in this order, each with its pages', () => {
-    expect(SETTINGS_SECTIONS.map((s) => s.label)).toEqual(['General', 'Dictation', 'Flow', 'Rules and access', 'Privacy and data', 'Performance', 'About']);
+    expect(SETTINGS_SECTIONS.map((s) => s.label)).toEqual(['General', 'Dictation', 'Flow', 'Permissions and safety', 'Privacy and data', 'Models and speed', 'About']);
     const tabs = (s: SettingsSection) => sectionTabs(s).map((p) => p.label);
     // Short tab words for General so its five pages fit one row; the full names stay in the command menu and the sidebar.
-    expect(tabs('general')).toEqual(['Account', 'Keyboard', 'Sound and feel', 'Appearance', 'Updates']);
-    expect(tabs('dictation')).toEqual(['Speech engine and language', 'Cleanup', 'Polish model', 'Speech bubble']);
-    expect(tabs('flow')).toEqual(['Behavior', 'Abilities', 'The notch', 'Voice', 'Wake word', 'Emergency stop', 'Models']);
-    expect(tabs('access')).toEqual(['Permissions', 'Mac access', 'Custom rules', 'Folders', 'Other agents']);
+    expect(tabs('general')).toEqual(['Account', 'Appearance', 'Keyboard', 'Sound and feel', 'Updates']);
+    expect(tabs('dictation')).toEqual(['Speech', 'Cleanup', 'Speech bubble']);
+    expect(tabs('flow')).toEqual(['Behavior', 'Abilities', 'Voice', 'Wake word']);
+    expect(tabs('access')).toEqual(['When Flow asks', 'Emergency stop', 'Mac access', 'Folders', 'Other agents']);
     expect(tabs('privacy')).toEqual(['Privacy', 'History', 'What Flow knows']);
-    expect(tabs('performance')).toHaveLength(1);
+    expect(tabs('performance')).toEqual(['Speed and battery', 'On this device', 'In the cloud']);
     expect(tabs('about')).toHaveLength(1);
   });
 
@@ -132,6 +133,7 @@ describe('the settings sections', () => {
     // A sub-page keeps its parent's tab selected.
     expect(settingsTab('access', 'apps')).toBe('other-agents');
     expect(settingsTab('access', 'connect')).toBe('other-agents');
+    expect(settingsTab('access', 'rules')).toBe('permissions');
     expect(settingsTab('flow', 'nope')).toBe('behavior');
   });
 
@@ -215,17 +217,32 @@ describe('the command menu', () => {
       items.some((c) => `${c.section}/${c.page}` === at && (fuzzyMatch(query, c.label) || fuzzyMatch(query, c.keywords)));
     expect(finds('keyboard settings', 'general/keyboard')).toBe(true);
     expect(finds('ninja', 'flow/behavior')).toBe(true);
-    expect(finds('remote model', 'flow/models')).toBe(true);
+    expect(finds('remote model', 'performance/models')).toBe(true);
     expect(finds('connect an app', 'access/connect')).toBe(true);
     expect(finds('retention', 'privacy/history')).toBe(true);
     expect(finds('feel the notch', 'general/sound')).toBe(true);
   });
 });
 
+describe('what moved in 0.3', () => {
+  it('still lands from its old address', () => {
+    expect(where('/app/settings/dictation/polish')).toBe('performance/polish');
+    expect(where('/app/settings/flow/notch')).toBe('flow/behavior');
+    expect(where('/app/settings/flow/models')).toBe('performance/models');
+    for (const at of Object.values(MOVED_PAGES)) {
+      const [section, page] = at.split('/') as [SettingsSection, string];
+      expect(SECTION_PAGES[section].map((p) => p.id), at).toContain(page);
+    }
+    // One home each: What Flow knows under Agent, What Flow can do under Abilities.
+    expect(parseLocation('/app/what-flow-knows')).toEqual({ view: 'agent', page: 'knows' });
+    expect(parseLocation('/app/agent/about')).toEqual({ view: 'settings', section: 'flow', page: 'abilities' });
+  });
+});
+
 describe('the sidebar', () => {
   it('lists every Scribe view once, in groups', () => {
     expect(SCRIBE_GROUPS.flat()).toEqual(SCRIBE_VIEWS);
-    expect(new Set(SCRIBE_VIEWS)).toEqual(new Set(['home', 'history', 'dictionary', 'snippets', 'smart', 'context']));
+    expect(new Set(SCRIBE_VIEWS)).toEqual(new Set(['home', 'history', 'dictionary', 'snippets', 'smart']));
     expect(SCRIBE_GROUPS.every((g) => g.length > 0)).toBe(true);
   });
 });

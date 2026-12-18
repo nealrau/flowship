@@ -10,7 +10,7 @@ import type { FlowMode } from '@ui/components/pixel';
 import { isNative } from '@/bridge';
 import { brand } from './brand';
 
-export type ScribeView = 'home' | 'history' | 'dictionary' | 'snippets' | 'smart' | 'context';
+export type ScribeView = 'home' | 'history' | 'dictionary' | 'snippets' | 'smart';
 export type View = ScribeView | 'settings' | 'agent' | 'code';
 
 export interface ViewInfo {
@@ -26,7 +26,6 @@ export const VIEWS: Record<View, ViewInfo> = {
   dictionary: { label: 'Dictionary', icon: 'dictionary', path: 'dictionary' },
   snippets: { label: 'Snippets', icon: 'snippet', path: 'snippets' },
   smart: { label: 'Smart mode', icon: 'bolt', path: 'smart-mode' },
-  context: { label: 'What Flow knows', icon: 'context', path: 'what-flow-knows' },
   settings: { label: 'Settings', icon: 'settings', path: 'settings' },
   agent: { label: 'Agent', icon: 'agent', path: 'agent' },
   code: { label: 'Code', icon: 'code', path: 'code' },
@@ -39,7 +38,7 @@ export const VIEWS: Record<View, ViewInfo> = {
 export const SCRIBE_GROUPS: readonly (readonly ScribeView[])[] = [
   ['home', 'history'],
   ['dictionary', 'snippets'],
-  ['smart', 'context'],
+  ['smart'],
 ];
 
 export const SCRIBE_VIEWS: readonly ScribeView[] = SCRIBE_GROUPS.flat();
@@ -75,7 +74,6 @@ export const VIEW_PAGES: Partial<Record<View, readonly PageInfo[]>> = {
     { id: 'scheduled', label: 'Scheduled', icon: 'clock', keywords: 'schedule later every day cloud lid closed overnight' },
     { id: 'activity', label: 'Activity', icon: 'history', keywords: 'action log undo' },
     { id: 'knows', label: 'What Flow knows', icon: 'context', keywords: 'names contacts apps sites folders context learn' },
-    { id: 'about', label: 'What Flow can do', icon: 'chip', keywords: 'capabilities remote model' },
   ],
   code: [
     { id: 'task', label: 'Task', icon: 'edit', keywords: 'say type task card' },
@@ -121,9 +119,9 @@ export const SETTINGS_SECTIONS: readonly SectionInfo[] = [
   // "ninja" stays a hidden keyword here and in the Flow pages (alias): Ghost
   // mode was called Ninja before, and a search for the old name still finds it.
   { id: 'flow', label: 'Flow', icon: 'agent', keywords: 'agent assistant watch ghost ninja background cursor' },
-  { id: 'access', label: 'Rules and access', icon: 'shield', keywords: 'permissions allow ask' },
+  { id: 'access', label: 'Permissions and safety', icon: 'shield', keywords: 'rules and access permissions allow ask' },
   { id: 'privacy', label: 'Privacy and data', icon: 'lock', keywords: 'data private' },
-  { id: 'performance', label: 'Performance', icon: 'power', keywords: 'battery quality balanced speed memory laptop older low power device model size download' },
+  { id: 'performance', label: 'Models and speed', icon: 'chip', keywords: 'battery quality balanced speed memory laptop older low power device model size download' },
   { id: 'about', label: 'About', icon: 'info', keywords: 'version license github source' },
 ];
 
@@ -144,30 +142,27 @@ export interface SettingsPageInfo extends PageInfo {
 export const SECTION_PAGES: Record<SettingsSection, readonly SettingsPageInfo[]> = {
   general: [
     { id: 'account', label: 'Account', icon: 'user', command: 'Account and plan: Free or Premium', keywords: 'account and plan premium free plan subscription sign in google billing pay' },
+    { id: 'appearance', label: 'Appearance', icon: 'sun', command: 'Theme and launch at login', keywords: 'appearance and startup theme dark light launch at login name' },
     { id: 'keyboard', label: 'Keyboard', icon: 'keyboard', command: 'Keyboard settings', keywords: 'push to talk fn hotkey shortcut hands-free double tap' },
     { id: 'sound', label: 'Sound and feel', icon: 'sound-on', command: 'Sound and feel', keywords: 'volume sounds audio haptics trackpad tap feel the notch' },
-    { id: 'appearance', label: 'Appearance', icon: 'sun', command: 'Theme and launch at login', keywords: 'appearance and startup theme dark light launch at login name' },
     { id: 'updates', label: 'Updates', icon: 'download', command: 'Updates and channel', keywords: 'version channel stable dev check' },
   ],
   dictation: [
-    { id: 'speech', label: 'Speech engine and language', icon: 'waveform', command: 'Speech engine, models and language', keywords: 'sounder parakeet whisper apple speech download model engine live transcript language english spanish locale' },
+    { id: 'speech', label: 'Speech', icon: 'waveform', command: 'Speech engine, models and language', keywords: 'speech engine and language sounder parakeet whisper apple speech download model engine live transcript language english spanish locale' },
     { id: 'cleanup', label: 'Cleanup', icon: 'polish', command: 'Cleanup settings', keywords: 'filler words backtrack spoken formatting learn corrections' },
-    { id: 'polish', label: 'Polish model', icon: 'chip', command: 'Polish model', keywords: 'helm tiller language model apple intelligence foundation' },
     { id: 'bubble', label: 'Speech bubble', icon: 'bubble', command: 'Speech bubble settings', keywords: 'overlay pill indicator' },
   ],
   flow: [
-    { id: 'behavior', label: 'Behavior', icon: 'mode-watch', command: 'Flow: watch or ghost, and when it pauses', keywords: 'permissions execution watch ghost ninja when flow pauses manual auto rogue custom listen during tasks spoken progress obvious mode' },
+    { id: 'behavior', label: 'Behavior', icon: 'mode-watch', command: 'Flow: watch or ghost, and when it pauses', keywords: 'permissions execution watch ghost ninja when flow pauses manual auto rogue custom listen during tasks spoken progress obvious mode the notch pointer companion beside the pointer haptics' },
     { id: 'abilities', label: 'Abilities', icon: 'bolt', command: 'Flow: abilities', keywords: 'capabilities what flow can do buddies helpers' },
-    { id: 'notch', label: 'The notch', icon: 'notch', command: 'Flow: the notch', keywords: 'pointer companion beside the pointer haptics' },
     { id: 'voice', label: 'Voice', icon: 'sound-on', command: 'Flow: voice', keywords: 'spoken replies voices pace pitch expressiveness volume preview download' },
     { id: 'wake', label: 'Wake word', icon: 'mic', command: 'Flow: wake word', keywords: 'hey flow trigger dictate call agent code ghost ninja' },
-    { id: 'emergency', label: 'Emergency stop', icon: 'stop', command: 'Emergency stop: stop everything from the keyboard', keywords: 'panic abort cancel halt shortcut key taps right command stop everything' },
-    { id: 'models', label: 'Models', icon: 'chip', command: 'Flow: models', keywords: 'remote model leaves your mac provider key cloud on device local' },
   ],
   access: [
-    { id: 'permissions', label: 'Permissions', icon: 'shield', command: 'Permissions: manual, auto, rogue or custom', keywords: 'manual auto rogue custom when flow pauses hard limits' },
+    { id: 'permissions', label: 'When Flow asks', icon: 'shield', command: 'Permissions: manual, auto, rogue or custom', keywords: 'manual auto rogue custom when flow pauses hard limits' },
+    { id: 'emergency', label: 'Emergency stop', icon: 'stop', command: 'Emergency stop: stop everything from the keyboard', keywords: 'panic abort cancel halt shortcut key taps right command stop everything' },
     { id: 'mac', label: 'Mac access', icon: 'lock', command: 'Mac access: what macOS allows', keywords: 'accessibility screen recording microphone automation network proxy offline exam kiosk lockdown full screen managed diagnostics fix' },
-    { id: 'rules', label: 'Custom rules', icon: 'mode-custom', command: 'Custom rules', keywords: 'ask allow trusted folders sites tools' },
+    { id: 'rules', label: 'Custom rules', icon: 'mode-custom', under: 'permissions', command: 'Custom rules', keywords: 'ask allow trusted folders sites tools' },
     { id: 'folders', label: 'Folders', icon: 'folder', command: 'Approved folders', keywords: 'approved folders files' },
     { id: 'other-agents', label: 'Other agents', icon: 'link', command: 'Other agents: Claude Code, Codex, MCP', keywords: 'mcp claude code codex claude desktop plugin computer use clients connect switch on off permission pauses connection' },
     { id: 'apps', label: 'Apps that asked', icon: 'app-window', under: 'other-agents', command: 'Other agents: Apps that asked', keywords: 'mcp clients allow deny forget' },
@@ -178,7 +173,11 @@ export const SECTION_PAGES: Record<SettingsSection, readonly SettingsPageInfo[]>
     { id: 'history', label: 'History', icon: 'history', command: 'History retention', keywords: 'retention keep delete days streak' },
     { id: 'knows', label: 'What Flow knows', icon: 'context', command: 'What Flow knows: where your data is', keywords: 'names contacts apps sites folders context learn data map cloud names' },
   ],
-  performance: [{ id: 'performance', label: 'Performance', icon: 'power', command: 'Performance: quality, balanced, or battery' }],
+  performance: [
+    { id: 'performance', label: 'Speed and battery', icon: 'power', command: 'Performance: quality, balanced, or battery', keywords: 'performance' },
+    { id: 'polish', label: 'On this device', icon: 'chip', command: 'Polish model', keywords: 'polish model local helm tiller language model apple intelligence foundation' },
+    { id: 'models', label: 'In the cloud', icon: 'runs-cloud', command: 'Cloud model for Flow', keywords: 'remote model leaves your mac provider key cloud on device local' },
+  ],
   about: [{ id: 'about', label: 'About', icon: 'info', command: `About ${brand.name}` }],
 };
 
@@ -215,6 +214,17 @@ export const pageTitleId = (page: string) => `settings-page-${page}-title`;
  * bookmark in the browser preview, or a native deep link lands on the page
  * that holds the same settings.
  */
+/**
+ * Pages that moved between the sections of today, so their addresses from
+ * 0.2.x still land.
+ */
+export const MOVED_PAGES: Readonly<Record<string, string>> = {
+  'dictation/polish': 'performance/polish',
+  'flow/notch': 'flow/behavior',
+  'flow/models': 'performance/models',
+  'flow/emergency': 'access/emergency',
+};
+
 export const LEGACY_SETTINGS: Readonly<Record<string, { section: SettingsSection; page: string; pages?: Readonly<Record<string, string>> }>> = {
   keyboard: { section: 'general', page: 'keyboard' },
   sound: { section: 'general', page: 'sound' },
@@ -225,13 +235,13 @@ export const LEGACY_SETTINGS: Readonly<Record<string, { section: SettingsSection
   cleanup: { section: 'dictation', page: 'cleanup' },
   language: { section: 'dictation', page: 'speech' },
   speech: { section: 'dictation', page: 'speech' },
-  polish: { section: 'dictation', page: 'polish' },
+  polish: { section: 'performance', page: 'polish' },
   history: { section: 'privacy', page: 'history' },
   agent: {
     section: 'flow',
     page: 'behavior',
     // Permissions held how a plan runs, when Flow pauses, listening and the pointer: Flow > Behavior now.
-    pages: { permissions: 'flow/behavior', rules: 'access/rules', voice: 'flow/voice', wake: 'flow/wake', folders: 'access/folders', remote: 'flow/models' },
+    pages: { permissions: 'flow/behavior', rules: 'access/rules', voice: 'flow/voice', wake: 'flow/wake', folders: 'access/folders', remote: 'performance/models' },
   },
   'other-agents': {
     section: 'access',
@@ -243,6 +253,11 @@ export const LEGACY_SETTINGS: Readonly<Record<string, { section: SettingsSection
 /** Reads `/settings/<first>/<second>`: a section of today, or an address from before. */
 function parseSettings(first: string | undefined, second: string | undefined): Pick<Location, 'section' | 'page'> {
   if (!first) return {};
+  const now = second ? MOVED_PAGES[`${first}/${second}`] : undefined;
+  if (now) {
+    const [section, page] = now.split('/') as [SettingsSection, string];
+    return { section, page };
+  }
   if (SECTION_IDS.has(first)) {
     const section = first as SettingsSection;
     return { section, page: knownPage(sectionPages(section), second) };
@@ -314,8 +329,11 @@ export function parseLocation(route: string): Location {
       return { view: 'smart', page: knownPage(pagesOf('smart'), second) };
     case 'what-flow-knows':
     case 'context':
-      return { view: 'context' };
+      // One home for it, under Agent; the old address still lands.
+      return { view: 'agent', page: 'knows' };
     case 'agent':
+      // "What Flow can do" is Settings, Flow, Abilities now.
+      if (second === 'about') return { view: 'settings', section: 'flow', page: 'abilities' };
       return { view: 'agent', page: knownPage(pagesOf('agent'), second) };
     case 'code':
       return { view: 'code', page: knownPage(pagesOf('code'), second) };

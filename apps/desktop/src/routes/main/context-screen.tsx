@@ -556,16 +556,6 @@ export function ContextPage() {
   );
 }
 
-export function ContextScreen() {
-  return (
-    <Screen>
-      <div data-page-root>
-        <ContextPage />
-      </div>
-    </Screen>
-  );
-}
-
 /** Home's one-time question: shown until the user allows learning or says Not now. */
 export function LearnNudge() {
   const { settings, updateSettings, go } = useMain();
@@ -585,7 +575,7 @@ export function LearnNudge() {
           <Button
             size="sm"
             variant="primary"
-            onClick={() => go("context", { focus: true })}
+            onClick={() => go("agent", { page: "knows", focus: true })}
           >
             Choose what Flow learns
           </Button>
