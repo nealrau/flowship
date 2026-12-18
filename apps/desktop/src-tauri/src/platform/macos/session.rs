@@ -22,7 +22,6 @@ use block2::RcBlock;
 use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
-use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
 use core_foundation::url::CFURL;
 use flowship_core::restricted::{FrontApp, Presentation, Signed};
@@ -147,23 +146,10 @@ unsafe extern "C" {
     fn CGSessionCopyCurrentDictionary() -> core_foundation::dictionary::CFDictionaryRef;
 }
 
-/// Secure Event Input is on (a password field somewhere), and the app that turned it on when the session's
-/// dictionary names one.
+/// Secure Event Input is on (a password field somewhere). Apple documents no way to ask which app turned it on.
 pub(crate) fn secure_input() -> (bool, Option<String>) {
     // SAFETY: a plain query without arguments.
-    if unsafe { ffi::IsSecureEventInputEnabled() } == 0 {
-        return (false, None);
-    }
-    // SAFETY: a dictionary we own (create rule), or null outside a GUI session.
-    let raw = unsafe { CGSessionCopyCurrentDictionary() };
-    if raw.is_null() {
-        return (true, None);
-    }
-    // SAFETY: `raw` is a live CFDictionary we own; wrapping takes that ownership.
-    let dict: CFDictionary<CFString, core_foundation::base::CFType> = unsafe { CFDictionary::wrap_under_create_rule(raw) };
-    let pid = dict.find(CFString::new("kCGSSessionSecureInputPID")).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i32());
-    let name = pid.and_then(|pid| autoreleasepool(|_| objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid).and_then(|a| a.localizedName()).map(|n| n.to_string())));
-    (true, name)
+    (unsafe { ffi::IsSecureEventInputEnabled() } != 0, None)
 }
 
 /// This session is the one on the screen, and the screen is locked: (active, locked).
