@@ -67,4 +67,4 @@ A cloud answer is checked before it is used (`faithful.rs`): it must keep every 
 
 ## The output gate
 
-Every dictation and every prompt passes one last step before it is typed (`gate.rs`): it removes the delimiters FlowShip's own model prompts use (`<transcript>`, `<guide>`, `<selection>`), the tags of the old XML layout, chat-template tokens such as `<|im_start|>`, a model's `<think>` block, and a tag cut in half at either end. It matches only those exact forms, so nothing you said, such as "less than start" or a `<div>` in code, is ever removed.
+Every dictation and every prompt passes one last step before it is typed (`gate.rs`): it removes the delimiters FlowShip puts in its prompts to a model (`<transcript>`, `<guide>`, `<selection>`), the tags of the old XML layout, chat-template tokens such as `<|im_start|>`, a model's `<think>` block, and a tag cut in half at either end. It matches only those exact forms, so nothing you said, such as "less than start" or a `<div>` in code, is ever removed.
