@@ -693,7 +693,7 @@ fn split_bill(rest: &[String]) -> Option<String> {
     };
     let (people, n) = number(rest, 0)?;
     let rest = &rest[n..];
-    let rest = after(rest, &["ways", "way", "people", "of us", "friends"]).or_else(|| if between { Some(rest) } else { None })?;
+    let rest = after(rest, &["ways", "way", "people", "of us", "friends"]).or(if between { Some(rest) } else { None })?;
     if people.fract() != 0.0 || !(2.0..=100.0).contains(&people) {
         return None;
     }
@@ -805,7 +805,7 @@ fn units(words: &[String], rest: &[String], money_said: bool) -> Option<String> 
         return convert(from, to);
     }
     let rest = after(rest, &["convert", "change"]).unwrap_or(rest);
-    let cut = rest.iter().enumerate().skip(1).filter(|(i, w)| matches!(w.as_str(), "to" | "in" | "into") && *i + 1 < rest.len()).map(|(i, _)| i).last()?;
+    let cut = rest.iter().enumerate().skip(1).filter(|(i, w)| matches!(w.as_str(), "to" | "in" | "into") && *i + 1 < rest.len()).map(|(i, _)| i).next_back()?;
     let (from, to) = (&rest[..cut], &rest[cut + 1..]);
     if let Some(to_f) = degrees(to) {
         let minus = after(from, &["minus", "negative", "-"]);

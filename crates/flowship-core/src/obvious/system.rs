@@ -223,7 +223,7 @@ fn when(words: &[String]) -> Option<When> {
             [u] if matches!(u.as_str(), "week" | "weeks") && n.fract() == 0.0 => return Some(When::At(Some(Day::Offset(n as i64 * 7)), None)),
             _ => return None,
         };
-        return (minutes >= 1.0 && minutes <= 60.0 * 24.0 * 30.0 && minutes.fract() == 0.0).then_some(When::In(minutes as i64));
+        return ((1.0..=60.0 * 24.0 * 30.0).contains(&minutes) && minutes.fract() == 0.0).then_some(When::In(minutes as i64));
     }
     if words[0] == "at" {
         // "At 5", "at 5 tomorrow", "at 5 pm on friday".

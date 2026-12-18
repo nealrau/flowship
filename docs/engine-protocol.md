@@ -341,6 +341,24 @@ Applies a spoken instruction to selected text ("make this more formal", "transla
 
 Result: `{ text, latencyMs }` where `text` is only the replacement. Errors as for `llm.polish` (without the input-overlap check). The model worker adds `cut_off`: the answer ran out of room before it was finished. Nothing is returned, and the app leaves the selection as it was and says why. For `llm.polish` the same case is `too_long`, and the app types the Light cleanup with a note.
 
+### llm.write
+
+Only the model worker (`crates/flowship-llm`) has it: Obvious mode's short writing.
+
+| Param | Type | Default | Meaning |
+|---|---|---|---|
+| `request` | string | required | What to write, or the text to translate, title or summarize |
+| `task` | string | `write` | `write`, `translate`, `title`, `summary` |
+| `place` | string | none | `email` (greeting and sign-off) or `chat` (no sign-off) |
+| `to` | string | none | Whom it is to, in the person's words |
+| `recipient` | string | none | The reader's name, when the field named one |
+| `sender` | string | none | The first name for a sign-off |
+| `language` | string | none | Required for `translate` |
+| `items` | bool | `false` | Several items or a poem: no greeting or sign-off |
+| `stream` | bool | `false` | Also send `{"id", "piece"}` as the answer is written (any `llm.*` method) |
+
+Result: `{ text, latencyMs }`. `invalid_output` when a blank to fill in, or a day the request does not say, is left after a second try; `cut_off` as for `llm.edit`.
+
 ### llm.plan
 
 Turns a spoken request into a plan of tool calls with guided generation. The engine never runs tools; Rust shows the plan, asks for approval where needed, and executes it.

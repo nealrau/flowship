@@ -106,6 +106,11 @@ pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), PlatformError> {
     write_text(text, false)
 }
 
+/// Undo for text Flow wrote: Obvious mode does not write on Windows yet.
+pub(crate) fn take_out_text(_pid: i32, _text: &str, _before: &str) -> bool {
+    false
+}
+
 /* -------------------------------------------------------------- the paste */
 
 fn paste(text: &str) -> Result<(), PlatformError> {

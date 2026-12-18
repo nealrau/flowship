@@ -33,6 +33,8 @@ pub fn step_app(tool: &str, args: &Args, vars: &Vars) -> Option<String> {
         "open.url" | "handoff.install" => vars.get("default_browser").cloned(),
         "open.settings" => Some(if cfg!(target_os = "windows") { "Settings" } else { "System Settings" }.to_string()),
         "music.play" | "music.control" => Some("Music".to_string()),
+        "note.add" => Some("Notes".to_string()),
+        "reminder.add" => Some("Reminders".to_string()),
         _ => arg("app"),
     }
 }
@@ -142,6 +144,8 @@ pub struct Hooks {
     pub front_wait: Duration,
     /// Runs `screen.task` steps; None in tests that do not need it.
     pub task: Option<TaskHook>,
+    /// Runs `text.write` steps (Obvious mode's writing); None in tests that do not need it.
+    pub write: Option<super::write::WriteHook>,
     /// A heard run does nothing while the person is away (L13 d).
     pub present: Present,
 }
@@ -246,8 +250,12 @@ impl Runtime {
                 const NOTE: &str = "I skipped a step I'm never allowed to do.";
                 let blocked = steps.iter().any(|s| s.verdict == Some(VerdictKind::Block));
                 let room = if blocked { REPLY_CHARS - NOTE.len() - 1 } else { REPLY_CHARS };
-                let last = steps.iter().rev().find(|s| s.status == StepStatus::Done).and_then(|s| s.result.as_deref());
-                let outcome = last.map(|r| flowship_core::spoken::one_breath(r, room)).unwrap_or_else(|| "All done.".into());
+                let at = steps.iter().rposition(|s| s.status == StepStatus::Done);
+                // An answer worked out before the last step is said too: it is what was asked for.
+                let answers = steps.iter().take(at.unwrap_or(0)).filter(|s| s.status == StepStatus::Done && s.tool == "answer.compute").filter_map(|s| s.result.clone());
+                let last: Vec<String> = answers.chain(at.and_then(|at| steps[at].result.clone())).collect();
+                let last = (!last.is_empty()).then(|| last.join(" "));
+                let outcome = last.as_deref().map(|r| flowship_core::spoken::one_breath(r, room)).unwrap_or_else(|| "All done.".into());
                 if blocked { format!("{outcome} {NOTE}") } else { outcome }
             }
         };
@@ -561,6 +569,14 @@ impl Runtime {
             self.finish(entry, i, outcome);
             return ok;
         }
+        if tool == "text.write"
+            && let Some(write) = self.hooks.write.clone()
+        {
+            let outcome = write(super::write::WriteRequest { args, stop: slot.stop.clone() }).await;
+            let ok = outcome.ok;
+            self.finish(entry, i, outcome);
+            return ok;
+        }
         let vars = entry.vars.clone();
         let host = self.host.clone();
         let files = self.files.clone();
@@ -683,6 +699,7 @@ pub mod tests {
             say: Arc::new(move |_plan: &str, text: &str| said_sink.lock().unwrap().push(text.to_string())),
             front_wait: Duration::ZERO,
             task,
+            write: None,
             present,
         };
         let sandbox = Sandbox::new();

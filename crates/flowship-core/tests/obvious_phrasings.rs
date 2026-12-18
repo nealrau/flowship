@@ -556,6 +556,27 @@ fn the_reader_is_named_only_when_the_field_says_so() {
     assert_eq!(who(AppKind::Notes, "Ashlee Kim", "To: Ashlee Kim"), None);
 }
 
+/// Said after the wake word, each is still the same request: the wake word's
+/// own cleaning neither changes it nor takes it for coding work.
+#[test]
+fn obvious_requests_come_through_the_wake_word() {
+    use flowship_core::wake::{clean_request, find_wake};
+    let mut problems = Vec::new();
+    let said = WRITES.iter().map(|w| w.0).chain(SELECTED.iter().map(|s| s.0)).chain(ANSWERS.iter().map(|a| a.0)).chain(REMINDERS.iter().map(|r| r.0));
+    for said in said {
+        let Some(wake) = find_wake(&format!("Hey Flow, {said}"), "Hey Flow") else {
+            problems.push(format!("{said}: no wake word found"));
+            continue;
+        };
+        let (request, code) = clean_request(&wake.request, &[], None);
+        let tool = |text: &str| see(text).map(|q| q.step().tool);
+        if code || tool(&request).is_none() || tool(&request) != tool(said) {
+            problems.push(format!("{said}: became {request:?}, code {code}, {:?}", see(&request)));
+        }
+    }
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+}
+
 #[test]
 fn an_emoji_the_model_adds_is_taken_out() {
     assert_eq!(flowship_core::obvious::write::without_new_emoji("That would be great! \u{1F60A}", "that would be great"), "That would be great!");
