@@ -115,12 +115,11 @@ pub fn run() {
     let builder = tauri::Builder::default()
         // Must be first: a second launch focuses the running app instead.
         // `--notch <state>` or `--companion <what>` on a second launch shows that state (notch.rs, companion.rs), and
-        // `--fade-test-run` runs the fade test (fade_test.rs), `--draw-demo` shows Flow's sample drawings (agent/draw.rs); any other launch opens the window.
+        // `--fade-test-run` runs the fade test (fade_test.rs); any other launch opens the window.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if !notch::demo_from_args(app, &args)
                 && !companion::demo_from_args(app, &args)
                 && !fade_test::start_from_args(app, &args, false)
-                && !agent::draw::demo_from_args(app, &args)
                 && !perception_test::start_from_args(app, &args, false)
                 && !motion_test::start_from_args(app, &args, false)
                 && !audio_check::start_from_args(app, &args)
@@ -216,9 +215,14 @@ pub fn run() {
             agent::ask::agent_ask_answer,
             agent::ask::agent_ask_seen,
             agent::ask::agent_ask_now,
-            agent::draw::agent_drawings_clear,
-            agent::draw::agent_drawings_remove,
-            agent::draw::agent_drawings_now,
+            lesson::lesson_ready,
+            lesson::lesson_start,
+            lesson::lesson_ask,
+            lesson::lesson_stop,
+            lesson::lesson_say,
+            lesson::lesson_quiet,
+            lesson::lesson_set_voice,
+            lesson::lesson_mark,
             agent::web::agent_open_source,
             knowledge::context_status,
             knowledge::context_scan,
@@ -380,15 +384,6 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     let first_args: Vec<String> = std::env::args().collect();
     // `--fade-test-run` on the launch that started FlowShip: the test runs once the windows are up.
     fade_test::start_from_args(&handle, &first_args, true);
-    // `--draw-demo` on this launch: Flow's sample drawings once the overlay is up (agent/draw.rs).
-    if agent::draw::wants_demo(&first_args) {
-        let demo = handle.clone();
-        let args = first_args.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(2000)).await;
-            agent::draw::demo_from_args(&demo, &args);
-        });
-    }
     perception_test::start_from_args(&handle, &first_args, true);
     motion_test::start_from_args(&handle, &first_args, true);
     audio_check::start_from_args(&handle, &first_args);

@@ -4,7 +4,7 @@
 //! process: the helpers (flowship-engine, flowship-llm, flowship-voice,
 //! flowship-mcp) get SIGTERM, then SIGKILL after at most 150 ms, and the app
 //! itself goes last with SIGKILL. Nothing of FlowShip is left on screen:
-//! overlays, the cursor and drawings are windows of these processes, event
+//! overlays, the cursor and the lesson window are windows of these processes, event
 //! taps and the microphone end with the process that holds them, and macOS
 //! gives the keyboard to the app the person was in.
 //!

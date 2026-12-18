@@ -115,11 +115,14 @@ pub fn request_body(model: &str, system: &str, tools: &[ToolSpec], messages: &[V
         "stream": true,
         // Breakpoint 2: the system rules, fixed for the task (no dates or modes in it).
         "system": [{ "type": "text", "text": system, "cache_control": { "type": "ephemeral" } }],
-        "tools": tools,
         "messages": messages,
         // Breakpoint 3: automatic, on the newest block of the growing conversation.
         "cache_control": { "type": "ephemeral" },
     });
+    // A lesson has no tools; an empty list is not sent.
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
+    }
     if caps.adaptive {
         let mut thinking = json!({ "type": "adaptive" });
         if caps.binding {
@@ -471,6 +474,8 @@ pub struct AnthropicConversation {
     cited: Vec<(String, String)>,
     /// Gets the paragraph being written, as it streams (the notch shows it word by word).
     partial: Option<PartialSink>,
+    /// Gets every piece of text exactly as it streams (lessons read their lines from it).
+    raw: Option<PartialSink>,
 }
 
 /// Hears server-side searches as they happen.
@@ -486,10 +491,37 @@ pub fn web_search_tool(models: &[&str]) -> Value {
     }
 }
 
-/// Whether an error says the organization has web search turned off.
+/// Whether an error says the organization has web search turned off. Other errors name the tool too (a search
+/// left without its result), and taking the tool away then would break the rest of the conversation.
 pub fn search_not_enabled(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
-    lower.contains("web search") || lower.contains("web_search")
+    (lower.contains("web search") || lower.contains("web_search")) && ["not enabled", "disabled", "not available", "not allowed", "turned off", "not permitted"].iter().any(|w| lower.contains(w))
+}
+
+/// An assistant message with a server tool call that has no result yet.
+fn server_call_waits(message: &Value) -> bool {
+    let content = message.get("content").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    message["role"] == "assistant"
+        && content
+            .iter()
+            .filter(|b| kind(b) == "server_tool_use")
+            .any(|call| !content.iter().any(|b| kind(b).ends_with("_tool_result") && b.get("tool_use_id") == call.get("id")))
+}
+
+/// The same blocks as tool results only: what is not a result goes at the end of the last one.
+fn results_only(blocks: Vec<Value>) -> Vec<Value> {
+    let (mut results, extra): (Vec<Value>, Vec<Value>) = blocks.into_iter().partition(|b| kind(b) == "tool_result");
+    if let Some(last) = results.last_mut() {
+        let mut content = match last["content"].take() {
+            Value::Array(list) => list,
+            Value::String(text) => vec![json!({ "type": "text", "text": text })],
+            _ => Vec::new(),
+        };
+        content.extend(extra);
+        last["content"] = Value::Array(content);
+        return results;
+    }
+    extra
 }
 
 /// The web pages an answer cites (`web_search_result_location`), as (title, address).
@@ -529,6 +561,7 @@ impl AnthropicConversation {
             on_search: None,
             cited: Vec::new(),
             partial: None,
+            raw: None,
         }
     }
 
@@ -559,6 +592,21 @@ impl AnthropicConversation {
         self.partial = Some(sink);
     }
 
+    /// Hands every piece of text on as it streams, unchanged and at once.
+    pub fn set_raw(&mut self, sink: PartialSink) {
+        self.raw = Some(sink);
+    }
+
+    /// Adds a plain user message.
+    pub fn add_user_text(&mut self, text: &str) {
+        self.messages.push(json!({ "role": "user", "content": text }));
+    }
+
+    /// Adds what the model had written before it was cut off, so it knows where it stopped.
+    pub fn add_unfinished(&mut self, text: &str) {
+        self.messages.push(json!({ "role": "assistant", "content": text }));
+    }
+
     /// Uses this effort where the model takes one.
     pub fn with_effort(mut self, effort: &'static str) -> AnthropicConversation {
         self.effort = Some(effort);
@@ -577,7 +625,10 @@ impl AnthropicConversation {
 
     /// Adds tool results whose content may hold pictures as well as text
     /// (`{"type":"tool_result","tool_use_id":..,"content":[{"type":"image",..},{"type":"text",..}]}`).
+    /// While a server tool the model called beside Flow's own tools has not run yet, the message may hold results
+    /// and nothing else (the API runs the search once they arrive), so anything more goes inside the last result.
     pub fn add_result_blocks(&mut self, blocks: Vec<Value>) {
+        let blocks = if self.messages.last().is_some_and(server_call_waits) { results_only(blocks) } else { blocks };
         self.messages.push(json!({ "role": "user", "content": blocks }));
     }
 
@@ -672,6 +723,9 @@ impl AnthropicConversation {
                 let data: Value = serde_json::from_str(&event.data).map_err(|_| "Anthropic sent part of a reply that could not be read.".to_string())?;
                 match acc.apply(&data)? {
                     Some(Signal::Text(i, t)) => {
+                        if let Some(raw) = &self.raw {
+                            raw(&t);
+                        }
                         text.push(i, &t, on_text);
                         // The words so far, for the notch, a few times a second at most.
                         if let Some(show) = &partial
@@ -734,6 +788,26 @@ mod tests {
         assert_eq!(default_fast("claude-haiku-5-5"), None, "already the fast line");
         assert_eq!(default_fast("gpt-6.2"), None, "never a name for another provider");
         assert!(caps(FAST_MODEL).adaptive && caps(FAST_MODEL).effort.is_some(), "the fast model takes an effort, so low effort is sent");
+    }
+
+    #[test]
+    fn a_search_that_has_not_run_gets_results_and_nothing_else() {
+        let mut c = AnthropicConversation::new(reqwest::Client::new(), "k".into(), "", DEFAULT_MODEL, "s".into(), specs(), "p");
+        let call = json!({ "type": "tool_use", "id": "t1", "name": "look", "input": {} });
+        let search = json!({ "type": "server_tool_use", "id": "srv1", "name": "web_search", "input": { "query": "q" } });
+        let result = json!({ "type": "tool_result", "tool_use_id": "t1", "content": [{ "type": "text", "text": "seen" }] });
+        let note = json!({ "type": "text", "text": "The screen now" });
+        // The search waits: the note goes inside the result.
+        c.messages.push(json!({ "role": "assistant", "content": [search.clone(), call.clone()] }));
+        c.add_result_blocks(vec![result.clone(), note.clone()]);
+        assert_eq!(c.messages.last().unwrap()["content"], json!([{ "type": "tool_result", "tool_use_id": "t1", "content": [{ "type": "text", "text": "seen" }, note] }]));
+        // A search that ran: nothing changes.
+        let found = json!({ "type": "web_search_tool_result", "tool_use_id": "srv1", "content": [] });
+        c.messages.push(json!({ "role": "assistant", "content": [search, found, call] }));
+        c.add_result_blocks(vec![result.clone(), note.clone()]);
+        assert_eq!(c.messages.last().unwrap()["content"], json!([result, note]));
+        // That error names the tool and does not mean search is off.
+        assert!(!search_not_enabled("Anthropic did not accept the request (messages.1: `web_search` tool use with id `srv1` was found without a corresponding `web_search_tool_result` block)."));
     }
 
     #[test]

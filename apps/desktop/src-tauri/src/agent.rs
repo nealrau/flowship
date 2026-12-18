@@ -24,7 +24,6 @@
 mod actionlog;
 pub mod ask;
 pub mod buddies;
-pub mod draw;
 mod files;
 pub mod hear;
 mod live;
@@ -449,6 +448,16 @@ pub async fn agent_plan(app: AppHandle, request: String) -> Result<AgentPlan, St
     plan_request(&app, request, None, Origin::Person).await
 }
 
+/// What a request is a lesson about: "teach me ..." opens one, and while the lesson window has the keyboard
+/// anything else the person says to Flow is a question about it. Never for a request the listener heard: that one
+/// may not bring a window forward (L13).
+fn lesson_topic(app: &AppHandle, request: &str, origin: Origin) -> Option<String> {
+    if origin.heard() {
+        return None;
+    }
+    flowship_core::lesson::topic(request).or_else(|| crate::lesson::in_front(app).then(String::new))
+}
+
 /// Plans a request, from the Ask box or from the wake word (D85). `context`
 /// goes to a screen task with the request (what the user had just dictated,
 /// for "send this email"), never into the plan the user sees. `origin` says
@@ -465,6 +474,13 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
         return Err("That request is very long.".into());
     }
     let windows = cfg!(target_os = "windows");
+    // A lesson: decided from the words alone, so its window opens at once (docs/lessons.md).
+    if state.settings.get().abilities.lessons
+        && let Some(topic) = lesson_topic(app, &request, origin)
+    {
+        log::info!("agent: a lesson");
+        return Ok(agent.runtime.insert_from(plan::lesson_plan(&request, &topic, new_id(), now_iso()), Vars::new(), &prefs(&state).policy, origin));
+    }
     // What this Mac knows about the names in the request (D83): "DeltaMath" is
     // a site the user visits in Safari, "Ashlee" one of their contacts. The
     // person's own requests also teach Flow which names they use; a request
@@ -752,6 +768,11 @@ pub async fn run_plan(app: &AppHandle, plan_id: &str, mode: Option<Mode>) -> Res
     let mode_now = run_mode(agent.runtime.origin(plan_id).unwrap_or_default(), mode, saved.mode);
     let asked = mode.is_some() && mode_now != saved.mode;
     let prefs = begin_run(saved, plan_id, Some(mode_now));
+    // A lesson opens in its own window: no overlay, no cursor, nothing said in the notch.
+    if let Some((request, topic)) = agent.runtime.lesson(plan_id).await {
+        let opened = if topic.is_empty() { crate::lesson::ask(app, &request, None) } else { crate::lesson::start(app, &topic) };
+        return agent.runtime.settle_lesson(plan_id, opened).await;
+    }
     // Which mode a run used, so a report can be diagnosed.
     log::info!("agent: running {plan_id} in {} mode{}", mode_word(prefs.mode), if asked { " (asked for in the request)" } else { "" });
     let _going = Going::start(plan_id);

@@ -180,7 +180,7 @@ impl ActionKind {
             "web_search" => ActionKind::Search,
             "read_page" | "browser_read" | "browser_tabs" | "browser_open" | "browser_go" => ActionKind::WebRead,
             "hear" => ActionKind::Hear,
-            "draw" | "clear_drawings" => ActionKind::Draw,
+            "start_lesson" => ActionKind::Draw,
             "wait" => ActionKind::Wait,
             "wait_for_user" => ActionKind::Paused,
             "think_harder" => ActionKind::Think,

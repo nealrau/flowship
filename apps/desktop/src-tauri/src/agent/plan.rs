@@ -540,6 +540,19 @@ pub fn screen_task_plan(request: &str, goal: &str, model: &str, id: String, crea
     }
 }
 
+/// A lesson (docs/lessons.md): one step that opens the lesson window. `topic` is empty for a question about the
+/// lesson that is open.
+pub fn lesson_plan(request: &str, topic: &str, id: String, created_at: String) -> BuiltPlan {
+    let mut built = screen_task_plan(request, topic, "Lesson", id, created_at);
+    let step = &mut built.plan.steps[0];
+    step.tool = super::runtime::LESSON.into();
+    step.title = if topic.is_empty() { "Ask about the lesson".into() } else { format!("Teach: {}", flowship_core::lesson::title(topic)) };
+    step.detail = None;
+    built.plan.reasoning = None;
+    built.args = vec![vec![("topic".to_string(), topic.to_string())]];
+    built
+}
+
 /// Planning with the user's key failed (the provider rejected the request,
 /// or declined): the user reads why in one plain line before what Flow does
 /// instead, rather than the fallback happening silently.

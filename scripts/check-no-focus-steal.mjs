@@ -88,6 +88,8 @@ const CALLS = [
   ['ui.rs show_onboarding', 'WebviewWindowBuilder::new', 1, 'activates', 'the onboarding window, at first launch'],
   ['ui.rs show_onboarding', 'focus', 1, 'activates', 'the onboarding window comes forward'],
   ['ui.rs finish_onboarding', 'show_main_now', 1, 'activates', 'onboarding ends in the main window'],
+  ['lesson/mod.rs create', 'WebviewWindowBuilder::new', 1, 'quiet', 'the lesson window, made hidden and unfocused ahead of time'],
+  ['lesson/mod.rs show', 'focus', 1, 'activates', 'the lesson the person asked for opens, with the keyboard in its ask field'],
   ['ui.rs focus', '.unminimize(', 1, 'activates', 'the one place a FlowShip window is raised'],
   ['ui.rs focus', '.show(', 1, 'activates', 'the one place a FlowShip window is raised'],
   ['ui.rs focus', '.set_focus(', 1, 'activates', 'the one place a FlowShip window is raised'],

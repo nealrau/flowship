@@ -397,6 +397,16 @@ async fn speak_token(app: &AppHandle, id: String, raw: &str, voice: Option<Strin
     }
 }
 
+/// Says one line and waits until it was said to its end: true then, false when nothing was said or it was cut off.
+pub async fn say_and_wait(app: &AppHandle, text: &str) -> bool {
+    let Ok(Some(token)) = speak_token(app, "lesson".into(), text, None, None).await else { return false };
+    let stops = stream::stops();
+    while is_speaking(app, &token) {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    stream::stops() == stops
+}
+
 /// Whether Agent replies are spoken (Settings).
 fn replies_on(app: &AppHandle) -> bool {
     app.try_state::<AppState>().is_some_and(|s| s.settings.get().speak_replies)

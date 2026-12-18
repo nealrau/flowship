@@ -120,8 +120,6 @@ export interface NotchViewProps {
   onMute?: (muted: boolean) => void;
   /** Now, in milliseconds since 1970, for the hint's moment. */
   now?: number;
-  /** Takes Flow's drawings off the screen (shown while there are any). */
-  onClear?: () => void;
   /** Opens a source under an answer in the browser. */
   onOpenSource?: (url: string) => void;
   reduced?: boolean;
@@ -523,16 +521,6 @@ function Panel(props: NotchViewProps) {
               </p>
             )}
           </div>
-        )}
-        {feed.drawings > 0 && props.onClear && (
-          // Its own row: beside the camera there is no room once Settings, Quiet or Stop are there.
-          <p className="flex min-w-0 shrink-0 items-center gap-2 text-[12px] leading-4 text-white/70" data-notch-drawings={feed.drawings}>
-            <PixelIcon name="edit" size={16} className="shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{FLOW} drew on your screen. Esc clears it too.</span>
-            <NotchButton icon="close" label={`Take ${FLOW}'s drawings off the screen`} onClick={props.onClear}>
-              Clear
-            </NotchButton>
-          </p>
         )}
         <Tasks tasks={feed.tasks} current={feed.work.active ? (feed.work.planId ?? null) : null} />
         <Chat entries={feed.chat} open={open} hint={!working && feed.tasks.length === 0} onOpenSource={props.onOpenSource} />

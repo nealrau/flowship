@@ -1109,6 +1109,6 @@ export const mockBridge: Bridge = {
   device: deviceMock(emit),
   privacy: privacyMock(emit),
   browser: browserMock(emit),
-  abilities: abilityMock(emit),
+  abilities: abilityMock(),
   ask: askMock(emit),
 };

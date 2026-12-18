@@ -47,8 +47,8 @@ export function useCodeKey(deps: unknown): ProviderKeyStatus | null | undefined 
 export const ANSWER_KEYS_LABEL = `Answer ${FLOW}'s questions with Tab and Esc`;
 export const ANSWER_KEYS_LINE = `When ${FLOW} asks for your OK, Tab allows the question on top and Esc denies it, from any app, once it has been on screen for a moment. Payments and installs still need a click to allow.`;
 
-export const DRAW_LABEL = `${FLOW} can draw on the screen`;
-export const DRAW_LINE = `When you ask where something is or how to do something, ${FLOW} points at it with arrows, circles, numbers and short notes over your apps. They never take a click; Esc or Clear in the notch takes them away.`;
+export const LESSON_LABEL = `${FLOW} can teach lessons`;
+export const LESSON_LINE = `Say "teach me" and a subject: ${FLOW} opens a window and explains it out loud while drawing, with 3D models you can turn.`;
 export const POINTER_LABEL = `Let ${FLOW} use the pointer for a moment when an app needs it`;
 export const POINTER_LINE = `Some pages and apps, like a drawing in Safari, ignore ${FLOW}'s own clicks. In Watch mode ${FLOW} then borrows your pointer for a split second, only while you are not moving it, and puts it right back. Never in Ghost mode.`;
 export const WEB_LABEL = `${FLOW} can search the web`;

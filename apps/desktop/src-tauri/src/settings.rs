@@ -1259,17 +1259,17 @@ mod tests {
     }
 
     #[test]
-    fn drawing_and_web_search_are_on_and_old_settings_keep_them_on() {
+    fn lessons_and_web_search_are_on_and_old_settings_keep_them_on() {
         let base = Settings::default();
-        assert!(base.abilities.draw && base.abilities.web_search);
+        assert!(base.abilities.lessons && base.abilities.web_search);
         // Settings saved before the area existed read as both on.
         let mut old = serde_json::to_value(Settings::default()).unwrap();
         old.as_object_mut().unwrap().remove("abilities");
         let read = serde_json::from_value::<Settings>(old).unwrap();
-        assert!(read.abilities.draw && read.abilities.web_search);
+        assert!(read.abilities.lessons && read.abilities.web_search);
         // One switch off leaves the other as it was.
-        let next = merge_patch(&base, &json!({ "abilities": { "draw": false } })).unwrap();
-        assert!(!next.abilities.draw && next.abilities.web_search);
+        let next = merge_patch(&base, &json!({ "abilities": { "lessons": false } })).unwrap();
+        assert!(!next.abilities.lessons && next.abilities.web_search);
         assert!(merge_patch(&base, &json!({ "abilities": { "webSearch": "yes" } })).is_err());
     }
 

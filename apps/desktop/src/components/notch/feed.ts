@@ -106,8 +106,6 @@ export interface NotchFeed {
   hearing: boolean;
   /** A short line for a moment ("Press Esc again to stop"), and until when (milliseconds since 1970). */
   hint: { text: string; until: number } | null;
-  /** How many drawings Flow has on the screen (the panel offers Clear while there are any). */
-  drawings: number;
   /** The web pages each task's answer rests on, by plan. */
   sources: Record<string, WebSource[]>;
   /** The question on top of the approval queue (its top card), and how many wait in all. */
@@ -140,7 +138,6 @@ export const emptyFeed: NotchFeed = {
   converse: converseIdle,
   hearing: false,
   hint: null,
-  drawings: 0,
   sources: {},
   question: null,
   waiting: 0,
@@ -166,8 +163,6 @@ export type FeedEvent = (
   | { type: 'converse'; state: ConverseState }
   | { type: 'hear'; state: HearState }
   | { type: 'hint'; hint: NotchHint }
-  /** Flow's drawings changed: how many are on screen now. */
-  | { type: 'drawings'; count: number }
   /** What waits in the approval queue, oldest (the top card) first. */
   | { type: 'approvals'; cards: ApprovalCard[] }
   /** The person answered a question (a click, Tab or Esc). */
@@ -403,8 +398,6 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
       return { ...feed, hearing: event.state.on, seq };
     case 'hint':
       return { ...feed, hint: { text: event.hint.text, until: (event.at ?? Date.now()) + event.hint.ms }, seq };
-    case 'drawings':
-      return feed.drawings === event.count ? feed : { ...feed, drawings: event.count, seq };
     case 'approvals':
       return { ...feed, question: event.cards[0] ?? null, waiting: event.cards.length, seq };
     case 'answered':

@@ -157,6 +157,14 @@ pub const TOOLS: &[Tool] = &[
     },
     // Obvious mode's recipes (`obvious.rs`). No model is offered these: they run only from a request Obvious mode recognized.
     Tool {
+        name: "lesson.start",
+        description: "Teach a subject in the lesson window.",
+        parameters: r#"{"type":"object","properties":{"topic":{"type":"string"}},"required":["topic"]}"#,
+        risk: Risk::Read,
+        macos: true,
+        windows: true,
+    },
+    Tool {
         name: "music.play",
         description: "Search Apple Music for a genre, an artist, a song or one of the user's playlists and play the best match (macOS).",
         parameters: r#"{"type":"object","properties":{"query":{"type":"string"},"kind":{"type":"string"},"artist":{"type":"string"},"label":{"type":"string"}},"required":["query"]}"#,
@@ -194,7 +202,8 @@ pub const TOOLS: &[Tool] = &[
 /// they run only from a request Obvious mode recognized, so what a planner
 /// is offered is what it was offered before.
 pub fn planner_tools() -> impl Iterator<Item = &'static Tool> {
-    TOOLS.iter().filter(|t| !crate::obvious::TOOLS.contains(&t.name))
+    // Lessons and Obvious mode's recipes are recognised from the words, never planned by a model.
+    TOOLS.iter().filter(|t| !crate::obvious::TOOLS.contains(&t.name) && t.name != "lesson.start")
 }
 
 pub fn tool(name: &str) -> Option<&'static Tool> {

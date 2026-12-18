@@ -146,6 +146,9 @@ pub struct Hooks {
     pub present: Present,
 }
 
+/// The tool of a step that opens a lesson.
+pub const LESSON: &str = "lesson.start";
+
 /// Why a heard request did not go on.
 pub const AWAY: &str = "Not run: the screen was locked or nobody was at the computer.";
 
@@ -357,6 +360,25 @@ impl Runtime {
         }
         self.advance(&slot, &mut entry, prefs).await;
         Ok(entry.plan.clone())
+    }
+
+    /// The request and topic of a plan that opens a lesson.
+    pub async fn lesson(&self, plan_id: &str) -> Option<(String, String)> {
+        let slot = self.slot(plan_id).ok()?;
+        let entry = slot.entry.lock().await;
+        let [step] = entry.plan.steps.as_slice() else { return None };
+        (step.tool == LESSON).then(|| (entry.plan.request.clone(), entry.args[0].first().map(|(_, v)| v.clone()).unwrap_or_default()))
+    }
+
+    /// The lesson opened, or why it did not: the step is over, with nothing spoken over the lesson.
+    pub async fn settle_lesson(&self, plan_id: &str, opened: Result<(), String>) -> Result<AgentPlan, String> {
+        let slot = self.slot(plan_id)?;
+        let mut entry = slot.entry.lock().await;
+        let step = &mut entry.plan.steps[0];
+        step.status = if opened.is_ok() { StepStatus::Done } else { StepStatus::Failed };
+        step.result = Some(opened.as_ref().err().cloned().unwrap_or_else(|| "The lesson is open.".into()));
+        (self.hooks.emit)(&entry.plan);
+        opened.map(|()| entry.plan.clone())
     }
 
     /// Runs one waiting step (a one-time OK), then carries on with the plan.

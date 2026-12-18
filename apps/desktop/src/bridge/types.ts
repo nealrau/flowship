@@ -6,7 +6,7 @@
  */
 
 import type { FlowActionKind } from '@ui/icons/flow-actions';
-import type { AbilityBridge, AbilityEvents, AbilitySettings, WebSource } from './areas/abilities';
+import type { AbilityBridge, AbilitySettings, WebSource } from './areas/abilities';
 import type { AskBridge, AskEvents } from './areas/ask';
 import type { BrowserBridge, BrowserEvents, BrowserSettings } from './areas/browser';
 import type { BuddyBridge, BuddyEvents, BuddySettings } from './areas/buddies';
@@ -269,7 +269,7 @@ export interface Settings {
   updates: UpdateSettings;
   /** How each of Flow's voices is tuned: pace, pitch, expressiveness and volume (bridge/areas/voices.ts). */
   voices: VoiceSettings;
-  /** Flow can draw on the screen and search the web (bridge/areas/abilities.ts). */
+  /** Flow can teach lessons and search the web (bridge/areas/abilities.ts). */
   abilities: AbilitySettings;
 }
 
@@ -644,7 +644,7 @@ export type AgentTaskEvent =
 
 /* ---------- Events pushed from native ---------- */
 
-export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents, ConverseEvents, AbilityEvents, HearEvents, AskEvents {
+export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents, ConverseEvents, HearEvents, AskEvents {
   bubble: BubbleSnapshot;
   /** The popup's own snapshot, with the live transcript's stages; only the popup listens (the others get "bubble" without them). */
   'bubble-popup': BubbleSnapshot;

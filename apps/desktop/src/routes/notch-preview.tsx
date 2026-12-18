@@ -79,11 +79,10 @@ const chat: NotchFeed = {
   ],
 };
 
-/** Flow answered a question from the web and pointed at something on screen (agent/web.rs, agent/draw.rs). */
+/** Flow answered a question from the web (agent/web.rs). */
 const answered: NotchFeed = {
   ...emptyFeed,
   planId: 'web',
-  drawings: 3,
   chat: [
     { kind: 'you', key: 'y1', text: "What's the weather in Paris tomorrow?" },
     { kind: 'step', key: 's1', text: 'Searching the web for \u201cweather in Paris tomorrow\u201d', status: 'done' },
@@ -113,9 +112,7 @@ const CASES: Case[] = [
   { name: 'Open, idle (the chat)', activity: 'idle', open: true, feed: chat },
   { name: 'Open, working', activity: 'working', open: true, feed: working },
   { name: 'Open, Ghost and Rogue', activity: 'working', open: true, feed: ghost, warning: ghostRogueWarning('ghost', 'rogue') },
-  { name: 'Open, a web answer with its sources, and drawings to clear', activity: 'idle', open: true, feed: answered },
-  { name: 'Open, working with drawings on screen', activity: 'working', open: true, feed: { ...working, drawings: 2 } },
-  { name: 'Open, working and speaking with drawings on screen', activity: 'working', open: true, feed: { ...working, drawings: 2, speaking: true } },
+  { name: 'Open, a web answer with its sources', activity: 'idle', open: true, feed: answered },
 ];
 
 function level(): number {
@@ -238,7 +235,6 @@ function Shot({ screen, c, variant }: { screen: NotchScreen; c: Case; variant: s
           onStop={noop}
           onUseNow={noop}
           onQuiet={noop}
-          onClear={noop}
           onOpenSource={noop}
           field={{ mode: c.feed.work.active ? 'note' : 'ask', draft: '', onDraft: noop, onDown: noop, onSubmit: noop, onKeyDown: noop, onBlur: noop }}
         />

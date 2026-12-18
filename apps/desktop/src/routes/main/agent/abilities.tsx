@@ -13,7 +13,7 @@ import { useCloudProvider } from '../agent-remote';
 import { useMain } from '../context';
 import { Panel, Rule } from '../kit';
 import { CapabilityNote } from './capability-note';
-import { DRAW_LABEL, DRAW_LINE, POINTER_LABEL, POINTER_LINE, WEB_LABEL, WEB_LINE } from './agent-settings';
+import { LESSON_LABEL, LESSON_LINE, POINTER_LABEL, POINTER_LINE, WEB_LABEL, WEB_LINE } from './agent-settings';
 import { FLOW } from './flow';
 import { HEAR_LABEL, HEAR_LINE } from './hear-settings';
 
@@ -38,11 +38,11 @@ export const ABILITIES: readonly Ability[] = [
     set: (s, on) => ({ hear: { ...(s.hear ?? hearDefaults), macSound: on } }),
   },
   {
-    id: 'draw',
-    label: DRAW_LABEL,
-    line: DRAW_LINE,
-    on: (s) => s.abilities?.draw ?? abilityDefaults.draw,
-    set: (s, on) => ({ abilities: { ...(s.abilities ?? abilityDefaults), draw: on } }),
+    id: 'lessons',
+    label: LESSON_LABEL,
+    line: LESSON_LINE,
+    on: (s) => s.abilities?.lessons ?? abilityDefaults.lessons,
+    set: (s, on) => ({ abilities: { ...(s.abilities ?? abilityDefaults), lessons: on } }),
   },
   {
     id: 'web',
