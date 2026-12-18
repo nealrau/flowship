@@ -1811,7 +1811,7 @@ fn typed_by_hand(text: &str) -> bool {
 
 /// Types `text` one key at a time, as a person does: each character is the key
 /// a person presses for it (with Shift where they hold it) carrying the
-/// character itself, at a person's uneven rhythm (`typing::pauses`). Pages see
+/// character itself, with the waits of the pace set now (`typing::pauses`). Pages see
 /// real keys, so a math editor turns "/" into a fraction and "^" into an
 /// exponent. `typing::MOVE_RIGHT` presses the Right arrow.
 fn type_keys(pid: i32, text: &str, stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {

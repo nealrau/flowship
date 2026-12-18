@@ -484,7 +484,7 @@ Notes while you work:
 
 Show your work:
 - Start with the work, not an acknowledgement: never open with \"Got it\", \"On it\", \"Sure\", \"Okay\", or a line about which app you will work in.
-- Before each step, say in one short line what you are doing. For each problem, write the problem, your working, and your answer in a line or two, for example: \"Problem 3: 3x + 5 = 20, so 3x = 15 and x = 5.\" The user sees this as you go.
+- Be quick: the person waits for every word you write. Go straight to the tool calls. Write a line only when it tells the person something the step's own name does not, in under 10 words. For each problem, write the problem, your working, and your answer in a line or two, for example: \"Problem 3: 3x + 5 = 20, so 3x = 15 and x = 5.\" The user sees this as you go.
 - When you finish, the summary in finish says what you did in two or three plain sentences: what got done, anything you could not do, and why. No emojis.
 
 {}",
@@ -2730,7 +2730,12 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         emit(&pace_app, TaskEvent::Say { plan_id: pace_plan.clone(), text: crate::code::premium::pace_line(wait) });
     });
     // The pace (Settings, or the request's own words once the goal is set), and what the request said about submitting.
-    let work: SharedWork = Arc::new(Mutex::new(Work { pace: goal::saved_pace(&app), consent: flowship_core::ui_risk::submit_consent(&start.goal), ..Work::default() }));
+    let work: SharedWork = Arc::new(Mutex::new(Work {
+        pace: flowship_core::goal::asked_pace(&start.goal).unwrap_or_else(|| goal::saved_pace(&app)),
+        consent: flowship_core::ui_risk::submit_consent(&start.goal),
+        ..Work::default()
+    }));
+    crate::uia::typing::set_human(goal::work_of(&work).pace.types_like_a_person());
     // The goal the model sets in its first turn, the finish check, and the loop watch.
     let tracker = Mutex::new(Tracker::new(&start.goal));
     // What a continuation after the Kill Switch would start from (kill.rs).
@@ -3039,7 +3044,7 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
                     let screen = goal::screen_key(&run);
                     let (told, harder) = {
                         let mut t = tracker.lock().unwrap_or_else(|p| p.into_inner());
-                        t.acted();
+                        t.acted(&call.name);
                         t.after_action(&call, &result_text, screen)
                     };
                     if let Some(told) = told {

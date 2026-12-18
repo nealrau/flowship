@@ -104,8 +104,9 @@ impl Goal {
 
 /* --------------------------------------------------------------- style */
 
-/// How fast Flow works. Fast is the speed Flow always had; Deliberate is a
-/// pace a person can follow: the cursor glides slower (`motion::Speed::Deliberate`),
+/// How fast Flow works. Fast, the default, has no wait that is only for show;
+/// a person has to ask for anything slower (`asked_pace`, or the setting).
+/// Deliberate is a pace a person can follow: the cursor glides slower (`motion::Speed::Deliberate`),
 /// Flow takes a short, fixed look before it acts on a new page, and it does one
 /// action at a time. The timing is the same every time: nothing is randomized.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -145,7 +146,8 @@ impl Pace {
     /// The pointer's speed in the shared motion model.
     pub fn speed(self) -> crate::motion::Speed {
         match self {
-            Pace::Fast | Pace::Balanced => crate::motion::Speed::Balanced,
+            Pace::Fast => crate::motion::Speed::Fast,
+            Pace::Balanced => crate::motion::Speed::Balanced,
             Pace::Deliberate => crate::motion::Speed::Deliberate,
         }
     }
@@ -157,6 +159,11 @@ impl Pace {
             Pace::Balanced => 300,
             Pace::Deliberate => 900,
         }
+    }
+
+    /// Text is typed at a person's rhythm, not as fast as the app takes it.
+    pub fn types_like_a_person(self) -> bool {
+        self != Pace::Fast
     }
 
     /// One action a turn, each checked before the next.
@@ -263,6 +270,81 @@ const LASTING: &[&str] = &["from now on", "going forward", "by default", "every 
 pub fn lasting(request: &str) -> bool {
     let t = plain(request);
     LASTING.iter().any(|w| t.contains(w))
+}
+
+/// Words that ask for a pace a person can follow.
+const HUMAN_PACE: &[&str] = &[
+    "human pace",
+    "human speed",
+    "pace yourself",
+    "take it slow",
+    "slow down",
+    "go slow",
+    "go slowly",
+    "do it slowly",
+    "work slowly",
+    "at a slow pace",
+    "slower pace",
+    "so i can follow",
+    "so that i can follow",
+    "so i can keep up",
+    "like a human would",
+    "like a person would",
+    "don't rush",
+    "do not rush",
+    "take your time",
+];
+
+/// The pace a request asks for in plain words, known before the model has read it. None means the usual pace, which is Fast.
+pub fn asked_pace(request: &str) -> Option<Pace> {
+    let t = plain(request);
+    if ["as fast as you can", "as fast as possible", "as quickly as possible", "at full speed"].iter().any(|w| t.contains(w)) {
+        return Some(Pace::Fast);
+    }
+    HUMAN_PACE.iter().any(|w| t.contains(w)).then_some(Pace::Deliberate)
+}
+
+/// The request says anything about speed, so the pace the model read from it counts. Without such words Flow never slows down.
+pub fn names_a_pace(request: &str) -> bool {
+    let t = plain(request);
+    ["pace", "slow", "fast", "quick", "speed", "rush", "hurry", "steady", "follow along", "keep up", "time"].iter().any(|w| t.contains(w))
+}
+
+/// A request to be told something, not to have something done: its answer is words, so nothing on screen shows it is done.
+pub fn asks_for_words(request: &str) -> bool {
+    const FIRST: &[&str] = &[
+        "what",
+        "what's",
+        "whats",
+        "which",
+        "who",
+        "who's",
+        "whose",
+        "why",
+        "how",
+        "when",
+        "where",
+        "where's",
+        "is",
+        "are",
+        "was",
+        "were",
+        "does",
+        "do",
+        "did",
+        "can",
+        "explain",
+        "describe",
+        "summarize",
+        "summarise",
+        "tell",
+        "compare",
+    ];
+    let t = plain(request);
+    let mut words = t.split(' ').map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).skip_while(|w| matches!(*w, "hey" | "flow" | "ok" | "okay" | "please" | "so" | ""));
+    let (first, second) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+    // "Do my homework" and "can you open Safari" ask for work.
+    FIRST.contains(&first) && !(first == "do" && matches!(second, "my" | "the" | "this" | "it" | "these" | "all")) && !(first == "can" && second == "you") && !(first == "tell" && second != "me")
 }
 
 /// Lowercased, curly quotes made plain, whitespace collapsed.
@@ -781,6 +863,29 @@ mod tests {
     }
 
     #[test]
+    fn flow_is_fast_unless_the_words_ask_for_a_human_pace() {
+        for said in ["do my math at a human pace", "Pace yourself at a human pace from now on", "open Notes and go slowly so I can follow", "Take your time with this one"] {
+            assert_eq!(asked_pace(said), Some(Pace::Deliberate), "{said}");
+        }
+        for said in ["do my math", "open Safari", "write about the human race", "play slow jazz"] {
+            assert_eq!(asked_pace(said), None, "{said}");
+        }
+        assert_eq!(asked_pace("finish this as fast as you can, take your time with nothing"), Some(Pace::Fast));
+        assert_eq!(Pace::default(), Pace::Fast);
+        assert!(names_a_pace("go at a steady pace") && !names_a_pace("do all 12 problems carefully"));
+    }
+
+    #[test]
+    fn questions_ask_for_words_and_tasks_do_not() {
+        for said in ["What's on my screen?", "hey Flow, why is this red?", "Summarize this page", "tell me which tab is playing", "Do I have unread mail?"] {
+            assert!(asks_for_words(said), "{said}");
+        }
+        for said in ["Do my homework", "Submit the form", "can you open Safari", "tell Ashlee I'm late", "Answer all 12 problems", ""] {
+            assert!(!asks_for_words(said), "{said}");
+        }
+    }
+
+    #[test]
     fn style_extraction_keeps_the_way_to_work_and_saves_the_pace_only_when_asked() {
         let draft =
             StyleDraft { pace: Some("deliberate".into()), from_now_on: true, explain_steps: true, stay_in: Some("this tab".into()), ask_before: s(&["submitting"]), no_web: true, other: vec![] };
@@ -796,7 +901,8 @@ mod tests {
         assert_eq!(none.pace, None);
         assert!(none.labels(Pace::Fast).is_empty());
         assert_eq!(Pace::Deliberate.speed(), crate::motion::Speed::Deliberate);
-        assert_eq!(Pace::Fast.speed(), crate::motion::Speed::Balanced, "Fast is the speed Flow always had");
+        assert_eq!(Pace::Fast.speed(), crate::motion::Speed::Fast);
+        assert!(!Pace::Fast.types_like_a_person() && Pace::Deliberate.types_like_a_person());
         assert!(Pace::Deliberate.one_at_a_time() && !Pace::Fast.one_at_a_time());
         assert_eq!(Pace::Fast.read_pause_ms(), 0);
     }

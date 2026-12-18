@@ -48,6 +48,7 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ### Changed
 
+- Flow is as fast as it can be unless you ask for a human pace. Fast has no wait that is only for show: Flow's cursor is quicker, short text is typed as fast as apps take it, its goal is a line instead of a paragraph, it talks less between steps, and a question it answered without touching anything ends there instead of being checked again. Say "at a human pace", "slow down" or "so I can follow" and it works the way a person does, for that task, or from now on if you say so.
 - The app's pages are organized. What Flow knows has one home (Agent), what Flow can do is with its abilities, Flow's settings are four tabs, the emergency stop, rules and Mac access are together under Permissions and safety, the models are together under Models and speed, and every switch is on the right. Old addresses and searches still find their page.
 
 ### Removed

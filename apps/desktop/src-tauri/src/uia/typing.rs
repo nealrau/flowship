@@ -5,8 +5,9 @@
 //!   Desmos, IXL, many homework sites). "/" opens a fraction, "^" an exponent,
 //!   "√" a square root, and the Right arrow (`MOVE_RIGHT` in the text) leaves
 //!   each one.
-//! - `pauses` is the rhythm of a person typing: a little uneven, a beat after
-//!   a word, longer after a sentence, and never so slow that a long text drags.
+//! - `pauses` is the wait after each key: as short as apps take reliably, or,
+//!   when the person asked for a human pace, the rhythm of a person typing: a
+//!   little uneven, a beat after a word, longer after a sentence.
 //! - `pick_option` finds the option a person means by its words, in a menu or
 //!   a dropdown.
 
@@ -49,11 +50,27 @@ pub fn typed_len(text: &str) -> usize {
     text.chars().filter(|c| *c != MOVE_RIGHT).count()
 }
 
+/// The wait after a key at full speed: enough for a web math editor to take each one in turn.
+const QUICK_MS: u32 = 8;
+
+/// The person asked for a human pace, for the task that runs now.
+static HUMAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets how Flow types from now on: at a person's rhythm, or as fast as apps take it.
+pub fn set_human(on: bool) {
+    HUMAN.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Milliseconds to wait after each character of `text` at the pace set now.
+pub fn pauses(text: &str) -> Vec<u32> {
+    if HUMAN.load(std::sync::atomic::Ordering::Relaxed) { human_pauses(text) } else { vec![QUICK_MS; text.chars().count()] }
+}
+
 /// Milliseconds to wait after each character of `text`, as a person types:
 /// about 30 ms a key, uneven, a beat after a space, longer after the end of a
 /// sentence or a line. The same text always gets the same rhythm. A long text
 /// is sped up so the whole never takes more than seven seconds.
-pub fn pauses(text: &str) -> Vec<u32> {
+fn human_pauses(text: &str) -> Vec<u32> {
     let mut seed: u32 = 0x9E37_79B9;
     let mut out: Vec<u32> = text
         .chars()
@@ -431,18 +448,20 @@ mod tests {
 
     #[test]
     fn typing_rhythm_is_uneven_steady_and_capped() {
-        let one = pauses("Hello there. How are you?");
-        assert_eq!(one, pauses("Hello there. How are you?"), "the same text, the same rhythm");
+        let one = human_pauses("Hello there. How are you?");
+        assert_eq!(one, human_pauses("Hello there. How are you?"), "the same text, the same rhythm");
         assert_eq!(one.len(), 25);
         assert!(one.iter().all(|&p| (18..=200).contains(&p)));
         assert!(one.windows(2).any(|w| w[0] != w[1]), "not a metronome");
         // A beat after the end of a sentence.
         assert!(one[11] > one[10]);
         let long = "word ".repeat(400);
-        let total: u32 = pauses(&long).iter().sum();
+        let total: u32 = human_pauses(&long).iter().sum();
         assert!(total <= MAX_TOTAL_MS + 2 * 2000, "{total}");
-        assert!(pauses(&long).iter().all(|&p| p >= 2));
-        assert!(pauses("").is_empty());
+        assert!(human_pauses(&long).iter().all(|&p| p >= 2));
+        assert!(human_pauses("").is_empty());
+        // Unless a human pace was asked for, nothing waits longer than the keys need.
+        assert_eq!(pauses("ab c"), vec![QUICK_MS; 4]);
     }
 
     #[test]
