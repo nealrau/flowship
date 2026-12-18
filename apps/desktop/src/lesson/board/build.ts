@@ -7,11 +7,12 @@
 import { INK_VAR, type Ink, type LessonOp, type SketchShape } from '../ops';
 import type { Molecule } from '../models/types';
 import { layoutDiagram } from './diagram';
-import { arrowHead, bounds, box, corners, handBox, handEllipse, handLine, handPoly, hatch, lengthOf, pad, random, scribble, seedOf, smooth, toPoints, union, type Box, type Line, type Pt } from './geometry';
-import { handwrite, type HandText } from './hand';
+import { arrowHead, bounds, box, corners, handBox, handEllipse, handLine, handPoly, hatch, lengthOf, pad, random, scribble, seedOf, shift, smooth, toPoints, union, type Box, type Line, type Pt } from './geometry';
+import { handwrite, plain, type HandText } from './hand';
 import { layoutLewis } from './lewis';
 import { layoutPlot } from './plot';
 import { writeItems, type Item } from './pen';
+import { Room } from './room';
 
 export interface Part {
   /** What it may be called: "N", "N1". */
@@ -54,7 +55,7 @@ export function buildWrite(op: Op<'write'>, room: number): Built {
   const cap = CAPS[as];
   const text = handwrite(str(op.text), { cap, maxWidth: Math.min(room, as === 'heading' ? 900 : 640) });
   const color = op.color ? lineInk(op.color) : as === 'note' ? MUTED : inkOf('ink');
-  return { w: text.w, h: text.h, items: writeItems(text, color, PEN[as], 0, 0, 'w', as === 'heading' ? 1.5 : 1.15), parts: [], texts: [{ text, x: 0, y: 0 }], alt: str(op.text) };
+  return { w: text.w, h: text.h, items: writeItems(text, color, PEN[as], 0, 0, 'w', as === 'heading' ? 1.5 : 1.15), parts: [], texts: [{ text, x: 0, y: 0 }], alt: plain(str(op.text)) };
 }
 
 /** A small line of handwriting under a drawing, centred on it. */
@@ -71,14 +72,42 @@ export function captionItems(caption: unknown, width: number, y: number): { item
 export interface SketchFrame {
   w: number;
   h: number;
+  /** Pixels a unit, and the unit at the top left corner. */
   scale: number;
+  x: number;
+  y: number;
 }
 
-export function sketchFrame(op: Op<'sketch'>, room: number): SketchFrame {
+export function sketchFrame(op: Op<'sketch'>, room: number, shapes: readonly unknown[] = []): SketchFrame {
+  const seen = extent(op, shapes);
+  const scale = Math.min(Math.min(room, 600) / seen.w, 400 / seen.h);
+  return { w: seen.w * scale, h: seen.h * scale, scale, x: seen.x, y: seen.y };
+}
+
+/** The sketch's own space, grown to take in shapes that stick out of it. */
+function extent(op: Op<'sketch'>, shapes: readonly unknown[]): Box {
   const w = Math.max(1, num(op.w, 100));
   const h = Math.max(1, num(op.h, 60));
-  const scale = Math.min(Math.min(room, 600) / w, 400 / h);
-  return { w: w * scale, h: h * scale, scale };
+  const own = box(0, 0, w, h);
+  const edge = Math.max(w, h) * 0.015;
+  const out = [own];
+  for (const s of shapes as SketchShape[]) {
+    if (!s || typeof s !== 'object') continue;
+    let b: Box | null = null;
+    if ('p' in s) {
+      const p = numbers(s.p);
+      b = p.length >= 2 ? bounds(p.slice(0, p.length - (p.length % 2))) : null;
+    } else {
+      const [x, y] = [num(numbers(s.at)[0], 0), num(numbers(s.at)[1], 0)];
+      if (s.t === 'circle') b = pad(box(x, y, 0, 0), num(s.r, 5));
+      else if (s.t === 'ellipse') b = pad(box(x, y, 0, 0), num(numbers(s.r)[0], 5), num(numbers(s.r)[1], 5));
+      else if (s.t === 'rect') b = box(x, y, num(numbers(s.size)[0], 0), num(numbers(s.size)[1], 0));
+    }
+    // One stray number must not shrink everything else to a dot.
+    if (b && b.w <= w * 3 && b.h <= h * 3 && (b.x < 0 || b.y < 0 || b.x + b.w > w || b.y + b.h > h)) out.push(pad(b, edge));
+  }
+  const all = union(out);
+  return all.w > w * 2.5 || all.h > h * 2.5 ? own : all;
 }
 
 /** A fill: yellow and colors as a soft marker wash, ink as hatching. */
@@ -92,20 +121,45 @@ export function fillItems(outline: Pt[], fill: unknown, rand: () => number, grou
     return hatch(outline, gap, rand).map((line) => ({ kind: 'ink', line, color: inkOf('ink'), width: 1.5, opacity: 0.8, group: `${group}:fill`, speed: 3.4 }));
   }
   const width = Math.max(4, Math.min(16, size / 4));
-  const line = scribble(pad(around, width * 0.2), width * 0.72, rand);
+  const line = scribble(pad(around, width * 0.2 + around.h * 0.09, width * 0.2), width * 0.72, rand, 0.18);
   const within = outline.flatMap((p) => [p.x, p.y]);
-  return [{ kind: 'ink', line, color: inkOf(fill, 'yellow'), width, opacity: fill === 'yellow' ? 0.55 : 0.24, group: `${group}:fill`, speed: Math.max(3, lengthOf(line) / 420), within, under: true, tool: 'highlighter' }];
+  return [{ kind: 'ink', line, color: inkOf(fill, 'yellow'), width, opacity: fill === 'yellow' ? 'var(--lesson-wash)' : 0.24, group: `${group}:fill`, speed: Math.max(3, lengthOf(line) / 420), within, under: true, tool: 'highlighter' }];
 }
 
+/** Keeps a label off the labels before it, and off lines when a small step is enough. */
+function clearSpot(b: Box, frame: SketchFrame, taken: Room): Box {
+  const cost = (at: Box) => taken.cost(pad(at, 5, 2));
+  const start = cost(b);
+  if (start === 0) return b;
+  let best = b;
+  let bestCost = start * 5;
+  for (const reach of [0.5, 0.9, 1.3, 1.8]) {
+    for (const [ux, uy] of [[0, -1], [0, 1], [1, 0], [-1, 0], [0.8, -0.8], [-0.8, -0.8], [0.8, 0.8], [-0.8, 0.8]] as const) {
+      const [dx, dy] = [ux * (b.w * 0.5 + b.h * 0.5) * reach, uy * b.h * reach];
+      const to = shift(b, dx, dy);
+      if (to.x < 0 || to.y < 0 || to.x + to.w > frame.w || to.y + to.h > frame.h) continue;
+      const now = cost(to) * 5 + Math.hypot(dx, dy) * 1.1;
+      if (now < bestCost) {
+        bestCost = now;
+        best = to;
+      }
+    }
+  }
+  return best;
+}
+
+/** What labels keep clear of in a sketch, filled as its shapes are built. */
+export const sketchRoom = (): Room => new Room(1e6, 4);
+
 /** Shapes in a sketch as strokes, in pixels. `seed` keeps each shape's wobble its own. */
-export function buildShapes(shapes: unknown, frame: SketchFrame, seed: number): { items: Item[]; parts: Part[]; texts: Built['texts'] } {
+export function buildShapes(shapes: unknown, frame: SketchFrame, seed: number, taken: Room = sketchRoom()): { items: Item[]; parts: Part[]; texts: Built['texts'] } {
   const items: Item[] = [];
   const parts: Part[] = [];
   const texts: Built['texts'] = [];
   const k = frame.scale;
   const px = (p: unknown): Pt => {
     const n = numbers(p);
-    return { x: num(n[0], 0) * k, y: num(n[1], 0) * k };
+    return { x: (num(n[0], 0) - frame.x) * k, y: (num(n[1], 0) - frame.y) * k };
   };
   (Array.isArray(shapes) ? shapes : []).forEach((shape: SketchShape, i) => {
     if (!shape || typeof shape !== 'object') return;
@@ -113,13 +167,16 @@ export function buildShapes(shapes: unknown, frame: SketchFrame, seed: number): 
     const color = lineInk(shape.color);
     const width = Math.max(1.2, Math.min(7, num(shape.width, 1) <= 1 ? PEN.shape : 1.4 + num(shape.width, 1)));
     const group = `s${seed + i}`;
-    const ink = (line: Line, speed = 2): Item => ({ kind: 'ink', line, color, width, group, speed });
+    const ink = (line: Line, speed = 2): Item => {
+      taken.ink(line);
+      return { kind: 'ink', line, color, width, group, speed };
+    };
     const name = str(shape.id);
     const part = (b: Box, round = false) => parts.push({ names: name ? [name] : [], box: b, round });
     switch (shape.t) {
       case 'line':
       case 'arrow': {
-        const p = toPoints(numbers(shape.p)).map((q) => ({ x: q.x * k, y: q.y * k }));
+        const p = toPoints(numbers(shape.p)).map((q) => ({ x: (q.x - frame.x) * k, y: (q.y - frame.y) * k }));
         if (p.length < 2) return;
         const line = p.length === 2 ? handLine(p[0]!, p[1]!, rand) : handPoly(p, false, rand);
         items.push(ink(line));
@@ -128,7 +185,7 @@ export function buildShapes(shapes: unknown, frame: SketchFrame, seed: number): 
         return;
       }
       case 'curve': {
-        const p = toPoints(numbers(shape.p)).map((q) => ({ x: q.x * k, y: q.y * k }));
+        const p = toPoints(numbers(shape.p)).map((q) => ({ x: (q.x - frame.x) * k, y: (q.y - frame.y) * k }));
         if (p.length < 2) return;
         const line = smooth(p, 2.5);
         items.push(ink(line));
@@ -136,7 +193,7 @@ export function buildShapes(shapes: unknown, frame: SketchFrame, seed: number): 
         return;
       }
       case 'poly': {
-        const p = toPoints(numbers(shape.p)).map((q) => ({ x: q.x * k, y: q.y * k }));
+        const p = toPoints(numbers(shape.p)).map((q) => ({ x: (q.x - frame.x) * k, y: (q.y - frame.y) * k }));
         if (p.length < 2) return;
         const closed = shape.closed !== false && p.length > 2;
         const line = handPoly(p, closed, rand);
@@ -158,7 +215,8 @@ export function buildShapes(shapes: unknown, frame: SketchFrame, seed: number): 
       }
       case 'rect': {
         const a = px(shape.at);
-        const s = px(shape.size);
+        const size = numbers(shape.size);
+        const s = { x: num(size[0], 0) * k, y: num(size[1], 0) * k };
         const b = box(Math.min(a.x, a.x + s.x), Math.min(a.y, a.y + s.y), Math.max(1, Math.abs(s.x)), Math.max(1, Math.abs(s.y)));
         items.push(ink(handPoly(corners(b), true, rand)), ...fillItems(corners(b), shape.fill, rand, group));
         part(b);
@@ -172,11 +230,13 @@ export function buildShapes(shapes: unknown, frame: SketchFrame, seed: number): 
         const ink = union(text.words.map((w) => w.box));
         const c = px(shape.at);
         // Centred on its ink, and kept inside the sketch.
-        const x = Math.max(0, Math.min(frame.w - ink.w, c.x - ink.w / 2)) - ink.x;
-        const y = Math.max(0, Math.min(frame.h - ink.h, c.y - ink.h / 2)) - ink.y;
+        const at = clearSpot(box(Math.max(0, Math.min(frame.w - ink.w, c.x - ink.w / 2)), Math.max(0, Math.min(frame.h - ink.h, c.y - ink.h / 2)), ink.w, ink.h), frame, taken);
+        taken.solid(at);
+        const [x, y] = [at.x - ink.x, at.y - ink.y];
         items.push(...writeItems(text, color, cap > 20 ? PEN.text : PEN.note, x, y, group, 1.3));
         texts.push({ text, x, y });
-        part({ ...ink, x: ink.x + x, y: ink.y + y });
+        part(at);
+        return;
       }
     }
   });
@@ -398,18 +458,24 @@ export function buildPlot(op: Op<'plot'>, room: number, compile: (src: string, v
     items.push(...writeItems(n.text!, n.f.color, PEN.note, x - b.x, y - b.y, 'names', 1.5));
     texts.push({ text: n.text!, x: x - b.x, y: y - b.y });
   }
+  const taken = new Room(width);
+  for (const line of laid.curves.flat()) taken.ink(line);
+  for (const t of laid.ticks) taken.solid(box(t.at.x - (t.axis === 'x' ? 8 : 16), t.at.y - (t.axis === 'x' ? 0 : 6), 16, 12));
+  taken.ink(handLine(laid.xAxis[0], laid.xAxis[1], () => 0.5));
+  taken.ink(handLine(laid.yAxis[0], laid.yAxis[1], () => 0.5));
   laid.points.forEach((p, i) => {
     items.push({ kind: 'ink', line: handEllipse(p, 2.4, 2.4, rand, 0.2), color: inkOf('orange'), width: 4, group: `p${i}`, speed: 1 });
     const said = marks[i]!.label;
-    let around = box(p.x - 6, p.y - 6, 12, 12);
+    const around = box(p.x - 6, p.y - 6, 12, 12);
     if (said) {
       const text = handwrite(said, { cap: CAPS.label });
       const b = union(text.words.map((w) => w.box));
-      const x = p.x + 12 + b.w > width ? p.x - 12 - b.w : p.x + 11;
-      const y = p.y - b.h - 8 < 0 ? p.y + 9 : p.y - b.h - 8;
+      // Beside the point, on the side with the least in the way.
+      const spots = [[p.x + 9, p.y - b.h - 9], [p.x - 9 - b.w, p.y - b.h - 9], [p.x + 11, p.y + 10], [p.x - 11 - b.w, p.y + 10], [p.x - b.w / 2, p.y - b.h - 16]].filter(([x, y]) => x! >= 0 && x! + b.w <= width && y! >= 0);
+      const [x, y] = (spots.sort((s, t) => taken.cost(box(s[0]!, s[1]!, b.w, b.h)) - taken.cost(box(t[0]!, t[1]!, b.w, b.h)))[0] ?? [p.x + 9, p.y + 10]) as [number, number];
+      taken.solid(box(x, y, b.w, b.h));
       items.push(...writeItems(text, inkOf('ink'), PEN.note, x - b.x, y - b.y, `p${i}`, 1.4));
       texts.push({ text, x: x - b.x, y: y - b.y });
-      around = box(p.x - 6, p.y - 6, 12, 12);
     }
     parts.push({ names: [said, `p${i + 1}`].filter(Boolean), box: around, round: true });
   });

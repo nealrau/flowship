@@ -22,7 +22,7 @@ export type Item =
       width: number;
       /** Strokes of one group share one path: a word, a shape. */
       group?: string;
-      opacity?: number;
+      opacity?: number | string;
       dash?: string;
       tool?: Tool;
       /** The outline it stays inside: a wash in its shape. */
@@ -346,7 +346,7 @@ function inkPath(item: Extract<Item, { kind: 'ink' }>): SVGPathElement {
   const el = svg('path', { fill: 'none', 'stroke-width': item.width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
   // A token, so ink follows the theme without drawing again.
   el.style.stroke = item.color;
-  if (item.opacity !== undefined && item.opacity < 1) el.style.opacity = String(item.opacity);
+  if (item.opacity !== undefined) el.style.opacity = String(item.opacity);
   if (item.within) el.setAttribute('clip-path', `url(#${clipFor(item.within)})`);
   if (item.dash) el.setAttribute('stroke-dasharray', item.dash);
   return el;

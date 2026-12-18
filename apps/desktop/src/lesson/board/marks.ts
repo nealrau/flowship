@@ -5,7 +5,7 @@
  */
 import type { Ink, LessonOp } from '../ops';
 import { CAPS, inkOf, PEN, str } from './build';
-import { arrowHead, bend, bounds, box, centre, corners, edgeToward, handBox, handEllipse, handLine, handPoly, pad, random, scribble, seedOf, union, type Box, type Line, type Pt } from './geometry';
+import { arrowHead, bend, bounds, box, centre, corners, edgeToward, handBox, handEllipse, handLine, handPoly, onOval, pad, random, ring, scribble, seedOf, union, type Box, type Line, type Pt } from './geometry';
 import { handwrite, type HandText } from './hand';
 import { writeItems, type Item } from './pen';
 import { route, type Room } from './room';
@@ -42,27 +42,30 @@ export function buildMark(op: MarkOp, target: Target, room: Room, seed: string):
   const how = op.how;
   if (how === 'circle') {
     const r = Math.max(b.w, b.h) / 2 + 7;
-    // Words get an oval that clears their corners; a round part gets a circle.
-    const [rx, ry] = target.round ? [r, r] : [b.w * 0.56 + 12, b.h * 0.6 + 9];
-    items.push(ink(handEllipse(c, rx, ry, rand, 1.3)));
-    edge = box(c.x - rx, c.y - ry, rx * 2, ry * 2);
+    const oval = target.round ? { line: handEllipse(c, r, r, rand, 1.3), box: box(c.x - r, c.y - r, r * 2, r * 2) } : ring(b, rand, target.part !== null && b.h < 60);
+    items.push(ink(oval.line));
+    edge = oval.box;
     round = true;
   } else if (how === 'box') {
     edge = pad(b, 8, 6);
     items.push(ink(handBox(edge, rand, 5)));
   } else if (how === 'underline') {
-    const y = b.y + b.h + 5;
-    items.push(ink(handLine({ x: b.x - 3, y }, { x: b.x + b.w + 4, y: y - 1 }, rand, 1.2)));
+    for (const l of target.lines) items.push(ink(handLine({ x: l.x - 3, y: l.y + l.h + 5 }, { x: l.x + l.w + 4, y: l.y + l.h + 4 }, rand, 1.2)));
     edge = { ...b, h: b.h + 7 };
   } else if (how === 'cross') {
     edge = pad(b, 3);
     const [p, q, r, s] = corners(edge);
     items.push(ink(handLine(p!, r!, rand)), ink(handLine(q!, s!, rand)));
   } else if (how === 'highlight') {
-    const width = Math.min(26, Math.max(10, b.h * 0.92));
-    const area = pad(b, 3, 1);
-    const line = b.h > 40 ? scribble(area, width * 0.8, rand) : handLine({ x: b.x - 2, y: c.y + 1 }, { x: b.x + b.w + 3, y: c.y }, rand, 1.4);
-    under.push({ kind: 'ink', line, color: inkOf(op.color, 'yellow'), width, opacity: op.color && op.color !== 'yellow' ? 0.3 : 0.62, group: 'highlight', speed: 1.5, tool: 'highlighter' });
+    for (const l of target.lines) {
+      const width = Math.min(26, Math.max(10, l.h * 0.92));
+      // The marker's tip is round, so it stops short of the ends of the words.
+      const inset = width / 2 - 4;
+      const y = centre(l).y;
+      const line = l.h > 40 ? scribble(pad(l, 3, 1), width * 0.8, rand) : handLine({ x: l.x + inset, y: y + 1 }, { x: Math.max(l.x + inset + 1, l.x + l.w - inset), y }, rand, 1.4);
+      const yellow = !op.color || op.color === 'yellow';
+      under.push({ kind: 'ink', line, color: inkOf(op.color, 'yellow'), width, opacity: yellow ? 'var(--lesson-highlight)' : 0.3, group: 'highlight', speed: 1.5, tool: 'highlighter' });
+    }
     edge = pad(b, 4);
   }
 
@@ -94,23 +97,17 @@ function writeText(text: HandText, at: Box, color: string): Item[] {
 function pointer(from: Box, to: Box, round: boolean, rand: () => number): Line {
   const c = centre(to);
   const start = edgeToward(from, c);
-  const tip = round ? onCircle(c, Math.max(to.w, to.h) / 2 + 3, start) : edgeToward(pad(to, 4), start);
+  const tip = round ? onOval(to, start, 3) : edgeToward(pad(to, 4), start);
   const d = Math.hypot(tip.x - start.x, tip.y - start.y) || 1;
   const bow = d * 0.14 * (rand() > 0.5 ? 1 : -1);
   const mid = { x: (start.x + tip.x) / 2 - ((tip.y - start.y) / d) * bow, y: (start.y + tip.y) / 2 + ((tip.x - start.x) / d) * bow };
   return bend(start, mid, tip, 3);
 }
 
-const onCircle = (c: Pt, r: number, from: Pt): Pt => {
-  const d = Math.hypot(from.x - c.x, from.y - c.y) || 1;
-  return { x: c.x + ((from.x - c.x) / d) * r, y: c.y + ((from.y - c.y) / d) * r };
-};
-
 /** The thin line from a note to what it is about. */
 export function leaderLine(note: Box, mark: Box, round: boolean): Line {
   const from = edgeToward(pad(note, 5), centre(mark));
-  const c = centre(mark);
-  const to = round ? onCircle(c, Math.min(mark.w, mark.h) / 2 + 1, from) : edgeToward(mark, from);
+  const to = round ? onOval(mark, from, 1) : edgeToward(mark, from);
   return [from.x, from.y, (from.x + to.x) / 2, (from.y + to.y) / 2, to.x, to.y];
 }
 
@@ -144,7 +141,7 @@ export function judge(right: Box | null, wrong: Box | null): Item[] {
     const y = wrong.y + wrong.h / 2;
     out.push({ kind: 'ink', line: handLine({ x: wrong.x - 5, y: y + 2 }, { x: wrong.x + wrong.w + 6, y: y - 2 }, rand, 1.4), color: inkOf('orange'), width: 2.4, group: 'wrong', speed: 1.6 });
   }
-  if (right) out.push({ kind: 'ink', line: handEllipse(centre(right), right.w * 0.54 + 14, right.h * 0.58 + 9, rand, 1.3), color: inkOf('green'), width: 2.6, group: 'right', speed: 1.7 });
+  if (right) out.push({ kind: 'ink', line: ring(right, rand).line, color: inkOf('green'), width: 2.6, group: 'right', speed: 1.7 });
   return out;
 }
 

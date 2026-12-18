@@ -311,5 +311,17 @@ function positions(layers: Cell[][], links: readonly [string, string][]): Map<st
       cells.forEach((c, i) => at.set(c.id, placed[i]! - off));
     }
   }
+  // A box that only follows one other, which leads nowhere else, stands level with it.
+  const before = (id: string) => links.filter((l) => l[1] === id);
+  const after = (id: string) => links.filter((l) => l[0] === id);
+  for (const cells of layers) {
+    cells.forEach((c, i) => {
+      const from = before(c.id);
+      if (from.length !== 1 || after(from[0]![0]).length !== 1) return;
+      const y = at.get(from[0]![0])!;
+      const clear = (n: Cell | undefined) => !n || Math.abs(at.get(n.id)! - y) >= (n.across + c.across) / 2 + NODE_GAP - 0.5;
+      if (clear(cells[i - 1]) && clear(cells[i + 1])) at.set(c.id, y);
+    });
+  }
   return at;
 }

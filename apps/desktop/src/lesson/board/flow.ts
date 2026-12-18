@@ -8,6 +8,8 @@ import { box, overlaps, pad, type Box } from './geometry';
 import type { Place } from '../ops';
 
 export const ROW_GAP = 34;
+/** Between two lines of writing. */
+export const LINE_GAP = 12;
 export const SIDE_GAP = 44;
 const STACK_GAP = 16;
 /** Narrower than this, a piece beside another would be squeezed: it goes below. */
@@ -45,7 +47,7 @@ export class Flow {
     return this.row ? Math.max(...this.row.columns.flat().map((b) => b.x + b.w)) : 0;
   }
 
-  add(w: number, h: number, place: Place | undefined): Box {
+  add(w: number, h: number, place: Place | undefined, gap = ROW_GAP): Box {
     const row = this.row;
     if (place === 'right' && row) {
       const column = row.columns.at(-1)!;
@@ -70,7 +72,7 @@ export class Flow {
         }
       }
     }
-    const y = this.bottom === 0 ? 0 : this.bottom + ROW_GAP;
+    const y = this.bottom === 0 ? 0 : this.bottom + gap;
     const at = box(0, y, w, h);
     this.row = { y, h, columns: [[at]] };
     return at;

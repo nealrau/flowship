@@ -13,8 +13,9 @@ import { PixelIcon, pixelIconPaths } from '@ui/icons/PixelIcon';
 import { Board } from './board/board';
 import { handwrite } from './board/hand';
 import { pathOf, svg } from './board/pen';
-import type { LessonEvent, LessonSnapshot, LessonState } from './ops';
+import type { LessonEvent, LessonState } from './ops';
 import { Player, type Clock, type PlayerView } from './player';
+import { since } from './since';
 import './lesson.css';
 
 /** The display's frames. When the window is covered and frames stop, a slow timer keeps the words going. */
@@ -72,15 +73,6 @@ function writeSeen(seen: Seen): void {
   } catch {
     // Without storage a reloaded window plays the lesson again.
   }
-}
-
-/** What came while the snapshot was on its way and is not in it: the rest of its lesson, or a newer lesson. */
-export function since(snapshot: LessonSnapshot, held: readonly LessonEvent[]): LessonEvent[] {
-  const opened = held.findLastIndex((e) => e.kind === 'open');
-  if (opened >= 0 && held[opened]!.lessonId !== snapshot.lessonId) return held.slice(opened);
-  const key = (e: LessonEvent) => (e.kind === 'op' ? `op ${e.turn}:${e.n}` : e.kind === 'turn' || e.kind === 'turnEnd' ? `${e.kind} ${e.turn}` : e.kind);
-  const have = new Set(snapshot.events.map(key));
-  return held.filter((e) => e.lessonId === snapshot.lessonId && e.kind !== 'open' && (e.kind === 'partial' || !have.has(key(e))));
 }
 
 const EXAMPLES = ['What polyatomic ions are', 'The French Revolution', 'How a solar eclipse works'];
@@ -290,7 +282,7 @@ export function LessonView() {
 
   return (
     <main className="flex h-screen flex-col overflow-hidden bg-paper text-ink">
-      <header data-tauri-drag-region className={has ? 'flex h-11 shrink-0 items-center gap-3 px-5 text-[13px] leading-5' : 'h-11 shrink-0'}>
+      <header data-tauri-drag-region className={has ? 'mx-auto flex h-11 w-[min(900px,calc(100%-88px))] shrink-0 items-center gap-3 text-[13px] leading-5 max-[720px]:w-[calc(100%-52px)]' : 'h-11 shrink-0'}>
         {has && (
           <>
             <span className={titleGone ? 'min-w-0 truncate text-ink' : 'sr-only'}>{view?.title}</span>
@@ -320,7 +312,7 @@ export function LessonView() {
       </div>
 
       {has && (
-        <footer className="shrink-0 border-t border-rule bg-paper px-6 pb-4 pt-3">
+        <footer className="shrink-0 border-t border-rule bg-paper px-[44px] pb-4 pt-3 max-[720px]:px-[26px]">
           <div className="mx-auto flex w-full max-w-[900px] flex-col gap-3">
             {/* Two lines are always kept, so the board does not move when a sentence is longer. */}
             <div className="flex min-h-[48px] items-end gap-3">

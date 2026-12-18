@@ -3,13 +3,15 @@
  * "w1:nitrate" words in handwriting. A part that is not there falls back to
  * its whole piece; a piece that is not there is null, and the mark is skipped.
  */
-import type { Box } from './geometry';
+import { union, type Box } from './geometry';
 
 export interface Target {
   piece: string;
   /** The part or words asked for, when they were found. */
   part: string | null;
   box: Box;
+  /** Words that wrap are underlined and highlighted line by line. */
+  lines: Box[];
   /** The part is round (an atom, a circle), so a circle fits it better than its box. */
   round: boolean;
 }
@@ -17,8 +19,10 @@ export interface Target {
 export interface Targetable {
   id: string;
   box: Box;
+  /** What is drawn of it, without the space around. */
+  ink?: Box;
   part(name: string): { box: Box; round?: boolean } | null;
-  words(text: string): Box | null;
+  words(text: string): Box[] | null;
 }
 
 /** Splits "m1.N" and "w1:nitrate". Ids may hold dots themselves, so known pieces are tried first. */
@@ -45,8 +49,9 @@ export function resolveTarget(on: unknown, find: (id: string) => Targetable | un
     // Either way of writing it may be meant: try the one that was used first.
     const words = piece.words(name);
     const part = piece.part(name);
-    const found = want.words !== undefined ? (words ? { box: words } : part) : (part ?? (words ? { box: words } : null));
-    if (found) return { piece: piece.id, part: name, box: found.box, round: 'round' in found && found.round === true };
+    if (words?.length && (want.words !== undefined || !part)) return { piece: piece.id, part: name, box: union(words), lines: words, round: false };
+    if (part) return { piece: piece.id, part: name, box: part.box, lines: [part.box], round: part.round === true };
   }
-  return { piece: piece.id, part: null, box: piece.box, round: false };
+  const all = piece.ink ?? piece.box;
+  return { piece: piece.id, part: null, box: all, lines: [all], round: false };
 }

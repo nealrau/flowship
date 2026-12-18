@@ -12,8 +12,8 @@ export interface Demo {
 const ions: Demo = {
   title: 'Polyatomic ions',
   lines: [
-    { op: 'title', text: 'Polyatomic ions', plan: ['What an ion is', 'Groups that share one charge', 'Three you will meet'] },
     { op: 'say', text: 'Table salt is made of ions: atoms that have gained or lost electrons, so they carry a charge.' },
+    { op: 'title', text: 'Polyatomic ions', plan: ['What an ion is', 'Groups that share one charge', 'Three you will meet'] },
     { op: 'sketch', id: 's1', w: 100, h: 44, caption: 'Sodium hands one electron to chlorine' },
     { op: 'draw', on: 's1', shapes: [{ t: 'circle', id: 'na', at: [22, 22], r: 11, color: 'brown' }, { t: 'text', at: [22, 22], text: 'Na^+', size: 7 }, { t: 'circle', id: 'cl', at: [76, 22], r: 15, color: 'green' }, { t: 'text', at: [76, 22], text: 'Cl^-', size: 7 }] },
     { op: 'draw', on: 's1', shapes: [{ t: 'circle', id: 'e', at: [46, 10], r: 1.6, color: 'orange', fill: 'orange' }, { t: 'curve', p: [33, 15, 40, 9, 48, 8, 57, 12], color: 'orange' }] },
@@ -51,8 +51,8 @@ const ions: Demo = {
 const pythagoras: Demo = {
   title: 'The Pythagorean theorem',
   lines: [
-    { op: 'title', text: 'The Pythagorean theorem', plan: ['A triangle with a square corner', 'Squares on its sides', 'Find a missing side'] },
     { op: 'say', text: 'Start with a triangle that has one square corner, like a shelf bracket.' },
+    { op: 'title', text: 'The Pythagorean theorem', plan: ['A triangle with a square corner', 'Squares on its sides', 'Find a missing side'] },
     { op: 'sketch', id: 's1', w: 100, h: 78 },
     { op: 'draw', on: 's1', shapes: [{ t: 'poly', id: 'tri', p: [34, 48, 62, 48, 34, 27], closed: true }, { t: 'poly', id: 'corner', p: [34, 44.5, 37.5, 44.5, 37.5, 48], closed: false, width: 1 }] },
     { op: 'say', text: 'Call the two short sides a and b. The long side, across from the corner, is c.' },
@@ -80,8 +80,8 @@ const pythagoras: Demo = {
 const revolution: Demo = {
   title: 'The French Revolution',
   lines: [
-    { op: 'title', text: 'The French Revolution', plan: ['Why people were angry', 'What happened, 1789 to 1799', 'What it left behind'] },
     { op: 'say', text: 'In 1789 France was rich, and its king was broke. Wars had emptied the treasury, bread was expensive, and the people who paid the taxes had no say.' },
+    { op: 'title', text: 'The French Revolution', plan: ['Why people were angry', 'What happened, 1789 to 1799', 'What it left behind'] },
     { op: 'diagram', id: 'd1', nodes: [{ id: 'war', text: 'Costly wars' }, { id: 'debt', text: 'The crown is broke' }, { id: 'tax', text: 'New taxes', color: 'orange' }, { id: 'bread', text: 'Bad harvests' }, { id: 'anger', text: 'Anger', color: 'orange' }], edges: [['war', 'debt', 'drain money'], ['debt', 'tax'], ['tax', 'anger'], ['bread', 'anger', 'bread prices']], dir: 'right' },
     { op: 'mark', how: 'circle', on: 'd1.anger' },
     { op: 'say', text: 'Society was split into three estates. The clergy and the nobles paid little. Everyone else, about ninety eight percent, was the third estate.' },
@@ -111,8 +111,8 @@ const revolution: Demo = {
 const eclipse: Demo = {
   title: 'How a solar eclipse works',
   lines: [
-    { op: 'title', text: 'How a solar eclipse works' },
     { op: 'say', text: 'Hold your thumb up and it can hide a whole house. In an eclipse, the Moon is the thumb.' },
+    { op: 'title', text: 'How a solar eclipse works' },
     { op: 'model', id: 'm1', model: { kind: 'orbits', center: { name: 'Sun', color: 'yellow', size: 2 }, bodies: [{ name: 'Earth', distance: 6, size: 0.7, period: 12, color: 'blue', moons: [{ name: 'Moon', distance: 1.5, size: 0.25, period: 3 }] }] }, caption: 'Not to scale' },
     { op: 'say', text: 'The Moon goes round the Earth about once a month. Now and then it passes exactly between us and the Sun.' },
     { op: 'show', on: 'm1', part: 'Moon' },
