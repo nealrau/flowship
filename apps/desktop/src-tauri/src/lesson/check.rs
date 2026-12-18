@@ -56,7 +56,7 @@ async fn run(folder: &std::path::Path, strong: bool, requests: &[String]) -> Res
         choice.model = fast.to_string();
     }
     let key = crate::keys::load_secret(&choice.provider)?.ok_or("The saved key is missing from the keychain.")?;
-    let http = reqwest::Client::new();
+    let http = crate::code::provider_client()?;
     crate::agent::task::warm(&http, &choice.base_url).await;
     println!("model: {}", choice.model);
     println!("{:<52} {:>11} {:>12} {:>9} {:>8} {:>5} {:>8}", "ms after the request", "first words", "first visual", "first 3D", "whole", "ops", "dropped");

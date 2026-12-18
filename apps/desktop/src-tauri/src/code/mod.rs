@@ -53,17 +53,23 @@ pub struct CodeState {
 
 impl Default for CodeState {
     fn default() -> CodeState {
-        // Connections to the provider are kept open between tasks (`crate::ready` opens one at launch and
-        // refreshes it), so a task never waits for DNS, TCP and TLS.
-        let http = crate::net::builder()
-            .connect_timeout(Duration::from_secs(30))
-            .pool_idle_timeout(Duration::from_secs(15 * 60))
-            .tcp_keepalive(Duration::from_secs(30))
-            .user_agent(format!("{}/{}", crate::brand::app_name(), env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|e| format!("The network client could not start: {e}"));
-        CodeState { sessions: Mutex::default(), http }
+        CodeState { sessions: Mutex::default(), http: provider_client() }
     }
+}
+
+/// The client for the AI providers. Connections are kept open between tasks (`crate::ready` opens one at launch
+/// and refreshes it), so a task never waits for DNS, TCP and TLS. One whose other end has gone (a network that
+/// changed, a Mac that slept) is found out in about half a minute, not minutes.
+pub(crate) fn provider_client() -> Result<reqwest::Client, String> {
+    crate::net::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .pool_idle_timeout(Duration::from_secs(15 * 60))
+        .tcp_keepalive(Duration::from_secs(10))
+        .tcp_keepalive_interval(Duration::from_secs(5))
+        .tcp_keepalive_retries(4u32)
+        .user_agent(format!("{}/{}", crate::brand::app_name(), env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("The network client could not start: {e}"))
 }
 
 impl CodeState {

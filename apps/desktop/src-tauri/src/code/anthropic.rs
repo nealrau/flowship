@@ -42,8 +42,8 @@ pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
 const MAX_TOKENS: u64 = super::rules::OUTPUT_LIMIT_STREAMED;
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
-/// How long a stream may go quiet (the API sends pings while it works).
-const IDLE: Duration = Duration::from_secs(300);
+/// How long a stream may go quiet. The API sends pings while it works, so a longer silence is a dead connection.
+const IDLE: Duration = Duration::from_secs(90);
 
 /// What a model accepts, so a model chosen in settings later gets a valid request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

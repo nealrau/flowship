@@ -220,6 +220,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_root_job_runs_nothing_from_a_place_the_person_can_write() {
         let commands = install_commands().unwrap();

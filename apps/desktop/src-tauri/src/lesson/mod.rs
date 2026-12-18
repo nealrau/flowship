@@ -42,6 +42,11 @@ const MAX_ASK: usize = 2_000;
 /// How often the words of the line being written go to the page.
 const PARTIAL_EVERY: Duration = Duration::from_millis(40);
 
+/// No word of a turn by now: its connection is taken for dead, and it is asked once more on a new one.
+const FIRST_WORDS: Duration = Duration::from_secs(12);
+/// A turn that has begun and then says nothing for this long has lost its connection.
+const SILENT: Duration = Duration::from_secs(20);
+
 /// Why a lesson stops where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Halt {
@@ -175,6 +180,8 @@ static WRITING: AtomicBool = AtomicBool::new(false);
 static PLAYING: AtomicBool = AtomicBool::new(false);
 /// Counts turns and halts: what belongs to an older number is dropped.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// When the model last wrote something (`platform::clock_ms`); 0 before a turn's first word.
+static WROTE: AtomicU64 = AtomicU64::new(0);
 /// The generation whose reply is streaming. It changes only once the reply before it is gone, so the last words of
 /// a reply that was cut off never land in the next one.
 static STREAMING: AtomicU64 = AtomicU64::new(0);
@@ -466,7 +473,23 @@ async fn teach(app: &AppHandle, generation: u64, teacher: &tokio::sync::Mutex<Op
     }
     let teacher = slot.as_mut().ok_or("The lesson ended.")?;
     STREAMING.store(generation, Ordering::SeqCst);
-    let turn = teacher.next().await?;
+    WROTE.store(0, Ordering::SeqCst);
+    let first = tokio::select! {
+        turn = teacher.next() => Some(turn?),
+        () = went_silent() => None,
+    };
+    let turn = match first {
+        Some(turn) => turn,
+        // Nothing had come yet: the same request again, on a connection of its own.
+        None if WROTE.load(Ordering::SeqCst) == 0 => {
+            log::warn!("lesson: no word in {} s; asking again", FIRST_WORDS.as_secs());
+            tokio::select! {
+                turn = teacher.next() => turn?,
+                () = went_silent() => return Err(STALLED.into()),
+            }
+        }
+        None => return Err(STALLED.into()),
+    };
     if GENERATION.load(Ordering::SeqCst) != generation {
         return Ok(());
     }
@@ -477,11 +500,30 @@ async fn teach(app: &AppHandle, generation: u64, teacher: &tokio::sync::Mutex<Op
     }
 }
 
+const STALLED: &str = "The connection went quiet. Check the internet, then try again.";
+
+/// Returns when the turn's reply has gone silent: no first word in `FIRST_WORDS`, or none after it for `SILENT`.
+async fn went_silent() {
+    let began = crate::platform::clock_ms();
+    loop {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let (now, wrote) = (crate::platform::clock_ms(), WROTE.load(Ordering::SeqCst));
+        if silent(now, began, wrote) {
+            return;
+        }
+    }
+}
+
+fn silent(now: u64, began: u64, wrote: u64) -> bool {
+    if wrote == 0 { now.saturating_sub(began) >= FIRST_WORDS.as_millis() as u64 } else { now.saturating_sub(wrote) >= SILENT.as_millis() as u64 }
+}
+
 /// The model wrote this much more.
 fn wrote(app: &AppHandle, text: &str) {
     if !WRITING.load(Ordering::SeqCst) || STREAMING.load(Ordering::SeqCst) != GENERATION.load(Ordering::SeqCst) {
         return;
     }
+    WROTE.store(crate::platform::clock_ms().max(1), Ordering::SeqCst);
     let mut inner = lock();
     let Some(lesson) = inner.lesson.as_mut() else { return };
     let Some(mut writing) = lesson.writing.take() else { return };
@@ -614,6 +656,12 @@ mod tests {
         assert_eq!(line_after(&events, "One.").as_deref(), Some("Two."));
         assert_eq!(line_after(&events, "Two."), None);
         assert_eq!(line_after(&events, "Three."), None);
+    }
+
+    #[test]
+    fn a_dead_connection_is_found_out_in_seconds() {
+        assert!(!silent(11_999, 0, 0) && silent(12_000, 0, 0), "no first word");
+        assert!(!silent(40_000, 0, 20_001) && silent(40_001, 0, 20_001), "silence after words");
     }
 
     #[test]
