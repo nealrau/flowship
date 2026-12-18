@@ -8,6 +8,8 @@ FlowShip is a preview, so expect rough edges before 1.0.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
 ### Added
 
 - Lessons. Say "Hey Flow, teach me what polyatomic ions are" and Flow opens a window and teaches on one long board: it talks, and its pencil writes and draws while it does. It builds 3D models you can turn (molecules whose shape is worked out from their electrons, atoms, solids, surfaces, orbits, DNA, simple physics), writes equations, plots and diagrams, points at the part it is talking about, and asks you a question on the way. Type or talk at any moment and it stops and answers on the same board. Works with your own key or Premium. Switch: Settings, Flow, Abilities.
