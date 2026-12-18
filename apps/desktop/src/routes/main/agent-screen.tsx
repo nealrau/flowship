@@ -19,6 +19,7 @@ import { CallHint } from '@/components/voice-mode';
 import { TalkButton, TalkStatus, useHoldToTalk } from './agent/hold-to-talk';
 import { ScreenHeading } from './agent/panel';
 import { PlanCard, PlanningCard, StepApproval } from './agent/plan-card';
+import { LessonsPage } from './agent/lessons-page';
 import { SchedulePage } from './agent/schedule-page';
 import { planStage, useAgent, type AgentController } from './agent/use-agent';
 import { speechStore, stopSpeaking } from './agent/speech';
@@ -255,7 +256,7 @@ function AskPage({ agent, marker }: { agent: AgentController; marker: ReactNode 
 export function AgentScreen({ page }: AgentScreenProps = {}) {
   const main = useContext(MainContext);
   const agent = useAgent();
-  const current = page === 'activity' || page === 'knows' || page === 'scheduled' ? page : 'ask';
+  const current = page === 'activity' || page === 'knows' || page === 'scheduled' || page === 'lessons' ? page : 'ask';
   const headingId = useId();
   const cloud = useCloudProvider();
   const marker = cloud ? <RunsWhere where="cloud" what={`your requests go to ${cloud}`} /> : <RunsWhere where="local" />;
@@ -301,6 +302,7 @@ export function AgentScreen({ page }: AgentScreenProps = {}) {
             />
           </>
         )}
+        {current === 'lessons' && <LessonsPage />}
         {current === 'scheduled' && <SchedulePage />}
         {current === 'knows' && main && <ContextPage />}
       </div>

@@ -16,6 +16,7 @@ import type { DeviceBridge, DeviceEvents, DeviceSettings } from './areas/device'
 import type { EmergencyBridge, EmergencyEvents, EmergencySettings } from './areas/emergency';
 import type { GhostBridge, GhostEvents, GhostSettings } from './areas/ghost';
 import type { HearEvents, HearSettings } from './areas/hear';
+import type { LessonBridge, LessonEvents } from './areas/lesson';
 import type { PlanBridge, PlanEvents, PlanSettings } from './areas/plan';
 import type { PrivacyBridge, PrivacyEvents, PrivacySettings } from './areas/privacy';
 import type { ProviderBridge, ProviderEvents, ProviderSettings } from './areas/providers';
@@ -651,7 +652,7 @@ export type AgentTaskEvent =
 
 /* ---------- Events pushed from native ---------- */
 
-export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents, ConverseEvents, HearEvents, AskEvents, ScheduleEvents, EmergencyEvents, RestrictedEvents {
+export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents, ConverseEvents, HearEvents, AskEvents, ScheduleEvents, EmergencyEvents, RestrictedEvents, LessonEvents {
   bubble: BubbleSnapshot;
   /** The popup's own snapshot, with the live transcript's stages; only the popup listens (the others get "bubble" without them). */
   'bubble-popup': BubbleSnapshot;
@@ -869,4 +870,6 @@ export interface Bridge {
   emergency: EmergencyBridge;
   /** What macOS lets FlowShip do (bridge/areas/restricted.ts). */
   restricted: RestrictedBridge;
+  /** Flow teaching on a board in its own window (bridge/areas/lesson.ts, lesson/ops.ts). */
+  lesson: LessonBridge;
 }

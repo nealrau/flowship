@@ -1,0 +1,40 @@
+/* The lesson board (lesson/board). Ink colors are tokens, so both themes work without drawing again. */
+.lesson-page { position: relative; width: min(900px, 100% - 88px); margin: 0 auto; padding-top: 22px; box-sizing: content-box; }
+@media (max-width: 720px) { .lesson-page { width: calc(100% - 52px); } }
+.lesson-pieces { position: static; }
+.lesson-piece { position: absolute; left: 0; top: 0; }
+.lesson-piece > svg, .lesson-layer { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+.lesson-cursor { position: absolute; left: 0; top: 0; width: 48px; height: 48px; pointer-events: none; will-change: transform; }
+
+/* Waiting: the pencil sways a little, as a hand does. */
+@keyframes lesson-sway {
+  0%, 100% { transform: translate(0, 0); }
+  25% { transform: translate(2px, -3px); }
+  50% { transform: translate(5px, -1px); }
+  75% { transform: translate(2px, 2px); }
+}
+.lesson-hand-idle { animation: lesson-sway 1.9s cubic-bezier(0.45, 0, 0.55, 1) infinite; }
+.lesson-paused .lesson-hand-idle { animation-play-state: paused; }
+
+.lesson-request, .lesson-problem, .lesson-source { margin: 0; width: max-content; font-size: 15px; line-height: 22px; color: var(--ink-muted); overflow-wrap: anywhere; }
+.lesson-source { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 14px; color: var(--ink); }
+
+.lesson-math { width: max-content; font-size: 31px; color: var(--ink); }
+.lesson-math math { font-family: "STIX Two Math", "STIXTwoMath-Regular", "Cambria Math", math; line-height: normal; }
+.lesson-math math.tml-display { display: block; width: max-content; }
+
+.lesson-model { position: absolute; }
+.lesson-model canvas { display: block; touch-action: none; cursor: grab; }
+.lesson-model canvas:active { cursor: grabbing; }
+.lesson-model-empty { display: flex; align-items: center; justify-content: center; padding: 0 28px; text-align: center; }
+.lesson-model-empty .lesson-problem { width: auto; }
+.lesson-model-part { position: absolute; left: 10px; bottom: 8px; margin: 0; font-size: 14px; line-height: 20px; color: var(--ink); pointer-events: none; }
+.lesson-model-reset { position: absolute; right: 2px; top: 2px; display: grid; place-items: center; width: 32px; height: 32px; color: var(--ink-faint); cursor: pointer; }
+.lesson-model-reset[hidden], .lesson-model-part[hidden] { display: none; }
+.lesson-model-reset:hover { color: var(--ink); }
+.lesson-model-show { font-size: 14px; line-height: 20px; padding: 6px 10px; color: var(--ink); text-decoration: underline; text-decoration-color: var(--ink-faint); text-underline-offset: 4px; cursor: pointer; }
+.lesson-model-show:hover { text-decoration-color: var(--ink); }
+
+.lesson-choice { position: absolute; cursor: pointer; }
+.lesson-choice:hover:enabled { background: var(--paper-sunken); }
+.lesson-choice:disabled { cursor: default; }

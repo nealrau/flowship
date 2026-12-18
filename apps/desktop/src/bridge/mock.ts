@@ -22,6 +22,7 @@ import { deviceDefaults, deviceMock } from './areas/device';
 import { emergencyDefaults, emergencyMock } from './areas/emergency';
 import { ghostDefaults, ghostMock } from './areas/ghost';
 import { hearDefaults } from './areas/hear';
+import { lessonMock } from './areas/lesson';
 import { planDefaults, planMock } from './areas/plan';
 import { privacyDefaults, privacyMock } from './areas/privacy';
 import { providerDefaults, providerMock } from './areas/providers';
@@ -1118,4 +1119,5 @@ export const mockBridge: Bridge = {
   ask: askMock(emit),
   emergency: emergencyMock(emit, () => settings.emergency),
   restricted: restrictedMock(),
+  lesson: lessonMock(),
 };

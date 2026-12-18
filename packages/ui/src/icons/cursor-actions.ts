@@ -45,6 +45,9 @@ export type FlowActionSpriteName =
   | 'web-read'
   | 'hear'
   | 'draw'
+  | 'pencil'
+  | 'highlighter'
+  | 'eraser'
   | 'wait'
   | 'paused'
   | 'done'
@@ -221,6 +224,53 @@ const PENCIL: Motif = [
   'kwwwk.....',
   'kkwk......',
   'kkk.......',
+];
+
+/** The lesson board's own tools, larger, so the hand that writes is easy to follow. A pencil: its tip at (0, 14). */
+const PENCIL_LARGE: Motif = [
+  '..........kkk..',
+  '.........kmmmk.',
+  '........kmmmmmk',
+  '.......kykmmmmk',
+  '......kyyykmmk.',
+  '.....kyyyyykk..',
+  '....kyyyyyyk...',
+  '...kyyyyyyk....',
+  '..kwyyyyyk.....',
+  '..kwwyyyk......',
+  '.kwwwwyk.......',
+  '.kwwwwk........',
+  '.kkwwk.........',
+  'kkkkk..........',
+  'kkk............',
+];
+/** A highlighter with a slanted tip: the middle of its edge at (1, 12). */
+const HIGHLIGHTER: Motif = [
+  '.........kkkk..',
+  '........kwwwwk.',
+  '.......kwwwwwwk',
+  '......kwwwwwwwk',
+  '.....kwwwwwwwk.',
+  '....kkwwwwwwk..',
+  '...kmmkwwwwk...',
+  '..kmmmmkwwk....',
+  '..kmmmmmkk.....',
+  '.kkkmmmk.......',
+  '.kyykkk........',
+  'kyyyk..........',
+  'kyyk...........',
+  'kkk............',
+];
+/** A board eraser, seen from above: its felt edge is centred at (4, 7). */
+const ERASER: Motif = [
+  '.....kkkkkkkk',
+  '....kmmmmmmkk',
+  '...kmmmmmmkmk',
+  '..kmmmmmmkmmk',
+  '.kkkkkkkkmmk.',
+  '.kwwwwwwkmk..',
+  '.kwwwwwwkk...',
+  '.kkkkkkkk....',
 ];
 
 /** A "!" mark for a failed step. */
@@ -465,6 +515,10 @@ const sprites: Record<FlowActionSpriteName, FlowActionSprite> = {
     fps: 6,
     loop: true,
   },
+  // The lesson board: what Flow holds while it writes, highlights and erases. The board moves them, so they are stills.
+  pencil: { frames: [frame([PENCIL_LARGE, 2, 4])], hotspot: { x: 2, y: 18 }, fps: 1, loop: false },
+  highlighter: { frames: [frame([HIGHLIGHTER, 2, 5])], hotspot: { x: 3, y: 17 }, fps: 1, loop: false },
+  eraser: { frames: [frame([ERASER, 4, 8])], hotspot: { x: 8, y: 15 }, fps: 1, loop: false },
   // Waiting: an hourglass runs.
   wait: {
     frames: [0, 1, 2, 3].map((s) => frame(arrow, [hourglass(s), 15, 14])),

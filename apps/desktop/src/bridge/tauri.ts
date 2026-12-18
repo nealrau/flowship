@@ -14,6 +14,7 @@ import { converseTauri } from './areas/converse';
 import { deviceTauri } from './areas/device';
 import { emergencyTauri } from './areas/emergency';
 import { ghostTauri } from './areas/ghost';
+import { lessonTauri } from './areas/lesson';
 import { planTauri } from './areas/plan';
 import { privacyTauri } from './areas/privacy';
 import { providerTauri } from './areas/providers';
@@ -160,4 +161,5 @@ export const tauriBridge: Bridge = {
   ask: askTauri,
   emergency: emergencyTauri,
   restricted: restrictedTauri,
+  lesson: lessonTauri,
 };

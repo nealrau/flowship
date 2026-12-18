@@ -15,6 +15,9 @@ import { FlowPreview } from '@/routes/flow-preview';
 import { lazy, Suspense } from 'react';
 import { useDeviceMotion } from '@/lib/use-device';
 
+// The lesson board is its own window, and its code is loaded only there.
+const LessonRoute = lazy(() => import('@/routes/lesson').then((m) => ({ default: m.LessonRoute })));
+
 // The marketing site is only part of the local preview (pnpm dev). Production
 // builds of the native app drop this import entirely.
 const ModelsPreview = import.meta.env.DEV ? lazy(() => import('@/routes/models-preview').then((m) => ({ default: m.ModelsPreview }))) : null;
@@ -25,7 +28,8 @@ const SiteApp = import.meta.env.DEV ? lazy(() => import('@site/App').then((m) =>
  * (#/, #/bubble, #/notch, #/onboarding). In the browser preview (pnpm dev), the
  * marketing site is at /, the app at /app, the gallery at /gallery, and the
  * notch surface at /notch (live, on the mock bridge) and /notch-preview (every state), and the Agent-mode
- * entrance at /fade-preview (frozen at ?t= ms), and Flow's action animations at /flow-preview.
+ * entrance at /fade-preview (frozen at ?t= ms), Flow's action animations at /flow-preview,
+ * and a lesson at /lesson (?demo=ions, pythagoras, revolution or eclipse).
  */
 export function App() {
   const route = useRoute();
@@ -43,6 +47,14 @@ export function App() {
   // Every lesson model, light and dark (browser preview).
   if (ModelsPreview && route.startsWith('/models-preview')) return <Suspense fallback={null}><ModelsPreview /></Suspense>;
   if (route.startsWith('/notch')) return <NotchRoute />;
+  // A lesson: Flow teaching on its board (docs/lessons.md).
+  if (route.startsWith('/lesson')) {
+    return (
+      <Suspense fallback={null}>
+        <LessonRoute />
+      </Suspense>
+    );
+  }
 
   let page;
   if (route.startsWith('/gallery')) page = <Gallery />;
