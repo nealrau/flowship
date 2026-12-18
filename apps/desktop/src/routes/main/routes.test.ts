@@ -115,7 +115,7 @@ describe('the settings sections', () => {
     expect(tabs('general')).toEqual(['Account', 'Appearance', 'Keyboard', 'Sound and feel', 'Updates']);
     expect(tabs('dictation')).toEqual(['Speech', 'Cleanup', 'Speech bubble']);
     expect(tabs('flow')).toEqual(['Behavior', 'Abilities', 'Voice', 'Wake word']);
-    expect(tabs('access')).toEqual(['When Flow asks', 'Emergency stop', 'Mac access', 'Folders', 'Other agents']);
+    expect(tabs('access')).toEqual(['Rules', 'Emergency stop', 'Mac access', 'Folders', 'Other agents']);
     expect(tabs('privacy')).toEqual(['Privacy', 'History', 'What Flow knows']);
     expect(tabs('performance')).toEqual(['Speed and battery', 'On this device', 'In the cloud']);
     expect(tabs('about')).toHaveLength(1);

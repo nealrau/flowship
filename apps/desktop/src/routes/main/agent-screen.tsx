@@ -172,7 +172,7 @@ function AskPage({ agent, marker }: { agent: AgentController; marker: ReactNode 
 
   return (
     <>
-      <ScreenHeading id={headingId} title={`Ask ${FLOW}.`} rest={showingPlan ? undefined : 'It shows you the plan first.'} marker={marker} />
+      <ScreenHeading id={headingId} title={`Ask ${FLOW}.`} rest={showingPlan ? undefined : 'It plans first.'} marker={marker} />
 
       {taskPlan ? (
         <NoteComposer planId={taskPlan} />

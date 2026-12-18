@@ -159,7 +159,7 @@ export const SECTION_PAGES: Record<SettingsSection, readonly SettingsPageInfo[]>
     { id: 'wake', label: 'Wake word', icon: 'mic', command: 'Flow: wake word', keywords: 'hey flow trigger dictate call agent code ghost ninja' },
   ],
   access: [
-    { id: 'permissions', label: 'When Flow asks', icon: 'shield', command: 'Permissions: manual, auto, rogue or custom', keywords: 'manual auto rogue custom when flow pauses hard limits' },
+    { id: 'permissions', label: 'Rules', icon: 'shield', command: 'When Flow asks: manual, auto, rogue or custom', keywords: 'permissions manual auto rogue custom when flow pauses hard limits' },
     { id: 'emergency', label: 'Emergency stop', icon: 'stop', command: 'Emergency stop: stop everything from the keyboard', keywords: 'panic abort cancel halt shortcut key taps right command stop everything' },
     { id: 'mac', label: 'Mac access', icon: 'lock', command: 'Mac access: what macOS allows', keywords: 'accessibility screen recording microphone automation network proxy offline exam kiosk lockdown full screen managed diagnostics fix' },
     { id: 'rules', label: 'Custom rules', icon: 'mode-custom', under: 'permissions', command: 'Custom rules', keywords: 'ask allow trusted folders sites tools' },
