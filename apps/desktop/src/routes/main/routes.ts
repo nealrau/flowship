@@ -72,6 +72,7 @@ export const VIEW_PAGES: Partial<Record<View, readonly PageInfo[]>> = {
   ],
   agent: [
     { id: 'ask', label: 'Ask', icon: 'agent', keywords: 'plan run request' },
+    { id: 'scheduled', label: 'Scheduled', icon: 'clock', keywords: 'schedule later every day cloud lid closed overnight' },
     { id: 'activity', label: 'Activity', icon: 'history', keywords: 'action log undo' },
     { id: 'knows', label: 'What Flow knows', icon: 'context', keywords: 'names contacts apps sites folders context learn' },
     { id: 'about', label: 'What Flow can do', icon: 'chip', keywords: 'capabilities remote model' },

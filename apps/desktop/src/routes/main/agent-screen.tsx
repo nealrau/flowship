@@ -1,7 +1,7 @@
 /*
- * Agent screen: Flow's workspace, in three pages listed under Agent in the
- * sidebar. Ask: say or type a request, read the plan, run it. Activity: what
- * Flow did, with Undo. What Flow can do: the model, how it acts, and its
+ * Agent screen: Flow's workspace, in pages listed under Agent in the
+ * sidebar. Ask: say or type a request, read the plan, run it. Scheduled: what
+ * Flow does later. Activity: what Flow did, with Undo. What Flow can do: the model, how it acts, and its
  * limits. A step that needs your OK asks in a dialog on any of them, and Esc
  * stops a run (and Flow's voice) on all of them. Pieces live in ./agent/.
  */
@@ -21,6 +21,7 @@ import { CallHint } from '@/components/voice-mode';
 import { TalkButton, TalkStatus, useHoldToTalk } from './agent/hold-to-talk';
 import { ScreenHeading } from './agent/panel';
 import { PlanCard, PlanningCard, StepApproval } from './agent/plan-card';
+import { SchedulePage } from './agent/schedule-page';
 import { planStage, useAgent, type AgentController } from './agent/use-agent';
 import { speechStore, stopSpeaking } from './agent/speech';
 import { MainContext } from './context';
@@ -35,7 +36,7 @@ const EXAMPLES = [
 ];
 
 export interface AgentScreenProps {
-  /** The page: ask, activity, or about. */
+  /** The page: ask, scheduled, activity, knows, or about. */
   page?: string;
   /** Opens Settings. Defaults to the app's settings route. */
   onOpenSettings?: () => void;
@@ -258,7 +259,7 @@ function AskPage({ agent, marker }: { agent: AgentController; marker: ReactNode 
 export function AgentScreen({ page, onOpenSettings }: AgentScreenProps = {}) {
   const main = useContext(MainContext);
   const agent = useAgent();
-  const current = page === 'activity' || page === 'about' || page === 'knows' ? page : 'ask';
+  const current = page === 'activity' || page === 'about' || page === 'knows' || page === 'scheduled' ? page : 'ask';
   const headingId = useId();
   const cloud = useCloudProvider();
   const marker = cloud ? <RunsWhere where="cloud" what={`your requests go to ${cloud}`} /> : <RunsWhere where="local" />;
@@ -305,6 +306,7 @@ export function AgentScreen({ page, onOpenSettings }: AgentScreenProps = {}) {
             />
           </>
         )}
+        {current === 'scheduled' && <SchedulePage />}
         {current === 'knows' && main && <ContextPage />}
         {current === 'about' && (
           <>

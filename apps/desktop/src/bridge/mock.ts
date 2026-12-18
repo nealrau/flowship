@@ -12,6 +12,7 @@ import type {
 import { PROVIDERS, detectProvider, maskKey } from '@/lib/providers';
 import { runsOnLine, shownName } from '@/lib/model-names';
 import { mockContext, mockContextSettings } from './mock-context';
+import { scheduleMock } from './areas/schedule';
 import { abilityDefaults, abilityMock } from './areas/abilities';
 import { askMock } from './areas/ask';
 import { browserDefaults, browserMock } from './areas/browser';
@@ -1110,5 +1111,6 @@ export const mockBridge: Bridge = {
   privacy: privacyMock(emit),
   browser: browserMock(emit),
   abilities: abilityMock(),
+  schedule: scheduleMock(emit),
   ask: askMock(emit),
 };
