@@ -184,6 +184,10 @@ impl Overlay {
 
     /// Something is drawn now: the window is on screen (ordered in if it was not), and a pending order-out is dropped.
     fn bring_up(&self) {
+        // An app holds this Mac in a controlled session: nothing of Flow's goes over it.
+        if !crate::restricted::may_show() {
+            return;
+        }
         self.generation.fetch_add(1, Ordering::SeqCst);
         if !self.shown.swap(true, Ordering::SeqCst) {
             self.show();
@@ -257,6 +261,17 @@ impl Overlay {
             crate::escape::set_agent(false);
         }
         self.hide();
+    }
+
+    /// Everything on the overlay goes now, whatever put it there (`crate::emergency`, `crate::restricted`).
+    pub fn take_down(&self) {
+        let task = lock(&self.working).as_ref().and_then(|w| w.plan_id.clone());
+        if let Some(plan_id) = task {
+            self.end_work(&plan_id);
+        }
+        let mode = lock(&self.last).as_ref().map(|v| v.mode).unwrap_or_default();
+        self.apply(&AgentVisual::off(mode));
+        crate::escape::set_agent(false);
     }
 
     /// Flow is working on a task right now.

@@ -1025,7 +1025,7 @@ describe('the notch view', () => {
   });
 
   it('offers Continue and Discard after the Kill Switch, at the next launch', () => {
-    const feed: NotchFeed = { ...emptyFeed, continuation: { line: 'Flow was stopped with the Kill Switch while: Answer all 12 problems', goal: 'Answer all 12 problems', request: 'do my deltamath', at: 1 } };
+    const feed: NotchFeed = { ...emptyFeed, continuation: { line: 'Flow was stopped with the Kill Switch while: Answer all 12 problems', goal: 'Answer all 12 problems', request: 'do my deltamath', at: 1, killed: true } };
     const layout = layoutFor(MBP, { activity: 'working', open: false });
     const card = renderToStaticMarkup(
       <NotchView

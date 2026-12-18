@@ -24,7 +24,7 @@ import { bridge, isNative } from '@/bridge';
 import { SAMPLE_NOTCH_SCREEN, type NotchDemo, type NotchScreen, type NotchSurface } from '@/bridge/areas/ghost';
 import { useReducedMotion } from '@ui/components/hooks';
 import { NotchController, type WorkNow } from '@/components/notch/controller';
-import { answeredAt, companionActivity, companionOf, emptyFeed, ownWork, reduce, signalsOf, type FeedEvent, type NotchFeed } from '@/components/notch/feed';
+import { answeredAt, companionActivity, companionOf, emptyFeed, noticeAt, ownWork, reduce, signalsOf, type FeedEvent, type NotchFeed } from '@/components/notch/feed';
 import { layoutFor, surfaceFrame, type NotchActivity, type NotchLayout } from '@/components/notch/geometry';
 import { RESULT_MS, SETTLE_MS, activityOf, displayOf, resultShows } from '@/components/notch/machine';
 import type { MotionReport } from '@/components/notch/motion';
@@ -80,6 +80,10 @@ function subscribe() {
     .continuation()
     .then((card) => card && dispatch({ type: 'continuation', card }))
     .catch(() => undefined);
+  // A task that had to stop can go on (a controlled session is over, a permission is back; src-tauri restricted.rs).
+  bridge.on('continuation-offer', (card) => dispatch({ type: 'continuation', card }));
+  // A short line from the app: everything stopped, a permission went away, Flow is back.
+  bridge.on('notch-notice', (notice) => dispatch({ type: 'notice', notice }));
   // Flow listening to the person during a task, its pauses, and the Esc hint (src-tauri converse.rs).
   bridge.on('converse', (state) => dispatch({ type: 'converse', state }));
   bridge.on('listen-level', (l) => {
@@ -209,6 +213,8 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
   const hintNow = useClockUntil(feed.hint ? feed.hint.until : null);
   // "Allowed" or "Denied" after a question, for a moment.
   const answered = answeredAt(feed, useClockUntil(feed.answered ? feed.answered.until : null));
+  // The app's own line, for its moment.
+  const notice = noticeAt(feed, useClockUntil(feed.notice ? feed.notice.until : null));
   // A quick hand-over (you stop talking, Flow answers) keeps the shape instead of collapsing between the two.
   const rawActivity: NotchActivity = activityOf(signalsOf(feed));
   const activity: NotchActivity = useSettled(rawActivity);
@@ -326,7 +332,7 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
   const screen = surface.screen;
   // A task the Kill Switch ended keeps the card up until the person continues or discards it.
   // At idle the app shrinks the window to the camera housing; anything else is drawn only once it is whole again.
-  const display = useWholeWindow(displayOf(activity, open, result !== null || answered !== null || feed.continuation !== null));
+  const display = useWholeWindow(displayOf(activity, open, result !== null || answered !== null || feed.continuation !== null || notice !== null));
   // The card is the working shape; a result shows on it too.
   const shapeActivity: NotchActivity = display === 'card' ? 'working' : display === 'idle' ? 'idle' : activity;
   const target = layoutFor(screen, { activity: shapeActivity, open: display === 'open', bubble });
@@ -402,6 +408,11 @@ function NotchSurfacePage({ surface }: { surface: NotchSurface }) {
       display={display}
       result={result}
       answered={answered}
+      notice={notice}
+      onNotice={() => {
+        dispatch({ type: 'notice', notice: null });
+        if (notice?.pane) void bridge.system.openSettingsPane(notice.pane).catch(() => undefined);
+      }}
       onAnswer={(card, choice) => void bridge.ghost.answer(card.id, choice).catch(() => undefined)}
       onSettings={() => void bridge.ghost.notchSettings().catch(() => undefined)}
       ask={{ keysOpen: askKeys, draft: askDraft, onDraft: setAskDraft, onAnswer: (a) => void answerAsk(a), boxRef: askBoxRef, inputRef: askInputRef }}

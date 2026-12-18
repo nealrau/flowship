@@ -14,6 +14,12 @@
 //! - When macOS disables the tap (`kCGEventTapDisabledByTimeout` or
 //!   `...ByUserInput`), the callback re-enables it and reconciles the trigger
 //!   state with the current hardware modifier state.
+//! - The emergency stop's taps (`flowship_core::emergency`) are counted here,
+//!   before anything else looks at the key: the recognizer reads its settings
+//!   from an atomic, takes no lock, swallows nothing, and hands what it saw to
+//!   the `flowship-emergency` thread (`crate::emergency::from_key`). The tap
+//!   also sees mouse buttons go down, only so a click starts that count over;
+//!   each is handed on untouched.
 //! - A 5 s watchdog timer on the same run loop re-checks that the tap is
 //!   enabled and that Accessibility is still granted (by creating and
 //!   discarding a probe tap, the only reliable revocation check). On failure it
@@ -38,7 +44,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -53,6 +59,7 @@ use core_foundation::runloop::{
 };
 
 use flowship_core::answer_keys::{Answer, Front, Held, Key, Taken};
+use flowship_core::emergency::{Recognizer, Shortcut, StopKey, Stroke};
 
 use super::super::{KeyEvent, PlatformError, Trigger};
 use super::ffi::{self, CFMachPortRef, CGEventRef, CGEventTapProxy};
@@ -71,6 +78,7 @@ pub(crate) mod keycode {
     pub const OPTION: u16 = 0x3A;
     pub const RIGHT_OPTION: u16 = 0x3D;
     pub const RIGHT_CONTROL: u16 = 0x3E;
+    pub const RIGHT_SHIFT: u16 = 0x3C;
     pub const FUNCTION: u16 = 0x3F;
     pub const F19: u16 = 0x50;
     /// Some keyboards report the Globe key's configured action as a key event
@@ -79,12 +87,17 @@ pub(crate) mod keycode {
     pub const GLOBE_ACTION: u16 = 0xB3;
 }
 
-const TAP_EVENTS: u64 = (1 << ffi::kCGEventKeyDown) | (1 << ffi::kCGEventKeyUp) | (1 << ffi::kCGEventFlagsChanged);
+const MOUSE_DOWNS: u64 = (1 << ffi::kCGEventLeftMouseDown) | (1 << ffi::kCGEventRightMouseDown) | (1 << ffi::kCGEventOtherMouseDown);
+const TAP_EVENTS: u64 = (1 << ffi::kCGEventKeyDown) | (1 << ffi::kCGEventKeyUp) | (1 << ffi::kCGEventFlagsChanged) | MOUSE_DOWNS;
 const WATCHDOG_SECONDS: f64 = 5.0;
 
 static TRIGGER: AtomicU8 = AtomicU8::new(0);
 /// Second keys bound to a function (idea 1), one bit per key: `a`-`z` are bits 0-25, `0`-`9` bits 26-35.
 static BOUND: AtomicU64 = AtomicU64::new(0);
+/// The emergency stop's key and count (`Shortcut::pack`); 0 is off.
+static EMERGENCY: AtomicU32 = AtomicU32::new(0);
+/// Key taps running now (an old one may still be going while a new one starts).
+static TAPS_RUNNING: AtomicU32 = AtomicU32::new(0);
 static CAPTURE_ESCAPE: AtomicBool = AtomicBool::new(false);
 /// The approval queue's front request, for Tab and Esc answers (`set_answer_front`).
 static ANSWER_FRONT: Mutex<Option<Front>> = Mutex::new(None);
@@ -128,6 +141,15 @@ pub(crate) fn start_key_listener(trigger: Trigger, tx: Sender<KeyEvent>) -> Resu
 
 pub(crate) fn set_trigger(trigger: Trigger) {
     TRIGGER.store(encode_trigger(trigger), Ordering::Relaxed);
+}
+
+pub(crate) fn set_emergency(shortcut: Shortcut) {
+    EMERGENCY.store(shortcut.pack(), Ordering::Relaxed);
+}
+
+/// The key listener sees the keyboard now.
+pub(crate) fn listening() -> bool {
+    TAPS_RUNNING.load(Ordering::SeqCst) > 0
 }
 
 pub(crate) fn set_bound_keys(keys: &[char]) {
@@ -311,6 +333,37 @@ pub(crate) fn answer_key(held: &mut Held, front: Option<Front>, typing: bool, ra
         }
         RawKey::Up { code } if key(code) != Key::Other => held.up(key(code)).then_some(Taken { swallow: true, answer: None }),
         _ => None,
+    }
+}
+
+/// The modifiers that make a press of the emergency key part of a shortcut. Caps Lock is not one: the stop works with it on.
+const STOP_MODIFIERS: u64 = ANSWER_MODIFIERS;
+
+/// What one keyboard event is for the emergency stop; None for a held key's
+/// repeats, which say nothing new. `flags` are the event's. Pure.
+pub(crate) fn stop_stroke(key: StopKey, raw: RawKey, flags: u64) -> Option<Stroke> {
+    let (code, generic, left, right) = match key {
+        StopKey::RightCommand => (keycode::RIGHT_COMMAND, ffi::kCGEventFlagMaskCommand, ffi::NX_DEVICELCMDKEYMASK, ffi::NX_DEVICERCMDKEYMASK),
+        StopKey::RightOption => (keycode::RIGHT_OPTION, ffi::kCGEventFlagMaskAlternate, ffi::NX_DEVICELALTKEYMASK, ffi::NX_DEVICERALTKEYMASK),
+        StopKey::RightControl => (keycode::RIGHT_CONTROL, ffi::kCGEventFlagMaskControl, ffi::NX_DEVICELCTLKEYMASK, ffi::NX_DEVICERCTLKEYMASK),
+        StopKey::RightShift => (keycode::RIGHT_SHIFT, ffi::kCGEventFlagMaskShift, ffi::NX_DEVICELSHIFTKEYMASK, ffi::NX_DEVICERSHIFTKEYMASK),
+        StopKey::Escape => {
+            let alone = flags & STOP_MODIFIERS == 0;
+            return match raw {
+                RawKey::Down { repeat: true, .. } => None,
+                RawKey::Down { code: keycode::ESCAPE, .. } => Some(Stroke::Down { alone }),
+                RawKey::Up { code: keycode::ESCAPE } => Some(Stroke::Up { alone }),
+                _ => Some(Stroke::Other),
+            };
+        }
+    };
+    match raw {
+        RawKey::Down { repeat: true, .. } => None,
+        RawKey::Flags { code: c, flags } if c == code => {
+            let alone = flags & STOP_MODIFIERS & !generic == 0 && flags & left == 0;
+            Some(if right_side_down(flags, generic, left, right) { Stroke::Down { alone } } else { Stroke::Up { alone } })
+        }
+        _ => Some(Stroke::Other),
     }
 }
 
@@ -647,10 +700,25 @@ struct TapContext {
     machine: RefCell<KeyMachine>,
     /// Tab and Esc presses the answer keys took, so their repeats and releases are taken too.
     answers: RefCell<Held>,
+    /// The emergency stop's taps so far.
+    emergency: Cell<Recognizer>,
     lost: Cell<bool>,
 }
 
 impl TapContext {
+    /// Counts one stroke toward the emergency stop. No lock, no allocation but the channel's own, nothing swallowed.
+    fn emergency(&self, stroke: impl FnOnce(StopKey) -> Option<Stroke>) {
+        let shortcut = Shortcut::unpack(EMERGENCY.load(Ordering::Relaxed));
+        let Some(stroke) = stroke(shortcut.key) else { return };
+        let now = super::super::clock_ms();
+        let mut recognizer = self.emergency.get();
+        let step = recognizer.on(shortcut, stroke, now);
+        self.emergency.set(recognizer);
+        if let Some(step) = step {
+            crate::emergency::from_key(step, now);
+        }
+    }
+
     /// The tap was disabled by a timeout or by user input: turn it back on and
     /// catch up with keys released while it was off.
     fn recover(&self) {
@@ -668,6 +736,8 @@ impl TapContext {
             self.give_up();
             return;
         }
+        // Presses may have been missed: the emergency stop counts from nothing.
+        self.emergency.set(Recognizer::new());
         // SAFETY: plain queries of the global hardware state.
         let (flags, f19_down) = unsafe { (ffi::CGEventSourceFlagsState(ffi::kCGEventSourceStateHIDSystemState), ffi::CGEventSourceKeyState(ffi::kCGEventSourceStateHIDSystemState, keycode::F19)) };
         if let Ok(mut machine) = self.machine.try_borrow_mut()
@@ -712,8 +782,14 @@ impl TapContext {
 }
 
 fn run_tap_thread(tx: Sender<KeyEvent>, stop: Arc<AtomicBool>, ready: mpsc::Sender<Result<RunLoopHandle, PlatformError>>) {
-    let context =
-        Box::into_raw(Box::new(TapContext { tx, port: Cell::new(ptr::null_mut()), machine: RefCell::new(KeyMachine::default()), answers: RefCell::new(Held::default()), lost: Cell::new(false) }));
+    let context = Box::into_raw(Box::new(TapContext {
+        tx,
+        port: Cell::new(ptr::null_mut()),
+        machine: RefCell::new(KeyMachine::default()),
+        answers: RefCell::new(Held::default()),
+        emergency: Cell::new(Recognizer::new()),
+        lost: Cell::new(false),
+    }));
 
     // SAFETY: `tap_callback` matches `CGEventTapCallBack`; `context` stays
     // alive until after the tap is invalidated at the end of this function.
@@ -759,6 +835,7 @@ fn run_tap_thread(tx: Sender<KeyEvent>, stop: Arc<AtomicBool>, ready: mpsc::Send
 
     // SAFETY: one extra retain, released by `RunLoopHandle::drop`.
     unsafe { CFRetain(run_loop as CFTypeRef) };
+    TAPS_RUNNING.fetch_add(1, Ordering::SeqCst);
     if ready.send(Ok(RunLoopHandle(run_loop))).is_err() {
         // The starter timed out and is gone; nobody would ever stop us.
         stop.store(true, Ordering::Release);
@@ -770,6 +847,7 @@ fn run_tap_thread(tx: Sender<KeyEvent>, stop: Arc<AtomicBool>, ready: mpsc::Send
         unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0, 0) };
     }
 
+    TAPS_RUNNING.fetch_sub(1, Ordering::SeqCst);
     // SAFETY: tear down in reverse order on the owning thread; after this no
     // callback can run, so freeing the context is sound.
     unsafe {
@@ -807,6 +885,13 @@ fn handle_tap_event(context: &TapContext, event_type: u32, event: CGEventRef) ->
             context.recover();
             false
         }
+        ffi::kCGEventLeftMouseDown | ffi::kCGEventRightMouseDown | ffi::kCGEventOtherMouseDown => {
+            // SAFETY: a non-null event is the live CGEventRef handed to this callback.
+            if !event.is_null() && unsafe { ffi::CGEventGetIntegerValueField(event, ffi::kCGEventSourceUserData) } != SYNTHETIC_EVENT_TAG {
+                context.emergency(|_| Some(Stroke::Other));
+            }
+            false
+        }
         ffi::kCGEventKeyDown | ffi::kCGEventKeyUp | ffi::kCGEventFlagsChanged => {
             if event.is_null() {
                 return false;
@@ -832,6 +917,9 @@ fn handle_tap_event(context: &TapContext, event_type: u32, event: CGEventRef) ->
                     RawKey::Flags { code, flags }
                 }
             };
+            // First of all, so nothing that takes a key can hide it from the emergency stop.
+            // SAFETY: as above.
+            context.emergency(|key| stop_stroke(key, raw, unsafe { ffi::CGEventGetFlags(event) }));
             // A request waiting in the approval queue: Tab allows it, Esc denies it, before anything else sees the key.
             if let Ok(mut answers) = context.answers.try_borrow_mut() {
                 let flags = match raw {
@@ -931,6 +1019,59 @@ mod tests {
     }
     fn up(code: u16) -> RawKey {
         RawKey::Up { code }
+    }
+
+    const RCMD: u64 = ffi::kCGEventFlagMaskCommand | ffi::NX_DEVICERCMDKEYMASK;
+
+    /// Runs events through the stop's reading of them; true when it fires.
+    fn stops(shortcut: Shortcut, events: &[(RawKey, u64, u64)]) -> bool {
+        let mut r = Recognizer::new();
+        events.iter().any(|(raw, flags, at)| stop_stroke(shortcut.key, *raw, *flags).and_then(|s| r.on(shortcut, s, *at)) == Some(flowship_core::emergency::Step::Fire))
+    }
+
+    #[test]
+    fn emergency_taps_of_right_command_fire_and_shortcuts_do_not() {
+        let s = Shortcut::default();
+        let tap = |at: u64| [(flags(keycode::RIGHT_COMMAND, RCMD), RCMD, at), (flags(keycode::RIGHT_COMMAND, 0), 0, at + 60)];
+        assert!(stops(s, &[tap(0), tap(200), tap(400)].concat()));
+        assert!(!stops(s, &[tap(0), tap(200)].concat()));
+        // Caps Lock on changes nothing.
+        let caps = 0x1_0000;
+        let locked = |at: u64| [(flags(keycode::RIGHT_COMMAND, RCMD | caps), RCMD | caps, at), (flags(keycode::RIGHT_COMMAND, caps), caps, at + 60)];
+        assert!(stops(s, &[locked(0), locked(200), locked(400)].concat()));
+        // The left Command key never counts, nor right Command with the left one held.
+        let left = ffi::kCGEventFlagMaskCommand | ffi::NX_DEVICELCMDKEYMASK;
+        let lefts = |at: u64| [(flags(0x37, left), left, at), (flags(0x37, 0), 0, at + 60)];
+        assert!(!stops(s, &[lefts(0), lefts(200), lefts(400)].concat()));
+        let both = |at: u64| [(flags(keycode::RIGHT_COMMAND, left | RCMD), left | RCMD, at), (flags(keycode::RIGHT_COMMAND, left), left, at + 60)];
+        assert!(!stops(s, &[both(0), both(200), both(400)].concat()));
+        // Command-C typed three times with the right key.
+        let copy = |at: u64| [(flags(keycode::RIGHT_COMMAND, RCMD), RCMD, at), (down(0x08), RCMD, at + 20), (up(0x08), RCMD, at + 40), (flags(keycode::RIGHT_COMMAND, 0), 0, at + 60)];
+        assert!(!stops(s, &[copy(0), copy(200), copy(400)].concat()));
+        // Shift held.
+        let shift = ffi::kCGEventFlagMaskShift;
+        let shifted = |at: u64| [(flags(keycode::RIGHT_COMMAND, RCMD | shift), RCMD | shift, at), (flags(keycode::RIGHT_COMMAND, shift), shift, at + 60)];
+        assert!(!stops(s, &[shifted(0), shifted(200), shifted(400)].concat()));
+    }
+
+    #[test]
+    fn emergency_works_with_every_key_it_offers() {
+        let cases = [
+            (StopKey::RightOption, keycode::RIGHT_OPTION, ffi::kCGEventFlagMaskAlternate | ffi::NX_DEVICERALTKEYMASK),
+            (StopKey::RightControl, keycode::RIGHT_CONTROL, ffi::kCGEventFlagMaskControl | ffi::NX_DEVICERCTLKEYMASK),
+            (StopKey::RightShift, keycode::RIGHT_SHIFT, ffi::kCGEventFlagMaskShift | ffi::NX_DEVICERSHIFTKEYMASK),
+        ];
+        for (key, code, on) in cases {
+            let s = Shortcut { key, ..Shortcut::default() };
+            let tap = |at: u64| [(flags(code, on), on, at), (flags(code, 0), 0, at + 60)];
+            assert!(stops(s, &[tap(0), tap(200), tap(400)].concat()), "{key:?}");
+        }
+        let esc = Shortcut { key: StopKey::Escape, ..Shortcut::default() };
+        let tap = |at: u64| [(down(keycode::ESCAPE), 0, at), (up(keycode::ESCAPE), 0, at + 60)];
+        assert!(stops(esc, &[tap(0), tap(200), tap(400)].concat()));
+        // Held Esc repeats: one long press, never three.
+        let held: Vec<_> = std::iter::once((down(keycode::ESCAPE), 0, 0)).chain((1..9).map(|i| (repeat(keycode::ESCAPE), 0, i * 80))).chain([(up(keycode::ESCAPE), 0, 800)]).collect();
+        assert!(!stops(esc, &held));
     }
 
     #[test]

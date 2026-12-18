@@ -174,6 +174,16 @@ impl AgentState {
         self.runtime.log_entries()
     }
 
+    /// Only the stop flags of what `stop_active` stops, at once (`crate::emergency`).
+    pub fn flag_active(&self) {
+        self.runtime.flag(&going_ids());
+    }
+
+    /// Everything Flow shows on the overlay goes: the ring, its cursor, the banner (`crate::emergency`).
+    pub fn take_down(&self) {
+        self.overlay.take_down();
+    }
+
     /// Stops the run on screen, if there is one, and every other run that is
     /// still going (Esc). Two runs can be going at once (a heard request and
     /// the person's own): Esc stops them all.
@@ -455,6 +465,12 @@ pub async fn agent_plan(app: AppHandle, request: String) -> Result<AgentPlan, St
 /// where the request came from; the plan keeps it, and with it the limits of
 /// a request the always-on listener heard (L13).
 pub async fn plan_request(app: &AppHandle, request: String, context: Option<String>, origin: Origin) -> Result<AgentPlan, String> {
+    crate::restricted::check()?;
+    // The emergency stop drops the planning where it is, its connection included.
+    crate::emergency::unless_stopped(crate::emergency::Kind::Work, make_plan(app, request, context, origin)).await.unwrap_or_else(|| Err("Stopped.".into()))
+}
+
+async fn make_plan(app: &AppHandle, request: String, context: Option<String>, origin: Origin) -> Result<AgentPlan, String> {
     let state = app.state::<AppState>();
     let agent = app.state::<AgentState>();
     let request = request.trim().to_string();
@@ -627,6 +643,7 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
 /// The plan keeps its origin like any other, so a heard one runs in Auto
 /// mode at most and its questions offer Allow and Deny only.
 pub fn quick_plan(app: &AppHandle, text: &str, quicks: &[flowship_core::obvious::Quick], origin: Origin) -> Result<AgentPlan, String> {
+    crate::restricted::check()?;
     let state = app.state::<AppState>();
     let agent = app.state::<AgentState>();
     let built = plan::obvious_plan(text, quicks, cfg!(target_os = "windows"), new_id(), now_iso()).ok_or_else(|| format!("{} cannot do that here.", crate::brand::assistant_name()))?;
@@ -643,6 +660,7 @@ fn too_big(no_keys: bool, why: &str) -> String {
 /// Runs one waiting step, once; the next step that pauses asks again.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn agent_approve(app: AppHandle, state: State<'_, AppState>, agent: State<'_, AgentState>, plan_id: String, step_id: String) -> Result<PlanStep, String> {
+    crate::restricted::check()?;
     if crate::mcp::is_approval(&plan_id) {
         return answer_mcp(&app, &plan_id, &step_id, true);
     }
@@ -744,6 +762,7 @@ fn run_mode(origin: Origin, said: Option<Mode>, set: Mode) -> Mode {
 /// caps the permission policy of a heard plan at Auto, here and for every
 /// step, screen task and Buddy the run leads to.
 pub async fn run_plan(app: &AppHandle, plan_id: &str, mode: Option<Mode>) -> Result<AgentPlan, String> {
+    crate::restricted::check()?;
     let state = app.state::<AppState>();
     let agent = app.state::<AgentState>();
     let saved = prefs(&state);
@@ -755,6 +774,8 @@ pub async fn run_plan(app: &AppHandle, plan_id: &str, mode: Option<Mode>) -> Res
     // Which mode a run used, so a report can be diagnosed.
     log::info!("agent: running {plan_id} in {} mode{}", mode_word(prefs.mode), if asked { " (asked for in the request)" } else { "" });
     let _going = Going::start(plan_id);
+    // The permissions are watched while a run goes (restricted.rs).
+    crate::restricted::look_now();
     // The screen ring stays up from the first step to the last (overlay.rs);
     // with Ghost and Rogue the indicator shows the warning as the run starts.
     let _working = Working::begin(plan_id, &prefs, Some(&agent.overlay));
@@ -766,6 +787,7 @@ pub async fn run_plan(app: &AppHandle, plan_id: &str, mode: Option<Mode>) -> Res
 /// runs (it shows in the notch). It reads the screen fresh; nothing of the old
 /// task is replayed. No planning call: the request went to a screen task before.
 pub async fn continue_task(app: &AppHandle, request: String, context: String) -> Result<AgentPlan, String> {
+    crate::restricted::check()?;
     let state = app.state::<AppState>();
     let agent = app.state::<AgentState>();
     let keys = state.db.keys_list().unwrap_or_default();

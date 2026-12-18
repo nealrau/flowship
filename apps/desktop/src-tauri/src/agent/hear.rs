@@ -146,6 +146,7 @@ impl Listening {
         if !cfg!(target_os = "macos") {
             return Err(NOT_HERE.to_string());
         }
+        crate::restricted::check()?;
         let state = app.try_state::<AppState>().ok_or_else(|| "The app is still starting.".to_string())?;
         if !state.settings.get().hear.mac_sound {
             return Err(OFF.to_string());

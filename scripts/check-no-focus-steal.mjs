@@ -161,7 +161,7 @@ const APPROVAL_PATHS = [
 const NOTCH_QUIET = [
   {
     file: 'notch.rs',
-    fns: ['start', 'create', 'show_once', 'notch_ready', 'notch_trace', 'notch_motion', 'motion_line', 'screens_changed', 'surface', 'place', 'surface_frame', 'shape_bounds', 'parse_demo', 'demo_from_args', 'voice_level', 'notch_surface', 'notch_region', 'hover_step', 'clicks_step', 'on_shape', 'contains', 'tell', 'sync_clicks', 'pointer_at', 'moved', 'watch_pointer', 'dismiss', 'clicked', 'lost_key', 'release', 'hand_back', 'typing_off', 'escape', 'sync_click_watch', 'notch_open', 'click_watch', 'click_away', 'dismiss_step', 'release_step', 'release_reason'],
+    fns: ['start', 'create', 'show_once', 'set_allowed', 'notice', 'notch_ready', 'notch_trace', 'notch_motion', 'motion_line', 'screens_changed', 'surface', 'place', 'surface_frame', 'shape_bounds', 'parse_demo', 'demo_from_args', 'voice_level', 'notch_surface', 'notch_region', 'hover_step', 'clicks_step', 'on_shape', 'contains', 'tell', 'sync_clicks', 'pointer_at', 'moved', 'watch_pointer', 'dismiss', 'clicked', 'lost_key', 'release', 'hand_back', 'typing_off', 'escape', 'sync_click_watch', 'notch_open', 'click_watch', 'click_away', 'dismiss_step', 'release_step', 'release_reason'],
   },
   { file: 'platform/macos/notch.rs', fns: null },
   // Flow's pointer companion: it follows the notch and never takes the keyboard or a click.

@@ -1402,7 +1402,6 @@ impl Platform for Mac {
         use super::pointer::{Button, PointerEvent};
         let saved = self.pointer_location().ok_or_else(|| UiaError::NotPossible("Flow cannot tell where your pointer is.".into()))?;
         let mut expect = saved;
-        let mut held: Option<((f64, f64), Button)> = None;
         let mut outcome = Ok(());
         for event in events {
             if stopped() {
@@ -1418,13 +1417,23 @@ impl Platform for Mac {
             }
             match *event {
                 PointerEvent::Move { at } => warp(at),
-                PointerEvent::Down { at, button, .. } => {
+                PointerEvent::Down { button, .. } => {
+                    // Noted first: whoever lets go finds it, whatever happens here after.
+                    REAL_DOWN.store(
+                        match button {
+                            Button::Left => 1,
+                            Button::Right => 2,
+                            Button::Middle => 3,
+                        },
+                        Ordering::SeqCst,
+                    );
                     post_pointer_hid(event)?;
-                    held = Some((at, button));
                 }
                 PointerEvent::Up { .. } => {
-                    post_pointer_hid(event)?;
-                    held = None;
+                    // Already let go by the emergency stop: not twice.
+                    if REAL_DOWN.swap(0, Ordering::SeqCst) != 0 {
+                        post_pointer_hid(event)?;
+                    }
                 }
                 PointerEvent::Dragged { .. } | PointerEvent::Scroll { .. } => post_pointer_hid(event)?,
             }
@@ -1434,9 +1443,7 @@ impl Platform for Mac {
             std::thread::sleep(event.brief_pause());
         }
         // Never leave a button down.
-        if let Some((at, button)) = held {
-            let _ = post_pointer_hid(&PointerEvent::Up { at, button, count: 1 });
-        }
+        release_real_button(expect);
         // The pointer goes back to where the person left it, unless they took it.
         if !matches!(outcome, Err(UiaError::Interrupted(..))) {
             warp(saved);
@@ -1540,6 +1547,29 @@ fn post_pointer(event: &super::pointer::PointerEvent, pid: Option<i32>) -> Resul
         CFRelease(made as CFTypeRef);
     }
     Ok(())
+}
+
+/// The button of the real pointer Flow holds down now: 0 none, 1 left, 2 right, 3 middle.
+static REAL_DOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Lets go of the real pointer's button, when Flow holds one. Once, whoever asks first.
+fn release_real_button(at: (f64, f64)) {
+    use super::pointer::{Button, PointerEvent};
+    let button = match REAL_DOWN.swap(0, Ordering::SeqCst) {
+        1 => Button::Left,
+        2 => Button::Right,
+        3 => Button::Middle,
+        _ => return,
+    };
+    let _ = post_pointer_hid(&PointerEvent::Up { at, button, count: 1 });
+}
+
+/// See `super::let_go_of_input`.
+pub(crate) fn let_go_of_input() {
+    HELD_MODIFIERS.store(0, Ordering::SeqCst);
+    if REAL_DOWN.load(Ordering::SeqCst) != 0 {
+        release_real_button(crate::platform::pointer_location().unwrap_or((0.0, 0.0)));
+    }
 }
 
 /// `kCGHIDEventTap`: where the system's own pointer events enter.

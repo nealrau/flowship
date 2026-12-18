@@ -224,7 +224,7 @@ pub fn view_from(plan: &PlanSettings, pace: Option<String>) -> AccountView {
 }
 
 fn http() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    crate::net::builder()
         .user_agent(format!("{}/{}", crate::brand::app_name(), env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(20))

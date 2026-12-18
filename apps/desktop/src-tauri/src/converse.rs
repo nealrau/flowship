@@ -406,19 +406,39 @@ pub fn during_task(app: &AppHandle, plan_id: &str, mode: Mode) -> TaskGuard {
     TaskGuard { app: app.clone(), plan_id: plan_id.to_string() }
 }
 
+/// Lets go of the microphone, the hands watch and every task this module follows, at once (`crate::emergency`).
+/// The tasks' own guards find nothing left to do when they end.
+pub fn let_go(app: &AppHandle) {
+    {
+        let mut inner = lock();
+        if inner.tasks.is_empty() {
+            return;
+        }
+        inner.tasks.clear();
+        inner.talking = None;
+        inner.heard = None;
+        inner.invited_at = None;
+        inner.hands = Hands::default();
+    }
+    GENERATION.fetch_add(1, Ordering::SeqCst);
+    watch_hands(false);
+    refresh(app);
+}
+
 impl Drop for TaskGuard {
     fn drop(&mut self) {
-        let (last, watch_left) = {
+        let (followed, last, watch_left) = {
             let mut inner = lock();
-            if let Some(at) = inner.tasks.iter().position(|(id, _)| *id == self.plan_id) {
+            let at = inner.tasks.iter().position(|(id, _)| *id == self.plan_id);
+            if let Some(at) = at {
                 inner.tasks.remove(at);
             }
-            (inner.tasks.is_empty(), inner.tasks.iter().any(|(_, m)| *m == Mode::Watch))
+            (at.is_some(), inner.tasks.is_empty(), inner.tasks.iter().any(|(_, m)| *m == Mode::Watch))
         };
         if !watch_left {
             watch_hands(false);
         }
-        if last {
+        if last && followed {
             GENERATION.fetch_add(1, Ordering::SeqCst);
         }
         refresh(&self.app);

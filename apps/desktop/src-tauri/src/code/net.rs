@@ -1,7 +1,10 @@
 //! HTTP for the providers: one POST with a short retry on rate limits and
 //! server errors, provider errors turned into plain sentences, and keys sent
-//! only as sensitive headers (never in URLs, never logged).
+//! only as sensitive headers (never in URLs, never logged). A request that never
+//! reached the provider says why (`flowship_core::netfail`): offline, DNS, the
+//! network's proxy, a filter, a firewall, or no answer in time.
 
+use flowship_core::netfail::{self, NetFail};
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::Value;
 use std::time::Duration;
@@ -48,13 +51,27 @@ pub async fn post_json(http: &reqwest::Client, url: &str, headers: HeaderMap, bo
             request = request.timeout(t);
         }
         match request.send().await {
-            Ok(response) if response.status().is_success() => return Ok(response),
+            Ok(response) if response.status().is_success() => {
+                // A web page where the provider's answer belongs: a Wi-Fi sign-in page or a filter.
+                if let Some(why) = netfail::intercepted(response.status().as_u16(), content_type(&response), "") {
+                    crate::net::note(Some(why));
+                    return Err(netfail::sentence(provider, why));
+                }
+                crate::net::note(None);
+                return Ok(response);
+            }
             Ok(response) => {
                 let status = response.status().as_u16();
                 let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
                 let retry_after = header("retry-after").and_then(|s| s.trim().parse::<u64>().ok());
                 let may_retry = header("x-should-retry").is_none_or(|v| v != "false");
+                let kind = content_type(&response).to_string();
                 let text = response.text().await.unwrap_or_default();
+                if let Some(why) = netfail::intercepted(status, &kind, &text) {
+                    crate::net::note(Some(why));
+                    return Err(netfail::sentence(provider, why));
+                }
+                crate::net::note(None);
                 if attempt < RETRIES && may_retry && matches!(status, 408 | 409 | 429 | 500..=599) {
                     attempt += 1;
                     log::info!("code: {provider} answered {status}; retrying");
@@ -64,12 +81,14 @@ pub async fn post_json(http: &reqwest::Client, url: &str, headers: HeaderMap, bo
                 return Err(http_error(provider, status, &text));
             }
             Err(e) => {
-                if attempt < RETRIES && e.is_connect() {
+                let why = crate::net::reason(url, &e);
+                // Only trouble that can pass by itself, and only before anything was sent.
+                if attempt < RETRIES && e.is_connect() && netfail::may_retry(why) {
                     attempt += 1;
                     tokio::time::sleep(backoff(attempt, None)).await;
                     continue;
                 }
-                return Err(network_error(provider, &e));
+                return Err(said(provider, url, why));
             }
         }
     }
@@ -106,14 +125,22 @@ pub fn is_payment_error(error: &str) -> bool {
     error.contains(PAYMENT)
 }
 
-pub fn network_error(provider: &str, e: &reqwest::Error) -> String {
-    if e.is_timeout() {
-        format!("{provider} took too long to answer. Try again.")
-    } else if e.is_connect() {
-        format!("Could not reach {provider}. Check the internet connection.")
-    } else {
-        format!("The connection to {provider} broke off. Try again.")
+fn content_type(response: &reqwest::Response) -> &str {
+    response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default()
+}
+
+/// The sentence for a request that never reached the provider. A service on this computer that refuses is simply not running.
+fn said(provider: &str, url: &str, why: NetFail) -> String {
+    if why == NetFail::Blocked && url.starts_with("http://") {
+        return format!("Could not reach {provider}. Check that it is running on this computer.");
     }
+    netfail::sentence(provider, why)
+}
+
+/// The sentence for an error from the HTTP client on a request to `url`.
+pub fn network_error(provider: &str, e: &reqwest::Error) -> String {
+    let url = e.url().map(|u| u.as_str().to_string()).unwrap_or_default();
+    said(provider, &url, crate::net::reason(&url, e))
 }
 
 #[cfg(test)]

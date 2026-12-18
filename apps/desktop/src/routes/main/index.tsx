@@ -250,6 +250,9 @@ export function MainWindow() {
     [notify, dismiss],
   );
 
+  // The dictation key took the emergency stop's key, so the stop moved to another one: said once, wherever the person is.
+  useEffect(() => bridge.on('emergency-moved', ({ text }) => notify({ id: 'emergency-moved', kind: 'info', title: 'Emergency stop', message: text })), [notify]);
+
   // Updates: one notice per ready version, and a word after a check the user asked for.
   const announcedVersion = useRef<string | null>(null);
   useEffect(() => {

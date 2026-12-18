@@ -175,6 +175,9 @@ pub async fn settings_get(state: State<'_, AppState>) -> Res<Settings> {
 
 #[tauri::command]
 pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Value) -> Res<Settings> {
+    if let Some(why) = crate::settings::emergency::refused(&patch, state.settings.get().push_key) {
+        return Err(why.into());
+    }
     let (previous, next) = state.settings.apply_patch(&patch)?;
     apply_side_effects(&app, &state, &previous, &next);
     Ok(next)
@@ -221,6 +224,14 @@ pub(crate) fn apply_side_effects(app: &AppHandle, state: &AppState, previous: &S
         crate::listen::settings_changed(app);
     }
     crate::device::settings_changed(app, previous, next);
+    if previous.emergency != next.emergency {
+        crate::emergency::settings_changed(next.emergency.shortcut());
+        // The dictation key took the emergency stop's key: it moved, and the person hears where to.
+        if let Some(line) = crate::settings::emergency::moved_line(previous, next) {
+            log::info!("the emergency stop's key moved to {}", next.emergency.key.core().words());
+            let _ = app.emit("emergency-moved", json!({ "text": line }));
+        }
+    }
     if previous.ghost.answer_keys != next.ghost.answer_keys {
         crate::approvals::answer_keys_changed(app);
     }
@@ -460,6 +471,8 @@ pub fn emit_permissions(app: AppHandle) {
 /// Watches permissions for a minute after the user is sent to System
 /// Settings, and reports each change.
 fn watch_permissions(app: AppHandle) {
+    // Whoever waits for a permission looks again now (the key listener, a task's lost permission).
+    crate::restricted::look_now();
     static WATCHING: AtomicBool = AtomicBool::new(false);
     if WATCHING.swap(true, Ordering::SeqCst) {
         return;
