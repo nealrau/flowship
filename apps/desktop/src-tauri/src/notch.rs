@@ -100,6 +100,8 @@ pub struct NotchState {
     shown: AtomicBool,
     /// Window moves already counted in a motion log line.
     moves_logged: AtomicU64,
+    /// Ordered out for a controlled session (`set_allowed`).
+    away: AtomicBool,
     /// The motion log's rate limit.
     motion_log: Mutex<MotionLog>,
     /// Whether the window shows only the camera housing now (`set_clip`).
@@ -847,12 +849,62 @@ fn create(app: &AppHandle, screen: &NotchScreen) -> tauri::Result<WebviewWindow>
 /// ordered out and in on a state change.
 fn show_once(app: &AppHandle, window: &WebviewWindow) {
     let Some(state) = app.try_state::<NotchState>() else { return };
+    // An app holds this Mac in a controlled session: shown when that is over (`set_allowed`).
+    if !crate::restricted::may_show() {
+        state.away.store(true, Ordering::SeqCst);
+        return;
+    }
     if state.shown.swap(true, Ordering::SeqCst) {
         return;
     }
     if let Err(e) = crate::platform::show_overlay(window) {
         state.shown.store(false, Ordering::SeqCst);
         log::warn!("notch: could not show the window: {e}");
+    }
+}
+
+/// A controlled session (`crate::restricted`) began, and the notch goes off the screen, or it is over and the notch
+/// comes back, without taking the keyboard.
+pub fn set_allowed(app: &AppHandle, on: bool) {
+    let Some(state) = app.try_state::<NotchState>() else { return };
+    let Some(window) = app.get_webview_window(LABEL) else { return };
+    if on {
+        if state.away.swap(false, Ordering::SeqCst) {
+            show_once(app, &window);
+        }
+        return;
+    }
+    dismiss(app, "a controlled session");
+    if state.shown.swap(false, Ordering::SeqCst) {
+        state.away.store(true, Ordering::SeqCst);
+        if let Err(e) = crate::platform::hide_overlay(&window) {
+            log::warn!("notch: could not take the window off the screen: {e}");
+        }
+    }
+}
+
+/// A button beside a notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeAction {
+    /// The Kill Switch.
+    Kill,
+    /// Opens this System Settings pane (`commands::settings_pane`'s names).
+    Pane(&'static str),
+}
+
+/// One short line on the notch for `ms`, also while Flow is idle, with a button when there is something to do. Where the
+/// notch is not on screen (Windows, a controlled session) the popup says it.
+pub fn notice(app: &AppHandle, text: &str, ms: u64, action: Option<NoticeAction>) {
+    let on_screen = app.try_state::<NotchState>().is_some_and(|s| s.shown.load(Ordering::SeqCst));
+    if on_screen {
+        let (action, pane) = match action {
+            None => (None, None),
+            Some(NoticeAction::Kill) => (Some("kill"), None),
+            Some(NoticeAction::Pane(pane)) => (Some("pane"), Some(pane)),
+        };
+        let _ = app.emit("notch-notice", serde_json::json!({ "text": text, "ms": ms, "action": action, "pane": pane }));
+    } else if let Some(state) = app.try_state::<crate::state::AppState>() {
+        state.bubble.finish(crate::bubble::BubbleState::Cancelled, Some(text.to_string()), Duration::from_millis(ms.min(6_000)));
     }
 }
 

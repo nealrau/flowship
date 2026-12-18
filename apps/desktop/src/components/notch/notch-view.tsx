@@ -118,6 +118,9 @@ export interface NotchViewProps {
   onResume?: () => void;
   /** The mic toggle while Flow listens during a task. */
   onMute?: (muted: boolean) => void;
+  /** A short line from the app while it shows, and what its button does (the Kill Switch presses itself). */
+  notice?: NotchFeed['notice'];
+  onNotice?: () => void;
   /** Now, in milliseconds since 1970, for the hint's moment. */
   now?: number;
   /** Opens a source under an answer in the browser. */
@@ -268,6 +271,8 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
   const card = display === 'card';
   // A task the Kill Switch ended waits to be continued: the card says so until the person answers (in the open panel).
   const continuation = card && !result && activity !== 'working' ? feed.continuation : null;
+  // The app's own line comes before how a task ended: "Stopped everything." says it for all of them.
+  const notice = card && !feed.question && !feed.ask ? (props.notice ?? null) : null;
   let left: ReactNode = null;
   let right: ReactNode = null;
   // While the person talks, the left wing says what their voice is for (Dictating, Flow, Editing) and the meter takes its tint.
@@ -287,7 +292,7 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
     left = <PixelIcon name="sound-on" />;
     right = <Waveform level={voiceLevel} className="h-4 w-[26px]" label={`${FLOW} is speaking`} reducedMotion={reduced} />;
   } else if (continuation) {
-    left = <PixelIcon name="skull" title="Stopped with the Kill Switch" />;
+    left = continuation.killed ? <PixelIcon name="skull" title="Stopped with the Kill Switch" /> : <PixelIcon name="pause" title={`${FLOW} had to stop`} />;
     right = <PixelIcon name="agent" />;
   } else if (card) {
     // While Flow listens to the person during the task, the left wing is the microphone's level (or the mic, off).
@@ -314,6 +319,7 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
   const answered = card && !result && !question && !ask ? (props.answered ?? null) : null;
   if (question) left = <PixelIcon name="shield" title="Waiting for your OK" />;
   else if (ask) left = <PixelIcon name="help" title={`${FLOW} has a question`} />;
+  else if (notice) left = <PixelIcon name={notice.action ? 'warning' : 'info'} title="FlowShip" />;
   else if (answered) left = <PixelIcon name={answered.text === 'Allowed' ? 'check' : 'cancel'} title={answered.text} />;
   const task = result ? feed.tasks.find((t) => t.planId === result.planId) : (feed.tasks.find((t) => t.planId === feed.work.planId) ?? feed.tasks.find((t) => t.status === 'running' || t.status === 'waiting'));
   const goal = task ? feed.goals[task.planId] : undefined;
@@ -348,10 +354,10 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
         <div className="absolute inset-x-3 flex flex-col gap-1" style={{ top: band + 4 }} data-notch-card>
           <p className="flex min-w-0 items-center gap-2">
             <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-white" data-notch-title>
-              {title}
+              {notice ? notice.text : title}
             </span>
             <span className="shrink-0 border border-white/35 px-1.5 font-pixel text-[11px] leading-4 text-white/85" data-notch-chip>
-              {continuation ? 'Killed' : chip}
+              {notice ? FLOW : continuation ? (continuation.killed ? 'Killed' : 'Paused') : chip}
             </span>
           </p>
           {question ? (
@@ -369,6 +375,12 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
                 <span className="truncate">Point here to answer</span>
               )}
             </p>
+          ) : notice ? (
+            notice.action && (
+              <p role="status" className="truncate text-[12px] leading-4 text-white/70" data-notch-line data-notch-notice>
+                {notice.action === 'kill' ? 'Point here for the Kill Switch' : 'Point here to open System Settings'}
+              </p>
+            )
           ) : answered ? (
             <p role="status" className="truncate text-[12px] leading-4 text-white/70" data-notch-line data-notch-answered={answered.text}>
               {answered.text === 'Allowed' ? `${FLOW} goes on.` : `${FLOW} will not do it.`}
@@ -381,12 +393,12 @@ function Compact(props: NotchViewProps & { shown: boolean }) {
               </span>
             </p>
           )}
-          {!question && !ask && !answered && extra && (
+          {!question && !ask && !answered && !notice && extra && (
             <p className="truncate text-[11px] leading-4 text-white/55" data-notch-goal-line>
               {extra}
             </p>
           )}
-          {!question && !ask && !answered && !continuation && <ProgressBar value={progress} running={!result && drawn} reduced={reduced} />}
+          {!question && !ask && !answered && !notice && !continuation && <ProgressBar value={progress} running={!result && drawn} reduced={reduced} />}
         </div>
       )}
     </div>
@@ -459,10 +471,21 @@ function Panel(props: NotchViewProps) {
         {feed.question && <QuestionRow card={feed.question} waiting={feed.waiting} open={open} onAnswer={props.onAnswer} />}
         {/* Flow's question to the person takes the whole body, so it always fits under the camera; an approval comes first. */}
         {feed.ask && !feed.question && props.ask ? <NotchAsk card={feed.ask} open={open} {...props.ask} /> : <>
+        {props.notice && (
+          <p className="flex min-w-0 items-start justify-between gap-2 text-[13px] leading-5" data-notch-notice-row>
+            <span className="min-w-0">{props.notice.text}</span>
+            {props.notice.action === 'kill' && <KillSwitchButton tone="notch" />}
+            {props.notice.action === 'pane' && (
+              <NotchButton icon="settings" label="Open System Settings" onClick={props.onNotice}>
+                Open Settings
+              </NotchButton>
+            )}
+          </p>
+        )}
         {!working && feed.continuation && (
           <div className="flex min-w-0 flex-col gap-1.5" data-notch-continuation>
             <p className="flex min-w-0 items-start gap-1.5 text-[13px] leading-5">
-              <PixelIcon name="skull" className="mt-0.5 shrink-0" />
+              <PixelIcon name={feed.continuation.killed ? 'skull' : 'pause'} className="mt-0.5 shrink-0" />
               <span className="min-w-0">{feed.continuation.line}</span>
             </p>
             <p className="flex items-center gap-1.5">

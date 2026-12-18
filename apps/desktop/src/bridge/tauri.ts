@@ -12,10 +12,12 @@ import { browserTauri } from './areas/browser';
 import { buddyTauri } from './areas/buddies';
 import { converseTauri } from './areas/converse';
 import { deviceTauri } from './areas/device';
+import { emergencyTauri } from './areas/emergency';
 import { ghostTauri } from './areas/ghost';
 import { planTauri } from './areas/plan';
 import { privacyTauri } from './areas/privacy';
 import { providerTauri } from './areas/providers';
+import { restrictedTauri } from './areas/restricted';
 import { triggerTauri } from './areas/triggers';
 
 const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
@@ -156,4 +158,6 @@ export const tauriBridge: Bridge = {
   abilities: abilityTauri,
   schedule: scheduleTauri,
   ask: askTauri,
+  emergency: emergencyTauri,
+  restricted: restrictedTauri,
 };

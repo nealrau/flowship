@@ -27,11 +27,13 @@ import {
 } from './settings-sections';
 import { AbilitiesPage } from './agent/abilities';
 import { BehaviorPage, FlowMarker, FoldersPage, ModelsPage, NotchPage, PermissionsPage, RulesPage } from './agent/agent-settings';
+import { EmergencyPage } from './agent/emergency-settings';
 import { OtherAgentsMarker, OtherAgentsSection } from './agent/other-agents';
 import { VoiceSettings } from './agent/voice-settings';
 import { WakeSettings } from './agent/wake-settings';
 import { PerformanceSection } from './performance-settings';
 import { AccountMarker, AccountSection } from './account/account-section';
+import { MacAccessPage } from './mac-access';
 import { KnowsSettingsPage } from './context-data-map';
 
 export interface SettingsScreenProps {
@@ -72,10 +74,14 @@ function pageBody(section: SettingsSection, page: string): ReactNode {
       return <VoiceSettings />;
     case 'flow/wake':
       return <WakeSettings />;
+    case 'flow/emergency':
+      return <EmergencyPage />;
     case 'flow/models':
       return <ModelsPage />;
     case 'access/permissions':
       return <PermissionsPage />;
+    case 'access/mac':
+      return <MacAccessPage />;
     case 'access/rules':
       return <RulesPage />;
     case 'access/folders':

@@ -73,8 +73,21 @@ fn prepare(app: &AppHandle, mut wake: Wake) -> Wake {
     wake
 }
 
+/// An app holds this Mac in a controlled session (`crate::restricted`): the popup says so, and the request goes nowhere.
+fn paused(app: &AppHandle) -> bool {
+    let Some(line) = crate::restricted::refusal() else { return false };
+    log::info!("wake: a request during a controlled session; not taken");
+    if let Some(state) = app.try_state::<crate::state::AppState>() {
+        state.bubble.error(line);
+    }
+    true
+}
+
 /// Hands a request to Flow: Agent work runs, coding work opens in Code.
 pub fn hand_to_flow(app: &AppHandle, wake: Wake, dictated: Dictated) {
+    if paused(app) {
+        return;
+    }
     let wake = prepare(app, wake);
     run(app, wake, dictated);
 }
@@ -84,7 +97,7 @@ pub fn hand_to_flow(app: &AppHandle, wake: Wake, dictated: Dictated) {
 /// the wake word. What the always-on listener heard goes to `hand_heard`.
 pub fn hand_request(app: &AppHandle, request: &str, code: Option<bool>, dictated: Dictated) {
     let request = request.trim();
-    if request.is_empty() {
+    if request.is_empty() || paused(app) {
         return;
     }
     // Agent speed: the task measures its latency from here (agent/task.rs `request_sent`).
@@ -646,7 +659,7 @@ pub fn away_line(flow: &str) -> String {
 /// the person is away.
 pub fn hand_heard(app: &AppHandle, request: String, code: bool) {
     let request = request.trim().to_string();
-    if request.is_empty() {
+    if request.is_empty() || paused(app) {
         return;
     }
     // On the device only: the words are matched against names this computer knows.

@@ -482,7 +482,7 @@ impl Addresses {
 /// held to the same rule where the request is made (`fetch_file` here, the offer's check in `flowship_core::update`
 /// for the updater).
 pub(crate) fn secure_client(user_agent: String, addresses: Addresses) -> reqwest::ClientBuilder {
-    reqwest::Client::builder().user_agent(user_agent).redirect(redirect_policy(addresses))
+    crate::net::builder().user_agent(user_agent).redirect(redirect_policy(addresses))
 }
 
 /// The redirect half of `secure_client`.

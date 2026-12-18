@@ -110,6 +110,11 @@ fn drawn_icon(listening: bool) -> Image<'static> {
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let name = app.package_info().name.clone();
     let menu = Menu::new(app)?;
+    // Why Flow is quiet, while an app holds this Mac in a controlled session.
+    if let Some(line) = crate::restricted::refusal() {
+        menu.append(&MenuItem::with_id(app, "paused", line, false, None::<&str>)?)?;
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    }
     // One click turns the always-on listener off while it has the microphone (idea 1).
     if WAKE_LISTENING.load(Ordering::SeqCst) {
         menu.append(&MenuItem::with_id(app, "stop-listening", "Stop listening", true, None::<&str>)?)?;
@@ -119,6 +124,8 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     menu.append(&MenuItem::with_id(app, "start", "Start dictation", true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "paste-last", "Paste last transcript", true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "copy-last", "Copy last transcript", true, None::<&str>)?)?;
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    menu.append(&MenuItem::with_id(app, "stop-everything", "Stop everything", true, None::<&str>)?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     if UPDATE_READY.load(Ordering::SeqCst) {
         menu.append(&MenuItem::with_id(app, "update", "Reload to update", true, None::<&str>)?)?;
@@ -143,6 +150,11 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn on_menu(app: &AppHandle, id: &str) {
+    // First, and without the app's state: it must work whatever else does not.
+    if id == "stop-everything" {
+        crate::emergency::request(crate::emergency::How::Menu);
+        return;
+    }
     let Some(state) = app.try_state::<crate::state::AppState>() else { return };
     match id {
         "open" => crate::ui::show_main(app),

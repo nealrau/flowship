@@ -288,6 +288,22 @@ pub fn spoken(app: &AppHandle, text: &str) -> bool {
     answered
 }
 
+/// Every waiting question goes unanswered (`crate::emergency`): its task is stopping.
+pub fn clear(app: &AppHandle) {
+    {
+        let mut b = board();
+        if b.waiting.is_empty() {
+            return;
+        }
+        for mut w in std::mem::take(&mut b.waiting) {
+            if let Some(tx) = w.tx.take() {
+                let _ = tx.send(Reply::Stopped);
+            }
+        }
+    }
+    publish(app);
+}
+
 /// The person answered from the notch or the Agent screen: a choice, typed words, or a skip.
 #[tauri::command]
 pub fn agent_ask_answer(app: AppHandle, id: String, choice: Option<usize>, text: Option<String>, skip: Option<bool>) -> Result<(), String> {

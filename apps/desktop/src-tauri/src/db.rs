@@ -313,15 +313,31 @@ fn clean_opt(s: Option<String>) -> Option<String> {
     s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
+/// The file itself is damaged or is no database, as SQLite says.
+fn is_broken(e: &rusqlite::Error) -> bool {
+    matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase))
+}
+
 impl Db {
-    /// Opens (or creates) the database. A file that cannot be opened is moved
-    /// aside as `flowship.sqlite.bad` and a fresh one is created.
+    /// Opens (or creates) the database. A file that is not a whole database any
+    /// more is moved aside as `flowship.sqlite.bad`, its write-ahead log with it
+    /// (left behind, that log would be read into the new file), and a fresh one
+    /// is created. Any other trouble (another process holds it, the disk is
+    /// full) leaves the file where it is and is an error: the history in it is fine.
     pub fn open(path: &Path) -> DbResult<Db> {
         let conn = match Connection::open(path).and_then(Db::prepare) {
             Ok(c) => c,
+            Err(first) if !is_broken(&first) => return Err(err(first)),
             Err(first) => {
-                log::warn!("database could not be opened ({first}); starting a new one");
-                let _ = std::fs::rename(path, path.with_extension("sqlite.bad"));
+                log::warn!("the database is broken ({first}); it is kept beside a new one");
+                for part in ["", "-wal", "-shm"] {
+                    let with = |base: &Path| {
+                        let mut name = base.as_os_str().to_owned();
+                        name.push(part);
+                        std::path::PathBuf::from(name)
+                    };
+                    let _ = std::fs::rename(with(path), with(&path.with_extension("sqlite.bad")));
+                }
                 Connection::open(path).and_then(Db::prepare).map_err(err)?
             }
         };
@@ -883,6 +899,116 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The other half of the test below: FlowShip in the middle of writing, in a process of its own. It does nothing
+    /// unless that test started it.
+    #[test]
+    fn writes_until_it_is_killed() {
+        let Some(path) = std::env::var_os("FLOWSHIP_TEST_KILLED_DB") else { return };
+        let db = Db::open(Path::new(&path)).unwrap();
+        for i in 0..1_000_000u64 {
+            let words = format!("entry {i} {}", "with enough words to fill a page of the log ".repeat(40));
+            db.history_insert(&entry(&format!("h{i}"), &now_iso(), &words, "Notes"), None).unwrap();
+            db.usage_add("2026-12-18", 1, 1, 1).unwrap();
+            // What is written from here on is committed: the other process reads this line.
+            println!("done {i}");
+        }
+    }
+
+    /// The Kill Switch, Force Quit and a crash are SIGKILL: whatever was saved before is there after, the file is whole,
+    /// and FlowShip never starts a new database over the old one.
+    #[cfg(unix)]
+    #[test]
+    fn the_database_survives_being_killed_in_the_middle_of_a_write() {
+        use std::io::BufRead;
+        let dir = std::env::temp_dir().join(format!("flowship-killed-db-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("flowship.sqlite");
+        let mut saved = 0u64;
+        for round in 1..=4u64 {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["db::tests::writes_until_it_is_killed", "--exact", "--nocapture", "--test-threads=1"])
+                .env("FLOWSHIP_TEST_KILLED_DB", dir.join(format!("round-{round}.sqlite")))
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+            // Let it write for a while, then end it with no warning, as it goes on writing.
+            let mut last = 0;
+            while let Some(Ok(line)) = lines.next() {
+                if let Some(n) = line.rsplit("done ").next().and_then(|n| n.trim().parse::<u64>().ok()) {
+                    last = n;
+                    if n >= 25 * round {
+                        break;
+                    }
+                }
+            }
+            child.kill().unwrap();
+            child.wait().unwrap();
+            // Lines it had written before the kill count too.
+            for line in lines.map_while(Result::ok) {
+                last = line.rsplit("done ").next().and_then(|n| n.trim().parse().ok()).unwrap_or(last);
+            }
+            let file = dir.join(format!("round-{round}.sqlite"));
+            let db = Db::open(&file).unwrap();
+            assert!(!file.with_extension("sqlite.bad").exists(), "the old database was opened, not replaced");
+            let whole: String = db.lock().query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+            assert_eq!(whole, "ok");
+            for i in [0, last / 2, last] {
+                assert!(db.history_get(&format!("h{i}")).unwrap().is_some(), "round {round}: entry {i} of {last} was saved before the kill");
+            }
+            // It goes on from there.
+            db.usage_add("2026-12-18", 1, 1, 1).unwrap();
+            saved += last;
+        }
+        assert!(saved > 0 && !path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A database another process holds for a moment is waited for, never moved aside as broken.
+    #[test]
+    fn a_busy_database_is_not_taken_for_a_broken_one() {
+        let dir = std::env::temp_dir().join(format!("flowship-busy-db-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("flowship.sqlite");
+        Db::open(&path).unwrap().usage_add("2026-12-18", 7, 7, 7).unwrap();
+        let held = Connection::open(&path).unwrap();
+        held.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let free = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            held.execute_batch("COMMIT").unwrap();
+        });
+        let db = Db::open(&path).unwrap();
+        free.join().unwrap();
+        assert!(!path.with_extension("sqlite.bad").exists());
+        assert_eq!(db.usage_days().unwrap(), vec![("2026-12-18".to_string(), 7, 7, 7)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_broken_database_goes_aside_with_its_log() {
+        let dir = std::env::temp_dir().join(format!("flowship-broken-db-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("flowship.sqlite");
+        std::fs::write(&path, vec![b'x'; 8192]).unwrap();
+        std::fs::write(dir.join("flowship.sqlite-wal"), b"an old log").unwrap();
+        let db = Db::open(&path).unwrap();
+        db.usage_add("2026-12-18", 1, 1, 1).unwrap();
+        assert_eq!(std::fs::read(dir.join("flowship.sqlite.bad")).unwrap().len(), 8192);
+        // Nothing of the old log is in the new file (SQLite may have dropped it, or it went aside).
+        assert_ne!(std::fs::read(dir.join("flowship.sqlite-wal")).unwrap_or_default(), b"an old log");
+        let whole: String = db.lock().query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(whole, "ok");
+        // Trouble that is not damage never moves the file.
+        assert!(!is_broken(&rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None)));
+        assert!(!is_broken(&rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL), None)));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn usage_adds_up_per_day_and_survives_clearing_history() {

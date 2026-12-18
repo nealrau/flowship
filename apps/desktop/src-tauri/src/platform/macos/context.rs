@@ -141,7 +141,9 @@ pub(crate) fn capture_context(max_chars: usize) -> FieldContext {
 
     let window =
         focused.as_ref().and_then(|element| reader.element(element, "AXWindow")).or_else(|| reader.element(&system, "AXFocusedApplication").and_then(|app| reader.element(&app, "AXFocusedWindow")));
-    ctx.window_title = window.as_ref().and_then(|w| reader.string(w, "AXTitle")).unwrap_or_default();
+    // An app holds this Mac in a controlled session: nothing of the screen is read but what typing safely needs.
+    let look = crate::restricted::may_look();
+    ctx.window_title = window.as_ref().filter(|_| look).and_then(|w| reader.string(w, "AXTitle")).unwrap_or_default();
 
     let Some(element) = focused else {
         // Nothing readable is focused (no AX tree, or no permission): do not
@@ -164,6 +166,9 @@ pub(crate) fn capture_context(max_chars: usize) -> FieldContext {
     let editable_hint = reader.boolean(&element, "AXEditable").unwrap_or(false) || reader.exists(&element, "AXEditableAncestor");
     ctx.editable = classify_editable(role.as_deref(), subrole.as_deref(), settable_text, editable_hint, is_browser) != Editability::No;
 
+    if !look {
+        return ctx;
+    }
     read_text_around(&reader, &element, max_chars, &mut ctx);
     if is_browser {
         ctx.url = browser_url(&reader, &element, window.as_ref());
@@ -173,7 +178,7 @@ pub(crate) fn capture_context(max_chars: usize) -> FieldContext {
 }
 
 pub(crate) fn read_focused_text() -> Option<String> {
-    if secure_input_enabled() || flowship_in_front(front_process().1) {
+    if secure_input_enabled() || !crate::restricted::may_look() || flowship_in_front(front_process().1) {
         return None;
     }
     let reader = AxReader::new(CAPTURE_BUDGET);

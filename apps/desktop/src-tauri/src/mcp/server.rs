@@ -425,6 +425,11 @@ impl Server {
                 return;
             }
         };
+        // An app holds this Mac in a controlled session: no other agent works through Flow either.
+        if let Some(line) = crate::restricted::refusal() {
+            let _ = tx.send(error_line(Some(id), code::BLOCKED, &line));
+            return;
+        }
         let cancel = Arc::new(Cancel::default());
         lock(&self.calls).insert((conn, id), Call { conn, client: call.client.name.clone(), cancel: cancel.clone() });
         let events = Events { tx: tx.clone(), id, conn };

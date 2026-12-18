@@ -13,11 +13,13 @@ import type { BrowserBridge, BrowserEvents, BrowserSettings } from './areas/brow
 import type { BuddyBridge, BuddyEvents, BuddySettings } from './areas/buddies';
 import type { ConverseBridge, ConverseEvents } from './areas/converse';
 import type { DeviceBridge, DeviceEvents, DeviceSettings } from './areas/device';
+import type { EmergencyBridge, EmergencyEvents, EmergencySettings } from './areas/emergency';
 import type { GhostBridge, GhostEvents, GhostSettings } from './areas/ghost';
 import type { HearEvents, HearSettings } from './areas/hear';
 import type { PlanBridge, PlanEvents, PlanSettings } from './areas/plan';
 import type { PrivacyBridge, PrivacyEvents, PrivacySettings } from './areas/privacy';
 import type { ProviderBridge, ProviderEvents, ProviderSettings } from './areas/providers';
+import type { RestrictedBridge, RestrictedEvents } from './areas/restricted';
 import type { TriggerBridge, TriggerEvents, TriggerSettings } from './areas/triggers';
 import type { UpdateSettings } from './areas/updates';
 import type { VoiceSettings, VoiceTuning } from './areas/voices';
@@ -155,6 +157,8 @@ export interface ContinuationCard {
   request: string;
   /** Seconds since 1970. */
   at: number;
+  /** The Kill Switch ended it; otherwise Flow had to stop (a controlled session, a lost permission). */
+  killed: boolean;
 }
 
 /**
@@ -272,6 +276,8 @@ export interface Settings {
   voices: VoiceSettings;
   /** Flow can teach lessons and search the web (bridge/areas/abilities.ts). */
   abilities: AbilitySettings;
+  /** The emergency stop's key and count (bridge/areas/emergency.ts). */
+  emergency: EmergencySettings;
 }
 
 /* ---------- What Flow knows (D83) ---------- */
@@ -645,7 +651,7 @@ export type AgentTaskEvent =
 
 /* ---------- Events pushed from native ---------- */
 
-export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents, ConverseEvents, HearEvents, AskEvents, ScheduleEvents {
+export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents, ConverseEvents, HearEvents, AskEvents, ScheduleEvents, EmergencyEvents, RestrictedEvents {
   bubble: BubbleSnapshot;
   /** The popup's own snapshot, with the live transcript's stages; only the popup listens (the others get "bubble" without them). */
   'bubble-popup': BubbleSnapshot;
@@ -859,4 +865,8 @@ export interface Bridge {
   schedule: ScheduleBridge;
   /** A question Flow asks the person mid-task (bridge/areas/ask.ts). */
   ask: AskBridge;
+  /** Stopping everything from the keyboard (bridge/areas/emergency.ts). */
+  emergency: EmergencyBridge;
+  /** What macOS lets FlowShip do (bridge/areas/restricted.ts). */
+  restricted: RestrictedBridge;
 }

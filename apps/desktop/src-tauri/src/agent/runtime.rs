@@ -222,6 +222,15 @@ impl Runtime {
         }
     }
 
+    /// Sets the stop flag of the run on screen and of every plan in `also`, and does nothing else: for the
+    /// emergency stop, which sets every flag before anything that could wait. `stop` does the rest after.
+    pub fn flag(&self, also: &[String]) {
+        let active = self.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        for slot in self.plans().iter().filter(|s| active.as_deref() == Some(s.id.as_str()) || also.contains(&s.id)) {
+            slot.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Sets what Flow says about the plan, announces it, and hands it to be
     /// spoken. An unchanged reply is not said again.
     fn set_reply(&self, entry: &mut Entry, text: &str) {

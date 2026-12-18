@@ -55,7 +55,7 @@ impl Default for CodeState {
     fn default() -> CodeState {
         // Connections to the provider are kept open between tasks (`crate::ready` opens one at launch and
         // refreshes it), so a task never waits for DNS, TCP and TLS.
-        let http = reqwest::Client::builder()
+        let http = crate::net::builder()
             .connect_timeout(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(15 * 60))
             .tcp_keepalive(Duration::from_secs(30))
@@ -70,6 +70,13 @@ impl CodeState {
     /// The shared network client (Agent's screen tasks use it too).
     pub fn http(&self) -> Result<reqwest::Client, String> {
         self.http.clone()
+    }
+
+    /// Stops every session (`crate::emergency`).
+    pub fn stop_all(&self) {
+        for (_, broker) in self.sessions().drain() {
+            broker.stop();
+        }
     }
 
     fn sessions(&self) -> MutexGuard<'_, HashMap<String, Arc<Broker>>> {
@@ -265,6 +272,7 @@ pub async fn code_shape_task(state: State<'_, AppState>, spoken: String) -> Resu
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn code_start(app: AppHandle, state: State<'_, AppState>, code: State<'_, CodeState>, task: Value, project_dir: String) -> Result<Value, String> {
+    crate::restricted::check()?;
     let prompt = task_prompt(&task)?;
     let root = project_root(&project_dir)?;
     let choice = choose(&state.db.keys_list()?)?;

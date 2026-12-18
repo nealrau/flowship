@@ -16,6 +16,11 @@
 //! continue (a new task with the same request and that context, which reads
 //! the screen fresh) or to discard it. It is deleted when used, discarded, or
 //! older than 24 hours (deleted at launch).
+//!
+//! The same record and card serve a task that had to stop for another reason
+//! (`Reason`): an app took the Mac into a controlled session, or a permission
+//! was taken away (`crate::restricted`). FlowShip is still running then, so
+//! the card comes up when Flow may work again (`offer`).
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -36,6 +41,18 @@ const LINE_CHARS: usize = 240;
 /// The helper programs FlowShip starts or ships (dev builds add a target suffix).
 pub const HELPERS: &[&str] = &["flowship-engine", "flowship-llm", "flowship-voice", "flowship-mcp"];
 
+/// Why the task stopped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Reason {
+    #[default]
+    Kill,
+    /// An app held this Mac in a controlled session.
+    Controlled,
+    /// A permission was taken away.
+    Permission,
+}
+
 /// What the record says about the task the Kill Switch ended.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -53,6 +70,9 @@ pub struct Continuation {
     pub feed: Vec<String>,
     pub model: String,
     pub provider: String,
+    pub reason: Reason,
+    /// The app or the permission behind `reason`.
+    pub about: String,
 }
 
 /// The running task, kept up to date as its events go out (`agent/task.rs` `emit`).
@@ -135,7 +155,18 @@ fn record_of(s: &Snapshot, at: u64) -> Continuation {
         n => format!("Flow had finished {n} actions."),
     };
     let request = if flowship_core::ui_risk::holds_credential(&s.request) { String::new() } else { s.request.clone() };
-    Continuation { version: 1, at, request, goal: s.goal.clone(), checks: s.checks.clone(), progress, feed: s.feed.iter().cloned().collect(), model: s.model.clone(), provider: s.provider.clone() }
+    Continuation {
+        version: 1,
+        at,
+        request,
+        goal: s.goal.clone(),
+        checks: s.checks.clone(),
+        progress,
+        feed: s.feed.iter().cloned().collect(),
+        model: s.model.clone(),
+        provider: s.provider.clone(),
+        ..Continuation::default()
+    }
 }
 
 fn now_secs() -> u64 {
@@ -152,8 +183,14 @@ fn path() -> Option<PathBuf> {
     PATH.try_lock().ok().and_then(|p| p.clone()).or_else(|| Some(crate::paths::Paths::detect().data.join(FILE)))
 }
 
+/// Keeps the running task's record because Flow must stop it now (`Reason`), for `offer` later. Call it before the
+/// task is stopped: its end forgets what it was doing. True when one was written.
+pub fn keep(reason: Reason, about: &str) -> bool {
+    write_record(reason, about)
+}
+
 /// Writes the record, when a task was running. True when one was written.
-fn write_record() -> bool {
+fn write_record(reason: Reason, about: &str) -> bool {
     // Up to 20 ms for the snapshot's lock; a task loop holds it for microseconds.
     let started = std::time::Instant::now();
     let snapshot = loop {
@@ -165,20 +202,20 @@ fn write_record() -> bool {
         }
     };
     let (Some(s), Some(path)) = (snapshot, path()) else { return false };
-    let Ok(bytes) = serde_json::to_vec_pretty(&record_of(&s, now_secs())) else { return false };
+    let Ok(bytes) = serde_json::to_vec_pretty(&Continuation { reason, about: about.to_string(), ..record_of(&s, now_secs()) }) else { return false };
     crate::settings::write_atomic(&path, &bytes).is_ok()
 }
 
 /// The Kill Switch. Returns at once; a thread of its own writes the record and ends every FlowShip process.
 pub fn kill_now() {
     let spawned = std::thread::Builder::new().name("kill-switch".into()).spawn(|| {
-        let wrote = write_record();
+        let wrote = write_record(Reason::Kill, "");
         log::warn!("kill switch: pressed; continuation record {}", if wrote { "written" } else { "not needed" });
         end_everything();
     });
     if spawned.is_err() {
         // No thread to be had: do it here.
-        write_record();
+        write_record(Reason::Kill, "");
         end_everything();
     }
 }
@@ -308,9 +345,12 @@ pub fn delete(path: &Path) {
 
 /// What the new task reads with the same request: the goal, how far Flow got, and its last lines. It reads the screen fresh.
 pub fn context_of(c: &Continuation) -> String {
-    let mut out = String::from(
-        "This continues a task the person stopped with the Kill Switch. Read the screen fresh before acting: do not repeat old actions blindly, and do not redo work that is already done.",
-    );
+    let stopped = match c.reason {
+        Reason::Kill => "the person stopped with the Kill Switch",
+        Reason::Controlled => "that stopped because another app limited this Mac",
+        Reason::Permission => "that stopped because FlowShip lost a permission",
+    };
+    let mut out = format!("This continues a task {stopped}. Read the screen fresh before acting: do not repeat old actions blindly, and do not redo work that is already done.",);
     if !c.goal.is_empty() {
         out.push_str(&format!("\nThe goal then: {}", c.goal));
         for (i, check) in c.checks.iter().enumerate() {
@@ -330,7 +370,12 @@ pub fn context_of(c: &Continuation) -> String {
 /// What the notch's card says.
 pub fn card_line(c: &Continuation) -> String {
     let what = if c.goal.is_empty() { c.request.as_str() } else { c.goal.as_str() };
-    format!("{} was stopped with the Kill Switch while: {}", crate::brand::assistant_name(), what.trim())
+    let flow = crate::brand::assistant_name();
+    match c.reason {
+        Reason::Kill => format!("{flow} was stopped with the Kill Switch while: {}", what.trim()),
+        Reason::Controlled => format!("{flow} stopped when {} took over this Mac, while: {}", c.about, what.trim()),
+        Reason::Permission => format!("{flow} stopped when it lost {}, while: {}", c.about, what.trim()),
+    }
 }
 
 /// The record waiting at this launch, for the notch.
@@ -342,6 +387,16 @@ pub struct ContinuationCard {
     pub request: String,
     /// Seconds since 1970.
     pub at: u64,
+    /// The Kill Switch ended it; otherwise Flow had to stop.
+    pub killed: bool,
+}
+
+/// Shows the card for a kept task, in FlowShip as it runs (a kept task at launch is asked for by the notch). Never starts it.
+pub fn offer(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    let Some(card) = continuation_pending().filter(|c| !c.killed) else { return };
+    log::info!("kill switch: offering to continue the task that had to stop");
+    let _ = app.emit("continuation-offer", card);
 }
 
 fn data_path() -> PathBuf {
@@ -352,7 +407,7 @@ fn data_path() -> PathBuf {
 #[tauri::command]
 pub fn continuation_pending() -> Option<ContinuationCard> {
     let c = read_fresh(&data_path(), now_secs())?;
-    Some(ContinuationCard { line: card_line(&c), goal: c.goal.clone(), request: c.request.clone(), at: c.at })
+    Some(ContinuationCard { line: card_line(&c), goal: c.goal.clone(), request: c.request.clone(), at: c.at, killed: c.reason == Reason::Kill })
 }
 
 /// Discard: the record is deleted.

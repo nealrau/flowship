@@ -208,6 +208,10 @@ impl Approvals {
     /// Asks and waits, and says whether the user gave the answer. A request
     /// with the id of one that waits joins it: one card, one answer for both.
     pub async fn ask_answer(&self, request: Request, wait: Duration) -> Answer {
+        // Nobody can be asked over an app that holds this Mac in a controlled session: a "no" nobody said.
+        if !crate::restricted::may_show() {
+            return Answer::NOBODY;
+        }
         let id = request.id.clone();
         let (rx, token) = {
             let mut inner = lock(&self.inner);

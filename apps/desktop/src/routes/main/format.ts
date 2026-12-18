@@ -193,6 +193,8 @@ const KEYS: Record<string, KeySpec> = {
   fn: { glyph: 'fn', name: 'fn' },
   'right-option': { glyph: 'right ⌥', name: 'Right Option' },
   'right-command': { glyph: 'right ⌘', name: 'Right Command' },
+  'right-control': { glyph: 'right ⌃', name: 'Right Control' },
+  'right-shift': { glyph: 'right ⇧', name: 'Right Shift' },
   f19: { glyph: 'F19', name: 'F19' },
   ctrl: { glyph: 'ctrl', name: 'Control' },
   win: { glyph: 'win', name: 'Windows key' },

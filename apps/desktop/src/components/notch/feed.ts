@@ -18,6 +18,7 @@ import { converseIdle, type ConverseState, type NotchHint } from '@/bridge/areas
 import type { WebSource } from '@/bridge/areas/abilities';
 import type { HearState } from '@/bridge/areas/hear';
 import type { AskCard } from '@/bridge/areas/ask';
+import type { NotchNotice } from '@/bridge/areas/restricted';
 import { indicatorText } from '@/components/ghost-indicator';
 import { FLOW } from '@/routes/main/agent/flow';
 import { flowActionKind, type FlowActionKind } from '@ui/icons/flow-actions';
@@ -119,6 +120,8 @@ export interface NotchFeed {
   goals: Record<string, NotchGoal>;
   /** A task the Kill Switch ended, waiting at this launch to be continued or discarded. */
   continuation: ContinuationCard | null;
+  /** A short line from the app, also while Flow is idle ("Stopped everything."), and until when (milliseconds since 1970). */
+  notice: (Omit<NotchNotice, 'ms'> & { until: number }) | null;
   seq: number;
 }
 
@@ -145,6 +148,7 @@ export const emptyFeed: NotchFeed = {
   ask: null,
   goals: {},
   continuation: null,
+  notice: null,
   seq: 0,
 };
 
@@ -169,6 +173,8 @@ export type FeedEvent = (
   | { type: 'answered'; answered: ApprovalAnswered }
   /** A task the Kill Switch ended waits to be continued (null: continued, discarded, or none). */
   | { type: 'continuation'; card: ContinuationCard | null }
+  /** A short line from the app (null: put away). */
+  | { type: 'notice'; notice: NotchNotice | null }
   /** The question Flow asks the person now, or null once answered. */
   | { type: 'ask'; card: AskCard | null }
 ) & { at?: number };
@@ -404,6 +410,10 @@ function reduceChat(feed: NotchFeed, event: FeedEvent): NotchFeed {
       return { ...feed, answered: { text: event.answered.answer === 'allowed' ? 'Allowed' : 'Denied', title: event.answered.title, until: (event.at ?? Date.now()) + ANSWERED_MS }, seq };
     case 'continuation':
       return { ...feed, continuation: event.card, seq };
+    case 'notice': {
+      const n = event.notice;
+      return { ...feed, notice: n ? { text: n.text, action: n.action, pane: n.pane, until: (event.at ?? Date.now()) + n.ms } : null, seq };
+    }
     case 'ask':
       return { ...feed, ask: event.card, seq };
     case 'asked': {
@@ -426,6 +436,11 @@ export function goalLine(goal: NotchGoal | undefined): string | null {
 /** The hint, while it shows at `now`. */
 export function hintAt(feed: NotchFeed, now: number): string | null {
   return feed.hint && now < feed.hint.until ? feed.hint.text : null;
+}
+
+/** The app's line, while it shows at `now`. */
+export function noticeAt(feed: NotchFeed, now: number): NotchFeed['notice'] {
+  return feed.notice && now < feed.notice.until ? feed.notice : null;
 }
 
 /** Why Flow waits for the person, in a line, or null. */

@@ -58,6 +58,9 @@ pub(crate) const kCGHeadInsertEventTap: u32 = 0;
 pub(crate) const kCGEventTapOptionDefault: u32 = 0;
 
 // CGEventType
+pub(crate) const kCGEventLeftMouseDown: u32 = 1;
+pub(crate) const kCGEventRightMouseDown: u32 = 3;
+pub(crate) const kCGEventOtherMouseDown: u32 = 25;
 pub(crate) const kCGEventKeyDown: u32 = 10;
 pub(crate) const kCGEventKeyUp: u32 = 11;
 pub(crate) const kCGEventFlagsChanged: u32 = 12;
@@ -84,6 +87,10 @@ pub(crate) const kCGEventFlagMaskControl: u64 = 0x0004_0000;
 pub(crate) const kCGEventFlagMaskAlternate: u64 = 0x0008_0000;
 pub(crate) const kCGEventFlagMaskCommand: u64 = 0x0010_0000;
 pub(crate) const kCGEventFlagMaskSecondaryFn: u64 = 0x0080_0000;
+pub(crate) const NX_DEVICELCTLKEYMASK: u64 = 0x01;
+pub(crate) const NX_DEVICELSHIFTKEYMASK: u64 = 0x02;
+pub(crate) const NX_DEVICERSHIFTKEYMASK: u64 = 0x04;
+pub(crate) const NX_DEVICERCTLKEYMASK: u64 = 0x2000;
 pub(crate) const NX_DEVICELCMDKEYMASK: u64 = 0x08;
 pub(crate) const NX_DEVICERCMDKEYMASK: u64 = 0x10;
 pub(crate) const NX_DEVICELALTKEYMASK: u64 = 0x20;

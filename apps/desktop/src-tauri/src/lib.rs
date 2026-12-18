@@ -19,6 +19,7 @@ mod db;
 mod device;
 mod dictation;
 mod disclosure;
+mod emergency;
 mod engine;
 mod escape;
 mod fade_test;
@@ -35,12 +36,14 @@ mod logging;
 mod mcp;
 mod models;
 mod motion_test;
+mod net;
 mod notch;
 mod paths;
 mod perception_test;
 mod platform;
 mod ready;
 mod refine;
+mod restricted;
 mod schedule;
 mod scribe;
 mod settings;
@@ -211,6 +214,12 @@ pub fn run() {
             agent::task::agent_task_answer,
             agent::task::agent_task_note,
             kill::kill_switch,
+            emergency::emergency_stop,
+            emergency::emergency_practice,
+            emergency::emergency_state,
+            restricted::access_report,
+            restricted::restricted_now,
+            restricted::restricted_support,
             kill::continuation_pending,
             kill::continuation_continue,
             kill::continuation_discard,
@@ -381,6 +390,9 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     let knowledge = knowledge::Knowledge::new(handle.clone(), db.clone(), settings.clone(), paths.cache.join("context"));
     app.manage(knowledge.clone());
     app.manage(AppState::new(paths, settings, db, engine, speech.clone(), bubble, dictation.clone(), models, updates, knowledge.clone()));
+    // The emergency stop's own thread, before anything that could hang, and the watch for what macOS allows.
+    emergency::start(&handle);
+    restricted::start(&handle);
     if current.context.allowed {
         std::thread::spawn(|| {
             knowledge::lexicon();

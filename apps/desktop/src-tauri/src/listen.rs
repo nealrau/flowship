@@ -561,9 +561,9 @@ fn can_listen_on(settings: &crate::settings::Settings, presence_known: bool) -> 
     presence_known && crate::device::allows_wake_listening(settings)
 }
 
-/// Whether the listener should run: the user said yes, and it may run here.
+/// Whether the listener should run: the user said yes, it may run here, and no app holds this Mac in a controlled session.
 pub fn wanted(settings: &crate::settings::Settings) -> bool {
-    settings.triggers.listen && can_listen(settings)
+    settings.triggers.listen && can_listen(settings) && crate::restricted::refusal().is_none()
 }
 
 /// Whether the switch for the listener works on this computer, and if not, why.
@@ -602,6 +602,14 @@ pub fn turn_off(app: &AppHandle) {
         log::warn!("could not turn listening off: {e}");
     }
     settings_changed(app);
+}
+
+/// Drops what the listener is in the middle of hearing and starts it afresh, when it runs (`crate::emergency`).
+pub fn start_over(app: &AppHandle) {
+    if RUNNING.load(Ordering::SeqCst) {
+        stop();
+        settings_changed(app);
+    }
 }
 
 fn stop() {

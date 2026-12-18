@@ -14,6 +14,7 @@ pub mod abilities;
 pub mod browser;
 pub mod buddies;
 pub mod device;
+pub mod emergency;
 pub mod ghost;
 pub mod hear;
 pub mod plan;
@@ -547,6 +548,8 @@ pub struct Settings {
     pub voices: voices::VoiceSettings,
     /// Flow can draw on the screen and search the web (agent/draw.rs, agent/web.rs). Both on by default.
     pub abilities: abilities::AbilitySettings,
+    /// The emergency stop's key and count (emergency.rs).
+    pub emergency: emergency::EmergencySettings,
 }
 
 /// The wake word everyone starts with: "Hey" and the assistant's name (D85).
@@ -698,6 +701,7 @@ impl Default for Settings {
             updates: Default::default(),
             voices: Default::default(),
             abilities: Default::default(),
+            emergency: Default::default(),
         }
     }
 }
@@ -751,6 +755,7 @@ impl Settings {
         }
         self.agent_folders = self.agent_folders.iter().map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect();
         self.triggers = self.triggers.normalized();
+        self.emergency = self.emergency.normalized(self.push_key);
         self.ghost = self.ghost.normalized();
         self.providers = self.providers.normalized();
         self.buddies = self.buddies.normalized();
@@ -1044,6 +1049,7 @@ mod tests {
             "updates",
             "voices",
             "abilities",
+            "emergency",
         ];
         let obj = v.as_object().unwrap();
         assert_eq!(obj.len(), fields.len());

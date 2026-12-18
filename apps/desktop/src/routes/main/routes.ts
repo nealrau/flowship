@@ -161,10 +161,12 @@ export const SECTION_PAGES: Record<SettingsSection, readonly SettingsPageInfo[]>
     { id: 'notch', label: 'The notch', icon: 'notch', command: 'Flow: the notch', keywords: 'pointer companion beside the pointer haptics' },
     { id: 'voice', label: 'Voice', icon: 'sound-on', command: 'Flow: voice', keywords: 'spoken replies voices pace pitch expressiveness volume preview download' },
     { id: 'wake', label: 'Wake word', icon: 'mic', command: 'Flow: wake word', keywords: 'hey flow trigger dictate call agent code ghost ninja' },
+    { id: 'emergency', label: 'Emergency stop', icon: 'stop', command: 'Emergency stop: stop everything from the keyboard', keywords: 'panic abort cancel halt shortcut key taps right command stop everything' },
     { id: 'models', label: 'Models', icon: 'chip', command: 'Flow: models', keywords: 'remote model leaves your mac provider key cloud on device local' },
   ],
   access: [
     { id: 'permissions', label: 'Permissions', icon: 'shield', command: 'Permissions: manual, auto, rogue or custom', keywords: 'manual auto rogue custom when flow pauses hard limits' },
+    { id: 'mac', label: 'Mac access', icon: 'lock', command: 'Mac access: what macOS allows', keywords: 'accessibility screen recording microphone automation network proxy offline exam kiosk lockdown full screen managed diagnostics fix' },
     { id: 'rules', label: 'Custom rules', icon: 'mode-custom', command: 'Custom rules', keywords: 'ask allow trusted folders sites tools' },
     { id: 'folders', label: 'Folders', icon: 'folder', command: 'Approved folders', keywords: 'approved folders files' },
     { id: 'other-agents', label: 'Other agents', icon: 'link', command: 'Other agents: Claude Code, Codex, MCP', keywords: 'mcp claude code codex claude desktop plugin computer use clients connect switch on off permission pauses connection' },
