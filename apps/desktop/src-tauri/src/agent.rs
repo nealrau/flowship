@@ -1344,7 +1344,11 @@ mod origin_tests {
             let args = call.split([';', '}']).next().unwrap_or_default();
             assert!(args.trim_end().ends_with("origin))") || args.trim_end().ends_with("origin)"), "a plan stored without its origin: {args}");
         }
-        assert_eq!(agent.matches("agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin)").count(), 4, "both of Obvious mode's plans, the built-in one and a session saved for later, each with its origin");
+        assert_eq!(
+            agent.matches("agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin)").count(),
+            4,
+            "both of Obvious mode's plans, the built-in one and a session saved for later, each with its origin"
+        );
         assert!(!agent.contains("agent.runtime.insert("), "no plan is stored without its origin");
         assert_eq!(agent.matches("origin }").count(), 2, "the dictated context and the remote planner both ask with the origin");
         assert!(agent.contains("plan::build_plan_from(origin,"));

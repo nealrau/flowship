@@ -239,7 +239,7 @@ export function SchedulePage() {
       {failed && <MarkNote>{failed}</MarkNote>}
       {snapshot && (
         <div className="flex flex-col gap-5">
-          <Panel>
+          <Panel className="px-5 py-4">
             <AddForm snapshot={snapshot} />
           </Panel>
           {snapshot.sessions.length > 0 && (

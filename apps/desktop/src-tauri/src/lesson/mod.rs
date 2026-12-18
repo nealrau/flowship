@@ -12,6 +12,7 @@
 //! drops the request within `POLL`, stops the voice and tells the page. A turn
 //! belongs to a generation number; nothing of an older one reaches the page.
 
+pub mod check;
 mod prompt;
 mod script;
 
@@ -96,9 +97,9 @@ enum Teacher {
 impl Teacher {
     fn open(http: reqwest::Client, key: String, choice: &crate::code::Choice, first: &str, raw: crate::code::anthropic::PartialSink) -> Teacher {
         let system = prompt::SYSTEM.to_string();
-        // Flow's fast model writes lessons: its lines come about twice as fast, and what must be exact (shapes,
-        // angles, electron counts, curves) is computed by the app. docs/lessons.md has the comparison.
-        let model = choice.fast.as_deref().unwrap_or(&choice.model);
+        // The strong model writes lessons, at low effort: it teaches better than the fast one, and its lines still
+        // come several times faster than they are said (docs/lessons.md has the comparison).
+        let model = choice.model.as_str();
         if choice.provider == "anthropic" {
             let mut c = AnthropicConversation::new(http, key, &choice.base_url, model, system, Vec::new(), first);
             c.set_turn(model, Some("low"), Some(TURN_TOKENS));
@@ -106,8 +107,7 @@ impl Teacher {
             Teacher::Claude(Box::new(c))
         } else {
             let mut c = OpenAiConversation::new(http, key, &choice.base_url, model, &choice.name, &choice.provider, system, &[], first);
-            let effort = if choice.fast.is_some() { choice.fast_effort } else { choice.effort.map(|_| "low") };
-            c.set_turn(model, effort, TURN_TOKENS);
+            c.set_turn(model, choice.effort.map(|_| "low"), TURN_TOKENS);
             c.set_raw(raw);
             Teacher::Other(Box::new(c))
         }
@@ -452,7 +452,7 @@ async fn teach(app: &AppHandle, generation: u64, teacher: &tokio::sync::Mutex<Op
                 Some(text) => format!("{}\n{text}", prompt::first(topic)),
                 None => prompt::first(topic),
             };
-            log::info!("lesson: writing with {} on {}", choice.fast.as_deref().unwrap_or(&choice.model), choice.name);
+            log::info!("lesson: writing with {} on {}", choice.model, choice.name);
             *slot = Some(Teacher::open(http, key, &choice, &first, raw));
         }
     }

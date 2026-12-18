@@ -80,6 +80,10 @@ pub fn run() {
     if let Some(code) = audio_check::from_args(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
     }
+    // `--lesson-check <folder>`: writes real lessons and times them, with no window.
+    if let Some(code) = lesson::check::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     // `--latency-test [runs]`: how long a person waits when they ask to be taught something.
     if let Some(code) = latency_test::from_args(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
