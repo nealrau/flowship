@@ -271,6 +271,22 @@ describe('halt', () => {
   });
 });
 
+describe('a failure', () => {
+  it('stays on the screen while late lines arrive, until something new is asked', async () => {
+    const t = setup();
+    t.open();
+    t.op(say('One.'));
+    t.player.fail('Flow could not be reached.');
+    t.op(say('Late.'));
+    await t.clock.run(200);
+    expect(t.player.current).toMatchObject({ state: 'failed', problem: 'Flow could not be reached.' });
+    t.player.interrupt();
+    t.send({ kind: 'turn', turn: 1, request: 'Go on.' });
+    t.op(say('Again.'), 1);
+    expect(t.player.current).toMatchObject({ state: 'teaching', problem: null });
+  });
+});
+
 describe('a question', () => {
   it('waits without running frames, and goes on by itself after a right answer', async () => {
     const onWrong = vi.fn();
