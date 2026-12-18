@@ -34,7 +34,7 @@ Names come out right. FlowShip spells them the way they look on your screen and,
 
 ## Meet Flow.
 
-Ask Flow to do things on your Mac, by voice or text. This is Agent. On a new install, hold fn and press A to ask by voice. Or say "Hey Flow" in the middle of dictating to hand off a task. You can also turn on the wake word without a key. It is off until you do. [How it works](docs/wake-word.md).
+Ask Flow to do things on your Mac, by voice or text. This is Agent. Hold fn and Control to ask by voice. Or say "Hey Flow" in the middle of dictating to switch to Agent mode and hand off a task. You can also turn on the wake word without a key. It is off until you do. [How it works](docs/wake-word.md).
 
 A plain request, like "play some Christmas music" or "open Safari", runs at once from a fixed recipe on your Mac, with no model planning it. In a longer request the plain part runs first and the rest goes to Flow. [Obvious mode](docs/obvious-mode.md).
 

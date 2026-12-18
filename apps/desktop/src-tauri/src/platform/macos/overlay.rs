@@ -1,12 +1,17 @@
 //! The floating speech bubble (macOS).
 //!
-//! `make_overlay` converts the bubble's Tauri window into an `NSPanel`
+//! `make_overlay` converts an overlay's Tauri window into an `NSPanel`
 //! subclass with tauri-nspanel 2.1 (`canBecomeKeyWindow` and
 //! `canBecomeMainWindow` are NO, floating, never hides on deactivate), then
-//! adds the non-activating style mask, sets the level to
-//! `NSStatusWindowLevel` (25), the collection behavior to
-//! canJoinAllSpaces | fullScreenAuxiliary | stationary | ignoresCycle, and
-//! ignores mouse events unless `interactive`. It reuses a panel that already
+//! gives it the overlay layer (`OVERLAY`, one place for every surface: the
+//! notch, the agent overlay with the ring, Flow's cursor and the pointer
+//! companion, the dictation bubble, the approval queue): the non-activating
+//! style mask, level `OVERLAY_LEVEL` (102, kCGOverlayWindowLevel), and the
+//! collection behavior canJoinAllSpaces | fullScreenAuxiliary | stationary |
+//! ignoresCycle. It ignores mouse events unless `interactive`. When the
+//! active Space changes, a display changes or the Mac wakes, every overlay is
+//! read back and given the layer again if anything moved it
+//! (`keep_layer`). It reuses a panel that already
 //! exists for the window label, and it works whether or not
 //! `tauri_nspanel::init()` was registered (with the plugin, the panel is also
 //! reachable through `ManagerExt::get_webview_panel`).
@@ -26,14 +31,16 @@ use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 
+use block2::RcBlock;
 use core_foundation::base::{CFRelease, CFTypeRef};
 use objc2::MainThreadMarker;
 use objc2::msg_send;
 use objc2::rc::autoreleasepool;
-use objc2::runtime::AnyObject;
-use objc2_app_kit::{NSEvent, NSScreen, NSWindowStyleMask};
+use objc2::runtime::{AnyClass, AnyObject};
+use objc2_app_kit::{NSEvent, NSScreen, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask};
+use objc2_foundation::NSString;
 use tauri::Manager;
-use tauri_nspanel::{CollectionBehavior, ManagerExt, PanelHandle, PanelLevel, WebviewPanelManager, WebviewWindowExt};
+use tauri_nspanel::{CollectionBehavior, ManagerExt, PanelHandle, WebviewPanelManager, WebviewWindowExt};
 
 use super::super::PlatformError;
 use super::{ffi, main_thread};
@@ -52,7 +59,8 @@ mod panel_class {
     tauri_nspanel::tauri_panel! {
         panel!(FlowShipOverlayPanel {
             config: {
-                can_become_key_window: false,
+                // Only while the user types a note to Flow in the agent overlay's banner.
+                can_become_key_window: super::TYPING.load(std::sync::atomic::Ordering::SeqCst),
                 can_become_main_window: false,
                 is_floating_panel: true,
                 hides_on_deactivate: false
@@ -62,11 +70,178 @@ mod panel_class {
 }
 use panel_class::FlowShipOverlayPanel;
 
+/// The agent overlay may become the key window: the user is typing a note in
+/// its banner. The panel stays non-activating, so FlowShip never becomes the
+/// front app and the app Flow works in keeps its place.
+static TYPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Panels created by this module, by window label.
 static PANELS: Mutex<Vec<(String, PanelHandle<tauri::Wry>)>> = Mutex::new(Vec::new());
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/* ------------------------------------------------------ the overlay layer */
+
+/// The window level of every FlowShip overlay: kCGOverlayWindowLevel (102).
+///
+/// Above: normal and full-screen app windows (0), floating panels (3),
+/// modal panels (8), utility windows (19), the Dock (20, and 27 while it
+/// animates), the menu bar (24) and its status items and the menu bar's own
+/// windows (25), and pop-up menus, Control Center and other apps' pop-up
+/// panels (101). Below: tooltips (103), help (200), a drag (500), the screen
+/// saver (1000), assistive technology (1500), and the lock screen's shield
+/// (2147483630), so the system's own lock screen always covers FlowShip.
+pub(crate) const OVERLAY_LEVEL: i64 = 102;
+/// NSPopUpMenuWindowLevel: the highest level other apps' panels commonly use.
+#[cfg(test)]
+const POP_UP_MENU_LEVEL: i64 = 101;
+/// NSScreenSaverWindowLevel.
+#[cfg(test)]
+const SCREEN_SAVER_LEVEL: i64 = 1000;
+
+/// What makes a window an overlay: where it sits and how it behaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Layer {
+    pub level: i64,
+    /// NSWindowCollectionBehavior bits.
+    pub behavior: usize,
+    /// NSWindowStyleMaskNonactivatingPanel: showing or clicking it never activates FlowShip.
+    pub non_activating: bool,
+    /// Stays on screen while another app is in front.
+    pub hides_on_deactivate: bool,
+}
+
+/// canJoinAllSpaces: on every Space, a full-screen app's Space included.
+/// fullScreenAuxiliary: allowed beside a full-screen window on its Space.
+/// stationary: does not slide away when Spaces switch, and Mission Control leaves it.
+/// ignoresCycle: not in Cmd-` window cycling or the Window menu.
+pub(crate) fn overlay_behavior() -> NSWindowCollectionBehavior {
+    CollectionBehavior::new().can_join_all_spaces().full_screen_auxiliary().stationary().ignores_cycle().value()
+}
+
+/// The one layer every overlay gets.
+pub(crate) fn overlay_layer() -> Layer {
+    Layer { level: OVERLAY_LEVEL, behavior: overlay_behavior().0, non_activating: true, hides_on_deactivate: false }
+}
+
+/// What in `actual` differs from the overlay layer; empty when nothing does.
+/// Extra behavior bits are differences too: moveToActiveSpace or managed
+/// would make the window leave a Space or slide with it.
+pub(crate) fn layer_drift(actual: &Layer) -> Vec<&'static str> {
+    let want = overlay_layer();
+    let mut drift = Vec::new();
+    if actual.level != want.level {
+        drift.push("level");
+    }
+    if actual.behavior != want.behavior {
+        drift.push("collection behavior");
+    }
+    if actual.non_activating != want.non_activating {
+        drift.push("non-activating");
+    }
+    if actual.hides_on_deactivate != want.hides_on_deactivate {
+        drift.push("hides on deactivate");
+    }
+    drift
+}
+
+/// The layer a window has now, read from AppKit. Main thread only.
+fn layer_of(window: &NSWindow) -> Layer {
+    Layer {
+        level: window.level() as i64,
+        behavior: window.collectionBehavior().0,
+        non_activating: window.styleMask().contains(NSWindowStyleMask::NonactivatingPanel),
+        hides_on_deactivate: window.hidesOnDeactivate(),
+    }
+}
+
+/// Gives a panel the overlay layer. Main thread only.
+fn apply_layer(panel: &PanelHandle<tauri::Wry>) {
+    // `setFloatingPanel:` also resets the level to NSFloatingWindowLevel, so it
+    // must come before `set_level`.
+    panel.set_floating_panel(true);
+    panel.set_hides_on_deactivate(false);
+    panel.set_works_when_modal(true);
+    if let Err(error) = panel.add_style_mask(NSWindowStyleMask::NonactivatingPanel) {
+        log::warn!("overlay panel: {error}");
+    }
+    panel.set_collection_behavior(overlay_behavior());
+    panel.set_level(OVERLAY_LEVEL);
+    pin_still(panel);
+}
+
+/// Puts the panel in FlowShip's fixed Space (fixed_space.rs), so it holds
+/// still while the desktops slide instead of sliding with them. Main thread only.
+fn pin_still(panel: &PanelHandle<tauri::Wry>) {
+    super::fixed_space::pin(panel.as_panel().windowNumber(), OVERLAY_LEVEL);
+}
+
+/// The window server events after which an overlay could have been moved off
+/// its layer: another Space (an app entering or leaving full screen is one),
+/// a display added, removed or rearranged, and the Mac waking.
+const LAYER_EVENTS: [(&str, bool); 4] = [
+    ("NSWorkspaceActiveSpaceDidChangeNotification", true),
+    ("NSWorkspaceDidWakeNotification", true),
+    ("NSWorkspaceScreensDidWakeNotification", true),
+    ("NSApplicationDidChangeScreenParametersNotification", false),
+];
+
+static KEEPING: std::sync::Once = std::sync::Once::new();
+
+/// Reads every overlay back after each of `LAYER_EVENTS` and gives the layer
+/// again to one that lost any of it. It never shows, raises or orders a
+/// window: a hidden overlay stays hidden, a shown one stays where it is.
+fn keep_layer() {
+    KEEPING.call_once(|| {
+        main_thread::spawn_on_main(|| {
+            // SAFETY: the shared workspace's notification center and the default
+            // center, and -addObserverForName:object:queue:usingBlock: with a nil
+            // sender and a nil queue (the block runs on the posting thread, the
+            // main thread for these); each center copies its block and keeps the
+            // observer for the life of the app.
+            unsafe {
+                let workspace: *mut AnyObject = match AnyClass::get(c"NSWorkspace") {
+                    Some(class) => msg_send![class, sharedWorkspace],
+                    None => ptr::null_mut(),
+                };
+                let workspace_center: *mut AnyObject = if workspace.is_null() { ptr::null_mut() } else { msg_send![&*workspace, notificationCenter] };
+                let app_center: *mut AnyObject = match AnyClass::get(c"NSNotificationCenter") {
+                    Some(class) => msg_send![class, defaultCenter],
+                    None => ptr::null_mut(),
+                };
+                for (name, from_workspace) in LAYER_EVENTS {
+                    let center = if from_workspace { workspace_center } else { app_center };
+                    if center.is_null() {
+                        continue;
+                    }
+                    let block = RcBlock::new(move |_note: *mut AnyObject| {
+                        let _ = catch_unwind(AssertUnwindSafe(restore_layers));
+                    });
+                    let name = NSString::from_str(name);
+                    let _observer: *mut AnyObject = msg_send![&*center, addObserverForName: &*name, object: ptr::null::<AnyObject>(), queue: ptr::null::<AnyObject>(), usingBlock: &*block];
+                }
+            }
+        });
+    });
+}
+
+/// Main thread only.
+fn restore_layers() {
+    if !main_thread::is_main_thread() {
+        return;
+    }
+    let panels: Vec<(String, PanelHandle<tauri::Wry>)> = lock(&PANELS).clone();
+    for (label, panel) in panels {
+        let drift = layer_drift(&layer_of(panel.as_panel()));
+        if !drift.is_empty() {
+            log::warn!("overlay {label}: {} had changed; it is above other apps again", drift.join(", "));
+            apply_layer(&panel);
+        } else {
+            pin_still(&panel);
+        }
+    }
 }
 
 /* ------------------------------------------------------------- public API */
@@ -79,7 +254,12 @@ pub(crate) fn make_overlay(window: &tauri::WebviewWindow, interactive: bool) -> 
 pub(crate) fn show_overlay(window: &tauri::WebviewWindow) -> Result<(), PlatformError> {
     let target = window.clone();
     run_on_main_detached(window, move || match existing_panel(&target) {
-        Some(panel) => panel.order_front_regardless(),
+        Some(panel) => {
+            panel.order_front_regardless();
+            // A window ordered out and in again is put back in the current
+            // Space; it goes back into the fixed one.
+            pin_still(&panel);
+        }
         None => order_native_window(&target, true),
     })
 }
@@ -101,6 +281,166 @@ pub(crate) fn set_overlay_interactive(window: &tauri::WebviewWindow, interactive
             panel.set_ignores_mouse_events(!interactive);
         }
     })
+}
+
+/// Gives the overlay the keyboard (`on`: the panel becomes key without
+/// activating FlowShip, and its page gets the keystrokes) or gives it back to
+/// the app in front (the panel leaves the screen for an instant and comes
+/// back, which hands key status back to that app's window).
+pub(crate) fn set_overlay_typing(window: &tauri::WebviewWindow, on: bool) -> Result<(), PlatformError> {
+    if !on {
+        return give_back_typing(window);
+    }
+    let target = window.clone();
+    run_on_main_and_wait(window, move || {
+        let panel = existing_panel(&target).ok_or_else(|| PlatformError::Other("the overlay is not a panel".into()))?;
+        TYPING.store(true, std::sync::atomic::Ordering::SeqCst);
+        panel.set_ignores_mouse_events(false);
+        panel.order_front_regardless();
+        pin_still(&panel);
+        panel.make_key_window();
+        focus_webview(&target);
+        Ok(())
+    })
+}
+
+/// Gives the keyboard back to the app in front, and nothing else: it can
+/// never take it. Only while the panel is still the key window does it
+/// leave the screen for an instant and come back (no public call hands key
+/// status to another app's window); after a click in another window or a
+/// lost key, that window already has the keyboard and nothing is ordered.
+pub(crate) fn give_back_typing(window: &tauri::WebviewWindow) -> Result<(), PlatformError> {
+    let target = window.clone();
+    run_on_main_and_wait(window, move || {
+        let panel = existing_panel(&target).ok_or_else(|| PlatformError::Other("the overlay is not a panel".into()))?;
+        let was_typing = TYPING.swap(false, std::sync::atomic::Ordering::SeqCst);
+        if was_typing && panel.as_panel().isKeyWindow() {
+            // resignKeyWindow alone leaves the keyboard nowhere; ordering out
+            // hands it back to the front app's window, and the ring comes back
+            // in the same pass of the run loop, so nothing flickers.
+            panel.hide();
+            panel.order_front_regardless();
+            pin_still(&panel);
+        }
+        Ok(())
+    })
+}
+
+/// Calls `callback` each time the overlay's panel stops being the key window
+/// (NSWindowDidResignKeyNotification for that panel only). The observer lives
+/// as long as the app. The block runs on the main thread, where AppKit posts it.
+pub(crate) fn on_resign_key(window: &tauri::WebviewWindow, callback: Box<dyn Fn() + Send + Sync>) -> Result<(), PlatformError> {
+    let target = window.clone();
+    run_on_main_and_wait(window, move || {
+        let panel = existing_panel(&target).ok_or_else(|| PlatformError::Other("the overlay is not a panel".into()))?;
+        let object: *const AnyObject = (panel.as_panel() as *const objc2_app_kit::NSPanel).cast();
+        let center_class = AnyClass::get(c"NSNotificationCenter").ok_or_else(|| PlatformError::Other("no notification center".into()))?;
+        let name = NSString::from_str("NSWindowDidResignKeyNotification");
+        let block = RcBlock::new(move |_note: *mut AnyObject| {
+            let _ = catch_unwind(AssertUnwindSafe(&callback));
+        });
+        // SAFETY: -addObserverForName:object:queue:usingBlock: on the default
+        // center with the live panel as the sender (only its notifications),
+        // a nil queue (the block runs where it is posted, the main thread) and
+        // a block (NSNotification *); the center copies the block and keeps the
+        // observer for the life of the app, and the panel lives as long.
+        unsafe {
+            let center: *mut AnyObject = msg_send![center_class, defaultCenter];
+            if center.is_null() {
+                return Err(PlatformError::Other("no notification center".into()));
+            }
+            let _observer: *mut AnyObject = msg_send![&*center, addObserverForName: &*name, object: object, queue: ptr::null::<AnyObject>(), usingBlock: &*block];
+        }
+        Ok(())
+    })
+}
+
+/// Lets the overlay's page draw at the display's full rate (120 frames a second
+/// on a ProMotion screen). WebKit holds pages in apps near 60 by default, so
+/// Flow's cursor glided at about 64 frames a second on the owner's MacBook Pro
+/// (`flowship --motion-test`, 2026-12-17: every gap 2.16 frames at 120 Hz).
+/// The switch is WebKit's feature PreferPageRenderingUpdatesNear60FPSEnabled,
+/// turned off through `-[WKPreferences _setEnabled:forFeature:]`; where a
+/// WebKit lacks it, nothing changes and the page keeps 60.
+fn full_frame_rate(window: &tauri::WebviewWindow) {
+    let label = window.label().to_string();
+    let _ = window.with_webview(move |webview| {
+        let view = webview.inner();
+        if view.is_null() {
+            return;
+        }
+        // SAFETY: `view` is the live WKWebView Tauri owns, used on the main thread;
+        // -configuration and -preferences exist on every WKWebView, and the private
+        // setter is only sent after -respondsToSelector: says the object has it.
+        unsafe {
+            let view: &AnyObject = &*view.cast::<AnyObject>();
+            let config: *mut AnyObject = msg_send![view, configuration];
+            if config.is_null() {
+                return;
+            }
+            let prefs: *mut AnyObject = msg_send![&*config, preferences];
+            if prefs.is_null() {
+                return;
+            }
+            // WebKit lists its switchable features (_WKFeature) on +[WKPreferences _features];
+            // the one that holds pages near 60 is keyed PreferPageRenderingUpdatesNear60FPSEnabled.
+            let Some(class) = AnyClass::get(c"WKPreferences") else { return };
+            let list_sel = objc2::sel!(_features);
+            let set_sel = objc2::sel!(_setEnabled:forFeature:);
+            let can_list: bool = msg_send![class, respondsToSelector: list_sel];
+            let can_set: bool = msg_send![&*prefs, respondsToSelector: set_sel];
+            if !can_list || !can_set {
+                log::info!("overlay {label}: this WebKit keeps pages near 60 frames a second");
+                return;
+            }
+            let features: *mut AnyObject = msg_send![class, _features];
+            if features.is_null() {
+                return;
+            }
+            let count: usize = msg_send![&*features, count];
+            let wanted = NSString::from_str("PreferPageRenderingUpdatesNear60FPSEnabled");
+            for i in 0..count {
+                let feature: *mut AnyObject = msg_send![&*features, objectAtIndex: i];
+                if feature.is_null() {
+                    continue;
+                }
+                let key: *mut AnyObject = msg_send![&*feature, key];
+                if key.is_null() {
+                    continue;
+                }
+                let same: bool = msg_send![&*key, isEqualToString: &*wanted];
+                if same {
+                    let _: () = msg_send![&*prefs, _setEnabled: false, forFeature: &*feature];
+                    log::info!("overlay {label}: draws at the display's full frame rate");
+                    return;
+                }
+            }
+            log::info!("overlay {label}: this WebKit keeps pages near 60 frames a second");
+        }
+    });
+}
+
+/// Makes the page's web view the first responder, so a field it focuses gets the keys.
+fn focus_webview(window: &tauri::WebviewWindow) {
+    let _ = window.with_webview(|webview| {
+        let view = webview.inner();
+        let Ok(ns_window) = webview_ns_window(view) else { return };
+        // SAFETY: both are live AppKit objects owned by Tauri, used on the main thread.
+        unsafe {
+            let ns_window: &AnyObject = &*ns_window.cast::<AnyObject>();
+            let view: &AnyObject = &*view.cast::<AnyObject>();
+            let _: bool = msg_send![ns_window, makeFirstResponder: view];
+        }
+    });
+}
+
+fn webview_ns_window(view: *mut std::ffi::c_void) -> Result<*mut std::ffi::c_void, ()> {
+    if view.is_null() {
+        return Err(());
+    }
+    // SAFETY: `view` is the live WKWebView; `window` exists on every NSView.
+    let window: *mut AnyObject = unsafe { msg_send![&*view.cast::<AnyObject>(), window] };
+    if window.is_null() { Err(()) } else { Ok(window.cast()) }
 }
 
 /// Where the pointer is, in points from the top-left of the main display.
@@ -145,22 +485,35 @@ fn appkit_notch() -> Option<super::super::Notch> {
     autoreleasepool(|_| {
         let screens = NSScreen::screens(mtm);
         let screen = screens.firstObject()?;
-        let has = |name: &std::ffi::CStr| -> bool {
-            let selector = objc2::runtime::Sel::register(name);
-            // SAFETY: respondsToSelector: exists on every NSObject.
-            unsafe { msg_send![&*screen, respondsToSelector: selector] }
-        };
-        if !has(c"safeAreaInsets") || !has(c"auxiliaryTopLeftArea") || !has(c"auxiliaryTopRightArea") {
-            return None;
-        }
-        // SAFETY: the selectors exist (checked above) and return these types.
-        let (insets, left, right): (EdgeInsets, objc2_foundation::NSRect, objc2_foundation::NSRect) =
-            unsafe { (msg_send![&*screen, safeAreaInsets], msg_send![&*screen, auxiliaryTopLeftArea], msg_send![&*screen, auxiliaryTopRightArea]) };
-        let frame = screen.frame();
-        let start = left.origin.x + left.size.width;
-        let width = right.origin.x - start;
-        (insets.top > 0.0 && width > 0.0 && left.size.width > 0.0).then(|| super::super::Notch { x: start - frame.origin.x, width, height: insets.top })
+        notch_of(&screen)
     })
+}
+
+/// The camera housing of one screen, measured from its safe area and the
+/// two auxiliary areas beside the camera. Main thread only.
+pub(super) fn notch_of(screen: &NSScreen) -> Option<super::super::Notch> {
+    let has = |name: &std::ffi::CStr| -> bool {
+        let selector = objc2::runtime::Sel::register(name);
+        // SAFETY: respondsToSelector: exists on every NSObject.
+        unsafe { msg_send![screen, respondsToSelector: selector] }
+    };
+    if !has(c"safeAreaInsets") || !has(c"auxiliaryTopLeftArea") || !has(c"auxiliaryTopRightArea") {
+        return None;
+    }
+    // SAFETY: the selectors exist (checked above) and return these types.
+    let (insets, left, right): (EdgeInsets, objc2_foundation::NSRect, objc2_foundation::NSRect) =
+        unsafe { (msg_send![screen, safeAreaInsets], msg_send![screen, auxiliaryTopLeftArea], msg_send![screen, auxiliaryTopRightArea]) };
+    let frame = screen.frame();
+    notch_from(frame.origin.x, insets.top, (left.origin.x, left.size.width), right.origin.x)
+}
+
+/// The notch from a screen's left edge, its safe-area top inset, the area left
+/// of the camera (x, width) and where the area right of it starts. None when
+/// any part says there is no camera housing.
+pub(crate) fn notch_from(frame_x: f64, safe_top: f64, left: (f64, f64), right_x: f64) -> Option<super::super::Notch> {
+    let start = left.0 + left.1;
+    let width = right_x - start;
+    (safe_top > 0.0 && width > 0.0 && left.1 > 0.0).then_some(super::super::Notch { x: start - frame_x, width, height: safe_top })
 }
 
 pub(crate) fn bubble_position(width: f64, height: f64) -> (f64, f64) {
@@ -172,18 +525,12 @@ pub(crate) fn bubble_position(width: f64, height: f64) -> (f64, f64) {
 
 fn configure(window: &tauri::WebviewWindow, interactive: bool) -> Result<(), PlatformError> {
     let panel = panel_for(window)?;
-    // `setFloatingPanel:` also resets the level to NSFloatingWindowLevel, so it
-    // must come before `set_level`.
-    panel.set_floating_panel(true);
-    panel.set_hides_on_deactivate(false);
-    panel.set_works_when_modal(true);
-    if let Err(error) = panel.add_style_mask(NSWindowStyleMask::NonactivatingPanel) {
-        log::warn!("bubble panel: {error}");
-    }
-    panel.set_collection_behavior(CollectionBehavior::new().can_join_all_spaces().full_screen_auxiliary().stationary().ignores_cycle().value());
-    panel.set_level(PanelLevel::Status.value());
+    apply_layer(&panel);
     panel.set_ignores_mouse_events(!interactive);
-    Ok(())
+    full_frame_rate(window);
+    let drift = layer_drift(&layer_of(panel.as_panel()));
+    keep_layer();
+    if drift.is_empty() { Ok(()) } else { Err(PlatformError::Other(format!("the overlay {} did not take its layer: {}", window.label(), drift.join(", ")))) }
 }
 
 fn plugin_registered(window: &tauri::WebviewWindow) -> bool {
@@ -239,7 +586,7 @@ fn order_native_window(window: &tauri::WebviewWindow, show: bool) {
 
 /* -------------------------------------------------- main-thread plumbing */
 
-fn run_on_main_and_wait<F>(window: &tauri::WebviewWindow, f: F) -> Result<(), PlatformError>
+pub(super) fn run_on_main_and_wait<F>(window: &tauri::WebviewWindow, f: F) -> Result<(), PlatformError>
 where
     F: FnOnce() -> Result<(), PlatformError> + Send + 'static,
 {
@@ -400,6 +747,72 @@ mod tests {
         assert_eq!(y, 800.0 - 50.0 - DOCK_ALLOWANCE - BUBBLE_GAP);
         let (_, y) = fallback_top_left(bounds, 200.0, 5000.0);
         assert_eq!(y, 0.0);
+    }
+
+    #[test]
+    fn the_notch_is_measured_from_the_areas_beside_the_camera() {
+        // 14-inch MacBook Pro: the area left of the camera ends at 663.5, the right one starts at 848.5, the safe area is 32.
+        let n = notch_from(0.0, 32.0, (0.0, 663.5), 848.5).unwrap();
+        assert_eq!((n.x, n.width, n.height), (663.5, 185.0, 32.0));
+        // On a screen to the right of the main one, x is from that screen's own left edge.
+        let n = notch_from(1920.0, 32.0, (1920.0, 663.5), 2768.5).unwrap();
+        assert_eq!(n.x, 663.5);
+        // No safe area, or no gap between the areas: no notch.
+        assert!(notch_from(0.0, 0.0, (0.0, 663.5), 848.5).is_none());
+        assert!(notch_from(0.0, 32.0, (0.0, 0.0), 0.0).is_none());
+        assert!(notch_from(0.0, 32.0, (0.0, 756.0), 756.0).is_none());
+    }
+
+    #[test]
+    fn the_overlay_level_is_above_full_screen_apps_and_panels_and_below_the_lock_screen() {
+        // A full-screen app's window (0), floating and modal panels (3, 8), the
+        // Dock (20, 27 while it animates), the menu bar and its own windows (24,
+        // 25), pop-up menus and other apps' pop-up panels (101).
+        for below in [0, 3, 8, 19, 20, 24, 25, 27, POP_UP_MENU_LEVEL] {
+            assert!(OVERLAY_LEVEL > below, "an overlay must be above level {below}");
+        }
+        // The screen saver, assistive technology and the lock screen's shield stay above FlowShip.
+        for above in [SCREEN_SAVER_LEVEL, 1500, 2_147_483_630] {
+            assert!(OVERLAY_LEVEL < above, "an overlay must stay below level {above}");
+        }
+        assert_eq!(overlay_layer().level, OVERLAY_LEVEL);
+    }
+
+    #[test]
+    fn every_overlay_joins_every_space_and_full_screen_and_never_activates() {
+        let layer = overlay_layer();
+        let behavior = NSWindowCollectionBehavior(layer.behavior);
+        for (bit, name) in [
+            (NSWindowCollectionBehavior::CanJoinAllSpaces, "canJoinAllSpaces"),
+            (NSWindowCollectionBehavior::FullScreenAuxiliary, "fullScreenAuxiliary"),
+            (NSWindowCollectionBehavior::Stationary, "stationary"),
+            (NSWindowCollectionBehavior::IgnoresCycle, "ignoresCycle"),
+        ] {
+            assert!(behavior.contains(bit), "{name} is missing");
+        }
+        for (bit, name) in [
+            (NSWindowCollectionBehavior::MoveToActiveSpace, "moveToActiveSpace"),
+            (NSWindowCollectionBehavior::Managed, "managed"),
+            (NSWindowCollectionBehavior::Transient, "transient"),
+            (NSWindowCollectionBehavior::FullScreenPrimary, "fullScreenPrimary"),
+        ] {
+            assert!(!behavior.contains(bit), "{name} would move the overlay off a Space or into its own");
+        }
+        assert!(layer.non_activating, "showing or clicking an overlay must never activate FlowShip");
+        assert!(!layer.hides_on_deactivate, "an overlay stays while another app is in front");
+    }
+
+    #[test]
+    fn a_window_that_lost_any_part_of_the_layer_is_found() {
+        assert!(layer_drift(&overlay_layer()).is_empty());
+        let status = Layer { level: 25, ..overlay_layer() };
+        assert_eq!(layer_drift(&status), vec!["level"]);
+        let one_space = Layer { behavior: NSWindowCollectionBehavior::FullScreenAuxiliary.0, ..overlay_layer() };
+        assert_eq!(layer_drift(&one_space), vec!["collection behavior"]);
+        let extra = Layer { behavior: overlay_layer().behavior | NSWindowCollectionBehavior::MoveToActiveSpace.0, ..overlay_layer() };
+        assert_eq!(layer_drift(&extra), vec!["collection behavior"]);
+        let activating = Layer { non_activating: false, hides_on_deactivate: true, ..overlay_layer() };
+        assert_eq!(layer_drift(&activating), vec!["non-activating", "hides on deactivate"]);
     }
 
     #[test]

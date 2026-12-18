@@ -17,8 +17,14 @@
 //    "forward". No approval function may be forward or call one.
 // 3. No page calls the window API (show, setFocus) itself.
 //
-// It also checks that the queue window is built as a panel that never takes
-// focus, and that Ghost mode's see-and-act layer (`uia/`) never asks for
+// 4. The notch surface (notch.rs, platform/macos/notch.rs): making it,
+//    showing it, placing it, and the pointer coming onto it or leaving it
+//    reach nothing that takes the keyboard. Only the chat field's own
+//    commands (`notch_typing`, `notch_ask`) may, and on the page only a click
+//    into the field asks for it (components/notch/controller.ts `fieldDown`).
+//
+// It also checks that the queue window and the notch window are built as
+// panels that never take focus, and that Ghost mode's see-and-act layer (`uia/`) never asks for
 // Input Monitoring: a listen-only event tap or a request for listen access
 // makes macOS show its own prompt over the user's app in the middle of a run
 // that is meant to be invisible. Every event tap there must be active
@@ -55,7 +61,9 @@ const OWN_RAISERS = ['show_main', 'show_main_now', 'show_wake_plan', 'show_onboa
 const METHODS = ['show', 'set_focus', 'unminimize', 'set_always_on_top', 'set_focusable', 'set_fullscreen', 'blocking_show', 'blocking_pick_file', 'blocking_pick_folder', 'blocking_save_file', 'SetFocus'];
 
 /** Platform calls by their names: AppKit selectors and Win32 functions. */
-const TOKENS = ['orderFrontRegardless', 'makeKeyAndOrderFront', 'makeKeyWindow', 'makeMainWindow', 'orderFront', 'activateIgnoringOtherApps', 'activateWithOptions', 'SetForegroundWindow', 'BringWindowToTop', 'SetActiveWindow', 'SwitchToThisWindow'];
+const TOKENS = ['orderFrontRegardless', 'makeKeyAndOrderFront', 'makeKeyWindow', 'makeMainWindow', 'orderFront', 'activateIgnoringOtherApps', 'activateWithOptions', 'SetForegroundWindow', 'BringWindowToTop', 'SetActiveWindow', 'SwitchToThisWindow',
+  // tauri-nspanel's own names for the same AppKit calls.
+  'order_front_regardless', 'make_key_window', 'make_key_and_order_front', 'make_main_window'];
 
 /** Making a window at all. */
 const BUILDERS = ['WebviewWindowBuilder::new', 'WebviewWindowBuilder::from_config', 'WebviewWindow::builder', 'WindowBuilder::new'];
@@ -68,6 +76,9 @@ const SHOW_WINDOW_HIDES = new Set(['SW_HIDE', 'SW_MINIMIZE', 'SW_SHOWMINNOACTIVE
  * - "activates": takes the keyboard or brings FlowShip forward. Its function is "forward".
  * - "quiet": shows a panel that cannot take the keyboard (the queue, the indicator, the bubble).
  * - "other-app": brings another app forward, in Watch mode only; no FlowShip window.
+ * - "typing": a panel takes the keyboard for a field the person clicked into, without
+ *   bringing FlowShip forward. Its function, and everything that reaches it, may not be
+ *   an approval path or the notch's show and hover path.
  */
 const CALLS = [
   // The main window and onboarding: the only places that raise a FlowShip window.
@@ -77,6 +88,8 @@ const CALLS = [
   ['ui.rs show_onboarding', 'WebviewWindowBuilder::new', 1, 'activates', 'the onboarding window, at first launch'],
   ['ui.rs show_onboarding', 'focus', 1, 'activates', 'the onboarding window comes forward'],
   ['ui.rs finish_onboarding', 'show_main_now', 1, 'activates', 'onboarding ends in the main window'],
+  ['lesson/mod.rs create', 'WebviewWindowBuilder::new', 1, 'quiet', 'the lesson window, made hidden and unfocused ahead of time'],
+  ['lesson/mod.rs show', 'focus', 1, 'activates', 'the lesson the person asked for opens, with the keyboard in its ask field'],
   ['ui.rs focus', '.unminimize(', 1, 'activates', 'the one place a FlowShip window is raised'],
   ['ui.rs focus', '.show(', 1, 'activates', 'the one place a FlowShip window is raised'],
   ['ui.rs focus', '.set_focus(', 1, 'activates', 'the one place a FlowShip window is raised'],
@@ -106,6 +119,13 @@ const CALLS = [
   ['agent.rs agent_open_note', '"navigate"', 1, 'activates', 'the same'],
   // Panels that cannot take the keyboard.
   ['platform/macos/overlay.rs order_native_window', 'orderFrontRegardless', 1, 'quiet', 'orders a non-activating panel in front without making it key (show_overlay)'],
+  ['platform/macos/overlay.rs show_overlay', 'order_front_regardless', 1, 'quiet', 'the same, through tauri-nspanel: in front, never key'],
+  ['platform/macos/overlay.rs set_overlay_typing', 'make_key_window', 1, 'typing', 'Tell Flow, or the notch chat field: the panel takes the keyboard after the person clicked into its field; it stays non-activating, so FlowShip never comes forward'],
+  ['platform/macos/overlay.rs set_overlay_typing', 'order_front_regardless', 1, 'quiet', 'keeps the panel in front while it takes the keyboard'],
+  ['platform/macos/overlay.rs give_back_typing', 'order_front_regardless', 1, 'quiet', 'the panel comes back at once after ordering out handed the keyboard to the app in front; it never takes the keyboard'],
+  ['notch.rs create', 'WebviewWindowBuilder::from_config', 1, 'quiet', 'the notch window: focus false and focusable false (checked below), made hidden, shown by show_overlay'],
+  ['notch.rs notch_settings', 'show_main', 1, 'activates', "the notch panel's Settings, a button the person pressed; never the show or hover path (checked below)"],
+  ['notch.rs notch_settings', '"navigate"', 1, 'activates', 'the same'],
   ['platform/windows/overlay.rs show_overlay', 'ShowWindow(SW_SHOWNOACTIVATE)', 1, 'quiet', 'shows without activating'],
   ['platform/windows/overlay.rs show_overlay', 'SetWindowPos(SWP_SHOWWINDOW|SWP_NOACTIVATE)', 1, 'quiet', 'keeps it on top without activating'],
   ['platform/windows/overlay.rs make_overlay', '.set_focusable(', 1, 'quiet', 'set to false: the overlay can never take the keyboard'],
@@ -114,6 +134,7 @@ const CALLS = [
   ['approvals.rs create', 'WebviewWindowBuilder::from_config', 1, 'quiet', 'the queue window: focus false and focusable false (checked below)'],
   ['agent/overlay.rs create', 'WebviewWindowBuilder::new', 1, 'quiet', "the indicator's window: made hidden, shown by show_overlay"],
   // Other apps, in Watch mode only.
+  ['platform/macos/layers.rs bring_back', 'activateWithOptions', 1, 'other-app', "after a Watch task the app the person was in comes back to the front, as Flow found it (agent.rs give_back_front); never FlowShip"],
   ['uia/macos.rs activate', 'activateWithOptions', 1, 'other-app', 'Watch mode brings the app Flow works in forward; Ghost mode never calls it (Uia::bring_forward)'],
   ['uia/macos.rs bring_up', 'activateWithOptions', 1, 'other-app', "Flow's open tool, for an app that already runs: Watch mode brings that app forward, never started a second time; Ghost mode never calls it, and FlowShip itself is refused before it (uia::opening)"],
   ['uia/windows.rs activate', 'SetForegroundWindow', 1, 'other-app', 'Watch mode brings the app Flow works in forward; Ghost mode never calls it (Uia::bring_forward)'],
@@ -132,6 +153,25 @@ const APPROVAL_PATHS = [
   // A heard request that waits for the person: the card and the wait for its answer.
   { file: 'wake.rs', fns: ['held_request', 'asked', 'ask'] },
 ];
+
+/**
+ * The notch surface's show and hover path: none of these may reach a call that
+ * takes the keyboard. A file with no list: all of it. The chat field's own
+ * commands (notch_typing, notch_ask) are left out on purpose; closing the
+ * panel and a click away are in, and may only give the keyboard back.
+ */
+const NOTCH_QUIET = [
+  {
+    file: 'notch.rs',
+    fns: ['start', 'create', 'show_once', 'set_allowed', 'notice', 'notch_ready', 'notch_trace', 'notch_motion', 'motion_line', 'screens_changed', 'surface', 'place', 'surface_frame', 'shape_bounds', 'parse_demo', 'demo_from_args', 'voice_level', 'notch_surface', 'notch_region', 'hover_step', 'clicks_step', 'on_shape', 'contains', 'tell', 'sync_clicks', 'pointer_at', 'moved', 'watch_pointer', 'dismiss', 'clicked', 'lost_key', 'release', 'hand_back', 'typing_off', 'escape', 'sync_click_watch', 'notch_open', 'click_watch', 'click_away', 'dismiss_step', 'release_step', 'release_reason'],
+  },
+  { file: 'platform/macos/notch.rs', fns: null },
+  // Flow's pointer companion: it follows the notch and never takes the keyboard or a click.
+  { file: 'companion.rs', fns: null },
+];
+
+/** The notch page: the only code that may ask for the keyboard, and the function it must be in. */
+const NOTCH_PAGE = { file: 'apps/desktop/src/components/notch/controller.ts', asks: ['this.ports.typing(true)', 'this.ports.noteBegin()'], only: 'fieldDown' };
 
 /** What a page may not use: the window API can show a window and give it the keyboard. */
 const PAGE_WINDOW_API = [/@tauri-apps\/api\/window\b/, /@tauri-apps\/api\/webviewWindow\b/, /plugin:window\|/, /\bgetCurrentWindow\s*\(/, /\bgetCurrentWebviewWindow\s*\(/];
@@ -394,6 +434,11 @@ export function analyze(rust, page) {
       }
       const path = m[1] ? m[1].split('::').filter(Boolean) : [];
       const name = m[2];
+      // The platform layer calls the system's own module through `imp::` (macos or windows): followed below.
+      if (path.length === 1 && path[0] === 'imp' && file.startsWith('platform/')) {
+        out.add(`IMP ${name}`);
+        continue;
+      }
       if (!path.length) {
         out.add(`${file} ${name}`);
         continue;
@@ -444,6 +489,16 @@ export function analyze(rust, page) {
     }
   }
 
+  // `imp::name` in the platform layer is that function in either system's module.
+  for (const f of all) {
+    for (const key of [...f.callees]) {
+      if (!key.startsWith('IMP ')) continue;
+      f.callees.delete(key);
+      const name = key.slice(4);
+      for (const g of all) if (g.name === name && /^platform\/(macos|windows)(\.rs|\/)/.test(g.file)) f.callees.add(g.key);
+    }
+  }
+
   // 1. Every call is listed, by function, call and count.
   const listed = new Map();
   for (const [key, call, count, cls] of CALLS) listed.set(`${key} | ${call}`, { count, cls, seen: 0 });
@@ -471,6 +526,19 @@ export function analyze(rust, page) {
       }
     }
   }
+  // Keyboard: forward, and everything that reaches a "typing" call too.
+  const types = (f) => Object.keys(f.calls).some((call) => (listed.get(`${f.key} | ${call}`) || { cls: 'activates' }).cls === 'typing');
+  const keyboard = new Set([...forward, ...all.filter(types).map((f) => f.key)]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const f of all) {
+      if (keyboard.has(f.key)) continue;
+      if ([...f.callees].some((key) => keyboard.has(key))) {
+        keyboard.add(f.key);
+        grew = true;
+      }
+    }
+  }
   let checked = 0;
   for (const { file, fns } of APPROVAL_PATHS) {
     const inFile = all.filter((f) => f.file === file);
@@ -479,9 +547,53 @@ export function analyze(rust, page) {
     for (const f of chosen) {
       checked++;
       if (activates(f)) problems.push(`${file} fn ${f.name} (an approval path) brings a window forward itself.`);
-      const through = [...f.callees].filter((key) => key !== f.key && forward.has(key));
-      if (through.length) problems.push(`${file} fn ${f.name} (an approval path) calls ${through.join(', ')}, which bring${through.length === 1 ? 's' : ''} a window forward.`);
+      else if (types(f)) problems.push(`${file} fn ${f.name} (an approval path) gives a panel the keyboard itself.`);
+      const through = [...f.callees].filter((key) => key !== f.key && keyboard.has(key));
+      if (through.length) problems.push(`${file} fn ${f.name} (an approval path) calls ${through.join(', ')}, which bring${through.length === 1 ? 's' : ''} a window forward or give${through.length === 1 ? 's' : ''} it the keyboard.`);
     }
+  }
+
+  // 4. The notch's show and hover path takes nothing.
+  let notchChecked = 0;
+  for (const { file, fns } of NOTCH_QUIET) {
+    if (!files.has(file)) {
+      problems.push(`${file} is gone; update NOTCH_QUIET with the notch surface's files.`);
+      continue;
+    }
+    const inFile = all.filter((f) => f.file === file);
+    const chosen = fns ? inFile.filter((f) => fns.includes(f.name)) : inFile;
+    if (fns) for (const name of fns) if (!inFile.some((f) => f.name === name)) problems.push(`${file}: fn ${name} is missing; update NOTCH_QUIET with the notch's new name.`);
+    for (const f of chosen) {
+      notchChecked++;
+      if (activates(f) || types(f)) problems.push(`${file} fn ${f.name} (the notch's show and hover path) takes the keyboard or brings a window forward itself.`);
+      const through = [...f.callees].filter((key) => key !== f.key && keyboard.has(key));
+      if (through.length) problems.push(`${file} fn ${f.name} (the notch's show and hover path) calls ${through.join(', ')}, which can take the keyboard or bring a window forward.`);
+    }
+  }
+  const notchRs = rust.get('notch.rs') || '';
+  for (const needed of ['focus: spec.focused', 'focusable: spec.focusable', 'from_config(app, &config)', 'make_overlay(&window, spec.interactive)', 'show_overlay(window)', 'focused: false, focusable: false']) {
+    if (!notchRs.includes(needed)) problems.push(`notch.rs: the notch window is missing ${needed}.`);
+  }
+  // On the page, only a click into the chat field asks for the keyboard.
+  const controller = page.get(NOTCH_PAGE.file);
+  if (controller === undefined) problems.push(`${NOTCH_PAGE.file} is gone; update NOTCH_PAGE.`);
+  else {
+    const methods = [...controller.matchAll(/^ {2}(?:async |private |readonly |get )*([A-Za-z_][A-Za-z0-9_]*)\s*\(/gm)].map((m) => ({ name: m[1], at: m.index }));
+    const methodAt = (index) => methods.filter((m) => m.at <= index).pop()?.name;
+    for (const ask of NOTCH_PAGE.asks) {
+      let at = -1;
+      let seen = 0;
+      while ((at = controller.indexOf(ask, at + 1)) >= 0) {
+        seen++;
+        const where = methodAt(at);
+        if (where !== NOTCH_PAGE.only) problems.push(`${NOTCH_PAGE.file}: ${ask} is called in ${where ?? 'the module'}; only ${NOTCH_PAGE.only} (a click into the chat field) may ask for the keyboard.`);
+      }
+      if (!seen) problems.push(`${NOTCH_PAGE.file}: ${ask} is not there any more; update NOTCH_PAGE.`);
+    }
+  }
+  for (const [file, src] of page) {
+    if (file === 'apps/desktop/src/routes/notch.tsx' || file.startsWith('apps/desktop/src/bridge/')) continue;
+    if (/\bnotchTyping\s*\(/.test(src)) problems.push(`${file} calls notchTyping; only the notch page's controller asks for the keyboard (routes/notch.tsx wires it).`);
   }
 
   // 3. No page uses the window API.
@@ -526,7 +638,7 @@ export function analyze(rust, page) {
     }
   }
 
-  return { problems, checked, forward: forward.size, taps, found };
+  return { problems, checked, forward: forward.size, taps, found, notchChecked };
 }
 
 /* ------------------------------------------------------------ the files */
@@ -583,6 +695,14 @@ function selfTest({ rust, page }) {
     ['SetForegroundWindow', seeded(rust, 'platform/windows/overlay.rs', 'ShowWindow(hwnd, SW_SHOWNOACTIVATE)', 'SetForegroundWindow(hwnd)'), page, ['calls SetForegroundWindow']],
     ['a page that focuses its own window', rust, seeded(page, 'apps/desktop/src/routes/approvals.tsx', "import { bridge }", "import { getCurrentWindow } from '@tauri-apps/api/window';\nimport { bridge }"), ['apps/desktop/src/routes/approvals.tsx uses the window API']],
     ['a call hidden behind a comment marker in a string', seeded(rust, 'approvals.rs', null, 'fn with_a_string(app: &tauri::AppHandle) {\n    let _note = "see https://example.test/ }";\n    crate::ui::show_main(app);\n}'), page, ['approvals.rs with_a_string calls show_main']],
+    // The notch surface.
+    ['the notch opening the main window when shown', seeded(rust, 'notch.rs', '                    show_once(&app, &window);', '                    show_once(&app, &window);\n                    crate::ui::show_main(&app);'), page, ['notch.rs fn start (the notch\'s show and hover path) calls ui.rs show_main']],
+    ['the notch opening the main window when its page is ready', seeded(rust, 'notch.rs', '        show_once(&app, &window);\n    }\n}', '        show_once(&app, &window);\n        crate::ui::show_main(&app);\n    }\n}'), page, ['notch.rs notch_ready calls show_main']],
+    ['the notch taking the keyboard on hover', seeded(rust, 'notch.rs', 'let _ = app.emit("notch-hover", on);', 'let _ = app.emit("notch-hover", on);\n    let _ = notch_typing(app.clone(), on);'), page, ['notch.rs fn tell (the notch\'s show and hover path) calls notch.rs notch_typing']],
+    ['the notch window made focusable', seeded(rust, 'notch.rs', 'focused: false, focusable: false', 'focused: false, focusable: true'), page, ['notch.rs: the notch window is missing focused: false, focusable: false']],
+    ['an approval path giving a panel the keyboard', seeded(rust, 'approvals.rs', null, 'fn typing_helper(window: &tauri::WebviewWindow) {\n    let _ = crate::platform::set_overlay_typing(window, true);\n}'), page, ['approvals.rs fn typing_helper (an approval path) calls platform/mod.rs set_overlay_typing']],
+    ['the panel made key elsewhere', seeded(rust, 'platform/macos/overlay.rs', '            panel.order_front_regardless();\n            // A window ordered out', '            panel.order_front_regardless();\n            panel.make_key_window();\n            // A window ordered out'), page, ['platform/macos/overlay.rs show_overlay calls make_key_window']],
+    ['the notch page asking for the keyboard on hover', rust, seeded(page, NOTCH_PAGE.file, 'if (inside) this.hover.enter();', 'if (inside) {\n      this.hover.enter();\n      void this.ports.typing(true);\n    }'), ['controller.ts: this.ports.typing(true) is called in pointer']],
   ];
   if (clean.length) failures.push(`the code as it is does not pass:\n  ${clean.join('\n  ')}`);
   for (const [name, seededRust, seededPage, words] of cases) {
@@ -617,12 +737,12 @@ if (isMain) {
     console.error(`check-no-focus-steal: the check did not pass its own tests.\n${failures.join('\n')}`);
     process.exit(1);
   }
-  const { problems, checked, forward, taps, found } = analyze(files.rust, files.page);
+  const { problems, checked, forward, taps, found, notchChecked } = analyze(files.rust, files.page);
   if (problems.length) {
     console.error(problems.join('\n'));
     process.exit(1);
   }
   console.log(
-    `check-no-focus-steal: ${found.size} calls that can show or raise a window are each listed by function and count; ${checked} approval functions checked against ${forward} functions that reach a window; none brings one forward. ${taps} event tap${taps === 1 ? '' : 's'} under uia/ checked; none asks for Input Monitoring. ${seeds} seeded mistakes were caught first.`,
+    `check-no-focus-steal: ${found.size} calls that can show or raise a window are each listed by function and count; ${checked} approval functions checked against ${forward} functions that reach a window; none brings one forward or gives one the keyboard. ${notchChecked} functions of the notch's show and hover path take nothing; on its page only a click into the chat field asks for the keyboard. ${taps} event tap${taps === 1 ? '' : 's'} under uia/ checked; none asks for Input Monitoring. ${seeds} seeded mistakes were caught first.`,
   );
 }

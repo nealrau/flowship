@@ -6,14 +6,14 @@
  */
 import { useCallback, useContext, useEffect, useId, useState } from 'react';
 import { bridge } from '@/bridge';
-import type { AgentExecution, AgentPermission } from '@/bridge/types';
+import type { AgentExecution, AgentPace, AgentPermission } from '@/bridge/types';
 import { SegmentedControl } from '@ui/components/segmented-control';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { MainContext } from '../context';
 import { FLOW } from './flow';
 
 export const EXECUTION_LINE: Record<AgentExecution, string> = {
-  watch: `Watch: apps come forward, ${FLOW}'s cursor shows each step, and a yellow ring marks the screen. Press Esc to stop.`,
+  watch: `Watch: apps come forward, ${FLOW}'s cursor shows each step, and a yellow ring marks the screen. Press Esc twice to stop, or move the mouse to pause it.`,
   ghost: `Ghost: steps run in the background while you keep working. ${FLOW}'s own cursor shows where it is; your mouse and keyboard stay yours.`,
 };
 
@@ -60,6 +60,39 @@ export function useAgentExecution(): [AgentExecution, (next: AgentExecution) => 
   );
 
   return [(main ? main.settings?.agentExecution : own) ?? 'watch', set];
+}
+
+/** What each pace means, under the picker. */
+export const PACE_LINE: Record<AgentPace, string> = {
+  fast: `${FLOW} works at full speed.`,
+  balanced: `${FLOW} takes a short look at each new page before it acts.`,
+  deliberate: `A pace you can follow: ${FLOW}'s cursor glides slowly, it pauses briefly on each new page, and it takes one action at a time. Say "at a human pace" in a request for one task, or add "from now on" to change this.`,
+};
+
+/** Flow's pace on screen tasks: Fast (as always), Balanced, Deliberate. */
+export function PacePicker({ value, onChange, disabled, describedBy, className }: { value: AgentPace; onChange: (next: AgentPace) => void; disabled?: boolean; describedBy?: string; className?: string }) {
+  const labelId = useId();
+  return (
+    <div className={className ?? 'flex items-center gap-2'}>
+      <span id={labelId} className="font-pixel text-px-1 text-ink-muted">
+        Pace
+      </span>
+      <SegmentedControl<AgentPace>
+        kind="radio"
+        size="sm"
+        aria-labelledby={labelId}
+        aria-describedby={describedBy}
+        value={value}
+        onValueChange={onChange}
+        disabled={disabled}
+        options={[
+          { value: 'fast', label: 'Fast' },
+          { value: 'balanced', label: 'Balanced' },
+          { value: 'deliberate', label: 'Deliberate' },
+        ]}
+      />
+    </div>
+  );
 }
 
 export function ExecutionPicker({

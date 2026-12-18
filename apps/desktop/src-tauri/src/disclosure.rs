@@ -105,11 +105,20 @@ where
             None => {
                 let (title, detail) = core::question(&listed, target.model);
                 let mut choices = vec![Choice::Allow, Choice::Deny];
+                // The person's own request may keep its answer for this provider ("Always for Anthropic").
                 if standing {
-                    choices.push(Choice::AllowAll);
+                    choices.push(Choice::AllowAlways);
                 }
-                let request =
-                    Request { id: crate::db::new_id(), source: Source::Disclosure, title, detail, app: None, scope: flowship_core::approvals::Scope::of(target.origin, target.scope), choices };
+                let request = Request {
+                    id: crate::db::new_id(),
+                    source: Source::Disclosure,
+                    title,
+                    detail,
+                    app: None,
+                    scope: flowship_core::approvals::Scope::of(target.origin, target.scope),
+                    choices,
+                    click_only: false,
+                };
                 // A timeout counts as a no: the task goes without the items.
                 let d = if ask(request).await == Outcome::Allowed { Decision::Allowed } else { Decision::Denied };
                 if standing {
@@ -122,14 +131,73 @@ where
     (core::to_send(destination, items, Some(decision)), Some(decision))
 }
 
+/// The host a request goes to, as "api.anthropic.com": what an "Always" answer is kept for.
+pub fn provider_host(base_url: &str) -> String {
+    base_url.split("://").nth(1).unwrap_or(base_url).split(['/', '?', '#']).next().unwrap_or_default().split('@').next_back().unwrap_or_default().to_ascii_lowercase()
+}
+
+/// The kind of an item as an "Always" answer keeps it: "person", "site", "app", "place", "dictated", "window", "folder".
+pub fn kind_word(kind: ItemKind) -> String {
+    match kind {
+        ItemKind::Known(k) => k.id().to_string(),
+        ItemKind::Dictated => "dictated".into(),
+        ItemKind::Window => "window".into(),
+        ItemKind::Folder => "folder".into(),
+    }
+}
+
+/// Every item is of a kind the person said "Always" to for this provider. Never for a heard request.
+pub fn always_covers(always: &[crate::settings::privacy::AlwaysSend], items: &[Personal], target: &Target<'_>) -> bool {
+    let host = provider_host(target.base_url);
+    target.origin.may_use_standing_answers() && !items.is_empty() && items.iter().all(|p| always.iter().any(|a| a.provider == host && a.kind == kind_word(p.item.kind)))
+}
+
+/// The settings after an "Always for <provider>" answer about these items.
+pub fn with_always(mut privacy: crate::settings::privacy::PrivacySettings, items: &[Personal], base_url: &str) -> crate::settings::privacy::PrivacySettings {
+    let provider = provider_host(base_url);
+    for p in items {
+        let kind = kind_word(p.item.kind);
+        if !privacy.always_send.iter().any(|a| a.provider == provider && a.kind == kind) {
+            privacy.always_send.push(crate::settings::privacy::AlwaysSend { provider: provider.clone(), kind });
+        }
+    }
+    privacy
+}
+
 /// The gate with the user's setting and the approval queue.
 async fn gate_app(app: &AppHandle, items: &[Personal], target: &Target<'_>) -> Vec<Personal> {
     if items.is_empty() {
         return Vec::new();
     }
-    let choice = app.try_state::<AppState>().map(|s| s.settings.get().privacy.cloud_names).unwrap_or_default();
+    let privacy = app.try_state::<AppState>().map(|s| s.settings.get().privacy).unwrap_or_default();
+    // A standing "Always for <provider>" answer covers these items: sent without asking (Never still wins).
+    let choice = match privacy.cloud_names {
+        CloudNames::Ask if always_covers(&privacy.always_send, items, target) => CloudNames::Always,
+        other => other,
+    };
     let ask_app = app.clone();
-    let (sent, decision) = gate(items, target, choice, |request| async move { crate::approvals::ask(&ask_app, request, crate::approvals::DEFAULT_WAIT).await }).await;
+    let (save_items, base_url) = (items.to_vec(), target.base_url.to_string());
+    let (sent, decision) = gate(items, target, choice, |request| async move {
+        let id = request.id.clone();
+        let outcome = crate::approvals::ask(&ask_app, request, crate::approvals::DEFAULT_WAIT).await;
+        // "Always for <provider>": kept in Settings, Privacy, where it can be removed.
+        if outcome == Outcome::Allowed
+            && crate::approvals::chose_always(&id)
+            && let Some(state) = ask_app.try_state::<AppState>()
+        {
+            let privacy = with_always(state.settings.get().privacy, &save_items, &base_url);
+            match serde_json::to_value(&privacy) {
+                Ok(value) => {
+                    if let Err(e) = state.settings.apply_patch(&serde_json::json!({ "privacy": value })) {
+                        log::warn!("disclosure: could not keep the Always answer: {e}");
+                    }
+                }
+                Err(e) => log::warn!("disclosure: could not keep the Always answer: {e}"),
+            }
+        }
+        outcome
+    })
+    .await;
     match decision {
         Some(Decision::Allowed) => log::info!("disclosure: the user allowed {} item(s)", sent.len()),
         Some(Decision::Denied) => log::info!("disclosure: {} item(s) stay on this device", items.len()),
@@ -269,6 +337,14 @@ pub fn data_map(database: &str, audio: &str) -> Vec<DataSource> {
             note: "Only after you say yes: the names a request mentions, and for a wake word request, the text you just dictated and the window it went into.".into(),
         },
         DataSource {
+            id: "schedules",
+            name: "Scheduled sessions",
+            reads: "The requests you schedule, and the result of each one's last run.",
+            kept: db("Both until you remove them"),
+            leaves: Leaves::WithYourTask,
+            note: "A session on this device is like any request to Flow. One you put in the cloud sends its request to Anthropic on your own key, where it stays until you remove it.".into(),
+        },
+        DataSource {
             id: "tasks",
             name: "Requests to Flow",
             reads: "The names your requests mention, so Flow knows them next time.",
@@ -323,6 +399,56 @@ pub fn data_map(database: &str, audio: &str) -> Vec<DataSource> {
             kept: "Not kept: held in memory while the task runs".into(),
             leaves: Leaves::WithYourTask,
             note: format!("A task on a cloud model sends what it sees, the text in the window's fields included, to your key's provider, or on Premium {}.", crate::brand::premium_route_words()),
+        },
+        DataSource {
+            id: "page-clicks",
+            name: "Pages Flow clicks in",
+            reads: "Only when a drawing in a Safari page ignores Flow's clicks, and only if you turned on Allow JavaScript from Apple Events in Safari: Safari runs a short script in that page that clicks or drags there and answers whether the page changed. macOS asks you first before FlowShip may control Safari.",
+            kept: "Not kept: only whether the page changed comes back".into(),
+            leaves: Leaves::Never,
+            note: "The page's text and pictures stay in Safari: the script compares them before and after and answers yes or no. Flow never changes Safari's setting itself.".into(),
+        },
+        DataSource {
+            id: "web",
+            name: "Web searches",
+            reads: "The words Flow searches for, taken from your request (never from your screen), and the pages it reads to answer. No account, no cookies, no key.",
+            kept: "Not kept: the results and pages are held in memory while the task runs".into(),
+            leaves: Leaves::WithYourTask,
+            note: "A search goes to DuckDuckGo (html.duckduckgo.com, or lite.duckduckgo.com when that cannot be reached), or with your Anthropic key to Anthropic's own web search; a page Flow reads is fetched from its own site. Turn it off in Settings, Agent.".into(),
+        },
+        DataSource {
+            id: "mac-sound",
+            name: "Mac sound",
+            reads: "What your Mac plays (its sound output, not the microphone), for a few seconds when a task needs to hear something, such as a note or a video's speech. Never FlowShip's own sounds.",
+            kept: "Not kept: held in memory while Flow listens, turned into a short text on this device, then dropped".into(),
+            leaves: Leaves::WithYourTask,
+            note: format!(
+                "Never the sound itself. A task on a cloud model sends the short text of what Flow heard (notes, words, sounds) to your key's provider, or on Premium {}.",
+                crate::brand::premium_route_words()
+            ),
+        },
+        DataSource {
+            id: "prompt_mode",
+            name: "Prompt Mode refinement",
+            reads: "What you dictate into an AI chat app while Prompt Mode is on, after it is turned into text on this device. Never your screen, the text in the field, or anything else.",
+            kept: "Not kept: sent for that one dictation".into(),
+            leaves: Leaves::WithYourTask,
+            note: format!(
+                "Only when Prompt Mode refinement is Cloud (the default once you add a key or Premium): the words of that dictation go to your key's provider, or on Premium {}, to be shaped into a prompt. Choose On device in Settings to keep them on this device.",
+                crate::brand::premium_route_words()
+            ),
+        },
+        DataSource {
+            id: "continuation",
+            name: "Kill Switch continuation",
+            reads: "Only when you press the Kill Switch during a task: your request, the task's goal, how far Flow got, the last few lines of the task's feed, the model and provider, and the time. No screenshots, no audio, no keys or passwords.",
+            kept: format!(
+                "One file, {} in FlowShip's folder on this device ({}), deleted when you continue or discard it, and at the next launch once it is older than 24 hours",
+                crate::kill::FILE,
+                std::path::Path::new(database).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
+            ),
+            leaves: Leaves::WithYourTask,
+            note: "Only if you press Continue: the new task gets your request and these lines as context, sent like any task to your key's provider or to Premium.".into(),
         },
         DataSource {
             id: "keys",
@@ -414,6 +540,32 @@ mod tests {
         let local = Target { base_url: "http://localhost:11434/v1", origin: Origin::Heard, ..cloud("heard-6") };
         let (sent, d) = block(gate(&items("HeardGateLocal"), &local, CloudNames::Ask, |_| async { panic!("never asked") }));
         assert_eq!((sent.len(), d), (3, None));
+    }
+
+    #[test]
+    fn disclosure_always_for_a_provider_is_kept_per_kind_and_never_for_a_heard_request() {
+        use crate::settings::privacy::{AlwaysSend, PrivacySettings};
+        assert_eq!(provider_host("https://api.anthropic.com/v1"), "api.anthropic.com");
+        assert_eq!(provider_host("https://user@Example.org:8443/x?y"), "example.org:8443");
+        let names = items("x");
+        let kept = with_always(PrivacySettings::default(), &names, "https://api.anthropic.com");
+        assert!(!kept.always_send.is_empty());
+        assert_eq!(with_always(kept.clone(), &names, "https://api.anthropic.com"), kept, "kept once");
+        let own = Target { base_url: "https://api.anthropic.com", model: "m", scope: "t", origin: flowship_core::listen::Origin::Person };
+        let heard = Target { origin: flowship_core::listen::Origin::Heard, ..own.clone() };
+        let other = Target { base_url: "https://api.openai.com/v1", ..own.clone() };
+        assert!(always_covers(&kept.always_send, &names, &own));
+        assert!(!always_covers(&kept.always_send, &names, &heard), "a heard request is always asked");
+        assert!(!always_covers(&kept.always_send, &names, &other), "another provider asks again");
+        assert!(!always_covers(&[AlwaysSend { provider: "api.anthropic.com".into(), kind: "nothing".into() }], &names, &own), "another kind asks again");
+        assert!(!always_covers(&kept.always_send, &[], &own));
+        // The person's own question offers it; a heard one does not.
+        let asked: std::sync::Mutex<Vec<Request>> = Default::default();
+        block(gate(&names, &own, CloudNames::Ask, |r| {
+            asked.lock().unwrap().push(r);
+            async { Outcome::Denied }
+        }));
+        assert_eq!(asked.lock().unwrap()[0].choices, vec![Choice::Allow, Choice::Deny, Choice::AllowAlways]);
     }
 
     #[test]
@@ -618,7 +770,7 @@ mod tests {
         for source in crate::knowledge::Source::SCANS.iter().chain([crate::knowledge::Source::Dictation, crate::knowledge::Source::Tasks].iter()) {
             assert!(ids.contains(&source.id()), "the data map lists {}", source.id());
         }
-        for id in ["interview", "history", "recordings", "wake", "screen", "keys", "front"] {
+        for id in ["interview", "history", "recordings", "wake", "screen", "mac-sound", "keys", "front", "prompt_mode"] {
             assert!(ids.contains(&id), "{id}");
         }
         for s in &map {
@@ -630,10 +782,20 @@ mod tests {
         let json = serde_json::to_value(&map[0]).unwrap();
         assert_eq!(json["leaves"], "asks-first");
         // L51: what a task sends on Premium names every company on every route (brand.json).
-        for id in ["screen", "front"] {
+        for id in ["screen", "front", "mac-sound"] {
             let note = &map.iter().find(|s| s.id == id).unwrap().note;
             assert!(note.contains("on Premium through FlowShip's service to Anthropic (directly or through OpenRouter) or to OpenAI"), "{id}: {note}");
         }
+    }
+
+    #[test]
+    fn the_macs_sound_is_never_kept_and_only_its_text_leaves() {
+        let map = data_map("/db/flowship.sqlite", "/cache/audio");
+        let sound = map.iter().find(|s| s.id == "mac-sound").expect("the Mac's sound is on the data map");
+        assert!(sound.reads.contains("not the microphone"));
+        assert!(sound.kept.starts_with("Not kept") && !sound.kept.contains("/cache/audio"), "never written to disk: {}", sound.kept);
+        assert_eq!(sound.leaves, Leaves::WithYourTask);
+        assert!(sound.note.starts_with("Never the sound itself"), "{}", sound.note);
     }
 
     #[test]

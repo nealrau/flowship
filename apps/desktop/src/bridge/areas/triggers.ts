@@ -6,7 +6,8 @@
  *
  * Bindings: the trigger key alone, or held with one more key (a letter or a
  * digit, as the user's own keyboard layout types it), starts a function the
- * user assigns. The rules match flowship_core::bindings: one function per
+ * user assigns. Agent mode is the trigger with Control (agentKeys below), so
+ * no letter is taken by default. The rules match flowship_core::bindings: one function per
  * chord, the trigger alone always starts something that listens, and a
  * default second key works only with fn or F19. With Right Option or Right
  * Command as the trigger, only second keys the user added on purpose
@@ -37,11 +38,17 @@ export interface TriggerSettings {
   liveTranscript: boolean;
 }
 
-/** A fresh install: fn dictates, fn + A asks Flow (fn and F19 only). */
-export const DEFAULT_BINDINGS: BindingSetting[] = [
-  { chord: 'trigger', function: 'dictation', confirmed: false },
-  { chord: 'trigger+a', function: 'assistant', confirmed: false },
-];
+/** A fresh install: fn dictates. Agent mode is fn + Control, so no letter is taken. */
+export const DEFAULT_BINDINGS: BindingSetting[] = [{ chord: 'trigger', function: 'dictation', confirmed: false }];
+
+/**
+ * What a modifier held with the trigger starts (flowship_core::bindings::modifier_function):
+ * Control (Alt on Windows) is Agent mode unless voice edits use it; Option is voice edits when they use it.
+ */
+export function modifierStarts(modifier: 'control' | 'option', voiceEdit: 'control' | 'option' | 'off'): 'assistant' | 'voice-edit' | null {
+  if (modifier === 'control') return voiceEdit === 'control' ? 'voice-edit' : 'assistant';
+  return voiceEdit === 'option' ? 'voice-edit' : null;
+}
 
 export const triggerDefaults: TriggerSettings = { listen: false, confirmHeard: false, bindings: DEFAULT_BINDINGS, liveTranscript: true };
 
@@ -193,6 +200,8 @@ export function resetBindings(): BindingSetting[] {
 export interface MicState {
   dictation: boolean;
   listening: boolean;
+  /** Flow listens to the person while it works on a task. */
+  task: boolean;
 }
 
 /** Events this area sends to the webviews: name to payload. */
@@ -238,7 +247,7 @@ export function triggerMock(_emit: <K extends keyof TriggerEvents>(event: K, pay
     async micState() {
       const { bridge } = await import('../index');
       const settings = await bridge.settings.get();
-      return { dictation: false, listening: settings.triggers.listen };
+      return { dictation: false, listening: settings.triggers.listen, task: false };
     },
     async availability() {
       return { available: true, reason: null };

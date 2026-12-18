@@ -328,6 +328,62 @@ fn match_phrase(lw: &[Option<String>], at: usize, phrase: &[&str]) -> bool {
     phrase.iter().enumerate().all(|(k, p)| lw.get(at + k).and_then(|w| w.as_deref()).map(|w| w.trim_end_matches(['.', ','])) == Some(*p))
 }
 
+/// Erase markers that are a verb and its object ("delete that"): said as a correction they end the clause, and
+/// followed by a word they are an instruction in the text ("delete that old file", "ignore that warning").
+const ERASE_VERBS: &[&str] = &["forget", "delete", "disregard", "ignore", "cancel", "erase"];
+/// Words just before a marker that make it part of the sentence ("you should ignore that", "don't forget that",
+/// "I want to cancel that"): never a correction there.
+const GOVERNORS: &[&str] = &[
+    "to", "not", "don't", "dont", "do", "does", "did", "didn't", "you", "we", "i", "they", "he", "she", "please", "can", "could", "would", "will", "should", "must", "just", "let's", "won't", "can't",
+    "cannot", "never", "gonna", "might", "may", "shall", "also", "always",
+];
+/// Words that start a noun phrase: "never mind the cost" is a phrase of the sentence, not a correction.
+const NOUN_STARTS: &[&str] = &["the", "a", "an", "my", "your", "our", "their", "his", "her", "its", "this", "that", "these", "those", "all", "any", "some", "how", "what", "about"];
+/// Words after "sorry" (or another strong marker) that make it an apology or part of the sentence, not a correction:
+/// "sorry about that", "sorry for the delay", "sorry I missed it".
+const NOT_A_FIX: &[&str] = &["about", "for", "to", "that", "this", "it", "but", "i", "i'm", "we", "you", "if", "so", "and", "again", "everyone", "all", "guys", "team"];
+
+/// True when the erase marker at `m` (of `len` words) takes words back, rather than being words of the sentence.
+fn erase_is_correction(toks: &[Tok], lw: &[Option<String>], m: usize, len: usize) -> bool {
+    let word = |i: usize| lw.get(i).and_then(|w| w.as_deref()).map(|w| w.trim_end_matches(['.', ',']));
+    // "you should ignore that", "don't forget that": the marker is the sentence's own verb.
+    if m > 0 && word(m - 1).is_some_and(|w| GOVERNORS.contains(&w)) {
+        return false;
+    }
+    let first = word(m).unwrap_or_default();
+    match toks.get(m + len) {
+        None | Some(Tok::Punct(_) | Tok::Newline(_)) => true,
+        Some(Tok::Word(next)) => {
+            let next_lower = lower(next.trim_end_matches(['.', ',']));
+            if ERASE_VERBS.contains(&first) {
+                // "cancel that 4" restates a value; "cancel that subscription" is an instruction.
+                kind_of(next, false) != Kind::Other
+            } else if first == "never" || first == "nevermind" {
+                !NOUN_STARTS.contains(&next_lower.as_str())
+            } else {
+                true
+            }
+        }
+    }
+}
+
+/// True when the strong marker at `m` corrects what came before it. "Make that" is also an ordinary verb ("can you
+/// make that button blue"): it corrects only after a pause or before a value ("at three, make that four"). A marker
+/// followed by an apology's words ("sorry about that", "sorry for the delay") corrects nothing.
+fn strong_is_correction(toks: &[Tok], lw: &[Option<String>], m: usize, len: usize) -> bool {
+    let next = toks[m + len..].iter().find(|t| !matches!(t, Tok::Punct(',')));
+    let next_word = next.and_then(Tok::word).map(|w| lower(w.trim_end_matches(['.', ','])));
+    if next_word.as_deref().is_some_and(|w| NOT_A_FIX.contains(&w)) {
+        return false;
+    }
+    if match_phrase(lw, m, &["make", "that"]) {
+        let after_pause = m == 0 || matches!(toks[m - 1], Tok::Punct(_) | Tok::Newline(_));
+        let before_value = next.and_then(Tok::word).is_some_and(|w| kind_of(w, false) != Kind::Other);
+        return after_pause || before_value;
+    }
+    true
+}
+
 /// True when every word in `range` is a lead word ("Actually,", "Oh wait,").
 fn only_leads(toks: &[Tok], range: std::ops::Range<usize>) -> bool {
     toks[range].iter().all(|t| t.word().is_none_or(|w| LEADS.contains(&lower(w.trim_end_matches(['.', ','])).as_str())))
@@ -582,7 +638,7 @@ pub fn backtrack(mut toks: Vec<Tok>) -> (Vec<Tok>, bool) {
                 }
             }
             // Erase markers drop the sentence (or clause) they close.
-            if let Some(len) = ERASE.iter().find(|p| match_phrase(&lw, m, p)).map(|p| p.len()) {
+            if let Some(len) = ERASE.iter().find(|p| match_phrase(&lw, m, p)).map(|p| p.len()).filter(|&len| erase_is_correction(&toks, &lw, m, len)) {
                 let start = sentence_start(&toks, m);
                 let mut end = m + len;
                 while matches!(toks.get(end), Some(Tok::Punct(_))) {
@@ -656,7 +712,7 @@ pub fn backtrack(mut toks: Vec<Tok>) -> (Vec<Tok>, bool) {
                 changed = true;
                 continue 'scan;
             }
-            let strong = STRONG.iter().find(|p| match_phrase(&lw, m, p)).map(|p| p.len());
+            let strong = STRONG.iter().find(|p| match_phrase(&lw, m, p)).map(|p| p.len()).filter(|&len| strong_is_correction(&toks, &lw, m, len));
             let soft = SOFT.iter().find(|p| match_phrase(&lw, m, p)).map(|p| p.len());
             let Some(len) = strong.or(soft) else { continue };
             let is_strong = strong.is_some();
@@ -764,8 +820,14 @@ const ORDINALS: &[&[&str]] = &[
 const CARDINALS: &[&str] = &["one", "two", "three", "four", "five", "six"];
 const COUNT_NOUNS: &[&str] = &["things", "points", "items", "steps", "options", "reasons", "ideas", "questions", "parts", "tasks", "goals", "notes"];
 
+/// Words before an ordinal that make it part of a phrase ("the first thing", "my second try"), not a list marker.
+const ORDINAL_PHRASE: &[&str] = &["the", "a", "an", "my", "your", "our", "their", "his", "her", "its", "this", "that", "every", "each", "at", "for", "is", "was"];
+
 fn marker_at(lw: &[Option<String>], i: usize, idx: usize, cardinal: bool) -> Option<usize> {
     let w = lw.get(i)?.as_deref()?.trim_end_matches([',', '.', ':']);
+    if !cardinal && i > 0 && lw[i - 1].as_deref().is_some_and(|p| ORDINAL_PHRASE.contains(&p.trim_end_matches([',', '.', ':']))) {
+        return None;
+    }
     if cardinal {
         return (CARDINALS.get(idx) == Some(&w)).then_some(1);
     }
@@ -1312,6 +1374,38 @@ mod tests {
         assert_eq!(render(&t), "I like this plan");
         let (t, _) = remove_fillers(tokenize("I I think the the plan works"));
         assert_eq!(render(&t), "I think the plan works");
+    }
+
+    #[test]
+    fn words_that_look_like_corrections_but_belong_to_the_sentence_stay() {
+        // An erase verb with an object is an instruction in the text, and words before a marker can make it the sentence's own verb.
+        for said in [
+            "We need to fix the login. Delete that old migration file too.",
+            "You should ignore that warning for now.",
+            "Don't forget that we need to ship on Friday.",
+            "Please cancel that subscription before the trial ends.",
+            "I want to cancel that order.",
+            "Never mind the cost, we should buy the faster machine.",
+            // "Make that" is also an ordinary verb, and "sorry" an apology.
+            "Can you make that button blue.",
+            "Thanks so much, sorry about that.",
+            "Sorry for the delay, the build is green now.",
+            "It crashes on start. I mean it.",
+        ] {
+            assert_eq!(bt(said), said, "{said}");
+        }
+        // The corrections they were confused with still work.
+        assert_eq!(bt("let's meet at three, make that four"), "let's meet at four");
+        assert_eq!(bt("I will be late. Delete that. I am on my way."), "I am on my way.");
+        assert_eq!(bt("the call is at 3, cancel that, 4"), "the call is at 4");
+    }
+
+    #[test]
+    fn an_ordinal_inside_a_phrase_is_not_a_list() {
+        let said = "So the first thing is the login page. The second thing is that the sidebar is too wide.";
+        let (t, changed) = spoken_lists(tokenize(said));
+        assert!(!changed, "{}", render(&t));
+        assert_eq!(render(&t), said);
     }
 
     #[test]

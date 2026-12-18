@@ -154,6 +154,7 @@ pub(crate) async fn ask_once(app: &tauri::AppHandle, what: Consent) -> bool {
         app: None,
         scope: flowship_core::approvals::Scope::person(format!("consent-{}", what.key())),
         choices: vec![Choice::Allow, Choice::Deny],
+        click_only: false,
     };
     let (outcome, by_user) = ask_user(app, request, Duration::from_secs(120)).await;
     let yes = outcome == Outcome::Allowed;

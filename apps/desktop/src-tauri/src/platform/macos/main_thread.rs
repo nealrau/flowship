@@ -56,6 +56,18 @@ where
     unsafe { ffi::dispatch_async_f(ffi::main_queue(), context, trampoline) };
 }
 
+/// Queues `f` on the main thread without waiting, even when called there:
+/// it runs on a later turn of the main run loop, after the caller returns.
+pub(crate) fn post_on_main<F>(f: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    let job: Box<Job> = Box::new(Box::new(f));
+    let context = Box::into_raw(job).cast::<c_void>();
+    // SAFETY: as in `spawn_on_main`.
+    unsafe { ffi::dispatch_async_f(ffi::main_queue(), context, trampoline) };
+}
+
 unsafe extern "C" fn trampoline(context: *mut c_void) {
     if context.is_null() {
         return;

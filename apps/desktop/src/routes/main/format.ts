@@ -193,6 +193,8 @@ const KEYS: Record<string, KeySpec> = {
   fn: { glyph: 'fn', name: 'fn' },
   'right-option': { glyph: 'right ⌥', name: 'Right Option' },
   'right-command': { glyph: 'right ⌘', name: 'Right Command' },
+  'right-control': { glyph: 'right ⌃', name: 'Right Control' },
+  'right-shift': { glyph: 'right ⇧', name: 'Right Shift' },
   f19: { glyph: 'F19', name: 'F19' },
   ctrl: { glyph: 'ctrl', name: 'Control' },
   win: { glyph: 'win', name: 'Windows key' },
@@ -235,7 +237,17 @@ export function pushKeyWords(pushKey: PushKey | undefined, platform: Platform | 
 export function commandModifierCap(modifier: 'control' | 'option' | 'off' | undefined, platform: Platform | undefined): KeySpec | null {
   if (modifier === 'off') return null;
   if (platform === 'windows') return key('alt');
-  return modifier === 'option' ? key('option') : key('control');
+  return modifier === 'control' ? key('control') : key('option');
+}
+
+/**
+ * The modifier that starts Agent mode with the trigger: Control on a Mac, Alt on Windows (fn + Control,
+ * flowship_core::bindings::modifier_function). None while voice edits use that same key.
+ */
+export function agentModifierCap(modifier: 'control' | 'option' | 'off' | undefined, platform: Platform | undefined): KeySpec | null {
+  const voiceEdit = modifier ?? (platform === 'windows' ? 'control' : 'option');
+  if (voiceEdit === 'control') return null;
+  return platform === 'windows' ? key('alt') : key('control');
 }
 
 /* ------------------------------------------------------------ styles */

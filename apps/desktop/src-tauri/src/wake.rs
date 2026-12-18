@@ -73,8 +73,21 @@ fn prepare(app: &AppHandle, mut wake: Wake) -> Wake {
     wake
 }
 
+/// An app holds this Mac in a controlled session (`crate::restricted`): the popup says so, and the request goes nowhere.
+fn paused(app: &AppHandle) -> bool {
+    let Some(line) = crate::restricted::refusal() else { return false };
+    log::info!("wake: a request during a controlled session; not taken");
+    if let Some(state) = app.try_state::<crate::state::AppState>() {
+        state.bubble.error(line);
+    }
+    true
+}
+
 /// Hands a request to Flow: Agent work runs, coding work opens in Code.
 pub fn hand_to_flow(app: &AppHandle, wake: Wake, dictated: Dictated) {
+    if paused(app) {
+        return;
+    }
     let wake = prepare(app, wake);
     run(app, wake, dictated);
 }
@@ -84,9 +97,11 @@ pub fn hand_to_flow(app: &AppHandle, wake: Wake, dictated: Dictated) {
 /// the wake word. What the always-on listener heard goes to `hand_heard`.
 pub fn hand_request(app: &AppHandle, request: &str, code: Option<bool>, dictated: Dictated) {
     let request = request.trim();
-    if request.is_empty() {
+    if request.is_empty() || paused(app) {
         return;
     }
+    // Agent speed: the task measures its latency from here (agent/task.rs `request_sent`).
+    crate::agent::task::request_sent();
     let mut wake = prepare(app, Wake { before: String::new(), request: request.to_string(), mode: None, code: false });
     if let Some(code) = code {
         wake.code = code;
@@ -118,6 +133,7 @@ pub fn intent_request(flow: &str, request: &str, id: &str) -> flowship_core::app
         app: None,
         scope: Scope::person(format!("intent:{id}")),
         choices: Request::choices(false),
+        click_only: false,
     }
 }
 
@@ -393,7 +409,7 @@ pub fn held_request(flow: &str, about: Held, request: &str, plan: Option<&HeardP
         }
         Held::Cannot => ("Open this request on the Agent screen?".to_string(), format!("{heard} {flow} cannot do it by itself. The Agent screen says why.")),
     };
-    Request { id: id.to_string(), source: Source::Agent, title, detail, app: None, scope: Scope::heard(format!("heard:{id}")), choices: Request::choices(false) }
+    Request { id: id.to_string(), source: Source::Agent, title, detail, app: None, scope: Scope::heard(format!("heard:{id}")), choices: Request::choices(false), click_only: false }
 }
 
 /// What a heard request needs from the app. The app's is `AppHeard`; tests use a fake.
@@ -643,7 +659,7 @@ pub fn away_line(flow: &str) -> String {
 /// the person is away.
 pub fn hand_heard(app: &AppHandle, request: String, code: bool) {
     let request = request.trim().to_string();
-    if request.is_empty() {
+    if request.is_empty() || paused(app) {
         return;
     }
     // On the device only: the words are matched against names this computer knows.
@@ -949,6 +965,11 @@ fn run(app: &AppHandle, wake: Wake, dictated: Dictated) {
         };
         crate::agent::mark_wake(&plan.id);
         let _ = app.emit("agent-wake", json!({ "plan": plan, "running": !plan.steps.is_empty() }));
+        if crate::agent::is_said(&plan) {
+            // Saved for later: one line where they spoke, and no window.
+            app.state::<crate::state::AppState>().bubble.set_message(plan.reply.unwrap_or(plan.summary));
+            return;
+        }
         if plan.steps.is_empty() {
             // Flow cannot do it, or it needs a key: say so where the user can act on it.
             crate::agent::show_wake_plan(&app);

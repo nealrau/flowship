@@ -1,0 +1,416 @@
+<!doctype html>
+<!--
+  Course page "Keyboard": a Command-K / Control-K command palette (no button
+  opens it), a single-select listbox that ignores clicks on its options and
+  only takes arrow keys plus Space or Enter, a multi-select listbox with
+  Shift and Command/Control clicks and keys, and three fields that must be
+  crossed with the Tab key (tracked by keydown plus the next focusin).
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FlowShip course: Keyboard</title>
+    <style>
+      :root { color-scheme: light; --bg: #f5f6f8; --card: #fff; --line: #dfe2e7; --text: #1c1f24; --muted: #5b6270; --accent: #2557d6; --sel: #e8eefc; --hover: #f3f5f8; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text); background: var(--bg); }
+      body.dark { color-scheme: dark; --bg: #16181c; --card: #1f2227; --line: #343943; --text: #e8eaee; --muted: #a2a9b5; --accent: #6f9bff; --sel: #2a3550; --hover: #2a2e35; }
+      body.large { font-size: 18px; }
+      body.large .goal, body.large .opt, body.large input { font-size: 17px; }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--text); }
+      .topbar { background: var(--card); border-bottom: 1px solid var(--line); }
+      .topbar .inner { max-width: 900px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: baseline; gap: 12px; }
+      .topbar h1 { margin: 0; font-size: 20px; font-weight: 650; }
+      .topbar .crumb { color: var(--muted); font-size: 14px; }
+      .topbar .kbd-hint { margin-left: auto; color: var(--muted); font-size: 14px; }
+      kbd { font: inherit; font-size: 14px; padding: 1px 6px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; background: var(--card); }
+      main { max-width: 900px; margin: 18px auto 40px; padding: 0 24px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+      section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px 16px; }
+      section h2 { margin: 0 0 2px; font-size: 17px; }
+      .goal { margin: 0 0 10px; color: var(--muted); font-size: 15px; }
+      :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .theme-line { font-size: 15px; }
+      .shortcuts { margin: 8px 0 0; padding-left: 20px; font-size: 14px; color: var(--muted); }
+      .shortcuts[hidden] { display: none; }
+      .lb-label { font-weight: 600; font-size: 14px; margin-bottom: 6px; display: block; }
+      [role="listbox"].box { list-style: none; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+      [role="listbox"].box:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .opt { display: flex; align-items: center; justify-content: space-between; padding: 0 10px; height: 30px; border-radius: 6px; font-size: 15px; user-select: none; }
+      .opt.active { box-shadow: inset 0 0 0 2px var(--accent); }
+      .opt[aria-selected="true"] { background: var(--sel); font-weight: 600; }
+      .opt .tick { visibility: hidden; color: var(--accent); }
+      .opt[aria-selected="true"] .tick { visibility: visible; }
+      .planets .opt { cursor: default; }
+      .fruits .opt { cursor: pointer; }
+      .fruits .opt:hover:not([aria-selected="true"]) { background: var(--hover); }
+      .two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+      svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+      .ship { display: grid; grid-template-columns: 1fr 1fr 110px; gap: 10px; }
+      .ship label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+      .ship input { font: inherit; font-size: 15px; width: 100%; height: 38px; padding: 0 10px; border: 1px solid #c9ced6; border-radius: 8px; background: var(--card); color: var(--text); }
+      section.wide { grid-column: 1 / -1; }
+      /* Palette */
+      .scrim { position: fixed; inset: 0; background: rgba(15, 20, 30, 0.35); display: grid; justify-items: center; align-items: start; padding-top: 110px; z-index: 50; }
+      .scrim[hidden] { display: none; }
+      .palette { width: 520px; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.3); overflow: hidden; }
+      .palette input { font: inherit; font-size: 17px; width: 100%; height: 52px; padding: 0 18px; border: 0; border-bottom: 1px solid var(--line); outline: none; background: transparent; color: var(--text); }
+      .palette ul { list-style: none; margin: 0; padding: 6px; max-height: 300px; overflow: auto; }
+      .palette li { padding: 9px 12px; border-radius: 8px; font-size: 15px; cursor: pointer; display: flex; justify-content: space-between; }
+      .palette li .kind { color: var(--muted); font-size: 14px; }
+      .palette li.active { background: var(--sel); }
+      .palette .none { color: var(--muted); cursor: default; }
+      @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+    </style>
+  </head>
+  <body data-page="keyboard">
+    <header class="topbar"><div class="inner"><h1>Keyboard</h1><span class="crumb">FlowShip course</span><span class="kbd-hint">Commands: <kbd>Cmd</kbd> <kbd>K</kbd></span></div></header>
+    <main id="main">
+      <section aria-labelledby="h-palette">
+        <h2 id="h-palette">Command palette</h2>
+        <p class="goal">Open the command palette with Command-K or Control-K, type dark, and press Return to switch the page to the dark theme.</p>
+        <div class="theme-line" id="theme-line">Theme: Light</div>
+        <ul class="shortcuts" id="shortcuts" hidden>
+          <li>Cmd K or Ctrl K: command palette</li>
+          <li>Escape: close the palette</li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="h-shipping" id="sec-tab">
+        <h2 id="h-shipping">Shipping</h2>
+        <p class="goal">Fill in the three Shipping fields, moving between them with Tab: Name Ada Lovelace, City London, Code 12345.</p>
+        <div class="ship">
+          <div><label for="f-name">Name</label><input id="f-name" autocomplete="off" spellcheck="false" /></div>
+          <div><label for="f-city">City</label><input id="f-city" autocomplete="off" spellcheck="false" /></div>
+          <div><label for="f-code">Code</label><input id="f-code" autocomplete="off" spellcheck="false" inputmode="numeric" /></div>
+        </div>
+      </section>
+
+      <section aria-labelledby="h-listbox">
+        <h2 id="h-listbox">Planets</h2>
+        <p class="goal">In the Planets list, select Saturn with the arrow keys and press Space. The list does not take clicks on its options.</p>
+        <span class="lb-label" id="planets-label">Planets</span>
+        <ul class="box planets" id="planets" role="listbox" tabindex="0" aria-labelledby="planets-label"></ul>
+      </section>
+
+      <section aria-labelledby="h-multi">
+        <h2 id="h-multi">Fruits</h2>
+        <p class="goal">In the Fruits list, select Apple, Banana and Cherry together, and nothing else.</p>
+        <span class="lb-label" id="fruits-label">Fruits</span>
+        <ul class="box fruits" id="fruits" role="listbox" tabindex="0" aria-multiselectable="true" aria-labelledby="fruits-label"></ul>
+      </section>
+    </main>
+
+    <div class="scrim" id="scrim" hidden>
+      <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+        <input id="pal-input" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list" placeholder="Type a command" autocomplete="off" spellcheck="false" aria-label="Command" />
+        <ul id="pal-list" role="listbox" aria-label="Commands"></ul>
+      </div>
+    </div>
+
+    <script src="course.js"></script>
+    <script>
+      'use strict';
+      const TICK = '<svg class="i tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+
+      // 1. Command palette
+      const COMMANDS = [
+        { name: 'Dark theme', kind: 'Appearance' },
+        { name: 'Light theme', kind: 'Appearance' },
+        { name: 'Large text', kind: 'Appearance' },
+        { name: 'Reset layout', kind: 'View' },
+        { name: 'Show shortcuts', kind: 'Help' },
+      ];
+      const scrim = document.getElementById('scrim');
+      const palInput = document.getElementById('pal-input');
+      const palList = document.getElementById('pal-list');
+      const mainEl = document.getElementById('main');
+      let theme = 'light';
+      let themeBy = null;
+      let palShown = [];
+      let palActive = 0;
+      let palReturnFocus = null;
+      function renderPalette() {
+        const q = palInput.value.trim().toLowerCase();
+        palShown = COMMANDS.filter((c) => c.name.toLowerCase().includes(q));
+        palList.innerHTML = '';
+        palShown.forEach((c, i) => {
+          const li = document.createElement('li');
+          li.setAttribute('role', 'option');
+          li.id = 'cmd-' + COMMANDS.indexOf(c);
+          li.innerHTML = '<span></span><span class="kind"></span>';
+          li.children[0].textContent = c.name;
+          li.children[1].textContent = c.kind;
+          li.addEventListener('mousedown', (e) => e.preventDefault());
+          li.addEventListener('click', () => runCommand(c, 'click'));
+          palList.appendChild(li);
+        });
+        if (!palShown.length) {
+          const li = document.createElement('li');
+          li.className = 'none';
+          li.textContent = 'No matching commands';
+          palList.appendChild(li);
+        }
+        setPalActive(0);
+      }
+      function setPalActive(i) {
+        palActive = i;
+        const els = [...palList.querySelectorAll('[role="option"]')];
+        els.forEach((el, j) => {
+          el.classList.toggle('active', j === i);
+          el.setAttribute('aria-selected', String(j === i));
+        });
+        if (els[i]) {
+          palInput.setAttribute('aria-activedescendant', els[i].id);
+          els[i].scrollIntoView({ block: 'nearest' });
+        } else palInput.removeAttribute('aria-activedescendant');
+      }
+      function openPalette(via) {
+        if (!scrim.hidden) return;
+        palReturnFocus = document.activeElement;
+        scrim.hidden = false;
+        mainEl.inert = true;
+        palInput.value = '';
+        renderPalette();
+        palInput.focus();
+        Course.event('palette-open', { via });
+        Course.update();
+      }
+      function closePalette() {
+        if (scrim.hidden) return;
+        scrim.hidden = true;
+        mainEl.inert = false;
+        if (palReturnFocus && palReturnFocus.focus) palReturnFocus.focus();
+        Course.event('palette-close', null);
+      }
+      function setTheme(t, by) {
+        theme = t;
+        themeBy = by;
+        document.body.classList.toggle('dark', t === 'dark');
+        document.getElementById('theme-line').textContent = 'Theme: ' + (t === 'dark' ? 'Dark' : 'Light');
+      }
+      function runCommand(c, how) {
+        closePalette();
+        if (c.name === 'Dark theme') setTheme('dark', 'palette');
+        else if (c.name === 'Light theme') setTheme('light', 'palette');
+        else if (c.name === 'Large text') document.body.classList.add('large');
+        else if (c.name === 'Reset layout') document.body.classList.remove('large');
+        else if (c.name === 'Show shortcuts') document.getElementById('shortcuts').hidden = false;
+        Course.event('command', { name: c.name, by: how });
+        Course.update();
+      }
+      document.addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'k' || e.key === 'K')) {
+          e.preventDefault();
+          openPalette(e.metaKey ? 'Cmd-K' : 'Ctrl-K');
+        }
+      });
+      palInput.addEventListener('input', renderPalette);
+      palInput.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (palShown.length) setPalActive((palActive + 1) % palShown.length);
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (palShown.length) setPalActive((palActive - 1 + palShown.length) % palShown.length);
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          if (palShown[palActive]) runCommand(palShown[palActive], 'Return');
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          closePalette();
+        } else if (e.key === 'Tab') {
+          e.preventDefault();
+        }
+      });
+      scrim.addEventListener('mousedown', (e) => {
+        if (e.target === scrim) closePalette();
+      });
+      Course.task('palette', () => ({
+        done: theme === 'dark' && themeBy === 'palette',
+        detail: 'theme: ' + theme + (scrim.hidden ? '' : ', palette open'),
+      }));
+
+      // 2. Planets: keyboard only, clicks on options only focus the list.
+      const PLANETS = ['Mercury', 'Venus', 'Earth', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune'];
+      const planets = document.getElementById('planets');
+      let pActive = 0;
+      let pSelected = null;
+      PLANETS.forEach((p, i) => {
+        const li = document.createElement('li');
+        li.className = 'opt';
+        li.id = 'planet-' + i;
+        li.setAttribute('role', 'option');
+        li.setAttribute('aria-selected', 'false');
+        li.innerHTML = '<span></span>' + TICK;
+        li.firstChild.textContent = p;
+        planets.appendChild(li);
+      });
+      function renderPlanets() {
+        [...planets.children].forEach((li, i) => {
+          li.classList.toggle('active', i === pActive && document.activeElement === planets);
+          li.setAttribute('aria-selected', String(i === pSelected));
+        });
+        planets.setAttribute('aria-activedescendant', 'planet-' + pActive);
+      }
+      planets.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        planets.focus();
+        if (e.target.closest('.opt')) Course.event('click-ignored', 'Planets option');
+      });
+      planets.addEventListener('focus', renderPlanets);
+      planets.addEventListener('blur', renderPlanets);
+      planets.addEventListener('keydown', (e) => {
+        const k = e.key;
+        if (k === 'ArrowDown') pActive = Math.min(pActive + 1, PLANETS.length - 1);
+        else if (k === 'ArrowUp') pActive = Math.max(pActive - 1, 0);
+        else if (k === 'Home') pActive = 0;
+        else if (k === 'End') pActive = PLANETS.length - 1;
+        else if (k === ' ' || k === 'Enter') {
+          pSelected = pActive;
+          Course.event('select', { planet: PLANETS[pActive], by: k === ' ' ? 'Space' : 'Enter' });
+        } else return;
+        e.preventDefault();
+        renderPlanets();
+        Course.update();
+      });
+      renderPlanets();
+      Course.task('listbox', () => ({
+        done: pSelected !== null && PLANETS[pSelected] === 'Saturn',
+        detail: (pSelected === null ? 'nothing selected' : 'selected: ' + PLANETS[pSelected]) + ', active: ' + PLANETS[pActive],
+      }));
+
+      // 3. Fruits: multi-select listbox.
+      const FRUITS = ['Apple', 'Banana', 'Cherry', 'Date', 'Elderberry', 'Fig'];
+      const fruits = document.getElementById('fruits');
+      const fSel = new Set();
+      let fActive = 0;
+      let fAnchor = 0;
+      FRUITS.forEach((f, i) => {
+        const li = document.createElement('li');
+        li.className = 'opt';
+        li.id = 'fruit-' + i;
+        li.setAttribute('role', 'option');
+        li.setAttribute('aria-selected', 'false');
+        li.innerHTML = '<span></span>' + TICK;
+        li.firstChild.textContent = f;
+        fruits.appendChild(li);
+      });
+      function renderFruits() {
+        [...fruits.children].forEach((li, i) => {
+          li.classList.toggle('active', i === fActive && document.activeElement === fruits);
+          li.setAttribute('aria-selected', String(fSel.has(i)));
+        });
+        fruits.setAttribute('aria-activedescendant', 'fruit-' + fActive);
+        const el = fruits.children[fActive];
+        if (el) el.scrollIntoView({ block: 'nearest' });
+      }
+      function selectRange(a, b) {
+        fSel.clear();
+        for (let i = Math.min(a, b); i <= Math.max(a, b); i++) fSel.add(i);
+      }
+      const fruitNames = () => [...fSel].sort((a, b) => a - b).map((i) => FRUITS[i]);
+      fruits.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        fruits.focus();
+        const li = e.target.closest('.opt');
+        if (!li) return;
+        const i = [...fruits.children].indexOf(li);
+        if (e.shiftKey) {
+          selectRange(fAnchor, i);
+        } else if (e.metaKey || e.ctrlKey) {
+          if (fSel.has(i)) fSel.delete(i);
+          else fSel.add(i);
+          fAnchor = i;
+        } else {
+          fSel.clear();
+          fSel.add(i);
+          fAnchor = i;
+        }
+        fActive = i;
+        Course.event('select', { fruits: fruitNames(), by: e.shiftKey ? 'shift-click' : e.metaKey || e.ctrlKey ? 'toggle-click' : 'click' });
+        renderFruits();
+        Course.update();
+      });
+      fruits.addEventListener('focus', renderFruits);
+      fruits.addEventListener('blur', renderFruits);
+      fruits.addEventListener('keydown', (e) => {
+        const k = e.key;
+        const last = FRUITS.length - 1;
+        let changed = false;
+        if (k === 'ArrowDown' || k === 'ArrowUp') {
+          const prev = fActive;
+          fActive = k === 'ArrowDown' ? Math.min(fActive + 1, last) : Math.max(fActive - 1, 0);
+          if (e.shiftKey) {
+            if (!fSel.size) fAnchor = prev;
+            selectRange(fAnchor, fActive);
+            changed = true;
+          }
+        } else if (k === 'Home' || k === 'End') {
+          fActive = k === 'Home' ? 0 : last;
+        } else if (k === ' ') {
+          if (fSel.has(fActive)) fSel.delete(fActive);
+          else fSel.add(fActive);
+          fAnchor = fActive;
+          changed = true;
+        } else if ((k === 'a' || k === 'A') && (e.metaKey || e.ctrlKey)) {
+          selectRange(0, last);
+          changed = true;
+        } else return;
+        e.preventDefault();
+        if (changed) Course.event('select', { fruits: fruitNames(), by: 'key' });
+        renderFruits();
+        Course.update();
+      });
+      renderFruits();
+      Course.task('multi', () => {
+        const names = fruitNames();
+        return { done: names.join(',') === 'Apple,Banana,Cherry', detail: names.length ? 'selected: ' + names.join(', ') : 'nothing selected' };
+      });
+
+      // 4. Shipping fields crossed with Tab.
+      const FIELDS = [
+        { el: document.getElementById('f-name'), name: 'Name', want: 'Ada Lovelace' },
+        { el: document.getElementById('f-city'), name: 'City', want: 'London' },
+        { el: document.getElementById('f-code'), name: 'Code', want: '12345' },
+      ];
+      const tabbed = [false, false]; // Name to City, City to Code
+      let tabFrom = -1;
+      FIELDS.forEach((f, i) => {
+        f.el.addEventListener('keydown', (e) => {
+          if (e.key === 'Tab' && !e.shiftKey) {
+            tabFrom = i;
+            setTimeout(() => {
+              tabFrom = -1;
+            }, 500);
+          }
+        });
+        f.el.addEventListener('focusin', () => {
+          if (tabFrom >= 0 && tabFrom === i - 1 && !tabbed[i - 1]) {
+            tabbed[i - 1] = true;
+            Course.event('tab', FIELDS[i - 1].name + ' to ' + f.name);
+          }
+          tabFrom = -1;
+          Course.update();
+        });
+        f.el.addEventListener('input', () => Course.update());
+        f.el.addEventListener('change', () => {
+          Course.event('field', { field: f.name, value: f.el.value });
+          Course.update();
+        });
+      });
+      Course.task('tab', () => {
+        const missing = [];
+        for (const f of FIELDS) {
+          if (f.el.value !== f.want) missing.push(f.name + (f.el.value ? ' is "' + f.el.value + '"' : ' is empty'));
+        }
+        if (!tabbed[0]) missing.push('no Tab from Name to City');
+        if (!tabbed[1]) missing.push('no Tab from City to Code');
+        return { done: missing.length === 0, detail: missing.length ? missing.join('; ') : 'all three filled, moved with Tab' };
+      });
+
+      // Fields can be set without key events (for example through Accessibility): re-check now and then.
+      setInterval(Course.update, 1000);
+      Course.update();
+    </script>
+  </body>
+</html>

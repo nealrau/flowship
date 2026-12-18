@@ -7,8 +7,11 @@
 //!
 //! An existing install has no `triggers` in its settings file; it gets
 //! `upgraded()`, with no second keys, so the upgrade changes no key. A fresh
-//! install gets `Default`, with fn + A for the assistant (which applies only
-//! when the trigger is fn or F19; see `flowship_core::bindings::effective`).
+//! install gets `Default`: the trigger alone dictates, and no letter is
+//! taken. Agent mode is the trigger with Control
+//! (`flowship_core::bindings::modifier_function`, Step 1); an install that
+//! still has the old default fn + A for Flow loses it once
+//! (`Settings::agent_keys_v1`).
 
 use flowship_core::bindings::{self, Binding, Chord, Function, TriggerKind};
 use serde::{Deserialize, Serialize};
@@ -109,11 +112,11 @@ mod tests {
     fn bindings_settings_default_and_fall_back() {
         let s = TriggerSettings::default();
         assert_eq!(s.alone(PushKey::Fn), Function::Dictation);
-        assert_eq!(s.with_key(PushKey::Fn, 'a'), Some(Function::Assistant));
+        assert_eq!(s.with_key(PushKey::Fn, 'a'), None, "Agent mode is fn + Control, so no letter is taken");
         assert_eq!(s.with_key(PushKey::RightCommand, 'a'), None, "no default second key with a modifier trigger");
         assert!(!s.listen && !s.confirm_heard);
         let json = serde_json::to_value(&s).unwrap();
-        assert_eq!(json["bindings"][1], serde_json::json!({ "chord": "trigger+a", "function": "assistant", "confirmed": false }));
+        assert_eq!(json["bindings"], serde_json::json!([{ "chord": "trigger", "function": "dictation", "confirmed": false }]));
         let broken =
             TriggerSettings { listen: true, confirm_heard: false, bindings: vec![BindingSetting { chord: "trigger+a".into(), function: "nope".into(), confirmed: true }], live_transcript: true }
                 .normalized();
@@ -140,7 +143,47 @@ mod tests {
         // A settings file from before chords has no `triggers` at all.
         let old: crate::settings::Settings = serde_json::from_str(r#"{"pushKey":"fn"}"#).unwrap();
         assert!(old.triggers.bound_keys(PushKey::Fn).is_empty(), "fn + A keeps doing what it did");
-        // A fresh install has fn + A.
-        assert_eq!(crate::settings::Settings::default().triggers.bound_keys(PushKey::Fn), vec!['a']);
+        // A fresh install takes no letter either.
+        assert!(crate::settings::Settings::default().triggers.bound_keys(PushKey::Fn).is_empty());
+    }
+
+    #[test]
+    fn agent_mode_moves_to_control_once_for_earlier_installs() {
+        use crate::settings::{CommandModifier, Settings};
+        // A 0.2.x settings file: voice edits on Control, fn + A for Flow by default, a key of the user's own.
+        let old = serde_json::json!({
+            "pushKey": "fn",
+            "commandModifier": "control",
+            "triggers": { "bindings": [
+                { "chord": "trigger", "function": "dictation", "confirmed": false },
+                { "chord": "trigger+a", "function": "assistant", "confirmed": false },
+                { "chord": "trigger+p", "function": "paste-last", "confirmed": true },
+            ] },
+        });
+        let s = serde_json::from_value::<Settings>(old).unwrap().normalized();
+        assert!(s.agent_keys_v1);
+        assert_eq!(s.triggers.with_key(PushKey::Fn, 'a'), None, "the old default for Flow goes");
+        assert_eq!(s.triggers.with_key(PushKey::Fn, 'p'), Some(Function::PasteLast), "a key the user chose stays");
+        if cfg!(target_os = "windows") {
+            assert_eq!(s.command_modifier, CommandModifier::Control, "Windows keeps Alt for voice edits until Step 10");
+        } else {
+            assert_eq!(s.command_modifier, CommandModifier::Option, "Control is Agent mode now, voice edits move to Option");
+        }
+        // Only once: Control chosen afterwards stays, and so does fn + A for Flow chosen afterwards.
+        let mut chosen = s.clone();
+        chosen.command_modifier = CommandModifier::Control;
+        chosen.triggers.bindings.push(BindingSetting { chord: "trigger+a".into(), function: "assistant".into(), confirmed: false });
+        let again = chosen.normalized();
+        assert_eq!(again.command_modifier, CommandModifier::Control);
+        assert_eq!(again.triggers.with_key(PushKey::Fn, 'a'), Some(Function::Assistant));
+        // A user who set Option or Off before keeps it.
+        for (saved, kept) in [("option", CommandModifier::Option), ("off", CommandModifier::Off)] {
+            let s = serde_json::from_value::<Settings>(serde_json::json!({ "commandModifier": saved })).unwrap().normalized();
+            assert_eq!(s.command_modifier, kept);
+        }
+        // A fresh install starts there.
+        let fresh = Settings::default();
+        assert!(fresh.agent_keys_v1);
+        assert_eq!(fresh.command_modifier, if cfg!(target_os = "windows") { CommandModifier::Control } else { CommandModifier::Option });
     }
 }

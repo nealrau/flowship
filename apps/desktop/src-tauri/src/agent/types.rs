@@ -108,6 +108,87 @@ pub enum CursorAction {
     Think,
 }
 
+/// What Flow is doing, so the overlay, the notch and the companion play that
+/// action's own pixel animation and icon (`FlowActionKind` in
+/// packages/ui/src/icons/flow-actions.ts). It rides on the cursor of an
+/// 'agent-visual' event and on a task's step events. Done, failed and waiting
+/// for an app (Ghost mode) are told by the page from the task's own events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ActionKind {
+    Click,
+    DoubleClick,
+    RightClick,
+    Type,
+    Keys,
+    Choose,
+    Drag,
+    ScrollUp,
+    ScrollDown,
+    ScrollLeft,
+    ScrollRight,
+    Hover,
+    Read,
+    Think,
+    Zoom,
+    Search,
+    WebRead,
+    Hear,
+    Draw,
+    Wait,
+    Paused,
+}
+
+impl ActionKind {
+    /// A pointer scroll by lines, in the platform's sign (positive `dy` is up, positive `dx` is left).
+    pub fn of_scroll(dx: i32, dy: i32) -> ActionKind {
+        match (dx, dy) {
+            (_, y) if y > 0 => ActionKind::ScrollUp,
+            (_, y) if y < 0 => ActionKind::ScrollDown,
+            (x, _) if x > 0 => ActionKind::ScrollLeft,
+            (x, _) if x < 0 => ActionKind::ScrollRight,
+            _ => ActionKind::ScrollDown,
+        }
+    }
+
+    /// The kind of a task tool call, for its step line. None for a tool that is not an action on screen.
+    pub fn of_tool(name: &str, input: &serde_json::Value) -> Option<ActionKind> {
+        let arg = |key: &str| input.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
+        let direction = || match arg("direction") {
+            "up" => ActionKind::ScrollUp,
+            "left" => ActionKind::ScrollLeft,
+            "right" => ActionKind::ScrollRight,
+            _ => ActionKind::ScrollDown,
+        };
+        Some(match name {
+            "read_screen" | "tabs" | "find" => ActionKind::Read,
+            "click" | "open" | "browser_click" | "browser_close" => ActionKind::Click,
+            "click_at" if arg("button") == "right" => ActionKind::RightClick,
+            "click_at" if input.get("count").and_then(serde_json::Value::as_u64).is_some_and(|n| n >= 2) => ActionKind::DoubleClick,
+            "click_at" => ActionKind::Click,
+            "type" | "set_value" | "browser_type" => ActionKind::Type,
+            "press_keys" => ActionKind::Keys,
+            "choose_option" | "choose_menu" | "browser_choose" => ActionKind::Choose,
+            "drag" => ActionKind::Drag,
+            "scroll" | "browser_scroll" => direction(),
+            "scroll_at" => {
+                let lines = |key: &str| input.get(key).and_then(serde_json::Value::as_i64).map_or(0, |n| n.clamp(-50, 50) as i32);
+                ActionKind::of_scroll(lines("dx"), lines("dy"))
+            }
+            "hover" => ActionKind::Hover,
+            "look" => ActionKind::Zoom,
+            "web_search" => ActionKind::Search,
+            "read_page" | "browser_read" | "browser_tabs" | "browser_open" | "browser_go" => ActionKind::WebRead,
+            "hear" => ActionKind::Hear,
+            "start_lesson" => ActionKind::Draw,
+            "wait" => ActionKind::Wait,
+            "wait_for_user" => ActionKind::Paused,
+            "think_harder" => ActionKind::Think,
+            _ => return None,
+        })
+    }
+}
+
 /// Screen points, origin at the top-left of the main display.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
@@ -128,6 +209,25 @@ pub struct Cursor {
     pub x: f64,
     pub y: f64,
     pub action: CursorAction,
+    /// What the action is, for its own animation; None where only the cursor action is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ActionKind>,
+    /// Flow moves the real pointer on this plan (Watch mode); the sprite follows it in lockstep.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glide: Option<Glide>,
+}
+
+/// One move of the real pointer (`CursorGlide` in bridge/types.ts; flowship_core::motion).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Glide {
+    pub from_x: f64,
+    pub from_y: f64,
+    pub ms: f64,
+    /// When it started, in milliseconds since 1970.
+    pub started_at: u64,
+    pub carry_x: f64,
+    pub carry_y: f64,
 }
 
 /// The 'agent-visual' event (`AgentVisual` in bridge/types.ts): Flow's own
@@ -208,7 +308,7 @@ mod tests {
             active: true,
             mode: Mode::Ghost,
             label: Some("Open the store page".into()),
-            cursor: Some(Cursor { x: 10.0, y: 20.5, action: CursorAction::Point }),
+            cursor: Some(Cursor { x: 10.0, y: 20.5, action: CursorAction::Point, kind: None, glide: None }),
             target: Some(Rect { x: 0.0, y: 25.0, width: 800.0, height: 600.0 }),
             client: None,
             app: Some("Safari".into()),
@@ -223,9 +323,32 @@ mod tests {
                 "app": "Safari", "appId": "com.apple.Safari"
             })
         );
+        let typing = Cursor { x: 1.0, y: 2.0, action: CursorAction::Click, kind: Some(ActionKind::DoubleClick), glide: None };
+        assert_eq!(serde_json::to_value(typing).unwrap(), json!({ "x": 1.0, "y": 2.0, "action": "click", "kind": "double-click" }));
         let off = AgentVisual::off(Mode::Watch);
         assert_eq!(serde_json::to_value(&off).unwrap(), json!({ "active": false, "mode": "watch" }));
         let mcp = AgentVisual { client: Some("Codex".into()), ..off };
         assert_eq!(serde_json::to_value(&mcp).unwrap()["client"], "Codex");
+    }
+
+    #[test]
+    fn action_kinds_name_each_tool_the_way_the_page_reads_them() {
+        let kind = |name: &str, input: serde_json::Value| ActionKind::of_tool(name, &input).map(|k| serde_json::to_value(k).unwrap());
+        assert_eq!(kind("type", json!({})), Some(json!("type")));
+        assert_eq!(kind("press_keys", json!({ "keys": "cmd+s" })), Some(json!("keys")));
+        assert_eq!(kind("click_at", json!({ "count": 2 })), Some(json!("double-click")));
+        assert_eq!(kind("click_at", json!({ "button": "right" })), Some(json!("right-click")));
+        assert_eq!(kind("scroll", json!({ "direction": "up" })), Some(json!("scroll-up")));
+        assert_eq!(kind("scroll_at", json!({ "dy": 4 })), Some(json!("scroll-up")));
+        assert_eq!(kind("scroll_at", json!({ "dx": -2 })), Some(json!("scroll-right")));
+        assert_eq!(kind("web_search", json!({})), Some(json!("search")));
+        assert_eq!(kind("read_page", json!({})), Some(json!("web-read")));
+        assert_eq!(kind("wait_for_user", json!({})), Some(json!("paused")));
+        assert_eq!(kind("look", json!({})), Some(json!("zoom")));
+        assert_eq!(kind("call_buddies", json!({})), None);
+        assert_eq!(ActionKind::of_scroll(0, 3), ActionKind::ScrollUp);
+        assert_eq!(ActionKind::of_scroll(0, -3), ActionKind::ScrollDown);
+        assert_eq!(ActionKind::of_scroll(3, 0), ActionKind::ScrollLeft);
+        assert_eq!(ActionKind::of_scroll(-3, 0), ActionKind::ScrollRight);
     }
 }

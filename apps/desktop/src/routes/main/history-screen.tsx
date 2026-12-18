@@ -647,7 +647,7 @@ export function HistoryScreen() {
         >
           <p className="text-[13px] leading-5">
             {days === 0 ? `Kept on this ${device} until you delete it.` : `Kept on this ${device} for ${plural(days, 'day')}, then deleted.`}{' '}
-            <LinkButton onClick={() => go('settings', { section: 'history', focus: true })}>Change</LinkButton>
+            <LinkButton onClick={() => go('settings', { section: 'privacy', page: 'history', focus: true })}>Change</LinkButton>
           </p>
         </ScreenHeader>
 

@@ -156,46 +156,59 @@ struct CaptureOptions: Sendable {
 }
 
 /// One microphone recording, from `audio.start` to `audio.stop` or `audio.cancel`.
+/// It does not own the microphone: it is attached to the controller's one
+/// running input engine (`InputTap`) for as long as it records.
 final class CaptureSession: @unchecked Sendable {
     let id: String
     let options: CaptureOptions
     let audioURL: URL
-    /// The microphone, or nil when a test feed stands in for it.
-    let engine: AVAudioEngine?
     let feed: TestFeed?
     let processor: CaptureProcessor
     let recognizer: RecognitionSession?
-    var configObserver: NSObjectProtocol?
     /// How many times `audio.split` has cut this recording.
     var splits = 0
 
     init(
-        id: String, options: CaptureOptions, audioURL: URL, engine: AVAudioEngine?, feed: TestFeed? = nil,
+        id: String, options: CaptureOptions, audioURL: URL, feed: TestFeed? = nil,
         processor: CaptureProcessor, recognizer: RecognitionSession?
     ) {
         self.id = id
         self.options = options
         self.audioURL = audioURL
-        self.engine = engine
         self.feed = feed
         self.processor = processor
         self.recognizer = recognizer
     }
 
-    /// Builds the tap block outside any actor so it carries no actor
-    /// isolation: AVAudioEngine calls it on its own thread.
-    nonisolated static func tapBlock(for processor: CaptureProcessor) -> AVAudioNodeTapBlock {
-        { buffer, _ in processor.process(buffer) }
+    func stopFeed() {
+        feed?.stop()
+    }
+}
+
+/// Where the input engine's buffers go: the recording attached now, or
+/// nowhere (between recordings, while the engine runs its tail). Called on
+/// AVAudioEngine's tap thread; the lock makes attach and detach safe from
+/// any other thread.
+final class InputTap: @unchecked Sendable {
+    private let lock = NSLock()
+    private var processor: CaptureProcessor?
+
+    func attach(_ p: CaptureProcessor?) {
+        lock.lock()
+        processor = p
+        lock.unlock()
     }
 
-    func stopAudio() {
-        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
-        configObserver = nil
-        feed?.stop()
-        if let engine {
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-        }
+    func feed(_ buffer: AVAudioPCMBuffer) {
+        lock.lock()
+        let p = processor
+        lock.unlock()
+        p?.process(buffer)
+    }
+
+    /// Builds the tap block outside any actor, so it carries no actor isolation.
+    nonisolated static func block(for tap: InputTap) -> AVAudioNodeTapBlock {
+        { buffer, _ in tap.feed(buffer) }
     }
 }
 
@@ -245,8 +258,34 @@ final class TestFeed: @unchecked Sendable {
 
 /// Owns the microphone. One recording at a time; recognition of a stopped
 /// recording may still be finishing while the next one starts.
+///
+/// The microphone is one long-lived AVAudioEngine, not one per recording:
+/// recordings attach to it and detach (`InputTap`), and it keeps running for
+/// `TAIL` after the last one ends, so a task that listens in pieces, a
+/// dictation in the middle of a task, or the next utterance never reopens
+/// the device. It is always pinned to one named device (`AudioDevices.choose`),
+/// never left on "the default": when the devices change (AirPods put in or
+/// taken out) the choice is made again and the engine moves only if it
+/// changed, with the recording going on into the same file and no error.
+/// It never changes a device's sample rate or buffer size and never makes an
+/// aggregate device: it takes whatever format the device runs at and the
+/// recording follows it (`CaptureProcessor`).
 actor AudioController {
+    /// How long the microphone stays open after the last recording ends.
+    static let tail: Duration = .milliseconds(1500)
+
     private var active: CaptureSession?
+    private var engine: AVAudioEngine?
+    private var engineDevice: AudioDevices.Device?
+    /// The person's own microphone for the recording now, if they chose one.
+    private var explicitUID: String?
+    private let tap = InputTap()
+    private var tailTask: Task<Void, Never>?
+    private var configObserver: NSObjectProtocol?
+    private var listening = false
+    /// Times the engine started and moved, for `audio.route` and the audio check.
+    private var starts = 0
+    private var moves = 0
 
     static func audioDirectory() -> URL {
         if let override = ProcessInfo.processInfo.environment["FLOWSHIP_AUDIO_DIR"], !override.isEmpty {
@@ -278,12 +317,13 @@ actor AudioController {
             plan = try await SpeechCatalog.shared.plan(
                 locale: options.locale, choice: options.transcriber, hasContext: !options.contextualStrings.isEmpty)
         }
-        var device: AudioDevices.Device?
-        if let uid = options.deviceID {
-            guard let found = AudioDevices.find(uid: uid) else {
-                throw EngineError("device_not_found", "No input device with id \(uid). Call audio.devices for the current list.")
-            }
-            device = found
+        let inputs = AudioDevices.inputDevices()
+        if let uid = options.deviceID, !inputs.contains(where: { $0.uid == uid }) {
+            throw EngineError("device_not_found", "No input device with id \(uid). Call audio.devices for the current list.")
+        }
+        // A Bluetooth headset keeps its music quality: with no microphone chosen, Flow listens through the Mac's own.
+        guard let device = AudioDevices.choose(explicit: options.deviceID, from: inputs) else {
+            throw EngineError("no_input_device", "No microphone was found.")
         }
 
         // From here on there are no suspension points, so nothing can interleave.
@@ -300,11 +340,12 @@ actor AudioController {
                 onPartial: { text in Output.shared.event("partial", ["sessionId": .string(id), "text": .string(text)]) })
         }
 
-        let engine = AVAudioEngine()
         let session: CaptureSession
         do {
-            if let device { try AudioController.select(device.audioID, on: engine) }
-            let format = engine.inputNode.outputFormat(forBus: 0)
+            tailTask?.cancel()
+            tailTask = nil
+            explicitUID = options.deviceID
+            let format = try running(on: device)
             guard let resampler = Resampler(from: format) else {
                 throw EngineError("no_input_device", "No usable microphone was found (input format \(format)).")
             }
@@ -320,27 +361,99 @@ actor AudioController {
                 onLevel: { rms, peak in
                     Output.shared.event("level", ["sessionId": .string(id), "rms": .rounded(rms), "peak": .rounded(peak)])
                 })
-            session = CaptureSession(id: id, options: options, audioURL: url, engine: engine, processor: processor, recognizer: recognizer)
-            // format nil: tap in the bus's live format. Passing a format that does
-            // not match the hardware raises an Objective-C exception (a crash).
-            engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil, block: CaptureSession.tapBlock(for: processor))
-            engine.prepare()
-            try engine.start()
+            session = CaptureSession(id: id, options: options, audioURL: url, processor: processor, recognizer: recognizer)
+            tap.attach(processor)
         } catch {
             wav.finish()
             try? FileManager.default.removeItem(at: url)
+            scheduleTail()
             if let e = error as? EngineError { throw e }
             throw EngineError("audio_engine_error", "Could not start the microphone: \(error.localizedDescription)")
         }
 
-        session.configObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil,
-            using: AudioController.configChangeHandler(controller: self, sessionID: id))
         recognizer?.start()
         if options.sounds { Task { await SoundPlayer.shared.prepare() } }
         active = session
-        Log.debug("capture \(id) started, transcriber \(plan?.label ?? "none")")
-        return ["sessionId": .string(id)]
+        Log.debug("capture \(id) started on \(device.name) (\(device.transport)), transcriber \(plan?.label ?? "none")")
+        return ["sessionId": .string(id), "device": .string(device.name), "transport": .string(device.transport)]
+    }
+
+    /// The input engine running on `device`, started or moved there if needed. Returns the format its buffers come in.
+    private func running(on device: AudioDevices.Device) throws -> AVAudioFormat {
+        listenForDeviceChanges()
+        if let engine, engine.isRunning, engineDevice?.audioID == device.audioID {
+            return engine.inputNode.outputFormat(forBus: 0)
+        }
+        stopEngine()
+        let engine = AVAudioEngine()
+        do {
+            try AudioController.select(device.audioID, on: engine)
+            let format = engine.inputNode.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                throw EngineError("no_input_device", "No usable microphone was found (input format \(format)).")
+            }
+            // format nil: tap in the bus's live format. Passing a format that does
+            // not match the hardware raises an Objective-C exception (a crash).
+            engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil, block: InputTap.block(for: tap))
+            engine.prepare()
+            try engine.start()
+            self.engine = engine
+            engineDevice = device
+            starts += 1
+            configObserver = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil,
+                using: AudioController.configChangeHandler(controller: self))
+            Log.info("microphone open on \(device.name) (\(device.transport), \(Int(format.sampleRate)) Hz)")
+            return format
+        } catch {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+            throw error
+        }
+    }
+
+    /// Closes the microphone now.
+    private func stopEngine() {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+        configObserver = nil
+        guard let engine else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        self.engine = nil
+        if let device = engineDevice { Log.info("microphone closed on \(device.name)") }
+        engineDevice = nil
+    }
+
+    /// The microphone closes `tail` after the last recording, unless another starts first.
+    private func scheduleTail() {
+        tailTask?.cancel()
+        guard active == nil, engine != nil else { return }
+        tailTask = Task { [weak self] in
+            try? await Task.sleep(for: AudioController.tail)
+            if Task.isCancelled { return }
+            await self?.tailEnded()
+        }
+    }
+
+    private func tailEnded() {
+        tailTask = nil
+        guard active == nil else { return }
+        stopEngine()
+    }
+
+    /// What the microphone is doing now (`audio.route`): open or not, on which device, and what a recording
+    /// would use now.
+    func route() -> JSON {
+        let next = AudioDevices.choose(explicit: nil, from: AudioDevices.inputDevices())
+        var out: [String: JSON] = [
+            "open": .bool(engine?.isRunning ?? false),
+            "recording": .bool(active != nil),
+            "starts": .int(starts),
+            "moves": .int(moves),
+        ]
+        if let d = engineDevice { out["device"] = .string(d.name); out["transport"] = .string(d.transport) }
+        if let n = next { out["next"] = .string(n.name); out["nextTransport"] = .string(n.transport) }
+        return .object(out)
     }
 
     /// `audio.start` with a test feed: the same processor, file, and events as
@@ -372,7 +485,7 @@ actor AudioController {
             try? FileManager.default.removeItem(at: url)
             throw (error as? EngineError) ?? EngineError("audio_file_error", "The test input could not be read: \(error.localizedDescription)")
         }
-        active = CaptureSession(id: id, options: options, audioURL: url, engine: nil, feed: feed, processor: processor, recognizer: nil)
+        active = CaptureSession(id: id, options: options, audioURL: url, feed: feed, processor: processor, recognizer: nil)
         Log.debug("capture \(id) started from a test feed")
         return ["sessionId": .string(id)]
     }
@@ -380,7 +493,7 @@ actor AudioController {
     func stop(_ params: Params) async throws -> JSON {
         let stopAt = ContinuousClock.now
         let session = try take(params)
-        session.stopAudio()
+        detach(session)
         let frames = session.processor.finish()
         if session.options.sounds {
             let volume = session.options.volume
@@ -415,7 +528,7 @@ actor AudioController {
 
     func cancel(_ params: Params) async throws -> JSON {
         let session = try take(params)
-        session.stopAudio()
+        detach(session)
         _ = session.processor.finish()
         if session.options.sounds {
             let volume = session.options.volume
@@ -465,11 +578,23 @@ actor AudioController {
     /// Stops any recording without a reply (shutdown, stdin closed, signals).
     /// The WAV is finalized so nothing on disk is left half-written.
     func shutdown() async {
-        guard let session = active else { return }
-        active = nil
-        session.stopAudio()
-        _ = session.processor.finish()
-        await session.recognizer?.cancel()
+        tailTask?.cancel()
+        tailTask = nil
+        if let session = active {
+            active = nil
+            tap.attach(nil)
+            session.stopFeed()
+            _ = session.processor.finish()
+            await session.recognizer?.cancel()
+        }
+        stopEngine()
+    }
+
+    /// The recording lets go of the microphone; the engine runs on for its tail.
+    private func detach(_ session: CaptureSession) {
+        tap.attach(nil)
+        session.stopFeed()
+        scheduleTail()
     }
 
     private func take(_ params: Params) throws -> CaptureSession {
@@ -489,36 +614,74 @@ actor AudioController {
 
     // MARK: Device and configuration changes
 
-    nonisolated static func configChangeHandler(controller: AudioController, sessionID: String) -> @Sendable (Notification) -> Void {
-        { _ in Task { await controller.handleConfigurationChange(sessionID) } }
+    nonisolated static func configChangeHandler(controller: AudioController) -> @Sendable (Notification) -> Void {
+        { _ in Task { await controller.devicesChanged(reason: "the engine's configuration changed", force: true) } }
     }
 
-    /// The input device or its format changed (a headset was plugged in, the
-    /// default device changed). AVAudioEngine stops itself; rebuild the tap
-    /// with the new format and keep recording into the same file.
-    private func handleConfigurationChange(_ sessionID: String) {
-        guard let session = active, session.id == sessionID, let engine = session.engine else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        let format = engine.inputNode.outputFormat(forBus: 0)
-        guard let resampler = Resampler(from: format) else {
-            Output.shared.event("sessionError", [
-                "sessionId": .string(sessionID), "code": "device_lost",
-                "message": "The microphone went away. The recording so far is kept; stop or cancel the session.",
-            ])
+    /// Hears the default input changing and devices coming and going, once for the engine's life.
+    private func listenForDeviceChanges() {
+        guard !listening else { return }
+        listening = true
+        for selector in [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDevices] {
+            var address = AudioObjectPropertyAddress(
+                mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            let reason = selector == kAudioHardwarePropertyDevices ? "a device came or went" : "the default input changed"
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, nil, AudioController.devicesHandler(controller: self, reason: reason))
+        }
+    }
+
+    nonisolated static func devicesHandler(controller: AudioController, reason: String) -> AudioObjectPropertyListenerBlock {
+        { _, _ in Task { await controller.devicesChanged(reason: reason, force: false) } }
+    }
+
+    /// The devices changed (AirPods put in or taken out, a microphone plugged in) or the engine's configuration did.
+    /// The choice is made again; the engine moves only when it changed or the engine stopped, and the recording
+    /// goes on into the same file. No sound, no error, unless no microphone is left.
+    func devicesChanged(reason: String, force: Bool, pretendDefault: AudioDevices.Device? = nil) -> JSON {
+        guard let engine else { return ["moved": false, "open": false] }
+        var inputs = AudioDevices.inputDevices()
+        if let pretend = pretendDefault {
+            // The audio check: the same decision with a pretend default device.
+            inputs = inputs.map { AudioDevices.Device(audioID: $0.audioID, uid: $0.uid, name: $0.name, transport: $0.transport, isDefault: false) } + [pretend]
+        }
+        let move = AudioDevices.moveTo(current: engineDevice?.audioID, explicit: explicitUID, inputs: inputs)
+        let stopped = !engine.isRunning
+        guard move != nil || (force && stopped) else {
+            Log.debug("microphone stays on \(engineDevice?.name ?? "?") (\(reason))")
+            return ["moved": false, "open": .bool(engine.isRunning), "device": .string(engineDevice?.name ?? "")]
+        }
+        guard let target = move ?? engineDevice ?? AudioDevices.choose(explicit: explicitUID, from: inputs) else {
+            lost(reason: reason)
+            return ["moved": false, "open": false]
+        }
+        stopEngine()
+        do {
+            _ = try running(on: target)
+            moves += 1
+            Log.info("microphone moved to \(target.name) (\(reason)); the recording goes on")
+            return ["moved": true, "open": true, "device": .string(target.name)]
+        } catch {
+            lost(reason: "\(reason): \(error.localizedDescription)")
+            return ["moved": false, "open": false]
+        }
+    }
+
+    private func lost(reason: String) {
+        guard let session = active else {
+            stopEngine()
             return
         }
-        session.processor.replaceResampler(resampler)
-        engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil, block: CaptureSession.tapBlock(for: session.processor))
-        do {
-            engine.prepare()
-            try engine.start()
-            Log.info("capture \(sessionID) restarted after a device change (\(format.sampleRate) Hz, \(format.channelCount) ch)")
-        } catch {
-            Output.shared.event("sessionError", [
-                "sessionId": .string(sessionID), "code": "device_lost",
-                "message": .string("The microphone could not restart after a device change: \(error.localizedDescription)"),
-            ])
-        }
+        Output.shared.event("sessionError", [
+            "sessionId": .string(session.id), "code": "device_lost",
+            "message": .string("The microphone went away (\(reason)). The recording so far is kept; stop or cancel the session."),
+        ])
+    }
+
+    /// The audio check (`audio.check` part "move"): the devices change to a Bluetooth default input while the
+    /// microphone is open. The decision runs on the real devices with that pretend default.
+    func pretendBluetoothDefault() -> JSON {
+        let pretend = AudioDevices.Device(audioID: AudioDeviceID(0x7FFF_FFF0), uid: "flowship-check-headset", name: "Pretend headset", transport: "bluetooth", isDefault: true)
+        return devicesChanged(reason: "the audio check's pretend headset", force: false, pretendDefault: pretend)
     }
 
     /// Points the engine's input node at a specific CoreAudio device.

@@ -3,6 +3,7 @@
  * closely enough to design every screen in a plain browser (pnpm dev).
  * Nothing here touches the network, the microphone, or the clipboard.
  */
+import type { FlowActionKind } from '@ui/icons/flow-actions';
 import type {
   ActionLogEntry, AgentExecution, AgentPlan, Bridge, BridgeEvents, BubbleSnapshot, CodeEvent, DictionaryEntry, HistoryEntry,
   ModelInfo, PermissionKind, PermissionState, PermissionStatus, PlanStep, ProviderId, ProviderKeyStatus, Settings,
@@ -11,13 +12,21 @@ import type {
 import { PROVIDERS, detectProvider, maskKey } from '@/lib/providers';
 import { runsOnLine, shownName } from '@/lib/model-names';
 import { mockContext, mockContextSettings } from './mock-context';
+import { scheduleMock } from './areas/schedule';
+import { abilityDefaults, abilityMock } from './areas/abilities';
+import { askMock } from './areas/ask';
 import { browserDefaults, browserMock } from './areas/browser';
 import { buddyDefaults, buddyMock } from './areas/buddies';
+import { converseMock } from './areas/converse';
 import { deviceDefaults, deviceMock } from './areas/device';
+import { emergencyDefaults, emergencyMock } from './areas/emergency';
 import { ghostDefaults, ghostMock } from './areas/ghost';
+import { hearDefaults } from './areas/hear';
+import { lessonMock } from './areas/lesson';
 import { planDefaults, planMock } from './areas/plan';
 import { privacyDefaults, privacyMock } from './areas/privacy';
 import { providerDefaults, providerMock } from './areas/providers';
+import { restrictedMock } from './areas/restricted';
 import { triggerDefaults, triggerMock } from './areas/triggers';
 import { updateDefaults, updatesMock } from './areas/updates';
 import { browserDelivery, tuningFor, voiceDefaults, type VoiceTuning } from './areas/voices';
@@ -33,8 +42,11 @@ function emit<K extends keyof BridgeEvents>(event: K, payload: BridgeEvents[K]) 
   listeners.get(event)?.forEach((h) => (h as Handler<K>)(payload));
 }
 
+/** Flow listening during the mock's task (bridge/areas/converse.ts). */
+const mockConverse = converseMock(emit);
+
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const id = () => Math.random().toString(36).slice(2, 10);
+const id = () => crypto.randomUUID().slice(0, 8);
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 /* ---------- Seed data ---------- */
@@ -80,7 +92,7 @@ let snippets: Snippet[] = [
 let settings: Settings = {
   pushKey: 'fn',
   handsFree: { doubleTap: true, withSpace: true },
-  commandModifier: 'control',
+  commandModifier: 'option',
   sounds: true,
   soundVolume: 0.6,
   bubble: 'while-dictating',
@@ -89,6 +101,7 @@ let settings: Settings = {
   spokenFormatting: true,
   smartMode: true,
   promptMode: true,
+  promptRefinement: 'auto',
   learnCorrections: true,
   styles: { personal: 'casual', work: 'formal', email: 'formal', other: 'formal' },
   language: 'auto',
@@ -101,6 +114,7 @@ let settings: Settings = {
   checkForUpdates: true,
   updateChannel: 'stable',
   agentExecution: 'watch',
+  agentPace: 'fast',
   agentPermission: 'auto',
   agentCustomRules: DEFAULT_CUSTOM_RULES,
   agentFolders: ['~/Desktop', '~/Documents', '~/Downloads'],
@@ -108,10 +122,13 @@ let settings: Settings = {
   mcpEnabled: false,
   mcpPermission: 'auto',
   speakReplies: true,
+  agentListenDuringTasks: true,
+  agentSpokenProgress: false,
   agentVoice: DEFAULT_VOICE,
   voicePace: 1.2,
   voicePaceV2: true,
   cleanupV2: true,
+  agentKeysV1: true,
   context: mockContextSettings(),
   wakeEnabled: true,
   smartRequests: true,
@@ -125,8 +142,11 @@ let settings: Settings = {
   device: deviceDefaults,
   privacy: privacyDefaults,
   browser: browserDefaults,
+  hear: hearDefaults,
   updates: updateDefaults,
   voices: voiceDefaults,
+  abilities: abilityDefaults,
+  emergency: emergencyDefaults,
 };
 
 const contextMock = mockContext(emit, () => settings.context);
@@ -194,15 +214,21 @@ async function runScreenTask(plan: AgentPlan, task: AgentPlan['steps'][number], 
   // "?worked=6" starts the clock six minutes ago, to see the rainbow ring.
   const worked = typeof location === 'undefined' ? NaN : Number.parseFloat(new URLSearchParams(location.search).get('worked') ?? '');
   emit('agent-working', { active: true, planId, mode, since: Date.now() - (Number.isFinite(worked) ? worked * 60_000 : 0) });
+  mockConverse.task(true);
   task.status = 'running';
   emit('agent-plan', { ...plan });
   const say = (text: string) => emit('agent-task', { kind: 'say', planId, text });
   let n = 0;
-  const step = async (title: string, i: number, ms = 1400) => {
+  // Each step names its action, as the native side does (agent/types.rs ActionKind), so the preview shows its animation.
+  const step = async (title: string, i: number, ms = 1400, kind: FlowActionKind = 'click') => {
     const sid = `t${++n}`;
-    emit('agent-task', { kind: 'step', planId, id: sid, title, status: 'running' });
-    emit('agent-visual', { active: true, mode, label: title, cursor: { ...spot(i), action: 'click' } });
-    await wait(ms);
+    emit('agent-task', { kind: 'step', planId, id: sid, title, status: 'running', action: kind });
+    if (kind === 'read') await wait(ms);
+    else {
+      const at = spot(i);
+      emit('agent-visual', { active: true, mode, label: title, cursor: { ...at, action: 'click', kind }, target: { x: at.x - 60, y: at.y - 12, width: 120, height: 24 } });
+      await wait(ms);
+    }
     emit('agent-task', { kind: 'step', planId, id: sid, title, status: 'done' });
     emit('agent-visual', { active: false, mode });
   };
@@ -211,7 +237,7 @@ async function runScreenTask(plan: AgentPlan, task: AgentPlan['steps'][number], 
     for (const note of came) {
       if (/undo/i.test(note)) {
         say(`You asked me to undo that. Putting back my last answer.`);
-        await step('Pressing Command-Z in Safari', 1);
+        await step('Pressing cmd+z', 1, 1400, 'keys');
       } else say(`Got your note: "${note}". Doing that next.`);
     }
   };
@@ -220,10 +246,11 @@ async function runScreenTask(plan: AgentPlan, task: AgentPlan['steps'][number], 
     await notes();
     if (stoppedPlans.has(planId)) break;
     say(`Problem ${p}: 3x + ${p} = ${3 * p + p}, so 3x = ${3 * p} and x = ${p}.`);
-    await step(`Typing ${p} in the answer box`, p);
+    if (p === 1) await step('Reading the screen', p, 1400, 'read');
+    await step(`Typing ${p} in the answer box`, p, 1400, 'type');
     await notes();
     if (stoppedPlans.has(planId)) break;
-    await step('Pressing Submit Answer', p + 1);
+    await step('Pressing Submit Answer', p + 1, 1400, 'click');
     await wait(2500);
   }
   const stopped = stoppedPlans.has(planId);
@@ -231,6 +258,7 @@ async function runScreenTask(plan: AgentPlan, task: AgentPlan['steps'][number], 
   task.result = stopped ? 'Stopped.' : 'Done with the assignment.';
   emit('agent-task', { kind: 'done', planId, ok: !stopped, text: task.result });
   emit('agent-working', { active: false, planId, mode, since: 0 });
+  mockConverse.task(false);
   runningTask = null;
   emit('agent-plan', { ...plan });
   return plan;
@@ -905,6 +933,14 @@ export const mockBridge: Bridge = {
       }
       return step;
     },
+    async killSwitch() {
+      // The browser preview has no processes to end.
+    },
+    async continuation() {
+      return null;
+    },
+    async continueTask() {},
+    async discardContinuation() {},
     async stop(planId) {
       stoppedPlans.add(planId);
       stopSpeech();
@@ -934,6 +970,13 @@ export const mockBridge: Bridge = {
     async openNote() {
       emit('navigate', { route: '/agent' });
       emit('agent-note-open', {});
+    },
+    async noteBegin() {
+      if (!runningTask) throw new Error('Flow is not working on a task right now.');
+      return true;
+    },
+    async noteEnd() {
+      // The preview's page always has the keyboard.
     },
     async log() {
       return actionLog;
@@ -1058,11 +1101,23 @@ export const mockBridge: Bridge = {
     },
   },
   triggers: triggerMock(emit),
-  ghost: ghostMock(emit),
+  // A request typed in the notch: planned and run like one said in Agent mode (wake.rs hand_request).
+  ghost: ghostMock(emit, async (text) => {
+    const plan = await mockBridge.agent.plan(text);
+    emit('agent-wake', { plan, running: plan.steps.length > 0 });
+    if (plan.steps.length > 0) void mockBridge.agent.run(plan.id).catch(() => undefined);
+  }),
+  converse: mockConverse,
   providers: providerMock(emit),
   buddies: buddyMock(emit),
   plan: planMock(emit),
   device: deviceMock(emit),
   privacy: privacyMock(emit),
   browser: browserMock(emit),
+  abilities: abilityMock(),
+  schedule: scheduleMock(emit),
+  ask: askMock(emit),
+  emergency: emergencyMock(emit, () => settings.emergency),
+  restricted: restrictedMock(),
+  lesson: lessonMock(),
 };

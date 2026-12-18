@@ -94,12 +94,12 @@ Starts recording right away. Only one recording at a time.
 | `sounds` | bool | `true` | Play `start` when live, `stop` on stop, `cancel` on cancel |
 | `volume` | number 0..1 | `1` | Volume for those sounds |
 | `engine` | string | `"apple"` | `apple` (record and recognize, used only when the person chose Apple speech) or `record-only` (record only: the open-model path, FlowShip's default since D74) |
-| `deviceId` | string | default input | A UID from `audio.devices` |
+| `deviceId` | string | automatic | A UID from `audio.devices`. Without one the engine picks the default input, except that a Bluetooth default gives way to the built-in microphone (see Microphone) |
 | `agc` | bool | `true` | Apply automatic gain (see Automatic gain) |
 | `transcriber` | string | `"hybrid"` | `hybrid`, `speech`, or `dictation` (see Transcribers) |
 | `testInputPath` | string | none | Tests only: a 16 kHz mono WAV played into the capture pipeline at 1x speed in 100 ms buffers instead of the microphone (no permission check, no device). Accepted only when the engine runs with `FLOWSHIP_ENGINE_TEST_INPUT=1`, otherwise `invalid_params`. Used by `open_model_key_release_to_text` to time stop-to-text through the real recorder. |
 
-Result: `{ "sessionId": "<uuid>" }`.
+Result: `{ "sessionId": "<uuid>", "device": "MacBook Pro Microphone", "transport": "builtIn" }`: the recording and the microphone it uses.
 
 The microphone permission is checked first and the engine never triggers the system prompt from here. The locale is resolved before the microphone opens, so a missing locale fails immediately instead of after the user has spoken.
 
@@ -114,7 +114,31 @@ Events while recording, all carrying `sessionId`:
 | `partial` | `{sessionId, text}` | With `partials` and the apple engine: the text so far (finalized segments plus the current guess), whenever it changes. From SpeechTranscriber in hybrid mode. |
 | `sessionError` | `{sessionId, code, message}` | `code` is `device_lost` when the microphone disappeared and could not be restarted. The recording so far is kept; stop or cancel the session as usual. |
 
-When the input device or its format changes mid-recording (a headset plugged in, the default device changed), the engine rebuilds the tap with the new format and keeps writing the same file.
+When the devices change mid-recording (a headset put in or taken out, the default input changed, a microphone unplugged), the engine makes its choice again (see Microphone) and moves only when the choice changed, keeping the same file, with no event and no sound. When the device's format changes, the recording follows the new format.
+
+### audio.route
+
+Result: `{ open, recording, device?, transport?, next, nextTransport, starts, moves }`: whether the microphone is open now and on which device, what a recording would use now, and how many times the input engine started and moved. Nothing changes.
+
+### audio.monitor
+
+| Param | Type | Meaning |
+|---|---|---|
+| `action` | string | `start` or `stop` |
+
+For `flowship --audio-check`. `start` listens to every audio device's CoreAudio properties (sample rate, running somewhere, processor overload, stream configuration, streams, data source, buffer size) and the default devices and device list, and returns `{ watching, devices: [{name, transport, sampleRate}] }`. `stop` stops listening and returns `{ events: [{ms, device, transport, what, value, input}] }`. It only listens; nothing on any device changes.
+
+### audio.pretendHeadset
+
+For `flowship --audio-check`: with the microphone open, the engine decides again as if a Bluetooth headset had become the default input (the real devices, one pretend default). Result: `{ moved, open, device? }`; `moved` must be false. No device changes.
+
+### engine.status
+
+Result: `audio.route`'s fields plus `{ liveView, hearCaptures, output }`: whether a live view stream runs, how many captures of the Mac's sound run, and whether the shared output runs. For `flowship --transition-test`; nothing changes.
+
+### sound.status
+
+Result: `{ running, starts }`: whether the shared output is running and how many times it has started.
 
 ### audio.stop
 
@@ -203,13 +227,14 @@ Result: `{ voice }`, the identifier that will speak, as soon as speaking is sche
 
 ### voice.begin
 
-Starts a reply whose audio comes from the caller (Hailer's voices, made by the `flowship-voice` worker and forwarded by the app). Cuts off whatever is playing.
+Starts a reply whose audio comes from the caller (Hailer's voices, made by the `flowship-voice` worker and forwarded by the app). Cuts off whatever is playing, unless `after` is true.
 
 | Param | Type | Default |
 |---|---|---|
 | `id` | string | required; echoed in this reply's events |
 | `sampleRate` | number | `24000` (8000 to 96000) |
 | `rate` | number | `1`: the playback rate (clamped to 0.5..2), applied with a time-pitch unit so the voice keeps its pitch. The app sends the pace divided by 2^(semitones/12) when the worker moved the pitch, because that audio is shorter or longer by the same factor (docs/voices.md) |
+| `after` | bool | `false`; `true` waits behind the streamed reply that plays and follows it with no gap. With nothing playing it starts at once |
 
 Result: `{}` once the output is running. Errors: `invalid_params` (sample rate), `voice_error` (no audio output).
 
@@ -221,13 +246,14 @@ One piece of the reply started by `voice.begin`, played right after the piece be
 |---|---|---|
 | `id` | string | required; the id given to `voice.begin` |
 | `pcm` | string | none: base64 16-bit little-endian mono samples at `sampleRate` |
+| `rate` | number | none: a new playback rate from this piece on. It takes hold when the audio before has gone through |
 | `final` | bool | `false`; `true` marks the end (it may carry the last samples or none) |
 
 Result: `{}` once the samples are scheduled. Playback starts with the first chunk (`voiceStart`), and `voiceDone` follows once everything up to the final chunk has played. Errors: `voice_stopped` when the reply is no longer playing (a stop, or a newer reply), which tells the caller to stop making audio for it.
 
 ### voice.stop
 
-No params. Stops the Mac voice and any streamed reply at once; each reports `voiceStopped`. Result: `{}`.
+No params. Stops the Mac voice, the streamed reply and every one waiting behind it at once; each reports `voiceStopped`. Result: `{}`.
 
 ### screen.permission, screen.requestPermission
 
@@ -246,6 +272,41 @@ Captures one window with ScreenCaptureKit (only that window, so Flow's overlay i
 | `maxEdge` | int | `1568`: longest side of the returned image, in pixels |
 
 Result: `{ frame, image: { mime_type, width, height, data }, ocr?: [{ text, frame, confidence }], latencyMs }`. `frame` is the captured area in screen points; `data` is a base64 JPEG; OCR frames are in screen points (Vision's boxes are approximate). Errors: `screen_permission` (Screen Recording is missing), `window_not_found`, `look_failed`.
+
+### screen.liveStart, screen.liveFrame, screen.liveStop
+
+Flow's live view while a screen task runs (`agent/live.rs`): one window captured continuously with an SCStream at a low rate, already scaled to the picture the model sees, keeping only the newest frame in memory (never on disk). Only that window is captured, so Flow's overlay is never in it.
+
+`screen.liveStart` points the stream at a window, or keeps it when it already shows that window at that size.
+
+| Param | Type | Default |
+|---|---|---|
+| `pid` | int | required: the window's process |
+| `frame` | `[x, y, width, height]` | required: the window's frame in screen points, to pick the window |
+| `width`, `height` | int | `1024`, `640`: the picture's size in pixels (the window picture, long edge 1024 or less) |
+| `fps` | number | `3` (0.5 to 8) |
+
+Result: `{ running, changed }`; `changed` is true when the stream started or moved to another window. Errors: `screen_permission`, `window_not_found`.
+
+`screen.liveFrame` returns the newest frame, waiting up to `waitMs` (default 400) for one at most `maxAgeMs` old (default 60000); `quality` is the JPEG quality (default 0.6). Result: `{ mime_type, width, height, data, ageMs, hash, frame }`: `data` is a base64 JPEG, `hash` a 64-bit difference hash in hex (frames that look alike differ in few bits), `frame` the window in screen points. Error: `no_frame`.
+
+`screen.liveStop`: no params. Stops the stream and drops its frame. Result: `{ running: false }`.
+
+### hear.start, hear.finish, hear.cancel
+
+Flow's `hear` tool: the Mac's sound output, captured with ScreenCaptureKit (audio only; the stream's video is 2 by 2 pixels at one frame a second and dropped), in memory, never written to disk. The engine's own sound (spoken replies, interface sounds) is left out, and so are the processes named in `excludePids`. Needs Screen Recording.
+
+`hear.start` params: `hold` (number, default `5`, at most `60`): the most seconds held from the start; `excludePids` (array of ints, default none): processes whose sound is left out. It answers once audio can flow, so an action after it is heard from its start. Result: `{ id, hold }`. A capture never finished is stopped and dropped by itself `hold` + 20 s after it started.
+
+`hear.finish` params: `id` (required), `from` (default `0`) and `seconds` (default `4`), both in seconds since the capture started. It waits until the capture has run to `from` + `seconds`, stops it, and keeps only that part; buffers are placed by their presentation time, so a stretch where nothing played is silence in its place. Result: `{ sampleRate: 16000, pcm16 }`, `pcm16` being base64 16-bit little-endian mono PCM. The rest is dropped.
+
+`hear.cancel` params: `id`. Stops the capture and drops its audio. Result: `{}`.
+
+Event while capturing: `hearLevel` `{ id, level }`, about 30 per second, the level mapped from -60..0 dBFS to 0..1 like `level`.
+
+Errors: `screen_permission` (Screen Recording is missing), `hear_failed`, `hear_not_found` (no such capture), `hear_cancelled` (cancelled while `hear.finish` waited).
+
+The command line has `flowship-engine tones <hz> [<hz> ...] [--seconds 0.5] [--gap 0.4] [--volume 0.12]`: sine tones through the speakers with AVAudioEngine, for `flowship --hear-test` (a process of its own, so the listening engine does not leave them out as its own sound).
 
 ### llm.status
 
@@ -281,6 +342,24 @@ Applies a spoken instruction to selected text ("make this more formal", "transla
 | `timeoutMs` | int | `8000` |
 
 Result: `{ text, latencyMs }` where `text` is only the replacement. Errors as for `llm.polish` (without the input-overlap check). The model worker adds `cut_off`: the answer ran out of room before it was finished. Nothing is returned, and the app leaves the selection as it was and says why. For `llm.polish` the same case is `too_long`, and the app types the Light cleanup with a note.
+
+### llm.write
+
+Only the model worker (`crates/flowship-llm`) has it: Obvious mode's short writing.
+
+| Param | Type | Default | Meaning |
+|---|---|---|---|
+| `request` | string | required | What to write, or the text to translate, title or summarize |
+| `task` | string | `write` | `write`, `translate`, `title`, `summary` |
+| `place` | string | none | `email` (greeting and sign-off) or `chat` (no sign-off) |
+| `to` | string | none | Whom it is to, in the person's words |
+| `recipient` | string | none | The reader's name, when the field named one |
+| `sender` | string | none | The first name for a sign-off |
+| `language` | string | none | Required for `translate` |
+| `items` | bool | `false` | Several items or a poem: no greeting or sign-off |
+| `stream` | bool | `false` | Also send `{"id", "piece"}` as the answer is written (any `llm.*` method) |
+
+Result: `{ text, latencyMs }`. `invalid_output` when a blank to fill in, or a day the request does not say, is left after a second try; `cut_off` as for `llm.edit`.
 
 ### llm.plan
 
@@ -385,9 +464,12 @@ No params. Replies `{}`, then stops any recording and exits with status 0.
 | `install_failed` | `speech.install` failed |
 | `sound_error` | No audio output |
 | `voice_error` | Spoken replies could not start the audio output |
-| `screen_permission` | `screen.look` without Screen Recording |
+| `screen_permission` | `screen.look` or `hear.start` without Screen Recording |
 | `window_not_found` | `screen.look` found no such window on screen |
 | `look_failed` | The capture could not be scaled or encoded |
+| `hear_failed` | Listening to the Mac's sound could not start or stopped |
+| `hear_not_found` | `hear.finish` for a capture that already ended |
+| `hear_cancelled` | `hear.cancel` came while `hear.finish` waited |
 | `voice_stopped` | `voice.chunk` for a reply that was stopped or replaced |
 | `llm_unavailable` | Apple Intelligence unavailable (`data.availability`) |
 | `timeout` | The request's deadline passed |
@@ -410,7 +492,11 @@ No params. Replies `{}`, then stops any recording and exits with status 0.
 
 ### Capture pipeline
 
-AVAudioEngine's input node is tapped in the device's native format (for example 48 kHz, one or more channels). Each buffer is downmixed and resampled to 16 kHz mono Float32 (AVAudioConverter), metered, passed through automatic gain, appended to the WAV, and queued for the recognizer. Capture starts before the recognizer is ready; audio waits in a queue, so nothing is lost while models load. A selected device is applied to the input node's audio unit by its CoreAudio id.
+One long-lived AVAudioEngine is the microphone: recordings attach to it and detach, and it runs on for 1.5 s after the last recording ends, so listening in pieces, a dictation during a task or the next utterance never reopens the device. Its input node is tapped in the device's native format (for example 48 kHz, one or more channels); the engine never sets a device's sample rate or buffer size and never makes an aggregate device. Each buffer is downmixed and resampled to 16 kHz mono Float32 (AVAudioConverter), metered, passed through automatic gain, appended to the WAV, and queued for the recognizer. Capture starts before the recognizer is ready; audio waits in a queue, so nothing is lost while models load. A selected device is applied to the input node's audio unit by its CoreAudio id.
+
+### Microphone
+
+A recording always uses one named device, never "whatever the default is": the device the person chose (`deviceId`), else the default input, except that when the default input is a Bluetooth headset and the Mac has a built-in microphone, the built-in one (opening a headset's microphone switches it to call audio, which drops and muffles its music). When devices change while the microphone is open, the same choice is made again and the engine moves only if it changed: AirPods put in or taken out leave it on the built-in microphone. `flowship-engine selfcheck` checks these rules.
 
 ### Automatic gain
 
@@ -469,7 +555,7 @@ Original sounds synthesized in code from the shared recipes in `packages/ui/src/
 - Oscillators are band-limited, using the Fourier series of Web Audio's built-in square and triangle waves (square normalized by its peak as browsers do).
 - The envelope is stepped, not ramped: 60% at note start, 100% at 2 ms, then 60%, 30%, 10%, and 0% at 24, 16, 8, and 0 ms before the note ends. As in `sfx.ts`, release steps never land earlier than 4 ms into a note, and steps at the same instant resolve in order.
 - Notes play back to back (plus any gap). Square-wave recipes pass one lowpass biquad with Web Audio's coefficients (Q of 0.5 dB).
-- All six are rendered at 48 kHz when the engine starts and played on their own output engine, separate from capture. That engine starts on first use (or on `prewarm`, or when a session with `sounds` starts) and stops after 20 s of silence so it does not keep the audio hardware awake.
+- All six are rendered at 48 kHz when the engine starts and played on the shared output, separate from capture. The shared output is one AVAudioEngine for the sounds and Flow's streamed voice (`voice.begin`), so the output device opens once while FlowShip plays, not per sound or reply; its mixer converts every source to the device's own format, and nothing is ducked. It starts on first use (or on `prewarm`, or when a session with `sounds` starts), pauses after 20 s of silence with no reply playing so it does not keep the audio hardware or a headset awake, and after an output device change starts again on the new default.
 - With `sounds: true`, the engine plays `start`, `stop`, and `cancel` itself during sessions, so the app should not play them again. The app plays `lock`, `error`, and `done` with `sound.play`.
 - `flowship-engine sounds <dir>` writes all six as WAV files for auditioning.
 

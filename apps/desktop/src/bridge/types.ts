@@ -5,13 +5,22 @@
  * Rust mirrors these shapes with serde (camelCase).
  */
 
+import type { FlowActionKind } from '@ui/icons/flow-actions';
+import type { ScheduleBridge, ScheduleEvents } from './areas/schedule';
+import type { AbilityBridge, AbilitySettings, WebSource } from './areas/abilities';
+import type { AskBridge, AskEvents } from './areas/ask';
 import type { BrowserBridge, BrowserEvents, BrowserSettings } from './areas/browser';
 import type { BuddyBridge, BuddyEvents, BuddySettings } from './areas/buddies';
+import type { ConverseBridge, ConverseEvents } from './areas/converse';
 import type { DeviceBridge, DeviceEvents, DeviceSettings } from './areas/device';
+import type { EmergencyBridge, EmergencyEvents, EmergencySettings } from './areas/emergency';
 import type { GhostBridge, GhostEvents, GhostSettings } from './areas/ghost';
+import type { HearEvents, HearSettings } from './areas/hear';
+import type { LessonBridge, LessonEvents } from './areas/lesson';
 import type { PlanBridge, PlanEvents, PlanSettings } from './areas/plan';
 import type { PrivacyBridge, PrivacyEvents, PrivacySettings } from './areas/privacy';
 import type { ProviderBridge, ProviderEvents, ProviderSettings } from './areas/providers';
+import type { RestrictedBridge, RestrictedEvents } from './areas/restricted';
 import type { TriggerBridge, TriggerEvents, TriggerSettings } from './areas/triggers';
 import type { UpdateSettings } from './areas/updates';
 import type { VoiceSettings, VoiceTuning } from './areas/voices';
@@ -33,6 +42,8 @@ export type BubbleState =
 
 export interface BubbleSnapshot {
   state: BubbleState;
+  /** What the voice is for (src-tauri bubble.rs `VoiceKind`): left out for dictation; "flow" after fn + Control or "Hey Flow"; "editing" for a voice edit. */
+  kind?: 'dictation' | 'flow' | 'editing';
   /** Volatile live words while speaking, when the engine streams them. */
   partial?: string;
   /** Human message for error, copied, or blocked states. */
@@ -136,6 +147,20 @@ export type StyleTone = 'formal' | 'casual' | 'very-casual' | 'excited';
 
 /** How Agent runs: Watch takes the foreground with a yellow screen ring; Ghost works in the background. */
 export type AgentExecution = 'watch' | 'ghost';
+/** How fast Flow works on a screen task. Fast is the speed Flow always had; Deliberate is a pace you can follow (slower cursor, a short look at each new page, one action at a time). */
+export type AgentPace = 'fast' | 'balanced' | 'deliberate';
+
+/** A task the Kill Switch ended, waiting at launch to be continued or discarded (src-tauri kill.rs). */
+export interface ContinuationCard {
+  /** "Flow was stopped with the Kill Switch while: ..." */
+  line: string;
+  goal: string;
+  request: string;
+  /** Seconds since 1970. */
+  at: number;
+  /** The Kill Switch ended it; otherwise Flow had to stop (a controlled session, a lost permission). */
+  killed: boolean;
+}
 
 /**
  * When Agent pauses for your OK.
@@ -160,10 +185,12 @@ export interface AgentCustomRules {
 export type PushKey = 'fn' | 'right-option' | 'right-command' | 'f19' | 'ctrl-win';
 export type UpdateChannel = 'stable' | 'dev';
 export type CleanupLevel = 'none' | 'light' | 'medium';
+export type PromptRefinement = 'auto' | 'on-device' | 'cloud';
 
 export interface Settings {
   pushKey: PushKey;
   handsFree: { doubleTap: boolean; withSpace: boolean };
+  /** The voice edit key with the trigger. fn + Control is Agent mode unless this is 'control'. Windows: 'control' is Alt. */
   commandModifier: 'control' | 'option' | 'off';
   sounds: boolean;
   soundVolume: number; // 0..1
@@ -175,6 +202,11 @@ export interface Settings {
   smartMode: boolean;
   /** Prompt Mode inside Smart mode (can be turned off on its own). */
   promptMode: boolean;
+  /**
+   * Where Prompt Mode shapes the prompt. Settings shows On device and Cloud; 'auto' (until the person picks)
+   * means Cloud when a provider key or Premium is set up, else On device. Cloud sends only that dictation's words.
+   */
+  promptRefinement: PromptRefinement;
   learnCorrections: boolean;
   styles: Record<AppCategory, StyleTone>;
   language: string; // 'auto' or BCP 47
@@ -189,6 +221,8 @@ export interface Settings {
   updateChannel: UpdateChannel;
   /** Agent execution mode. Watch: apps come forward, Flow's pixel cursor shows each step, a yellow ring marks the screen, Esc stops. Ghost: work happens in the background, Flow's cursor moves on its own, your mouse and keyboard stay yours. */
   agentExecution: AgentExecution;
+  /** Flow's pace on screen tasks (Settings > Flow > Behavior). A request can ask for another pace for one task, or say "from now on". Defaults to Fast. */
+  agentPace: AgentPace;
   /** Agent permission mode. Defaults to Auto. */
   agentPermission: AgentPermission;
   /** Rules used when agentPermission is 'custom'. */
@@ -203,6 +237,10 @@ export interface Settings {
   mcpPermission: AgentPermission;
   /** Agent says its replies out loud. Replies are always shown on screen as text too. */
   speakReplies: boolean;
+  /** While Flow works on a task it keeps listening: what you say is a note to the task; "stop", "wait" and "go on" act at once. On by default. */
+  agentListenDuringTasks: boolean;
+  /** Flow says a short word on how a task is going at a few moments. Off by default. */
+  agentSpokenProgress: boolean;
   /** Voice id from voice.list(). */
   agentVoice: string;
   /** The chosen voice's pace, 0.8 to 1.6, as earlier builds read it. Each voice's own tuning is in `voices`. */
@@ -211,6 +249,8 @@ export interface Settings {
   voicePaceV2?: boolean;
   /** Medium cleanup became the default (D80); set once settings have moved. */
   cleanupV2?: boolean;
+  /** The keys moved once when Agent mode became fn + Control (settings.rs). */
+  agentKeysV1?: boolean;
   /** What Flow may learn from this Mac (D83). Nothing is read until `allowed`. */
   context: ContextSettings;
   /** Saying the wake word while dictating hands what follows to Flow (D85). */
@@ -230,9 +270,15 @@ export interface Settings {
   device: DeviceSettings;
   privacy: PrivacySettings;
   browser: BrowserSettings;
+  /** Flow hearing the Mac's own sound during a task (bridge/areas/hear.ts). */
+  hear: HearSettings;
   updates: UpdateSettings;
   /** How each of Flow's voices is tuned: pace, pitch, expressiveness and volume (bridge/areas/voices.ts). */
   voices: VoiceSettings;
+  /** Flow can teach lessons and search the web (bridge/areas/abilities.ts). */
+  abilities: AbilitySettings;
+  /** The emergency stop's key and count (bridge/areas/emergency.ts). */
+  emergency: EmergencySettings;
 }
 
 /* ---------- What Flow knows (D83) ---------- */
@@ -408,13 +454,34 @@ export interface ActionLogEntry {
   client?: string;
 }
 
+/** One move of the real pointer, as the sprite follows it (crates/flowship-core/src/motion.rs). */
+export interface CursorGlide {
+  fromX: number;
+  fromY: number;
+  /** How long it takes, in milliseconds. */
+  ms: number;
+  /** When it started, in milliseconds since 1970. */
+  startedAt: number;
+  /** The start velocity times the duration, in points (a new target mid-move). */
+  carryX: number;
+  carryY: number;
+}
+
 /** Drives the Agent overlay (route /overlay): Flow's pixel cursor and, in Watch mode, the yellow screen ring. Screen coordinates in points, origin top-left of the main display. */
 export interface AgentVisual {
   active: boolean;
   mode: AgentExecution;
   /** Short status near the cursor ("Opening the App Store"). */
   label?: string;
-  cursor?: { x: number; y: number; action: 'move' | 'point' | 'click' | 'think' };
+  cursor?: {
+    x: number;
+    y: number;
+    action: 'move' | 'point' | 'click' | 'think';
+    /** Which action it is (typing, a shortcut, a drag, ...), for its own animation (src-tauri agent/types.rs ActionKind). */
+    kind?: FlowActionKind;
+    /** Flow moves the real pointer on this plan (Watch mode): the sprite follows it in lockstep, from the same point, on the same curve, from the same moment. */
+    glide?: CursorGlide;
+  };
   /** The window or element Flow is working on, when known. */
   target?: { x: number; y: number; width: number; height: number };
   /** Set when another agent is driving Flow through MCP; the ring's label names it ("Claude Code is using Flow"). */
@@ -570,15 +637,22 @@ export interface UpdateStatus {
 /** One update from a screen task (agent/task.rs, decision D79). */
 export type AgentTaskEvent =
   | { kind: 'say'; planId: string; text: string }
-  | { kind: 'step'; planId: string; id: string; title: string; status: 'running' | 'done' | 'failed' | 'denied'; detail?: string }
+  /** `action`: what the step does, for its icon beside the step line. */
+  | { kind: 'step'; planId: string; id: string; title: string; status: 'running' | 'done' | 'failed' | 'denied'; detail?: string; action?: FlowActionKind }
   | { kind: 'ask'; planId: string; requestId: string; title: string; reason: string }
   /** The user sent Flow a note while it works ("wait, undo that"). */
   | { kind: 'note'; planId: string; text: string }
-  | { kind: 'done'; planId: string; ok: boolean; text: string };
+  /** The paragraph Flow is writing now, so far, as it streams; its 'say' follows with the whole of it. */
+  | { kind: 'typing'; planId: string; text: string }
+  | { kind: 'done'; planId: string; ok: boolean; text: string }
+  /** The task's goal, set by Flow from the request in its first turn, with the work style and which checks the last finish check found met. */
+  | { kind: 'goal'; planId: string; outcome: string; doneWhen: string[]; outOfScope: string[]; style: string[]; met: boolean[] }
+  /** The web pages the answer rests on, sent just before it ends (src-tauri agent/web.rs). */
+  | { kind: 'sources'; planId: string; sources: WebSource[] };
 
 /* ---------- Events pushed from native ---------- */
 
-export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents {
+export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents, BuddyEvents, PlanEvents, DeviceEvents, PrivacyEvents, BrowserEvents, ConverseEvents, HearEvents, AskEvents, ScheduleEvents, EmergencyEvents, RestrictedEvents, LessonEvents {
   bubble: BubbleSnapshot;
   /** The popup's own snapshot, with the live transcript's stages; only the popup listens (the others get "bubble" without them). */
   'bubble-popup': BubbleSnapshot;
@@ -596,6 +670,8 @@ export interface BridgeEvents extends TriggerEvents, GhostEvents, ProviderEvents
   'agent-working': AgentWorking;
   /** "Tell Flow" was pressed on the screen overlay: the Agent screen readies its note box. */
   'agent-note-open': Record<string, never>;
+  /** The note box on the screen overlay closed (Esc, or Flow went on without a note). */
+  'agent-note-close': Record<string, never>;
   /** What Flow knows changed: a scan started or ended, or names were removed. */
   'context-status': ContextStatus;
   /** The wake word started an Agent plan (D85); `running` while it runs. */
@@ -688,6 +764,14 @@ export interface Bridge {
     run(planId: string): Promise<AgentPlan>;
     /** Stops a running plan (Esc in Watch mode, the Stop button anywhere). */
     stop(planId: string): Promise<void>;
+    /** The Kill Switch: ends every FlowShip process at once, after a small continuation record. Asks nothing. */
+    killSwitch(): Promise<void>;
+    /** A task the Kill Switch ended, waiting to be continued (null when none, or older than 24 hours). */
+    continuation(): Promise<ContinuationCard | null>;
+    /** Continue it: a new task with the same request and what Flow had done; the record is deleted. */
+    continueTask(): Promise<void>;
+    /** Discard it: the record is deleted. */
+    discardContinuation(): Promise<void>;
     /** Answers a screen task's question: allow or deny one action. */
     taskAnswer(requestId: string, allow: boolean): Promise<void>;
     /** Sends Flow a note while it works on a screen task; it reads it before its next action. Resolves to the plan it went to. */
@@ -696,8 +780,16 @@ export interface Bridge {
     overlayHits(rects: { x: number; y: number; width: number; height: number }[]): Promise<void>;
     /** The main display's notch, if it has one. */
     overlayNotch(): Promise<ScreenNotch | null>;
-    /** Brings up the Agent screen with its note box ready (Tell Flow on the overlay). */
+    /** Brings up the Agent screen with its note box ready (Tell Flow on the overlay, where the overlay cannot take typing). */
     openNote(): Promise<void>;
+    /**
+     * Tell Flow on the overlay: the overlay takes the keyboard for its own note box without bringing
+     * FlowShip forward, and Flow holds its next action until the note comes. False where the overlay
+     * cannot take typing (use openNote then).
+     */
+    noteBegin(): Promise<boolean>;
+    /** The overlay's note box closed: the keyboard goes back to the app in front and Flow goes on. */
+    noteEnd(why?: 'Esc' | 'sent' | 'closed'): Promise<void>;
     log(): Promise<ActionLogEntry[]>;
     undo(entryId: string): Promise<ActionLogEntry>;
   };
@@ -761,10 +853,23 @@ export interface Bridge {
   /* Flow upgrade areas: one file per area under ./areas (docs/flow-upgrade/contracts.md). */
   triggers: TriggerBridge;
   ghost: GhostBridge;
+  /** Talking to Flow while it works, and pausing it (src-tauri converse.rs). */
+  converse: ConverseBridge;
   providers: ProviderBridge;
   buddies: BuddyBridge;
   plan: PlanBridge;
   device: DeviceBridge;
   privacy: PrivacyBridge;
   browser: BrowserBridge;
+  abilities: AbilityBridge;
+  /** Requests Flow does later (bridge/areas/schedule.ts). */
+  schedule: ScheduleBridge;
+  /** A question Flow asks the person mid-task (bridge/areas/ask.ts). */
+  ask: AskBridge;
+  /** Stopping everything from the keyboard (bridge/areas/emergency.ts). */
+  emergency: EmergencyBridge;
+  /** What macOS lets FlowShip do (bridge/areas/restricted.ts). */
+  restricted: RestrictedBridge;
+  /** Flow teaching on a board in its own window (bridge/areas/lesson.ts, lesson/ops.ts). */
+  lesson: LessonBridge;
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window and onboarding. Their pages call FlowShip's own commands and listen to its events, and nothing of Tauri's window, dialog, opener, updater or autostart API: those are used from Rust, which a capability does not gate.",
-  "windows": ["main", "onboarding"],
+  "description": "The main window, onboarding and the lesson window. Their pages call FlowShip's own commands and listen to its events, and nothing of Tauri's window, dialog, opener, updater or autostart API: those are used from Rust, which a capability does not gate.",
+  "windows": ["main", "onboarding", "lesson"],
   "permissions": ["core:event:default"]
 }

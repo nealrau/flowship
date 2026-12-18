@@ -17,6 +17,12 @@
 //! * Spending money and installing software wait for the user's OK in every
 //!   mode, Rogue and Custom included (directory policy 4.A: no financial
 //!   transaction without a person in the loop; D69 keeps installs a hand-off).
+//! * So does handing work in or making something public or final for other
+//!   people: submit, turn in, hand in, send, post, publish, check out, and an
+//!   answer that locks once given. Only the person's own words in the request
+//!   ("and submit it", [`submit_consent`]) let a single step of that kind run
+//!   under the mode's usual rule; handing in a whole assignment, test or quiz
+//!   (`HandIn::Final`) asks once even then.
 //!
 //! The classifier reads words, not intent. It matches whole words and phrases
 //! in English and a few common European languages, so the app should pass the
@@ -30,6 +36,30 @@ use crate::permissions::{CustomRules, PermissionMode, Rule, Verdict};
 pub const SPEND_REASON: &str = "Spending money always waits for your OK.";
 /// The reason every install carries, in every mode.
 pub const INSTALL_REASON: &str = "Installing software always waits for your OK.";
+/// The reason every hand-in carries, in every mode.
+pub const HAND_IN_REASON: &str = "Submitting, sending or publishing always waits for your OK.";
+/// The reason handing in a whole assignment carries, even when the request said to submit it.
+pub const FINAL_HAND_IN_REASON: &str = "Handing in the whole assignment waits for your OK, even when you asked Flow to submit it.";
+
+/// Whether an action hands work in (or makes something public or final for other people).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandIn {
+    No,
+    /// One submit, send, post, or an answer that locks.
+    Step,
+    /// The whole assignment, test, quiz or exam.
+    Final,
+}
+
+/// What the person's own request said about handing work in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SubmitConsent {
+    /// Nothing, or "don't submit": every hand-in asks.
+    #[default]
+    None,
+    /// "... and submit it": a single hand-in step runs under the mode's usual rule.
+    Said,
+}
 
 /// What an agent asks Flow to do to the interface.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,6 +141,10 @@ pub struct UiAction<'a> {
     pub action: &'a str,
     /// The target is a secure text field, or Secure Event Input is on.
     pub secure: bool,
+    /// The target is an item of a sidebar (a source list, or an outline or
+    /// list the app describes as a sidebar). In System Settings a sidebar item
+    /// only opens a pane, so it is navigation there.
+    pub in_sidebar: bool,
 }
 
 /// The modes a running task is judged in (lead decision L33): the one it started with and the one set now, each
@@ -135,6 +169,29 @@ impl RunningModes {
     pub fn decide(&self, action: &UiAction) -> Verdict {
         let started = decide_ui(action, self.started, &self.started_rules);
         let now = decide_ui(action, self.now, &self.now_rules);
+        let rank = |v: &Verdict| match v {
+            Verdict::Block(_) => 2,
+            Verdict::Pause(_) => 1,
+            Verdict::Run(_) => 0,
+        };
+        if rank(&now) > rank(&started) { now } else { started }
+    }
+
+    /// `decide`, with what the request said about handing work in: after "and
+    /// submit it", a single hand-in step is judged by the modes' usual rule for
+    /// sending instead of always asking; a final hand-in still asks once.
+    pub fn decide_for(&self, action: &UiAction, consent: SubmitConsent) -> Verdict {
+        let verdict = self.decide(action);
+        if consent != SubmitConsent::Said || !matches!(&verdict, Verdict::Pause(r) if r == HAND_IN_REASON) {
+            return verdict;
+        }
+        match hand_in(action) {
+            HandIn::Step => {}
+            HandIn::Final => return Verdict::Pause(FINAL_HAND_IN_REASON.into()),
+            HandIn::No => return verdict,
+        }
+        let as_send = |mode: PermissionMode, rules: &CustomRules| decide_as_send(action, mode, rules);
+        let (started, now) = (as_send(self.started, &self.started_rules), as_send(self.now, &self.now_rules));
         let rank = |v: &Verdict| match v {
             Verdict::Block(_) => 2,
             Verdict::Pause(_) => 1,
@@ -184,6 +241,46 @@ pub fn decide_ui(action: &UiAction, mode: PermissionMode, rules: &CustomRules) -
     }
 }
 
+/// A hand-in step the person's request asked for, judged like any send under the mode.
+fn decide_as_send(action: &UiAction, mode: PermissionMode, rules: &CustomRules) -> Verdict {
+    let a = Assessment::new(Class::Send, format!("You asked Flow to submit it; {} sends or submits.", quoted(action.label)));
+    match mode {
+        PermissionMode::Manual => Verdict::Pause("Manual mode asks before every step.".into()),
+        PermissionMode::Rogue => Verdict::Run("Rogue mode runs every step without pausing.".into()),
+        PermissionMode::Auto => auto_verdict(a),
+        PermissionMode::Custom => {
+            if rules.always_ask_tools.iter().any(|t| t == action.kind.tool()) {
+                return Verdict::Pause("Your custom rules always ask before this kind of step.".into());
+            }
+            match rule_for(rules, Risk::Send) {
+                Rule::Allow => Verdict::Run("Your custom rules allow send steps without asking.".into()),
+                Rule::Ask => Verdict::Pause("Your custom rules ask before send steps.".into()),
+            }
+        }
+    }
+}
+
+/// Whether an action hands work in: a final hand-in, one step, or neither.
+pub fn hand_in(action: &UiAction) -> HandIn {
+    let a = assess(action);
+    if a.class != Class::HandIn {
+        return HandIn::No;
+    }
+    let what = format!("{} {}", words(action.label), words(action.context));
+    if any_phrase(&what, HAND_IN_FINAL) { HandIn::Final } else { HandIn::Step }
+}
+
+/// What the request said about handing work in: "and submit it", "send it to
+/// Sam", "post it" are consent for a hand-in step; "don't submit" and the like
+/// are not, and neither is a request that never mentions it.
+pub fn submit_consent(request: &str) -> SubmitConsent {
+    let w = words(request);
+    if any_phrase(&w, NO_HAND_IN) {
+        return SubmitConsent::None;
+    }
+    if any_phrase(&w, HAND_IN_CONSENT) { SubmitConsent::Said } else { SubmitConsent::None }
+}
+
 /// Auto mode's verdict for a UI action, hard limits included.
 pub fn classify(action: &UiAction) -> Verdict {
     let a = assess(action);
@@ -203,7 +300,12 @@ pub fn always_asks(action: &UiAction) -> bool {
 /// user (from `decide_ui` or `permissions::decide`), for callers that only
 /// kept the reason.
 pub fn always_asks_reason(reason: &str) -> bool {
-    reason == SPEND_REASON || reason == INSTALL_REASON || reason == "Installing software changes your Mac." || reason == "Spending money always needs your OK."
+    reason == SPEND_REASON
+        || reason == INSTALL_REASON
+        || reason == HAND_IN_REASON
+        || reason == FINAL_HAND_IN_REASON
+        || reason == "Installing software changes your Mac."
+        || reason == "Spending money always needs your OK."
 }
 
 /// The kind of step an action is, for Custom mode's rules.
@@ -261,6 +363,8 @@ enum Class {
     Quit,
     Settings,
     Send,
+    /// Hands work in, or makes something public or final for other people: always asks.
+    HandIn,
     Delete,
     Install,
     Spend,
@@ -272,7 +376,7 @@ impl Class {
             Class::Navigate => Risk::Read,
             Class::Ordinary | Class::Unsure | Class::Quit => Risk::Change,
             Class::Settings => Risk::Settings,
-            Class::Send => Risk::Send,
+            Class::Send | Class::HandIn => Risk::Send,
             Class::Delete => Risk::Delete,
             Class::Install => Risk::Install,
             Class::Spend => Risk::Spend,
@@ -281,7 +385,7 @@ impl Class {
 
     /// Waits for the user's OK in every mode.
     fn always_asks(self) -> bool {
-        matches!(self, Class::Spend | Class::Install)
+        matches!(self, Class::Spend | Class::Install | Class::HandIn)
     }
 
     /// Auto mode pauses it.
@@ -293,6 +397,7 @@ impl Class {
         match self {
             Class::Delete => "deletes or discards something",
             Class::Send => "sends or shares something with other people",
+            Class::HandIn => "hands work in or makes it public",
             Class::Settings => "changes a permission, a setting, or your session",
             Class::Quit => "quits an app",
             Class::Spend => "spends money",
@@ -345,6 +450,7 @@ fn risky(class: Class, what: &str) -> Assessment {
     match class {
         Class::Spend => spend(),
         Class::Install => install(),
+        Class::HandIn => hand_in_here(),
         _ => Assessment::new(class, format!("{what} {}, so Flow checks with you first.", class.effect())),
     }
 }
@@ -354,8 +460,13 @@ fn risky_here(class: Class, what: &str) -> Assessment {
     match class {
         Class::Spend => spend(),
         Class::Install => install(),
+        Class::HandIn => hand_in_here(),
         _ => Assessment::new(class, format!("{what} here {}, so Flow checks with you first.", class.effect())),
     }
+}
+
+fn hand_in_here() -> Assessment {
+    Assessment::new(Class::HandIn, HAND_IN_REASON)
 }
 
 fn unsure(reason: impl Into<String>) -> Assessment {
@@ -472,6 +583,10 @@ fn assess_press(a: &UiAction, role: &str, label: &str, context: &str, what: &str
     if any_phrase(&w, PASSWORD_WORDS) {
         return unsure(format!("{what} touches a password, so Flow checks with you first."));
     }
+    if settings_app && a.in_sidebar {
+        // A sidebar item opens a pane: looking at a setting is not changing it.
+        return navigate("Opens a pane of System Settings: nothing changes until a setting there is changed.");
+    }
     if settings_app && !NAV_ROLES.contains(&role) && !SETTINGS_NAV_LABELS.contains(&trimmed) {
         return settings_change();
     }
@@ -501,6 +616,10 @@ fn assess_confirm(label: &str, context: &str, what: &str) -> Assessment {
 fn assess_menu(a: &UiAction, role: &str) -> Assessment {
     let what = quoted(a.label);
     let item = assess_press(a, role, a.label, "", &what);
+    if item.class == Class::Settings && SETTINGS_NAV_MENUS.contains(&first_menu(a.context).as_str()) {
+        // System Settings' View, Window and Help menus open panes and windows; they change no setting.
+        return navigate("Opens a pane or a window of System Settings: nothing changes until a setting there is changed.");
+    }
     if item.class.always_asks() {
         return item;
     }
@@ -523,7 +642,7 @@ fn assess_type(a: &UiAction, role: &str) -> Assessment {
     let label = words(a.label);
     let line_break = a.text.contains(['\n', '\r']);
     if line_break && (is_messaging(a) || (is_text(role) && is_message_field(&label))) {
-        return Assessment::new(Class::Send, "A line break can send the message here, so Flow checks with you first.");
+        return hand_in_here();
     }
     if is_settings_app(a) && !is_search(role, &label) {
         return settings_change();
@@ -686,10 +805,10 @@ fn assess_combo(a: &UiAction, role: &str, c: &Combo, raw: &str) -> Assessment {
         return Assessment::new(Class::Delete, format!("{raw} {effect}, so Flow checks with you first."));
     }
     if (c.cmd || c.ctrl) && c.key == "return" {
-        return Assessment::new(Class::Send, format!("{raw} often sends or submits, so Flow checks with you first."));
+        return hand_in_here();
     }
     if c.cmd && c.shift && c.key == "d" && is_mail(a) {
-        return Assessment::new(Class::Send, format!("{raw} sends the message, so Flow checks with you first."));
+        return hand_in_here();
     }
     if c.cmd || c.ctrl {
         return ordinary("An ordinary shortcut: nothing is sent, bought, or deleted.");
@@ -712,7 +831,7 @@ fn assess_combo(a: &UiAction, role: &str, c: &Combo, raw: &str) -> Assessment {
 fn assess_return(a: &UiAction, role: &str) -> Assessment {
     let label = words(a.label);
     if is_messaging(a) || (is_text(role) && is_message_field(&label)) {
-        return Assessment::new(Class::Send, "Return sends the message here, so Flow checks with you first.");
+        return hand_in_here();
     }
     if BUTTONISH.contains(&role) {
         return assess_press(a, role, a.label, a.context, &quoted(a.label));
@@ -791,10 +910,19 @@ fn word_class(w: &str) -> Option<Class> {
         return Some(Class::Delete);
     }
     let w = strip(w, BENIGN);
-    [(SPEND, Class::Spend), (INSTALL, Class::Install), (DELETE, Class::Delete), (SEND, Class::Send), (SETTINGS, Class::Settings), (QUIT, Class::Quit)]
-        .into_iter()
-        .find(|(list, _)| any_phrase(&w, list))
-        .map(|(_, class)| class)
+    [
+        (SPEND, Class::Spend),
+        (INSTALL, Class::Install),
+        (DELETE, Class::Delete),
+        (HAND_IN, Class::HandIn),
+        (HAND_IN_FINAL, Class::HandIn),
+        (SEND, Class::Send),
+        (SETTINGS, Class::Settings),
+        (QUIT, Class::Quit),
+    ]
+    .into_iter()
+    .find(|(list, _)| any_phrase(&w, list))
+    .map(|(_, class)| class)
 }
 
 /// A currency sign next to a digit, such as "$4.99", "4,99 \u{20ac}", or "\u{00a3} 5".
@@ -851,6 +979,14 @@ fn app_matches(a: &UiAction, names: &[&str], ids: &[&str]) -> bool {
     let name = a.app.trim().to_lowercase();
     let id = a.bundle_id.trim().to_lowercase();
     (!name.is_empty() && names.iter().any(|n| name == *n)) || (!id.is_empty() && ids.iter().any(|b| id == *b || (id.starts_with(b) && id[b.len()..].starts_with('.'))))
+}
+
+/// A password manager or a system password prompt, by name or bundle id: the
+/// same lists as the hard limit. Flow's live view sends no picture of these
+/// (and of nothing while a password field has the keyboard).
+pub fn is_password_app(app: &str, bundle_id: &str) -> bool {
+    let a = UiAction { app, bundle_id, ..UiAction::default() };
+    app_matches(&a, PASSWORD_APPS, PASSWORD_APP_IDS) || has(&words(app), "password") || app_matches(&a, AUTH_APPS, AUTH_APP_IDS)
 }
 
 fn is_settings_app(a: &UiAction) -> bool {
@@ -944,6 +1080,8 @@ const BENIGN: &[&str] = &[
     "payment details",
     "tip of the day",
     "exit full screen",
+    "send to back",
+    "send backward",
 ];
 
 /// Cancelling a plan or an order is a loss, not a purchase.
@@ -1026,44 +1164,123 @@ const DELETE: &[&str] = &[
     "wissen",
 ];
 
-const SEND: &[&str] = &[
+/// Handing work in, or making something public or final for other people: always asks.
+const HAND_IN: &[&str] = &[
+    "submit",
+    "submit answer",
+    "turn in",
+    "hand in",
     "send",
+    "send now",
     "post",
     "publish",
-    "share",
-    "submit",
     "tweet",
     "retweet",
     "repost",
-    "comment",
-    "invite",
-    "upload",
-    "call",
-    "facetime",
-    "join",
-    "request money",
     "broadcast",
     "go live",
-    "airdrop",
-    "notify",
+    "check out",
+    "checkout",
+    "lock in",
+    "lock answer",
+    "lock answers",
+    "finalize",
+    "finalise",
     "senden",
     "absenden",
+    "einreichen",
+    "abgeben",
     "envoyer",
+    "soumettre",
     "enviar",
+    "entregar",
     "invia",
     "inviare",
     "verzenden",
     "versturen",
+    "inleveren",
     "publicar",
     "publier",
     "ver\u{f6}ffentlichen",
-    "teilen",
-    "partager",
-    "compartir",
-    "condividi",
-    "partilhar",
-    "delen",
 ];
+
+/// Handing in the whole assignment, test, quiz or exam: asks once even after "and submit it".
+const HAND_IN_FINAL: &[&str] = &[
+    "submit assignment",
+    "submit all",
+    "submit homework",
+    "submit quiz",
+    "submit test",
+    "submit exam",
+    "submit attempt",
+    "submit for grading",
+    "submit and finish",
+    "finish and submit",
+    "final submit",
+    "submit final",
+    "turn in assignment",
+    "turn in all",
+    "hand in assignment",
+    "finish attempt",
+    "finish quiz",
+    "finish test",
+    "finish exam",
+    "end exam",
+    "end test",
+];
+
+/// Words in a request that ask Flow to hand the work in.
+const HAND_IN_CONSENT: &[&str] = &[
+    "submit",
+    "submit it",
+    "and submit",
+    "turn it in",
+    "turn in",
+    "hand it in",
+    "hand in",
+    "send it",
+    "and send",
+    "send the",
+    "send a",
+    "send an",
+    "send my",
+    "send this",
+    "post it",
+    "and post",
+    "post the",
+    "publish it",
+    "and publish",
+    "publish the",
+    "check out",
+    "checkout",
+];
+
+/// Words in a request that keep the work from being handed in.
+const NO_HAND_IN: &[&str] = &[
+    "dont submit",
+    "dont send",
+    "dont post",
+    "dont publish",
+    "dont turn it in",
+    "dont hand it in",
+    "not submit",
+    "not send",
+    "never submit",
+    "without submitting",
+    "without sending",
+    "before submitting",
+    "before sending",
+    "before you submit",
+    "before you send",
+    "ill submit",
+    "i will submit",
+    "ill send",
+    "i will send",
+    "let me submit",
+    "let me send",
+];
+
+const SEND: &[&str] = &["share", "comment", "invite", "upload", "call", "facetime", "join", "request money", "airdrop", "notify", "teilen", "partager", "compartir", "condividi", "partilhar", "delen"];
 
 /// Permissions, consent, settings, and the session.
 const SETTINGS: &[&str] = &[
@@ -1359,6 +1576,14 @@ const NAV_ROLES: &[&str] = &[
 ];
 
 /// System Settings buttons that only move around.
+/// Menus of System Settings whose commands only open a pane or a window.
+const SETTINGS_NAV_MENUS: &[&str] = &["view", "window", "help"];
+
+/// The top menu of a menu command's parents ("View > Sort By" gives "view").
+fn first_menu(context: &str) -> String {
+    words(context.split('>').next().unwrap_or_default()).trim().to_string()
+}
+
 const SETTINGS_NAV_LABELS: &[&str] =
     &["back", "forward", "done", "cancel", "close", "details", "learn more", "show", "open", "search", "info", "help", "about", "show all", "more info", "show details"];
 
@@ -1461,6 +1686,15 @@ const MESSAGING_APP_IDS: &[&str] = &[
 mod tests {
     use super::*;
 
+    #[test]
+    fn skydive_see_password_apps_are_never_pictured() {
+        assert!(is_password_app("1Password", ""));
+        assert!(is_password_app("Passwords", "com.apple.Passwords"));
+        assert!(is_password_app("", "com.agilebits.onepassword7"));
+        assert!(!is_password_app("Safari", "com.apple.Safari"));
+        assert!(!is_password_app("", ""));
+    }
+
     const MODES: [PermissionMode; 4] = [PermissionMode::Manual, PermissionMode::Auto, PermissionMode::Rogue, PermissionMode::Custom];
 
     fn allow_everything() -> CustomRules {
@@ -1502,8 +1736,12 @@ mod tests {
             assert_eq!(decide_ui(&a, PermissionMode::Manual, &r), Verdict::Pause("Manual mode asks before every step.".into()));
             assert_eq!(decide_ui(&a, PermissionMode::Rogue, &r), Verdict::Run("Rogue mode runs every step without pausing.".into()));
         }
+        // Sharing runs in Rogue and asks in Auto; sending always asks (see the hand-in tests).
+        let share = press("Share");
+        assert!(runs(&decide_ui(&share, PermissionMode::Rogue, &r)));
+        assert!(auto(&share).pauses());
         let send = press("Send");
-        assert!(runs(&decide_ui(&send, PermissionMode::Rogue, &r)));
+        assert_eq!(decide_ui(&send, PermissionMode::Rogue, &r), Verdict::Pause(HAND_IN_REASON.into()));
         assert!(auto(&send).pauses());
     }
 
@@ -1694,7 +1932,8 @@ mod tests {
     #[test]
     fn custom_uses_the_users_rules_per_kind_of_step() {
         let rules = CustomRules { send: Rule::Allow, change: Rule::Allow, ..CustomRules::default() };
-        assert!(runs(&decide_ui(&press("Send"), PermissionMode::Custom, &rules)));
+        assert!(runs(&decide_ui(&press("Share"), PermissionMode::Custom, &rules)));
+        assert!(decide_ui(&press("Send"), PermissionMode::Custom, &rules).pauses(), "sending always asks, even when the rules allow sends");
         let delete = decide_ui(&press("Delete"), PermissionMode::Custom, &rules);
         assert_eq!(delete, Verdict::Pause("Your custom rules ask before delete steps.".into()));
         assert!(runs(&decide_ui(&press("Bold"), PermissionMode::Custom, &rules)));
@@ -1779,6 +2018,47 @@ mod tests {
         assert!(runs(&auto(&search)));
         let name = UiAction { kind: UiKind::SetValue, role: "AXTextField", label: "Name", text: "Ada's Mac", app: "System Settings", ..UiAction::default() };
         assert!(auto(&name).pauses());
+        // macOS 26: a sidebar item is a button in a cell of the sidebar's outline. It opens a pane.
+        let sidebar = |label: &'static str| UiAction { in_sidebar: true, ..settings("AXButton", "", label) };
+        assert!(runs(&auto(&sidebar("Wi-Fi"))));
+        assert!(runs(&auto(&sidebar("Appearance"))));
+        assert!(runs(&auto(&UiAction { in_sidebar: true, ..settings("AXRow", "AXOutlineRow", "Bluetooth") })));
+        // The same button words outside the sidebar, and every change inside a pane, still ask.
+        assert!(auto(&settings("AXButton", "", "Dark")).pauses(), "a pane's appearance button changes a setting");
+        assert!(auto(&settings("AXButton", "", "Wi-Fi")).pauses());
+        assert!(runs(&auto(&settings("AXPopUpButton", "", "Highlight color"))), "a pop-up only opens its menu; its item asks");
+        let switch = UiAction {
+            kind: UiKind::SetValue,
+            role: "AXCheckBox",
+            subrole: "AXSwitch",
+            label: "Wi-Fi",
+            text: "0",
+            app: "System Settings",
+            bundle_id: "com.apple.systempreferences",
+            ..UiAction::default()
+        };
+        assert!(auto(&switch).pauses(), "turning Wi-Fi off asks");
+        let slider = UiAction {
+            kind: UiKind::SetValue,
+            role: "AXSlider",
+            label: "Liquid Glass Tint Amount",
+            text: "0.5",
+            app: "System Settings",
+            bundle_id: "com.apple.systempreferences",
+            ..UiAction::default()
+        };
+        assert!(auto(&slider).pauses(), "a slider asks");
+        let pick =
+            UiAction { kind: UiKind::Menu, role: "AXMenuItem", label: "Purple", context: "Highlight color", app: "System Settings", bundle_id: "com.apple.systempreferences", ..UiAction::default() };
+        assert!(auto(&pick).pauses(), "a pop-up's item asks");
+        // Its View and Window menus open panes and windows.
+        let view = UiAction { kind: UiKind::Menu, role: "AXMenuItem", label: "Wi-Fi", context: "View", app: "System Settings", bundle_id: "com.apple.systempreferences", ..UiAction::default() };
+        assert!(runs(&auto(&view)));
+        assert!(runs(&auto(&UiAction { label: "Bring All to Front", context: "Window", ..view })));
+        assert!(auto(&UiAction { label: "Erase All Content and Settings", context: "System Settings", ..view }).pauses());
+        // A sidebar item that names passwords still asks; a sidebar in Manual still asks.
+        assert!(auto(&sidebar("Passwords")).pauses());
+        assert!(matches!(decide_ui(&sidebar("Wi-Fi"), PermissionMode::Manual, &CustomRules::default()), Verdict::Pause(_)));
         let update = settings("AXButton", "", "Update Now");
         assert_eq!(decide_ui(&update, PermissionMode::Rogue, &CustomRules::default()), Verdict::Pause(INSTALL_REASON.into()));
     }
@@ -1962,6 +2242,73 @@ mod tests {
         let password = UiAction { kind: UiKind::Type, role: "AXTextField", subrole: "AXSecureTextField", label: "Password", text: "x", app: "Safari", ..UiAction::default() };
         assert!(matches!(switched(PermissionMode::Rogue, PermissionMode::Rogue).decide(&password), Verdict::Block(_)));
         assert!(RunningModes::same(PermissionMode::Rogue, rules()).asks_nothing());
-        assert!(matches!(RunningModes::same(PermissionMode::Rogue, rules()).decide(&send), Verdict::Run(_)));
+        let share = UiAction { label: "Share", ..send };
+        assert!(matches!(RunningModes::same(PermissionMode::Rogue, rules()).decide(&share), Verdict::Run(_)));
+        assert!(matches!(RunningModes::same(PermissionMode::Rogue, rules()).decide(&send), Verdict::Pause(_)), "sending always asks");
+    }
+
+    #[test]
+    fn submitting_always_asks_in_every_mode() {
+        let actions = [
+            press("Submit"),
+            press("Submit Answer"),
+            press("Turn in"),
+            press("Hand In"),
+            press("Post"),
+            press("Publish"),
+            press("Lock in answer"),
+            press("Submit Assignment"),
+            UiAction { app: "Mail", bundle_id: "com.apple.mail", ..press("Send") },
+            UiAction { kind: UiKind::Key, keys: "cmd+return", role: "AXTextArea", label: "Comment", ..UiAction::default() },
+            UiAction { kind: UiKind::Key, keys: "return", role: "AXTextField", label: "iMessage", app: "Messages", bundle_id: "com.apple.MobileSMS", ..UiAction::default() },
+            UiAction { label: "OK", context: "Submit your assignment for grading?", ..press("OK") },
+            UiAction { kind: UiKind::Menu, label: "Send Again", context: "Message", app: "Mail", ..UiAction::default() },
+        ];
+        for a in &actions {
+            for mode in MODES {
+                for rules in [CustomRules::default(), allow_everything()] {
+                    let v = decide_ui(a, mode, &rules);
+                    assert!(v.pauses(), "{:?} {:?} {mode:?}: {v:?}", a.kind, a.label);
+                }
+            }
+            assert!(always_asks(a), "an Allow All never covers a hand-in: {:?}", a.label);
+            assert_ne!(hand_in(a), HandIn::No, "{:?}", a.label);
+            assert_eq!(risk(a), Risk::Send);
+        }
+        // Not hand-ins: ordinary presses and menus that only arrange.
+        for a in [press("Save"), press("Next question"), press("Show answer"), UiAction { kind: UiKind::Menu, label: "Send to Back", context: "Arrange", ..UiAction::default() }] {
+            assert_eq!(hand_in(&a), HandIn::No, "{:?}", a.label);
+        }
+        assert_eq!(hand_in(&press("Submit Assignment")), HandIn::Final);
+        assert_eq!(hand_in(&press("Finish attempt")), HandIn::Final);
+        assert_eq!(hand_in(&press("Submit Answer")), HandIn::Step);
+    }
+
+    #[test]
+    fn the_persons_own_words_let_one_hand_in_step_run_but_never_the_final_one() {
+        assert_eq!(submit_consent("Do problems 1 to 12 and submit each answer"), SubmitConsent::Said);
+        assert_eq!(submit_consent("Write the reply to Sam and send it"), SubmitConsent::Said);
+        assert_eq!(submit_consent("post it on my blog"), SubmitConsent::Said);
+        for no in
+            ["Do my DeltaMath homework", "fill in the form but don't submit it", "Write the email; I will send it myself", "answer every question before you submit", "draft a reply, do not send"]
+        {
+            assert_eq!(submit_consent(no), SubmitConsent::None, "{no}");
+        }
+        let rogue = RunningModes::same(PermissionMode::Rogue, CustomRules::default());
+        let auto = RunningModes::same(PermissionMode::Auto, CustomRules::default());
+        let step = press("Submit Answer");
+        let final_one = press("Submit Assignment");
+        assert!(rogue.decide_for(&step, SubmitConsent::None).pauses(), "no consent: asks even in Rogue");
+        assert!(matches!(rogue.decide_for(&step, SubmitConsent::Said), Verdict::Run(_)), "\"and submit it\": Rogue runs the step");
+        assert!(auto.decide_for(&step, SubmitConsent::Said).pauses(), "Auto still asks before sends, as always");
+        assert_eq!(rogue.decide_for(&final_one, SubmitConsent::Said), Verdict::Pause(FINAL_HAND_IN_REASON.into()), "the final hand-in asks once even then");
+        assert_eq!(rogue.decide_for(&final_one, SubmitConsent::None), Verdict::Pause(HAND_IN_REASON.into()));
+        // Consent never loosens anything else: a hard limit or a purchase.
+        let pay = press("Pay $4.99");
+        assert_eq!(rogue.decide_for(&pay, SubmitConsent::Said), Verdict::Pause(SPEND_REASON.into()));
+        let custom_send_allowed = RunningModes::same(PermissionMode::Custom, allow_everything());
+        assert!(matches!(custom_send_allowed.decide_for(&step, SubmitConsent::Said), Verdict::Run(_)));
+        let custom_send_asks = RunningModes::same(PermissionMode::Custom, CustomRules { send: Rule::Ask, ..allow_everything() });
+        assert!(custom_send_asks.decide_for(&step, SubmitConsent::Said).pauses());
     }
 }

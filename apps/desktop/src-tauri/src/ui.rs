@@ -159,7 +159,7 @@ pub fn page_ended(webview: &tauri::Webview) {
     });
 }
 
-fn focus(window: &WebviewWindow) {
+pub(crate) fn focus(window: &WebviewWindow) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
@@ -255,10 +255,12 @@ mod tests {
         let page_of = |window: &str| -> Vec<&'static str> {
             match window {
                 "main" => vec!["routes/main"],
+                "lesson" => vec!["routes/lesson.tsx", "lesson"],
                 "onboarding" => vec!["routes/onboarding"],
                 "bubble" => vec!["routes/bubble.tsx"],
                 "agent-overlay" | "agent-overlay-m*" => vec!["components/agent-overlay.tsx"],
                 "approval-queue" => vec!["routes/approvals.tsx"],
+                "notch" => vec!["routes/notch.tsx", "components/notch"],
                 other => panic!("the window \"{other}\" has no page listed in this test"),
             }
         };
@@ -304,14 +306,14 @@ mod tests {
                 }
             }
             // The panels that must never take the keyboard hold no window permission at all.
-            if windows.iter().any(|w| w == "approval-queue" || w.starts_with("agent-overlay") || w == "bubble") {
-                assert_eq!(permissions, &vec!["core:event:default".to_string()], "{file}: the queue, the overlays and the bubble hear events and nothing else");
+            if windows.iter().any(|w| w == "approval-queue" || w.starts_with("agent-overlay") || w == "bubble" || w == "notch") {
+                assert_eq!(permissions, &vec!["core:event:default".to_string()], "{file}: the queue, the overlays, the bubble and the notch hear events and nothing else");
             }
             for never in ["core:window:allow-show", "core:window:allow-set-focus"] {
                 assert!(!permissions.iter().any(|p| p == never), "{file}: no page calls {never}; a page that could would take the keyboard from the person's app");
             }
         }
-        for window in ["main", "onboarding", "bubble", "agent-overlay", "approval-queue"] {
+        for window in ["main", "onboarding", "lesson", "bubble", "agent-overlay", "approval-queue", "notch"] {
             assert!(seen.iter().any(|w| w == window), "\"{window}\" has no capability, so its page could not hear events");
         }
     }
@@ -346,5 +348,51 @@ mod tests {
             assert!(allowed.contains(label), "the window \"{label}\" ({}) is missing from the files in capabilities/", file.display());
         }
         assert!(allowed.iter().any(|w| w == crate::approvals::LABEL));
+    }
+
+    /// Every window the app makes, except the settings window, setup and the lesson window, is an
+    /// overlay, and every overlay is given the overlay layer the moment it is
+    /// built: `platform::make_overlay` on the window, in the same function,
+    /// before anything shows it. That one call sets the level above full-screen
+    /// apps, every Space, full-screen auxiliary, stationary, ignores cycle and
+    /// non-activating (platform/macos/overlay.rs, `overlay_layer`). A new
+    /// surface built without it fails here.
+    #[test]
+    fn every_overlay_window_gets_the_overlay_layer_when_it_is_built() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        sources(&src, &mut files);
+        let mut overlays = Vec::new();
+        for file in &files {
+            let whole = std::fs::read_to_string(file).unwrap();
+            let text = whole.split("#[cfg(test)]\nmod tests {").next().unwrap_or_default();
+            let starts: Vec<(usize, String)> = text
+                .match_indices("WebviewWindowBuilder::new(")
+                .map(|(at, _)| (at, resolve(&src, file, text[at + "WebviewWindowBuilder::new(".len()..].split(',').nth(1).unwrap())))
+                .chain(text.match_indices("WebviewWindowBuilder::from_config(").map(|(at, _)| (at, const_in(file, "LABEL").unwrap())))
+                .collect();
+            for (at, label) in starts {
+                if label == super::MAIN || label == super::ONBOARDING || label == crate::lesson::LABEL {
+                    continue;
+                }
+                // The rest of the function the window is built in.
+                let rest = &text[at..];
+                let body = &rest[..rest.find("\n}\n").or_else(|| rest.find("\n    }\n\n")).unwrap_or(rest.len())];
+                let built = body.find(".build()").unwrap_or_else(|| panic!("{}: the window \"{label}\" is never built", file.display()));
+                let layered = body
+                    .find("make_overlay(&window")
+                    .unwrap_or_else(|| panic!("{}: the window \"{label}\" is built without make_overlay, so it would sit under full-screen apps and could take focus", file.display()));
+                assert!(layered > built, "{}: make_overlay must come right after the window \"{label}\" is built", file.display());
+                for show in ["show_overlay(", ".show()"] {
+                    if let Some(shown) = body.find(show) {
+                        assert!(shown > layered, "{}: the window \"{label}\" is shown before it has the overlay layer", file.display());
+                    }
+                }
+                overlays.push(label);
+            }
+        }
+        for surface in [crate::notch::LABEL, crate::bubble::LABEL, crate::approvals::LABEL, crate::agent::OVERLAY_LABEL] {
+            assert!(overlays.iter().any(|l| l == surface), "the {surface} window was not found among the overlays: {overlays:?}");
+        }
     }
 }

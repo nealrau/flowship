@@ -482,7 +482,7 @@ impl Addresses {
 /// held to the same rule where the request is made (`fetch_file` here, the offer's check in `flowship_core::update`
 /// for the updater).
 pub(crate) fn secure_client(user_agent: String, addresses: Addresses) -> reqwest::ClientBuilder {
-    reqwest::Client::builder().user_agent(user_agent).redirect(redirect_policy(addresses))
+    crate::net::builder().user_agent(user_agent).redirect(redirect_policy(addresses))
 }
 
 /// The redirect half of `secure_client`.
@@ -1612,6 +1612,12 @@ mod tests {
         assert!(!file_ready(&dir, file), "no record now: checked again before it counts");
         assert!(wait_until(|| file_ready(&dir, file)));
         assert_eq!(hashes_of(&path), before + 1);
+        // The file is trusted for this launch just before its record is written, so wait for the record itself.
+        let signed_again = || {
+            let now: Option<serde_json::Value> = std::fs::read(&record).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            now.is_some_and(|now| now["signature"].is_string() && now["signature"] != v["signature"])
+        };
+        assert!(wait_until(signed_again), "the record is signed again");
         forget_this_launch(&dir);
         assert!(file_ready(&dir, file), "signed again");
         std::fs::remove_dir_all(&dir).ok();

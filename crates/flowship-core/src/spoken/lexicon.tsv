@@ -1,0 +1,47 @@
+# How the Phonon voices are asked to say words they get wrong (docs/voices.md).
+# One line each: the state, the word in lowercase, the spelling that is sent instead, and how many of ten
+# readings (two sentences in five voices) the app's speech model understood, before and after.
+#
+#   on     measured to help: at least two more of ten, nine or more in the end, and no worse in a new sentence
+#   off    measured, and not enough of a difference
+#   try    a candidate nobody has measured
+#
+# Only "on" is used. Measure with the voice_roundtrip example in apps/desktop/src-tauri/examples.
+on	hyperbole	high perbolee	6 to 9
+on	simile	similee	8 to 10
+on	nginx	engine X	3 to 10
+on	nguyen	win	2 to 10
+on	deoxyribonucleic	dee oxy rye bo nucleic	0 to 9
+on	hypotenuse	hypottenuse	6 to 10
+on	cosine	co sine	4 to 10
+on	regex	reggex	6 to 9
+on	isosceles	isossalees	3 to 9
+on	verbose	verboce	7 to 10
+on	fluorine	floreen	7 to 10
+on	cation	cat ion	5 to 10
+on	anion	ann eye on	8 to 10
+on	hyundai	hunday	6 to 10
+on	quinoa	keenwah	8 to 10
+on	eukaryotes	eucarryotes	5 to 9
+off	stoichiometry	stoikiometry	9 to 10
+off	nitrate	nytrate	9 to 10
+off	polyatomic	poly atomic	9 to 10
+off	euler	oiler	9 to 10
+off	worcestershire	woostersher	9 to 10
+off	anode	ann ode	7 to 10, then 6 to 4 in a new sentence
+off	siobhan	shavaughn	2 to 5
+off	vercel	ver sell	0 to 3
+off	supabase	supa base	5 to 6
+off	onomatopoeia	onomatapeeya	7 to 6
+off	joaquin	wah keen	8 to 8
+off	nietzsche	neechee	9 to 9
+off	kubernetes	koober nettys	10 to 9
+off	mitochondria	my toe kondria	10 to 10
+try	meiosis	my oh sis
+try	eukaryote	eucarryote
+try	cations	cat ions
+try	anions	ann eye ons
+try	gnome	nome
+try	aoife	ee fuh
+try	xiaomi	shao me
+try	figma	fig muh

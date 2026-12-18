@@ -10,10 +10,13 @@ use std::sync::RwLock;
 
 // Flow upgrade areas: one file and one `Settings` field per area, so areas
 // change apart (docs/flow-upgrade/contracts.md).
+pub mod abilities;
 pub mod browser;
 pub mod buddies;
 pub mod device;
+pub mod emergency;
 pub mod ghost;
+pub mod hear;
 pub mod plan;
 pub mod privacy;
 pub mod providers;
@@ -57,12 +60,34 @@ impl Default for HandsFree {
     }
 }
 
+/// The modifier held with the trigger for a voice edit of the selection.
+/// Control is Agent mode unless voice edits are set to it (Step 1:
+/// `flowship_core::bindings::modifier_function`). On Windows, Control
+/// stands for Alt, and Option is not offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CommandModifier {
     Control,
     Option,
     Off,
+}
+
+impl CommandModifier {
+    pub fn voice_edit_key(self) -> flowship_core::bindings::VoiceEditKey {
+        use flowship_core::bindings::VoiceEditKey;
+        match self {
+            CommandModifier::Control => VoiceEditKey::Primary,
+            CommandModifier::Option => VoiceEditKey::Secondary,
+            CommandModifier::Off => VoiceEditKey::Off,
+        }
+    }
+}
+
+/// The voice edit key of a fresh install: fn + Option on a Mac, so fn +
+/// Control is Agent mode. Windows keeps Alt for voice edits until its own
+/// keys are set (Step 10).
+fn default_command_modifier() -> CommandModifier {
+    if cfg!(target_os = "windows") { CommandModifier::Control } else { CommandModifier::Option }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +104,30 @@ pub enum CleanupLevel {
     None,
     Light,
     Medium,
+}
+
+/// Where Prompt Mode's prompt is shaped. Settings shows two choices, On device and Cloud; `Auto` is the value until
+/// the person picks one, and means Cloud when a provider key or Premium is set up, else On device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PromptRefinement {
+    #[default]
+    Auto,
+    /// FlowShip's own rules lay the prompt out on this Mac, at once; nothing leaves it.
+    OnDevice,
+    /// The words of that one dictation go to the provider of the person's key (or Premium), which shapes them
+    /// within about 2.5 s; the rules' prompt is used when it is slower, unreachable, or its answer is refused.
+    Cloud,
+}
+
+impl PromptRefinement {
+    /// True when Prompt Mode's words go to a cloud model, given whether a key or Premium is set up.
+    pub fn cloud(self, provider_ready: bool) -> bool {
+        match self {
+            PromptRefinement::Auto | PromptRefinement::Cloud => provider_ready,
+            PromptRefinement::OnDevice => false,
+        }
+    }
 }
 
 impl CleanupLevel {
@@ -169,6 +218,30 @@ pub enum AgentExecution {
     Watch,
     #[serde(alias = "ninja")]
     Ghost,
+}
+
+/// How fast Flow works on a screen task (`flowship_core::goal::Pace`): Fast
+/// is the speed Flow always had; Deliberate is a pace the person can follow
+/// (a slower cursor, a short look at each new page, one action at a time). A
+/// request can ask for another pace for one task, or say "from now on" to
+/// change this setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentPace {
+    #[default]
+    Fast,
+    Balanced,
+    Deliberate,
+}
+
+impl AgentPace {
+    pub fn id(self) -> &'static str {
+        match self {
+            AgentPace::Fast => "fast",
+            AgentPace::Balanced => "balanced",
+            AgentPace::Deliberate => "deliberate",
+        }
+    }
 }
 
 /// When Agent pauses for the user's OK (`flowship_core::permissions`).
@@ -373,6 +446,8 @@ pub struct Settings {
     pub smart_mode: bool,
     /// Prompt Mode inside Smart mode.
     pub prompt_mode: bool,
+    /// Where Prompt Mode shapes the prompt: on this Mac or with the person's cloud provider.
+    pub prompt_refinement: PromptRefinement,
     pub learn_corrections: bool,
     pub styles: Styles,
     /// "auto" or a BCP 47 locale such as "en-US".
@@ -391,6 +466,8 @@ pub struct Settings {
     pub check_for_updates: bool,
     pub update_channel: UpdateChannel,
     pub agent_execution: AgentExecution,
+    /// Flow's pace on screen tasks (Settings > Flow > Behavior). Fast by default.
+    pub agent_pace: AgentPace,
     pub agent_permission: AgentPermission,
     pub agent_custom_rules: AgentCustomRules,
     /// Folders Agent's file tools may touch (D71). `~` is the home folder.
@@ -404,6 +481,13 @@ pub struct Settings {
     pub mcp_permission: AgentPermission,
     /// Agent says its replies out loud (D68); they are always shown too.
     pub speak_replies: bool,
+    /// While Flow works on a task it keeps listening: what the person says is a
+    /// note to the task, and "stop", "wait" and "go on" act at once
+    /// (`crate::converse`). The speech stays on this Mac. On by default.
+    pub agent_listen_during_tasks: bool,
+    /// Flow says a short word on how a task is going at a few moments (a new
+    /// app, now and then what it is doing). Off by default.
+    pub agent_spoken_progress: bool,
     /// A voice id from `voice_list`.
     pub agent_voice: String,
     /// The chosen voice's pace, 0.8 to 1.6 (1 is its natural pace; 1.2 by default: at 1,
@@ -418,6 +502,11 @@ pub struct Settings {
     /// own model fixing grammar and punctuation); Light from earlier builds moves up once.
     #[serde(default)]
     pub cleanup_v2: bool,
+    /// The keys were looked at since Agent mode became fn + Control (Step 1).
+    /// Settings saved by earlier builds move once: voice edits from Control
+    /// to Option (a Mac), and the old default fn + A for Flow goes.
+    #[serde(default)]
+    pub agent_keys_v1: bool,
     /// What Flow may learn from this Mac (D83).
     pub context: ContextSettings,
     /// Saying the wake word while dictating hands what follows to Flow (D85).
@@ -449,12 +538,18 @@ pub struct Settings {
     pub privacy: privacy::PrivacySettings,
     /// The Chrome extension and MCP setup (ideas 12 and 13).
     pub browser: browser::BrowserSettings,
+    /// Flow hearing the Mac's own sound during a task (the `hear` tool).
+    pub hear: hear::HearSettings,
     /// Updates and the Dev and Stable channels (idea 15).
     pub updates: updates::UpdateSettings,
     /// How each of Flow's voices is tuned (docs/voices.md). A settings file from
     /// before tunings reads `from_before()`, and its one pace goes to every voice.
     #[serde(default = "voices::VoiceSettings::from_before")]
     pub voices: voices::VoiceSettings,
+    /// Flow can draw on the screen and search the web (agent/draw.rs, agent/web.rs). Both on by default.
+    pub abilities: abilities::AbilitySettings,
+    /// The emergency stop's key and count (emergency.rs).
+    pub emergency: emergency::EmergencySettings,
 }
 
 /// The wake word everyone starts with: "Hey" and the assistant's name (D85).
@@ -547,7 +642,7 @@ impl Default for Settings {
         Settings {
             push_key: if windows { PushKey::CtrlWin } else { PushKey::Fn },
             hands_free: HandsFree::default(),
-            command_modifier: CommandModifier::Control,
+            command_modifier: default_command_modifier(),
             sounds: true,
             sound_volume: 0.6,
             bubble: BubbleMode::WhileDictating,
@@ -556,6 +651,7 @@ impl Default for Settings {
             spoken_formatting: true,
             smart_mode: true,
             prompt_mode: true,
+            prompt_refinement: PromptRefinement::Auto,
             learn_corrections: true,
             styles: Styles::default(),
             language: "auto".into(),
@@ -573,6 +669,7 @@ impl Default for Settings {
             check_for_updates: true,
             update_channel: UpdateChannel::Stable,
             agent_execution: AgentExecution::Watch,
+            agent_pace: AgentPace::Fast,
             agent_permission: AgentPermission::Auto,
             agent_custom_rules: AgentCustomRules::default(),
             agent_folders: default_agent_folders(),
@@ -580,10 +677,13 @@ impl Default for Settings {
             mcp_enabled: false,
             mcp_permission: AgentPermission::Auto,
             speak_replies: true,
+            agent_listen_during_tasks: true,
+            agent_spoken_progress: false,
             agent_voice: DEFAULT_VOICE.into(),
             voice_pace: 1.2,
             voice_pace_v2: true,
             cleanup_v2: true,
+            agent_keys_v1: true,
             context: ContextSettings::default(),
             wake_enabled: true,
             wake_word: default_wake_word(),
@@ -597,8 +697,11 @@ impl Default for Settings {
             device: Default::default(),
             privacy: Default::default(),
             browser: Default::default(),
+            hear: Default::default(),
             updates: Default::default(),
             voices: Default::default(),
+            abilities: Default::default(),
+            emergency: Default::default(),
         }
     }
 }
@@ -634,6 +737,14 @@ impl Settings {
             }
             self.cleanup_v2 = true;
         }
+        if !self.agent_keys_v1 {
+            // Control was the voice edit key by default; it is Agent mode now (Step 1).
+            if self.command_modifier == CommandModifier::Control && !cfg!(target_os = "windows") {
+                self.command_modifier = CommandModifier::Option;
+            }
+            self.triggers.bindings = triggers::to_settings(&flowship_core::bindings::without_old_agent_default(&self.triggers.list()));
+            self.agent_keys_v1 = true;
+        }
         if self.agent_voice.trim().is_empty() {
             self.agent_voice = DEFAULT_VOICE.into();
         }
@@ -644,6 +755,7 @@ impl Settings {
         }
         self.agent_folders = self.agent_folders.iter().map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect();
         self.triggers = self.triggers.normalized();
+        self.emergency = self.emergency.normalized(self.push_key);
         self.ghost = self.ghost.normalized();
         self.providers = self.providers.normalized();
         self.buddies = self.buddies.normalized();
@@ -651,6 +763,8 @@ impl Settings {
         self.device = self.device.normalized();
         self.privacy = self.privacy.normalized();
         self.browser = self.browser.normalized();
+        self.abilities = self.abilities.normalized();
+        self.hear = self.hear.normalized();
         self.updates = self.updates.normalized();
         self.voices = self.voices.normalized(self.voice_pace, &crate::voice::voice_ids());
         self.voice_pace = self.voices.tuning(&self.agent_voice).pace;
@@ -829,7 +943,8 @@ mod tests {
         assert_eq!(v["updateChannel"], json!("stable"));
         assert_eq!(v["cleanup"], json!("medium"));
         assert_eq!(v["handsFree"], json!({ "doubleTap": true, "withSpace": true }));
-        assert_eq!(v["commandModifier"], json!("control"));
+        // fn + Control is Agent mode (Step 1); voice edits are fn + Option on a Mac, Alt on Windows.
+        assert_eq!(v["commandModifier"], if cfg!(target_os = "windows") { json!("control") } else { json!("option") });
         assert_eq!(v["soundVolume"], json!(0.6));
         assert_eq!(v["bubble"], json!("while-dictating"));
         assert_eq!(v["styles"], json!({ "personal": "casual", "work": "formal", "email": "formal", "other": "formal" }));
@@ -839,6 +954,7 @@ mod tests {
         assert_eq!(v["theme"], json!("system"));
         assert_eq!(v["checkForUpdates"], json!(true));
         assert_eq!(v["agentExecution"], json!("watch"));
+        assert_eq!(v["agentPace"], json!("fast"));
         assert_eq!(v["agentPermission"], json!("auto"));
         assert_eq!(
             v["agentCustomRules"],
@@ -887,6 +1003,7 @@ mod tests {
             "spokenFormatting",
             "smartMode",
             "promptMode",
+            "promptRefinement",
             "learnCorrections",
             "styles",
             "language",
@@ -899,6 +1016,7 @@ mod tests {
             "checkForUpdates",
             "updateChannel",
             "agentExecution",
+            "agentPace",
             "agentPermission",
             "agentCustomRules",
             "agentFolders",
@@ -906,10 +1024,13 @@ mod tests {
             "mcpEnabled",
             "mcpPermission",
             "speakReplies",
+            "agentListenDuringTasks",
+            "agentSpokenProgress",
             "agentVoice",
             "voicePace",
             "voicePaceV2",
             "cleanupV2",
+            "agentKeysV1",
             "context",
             "wakeEnabled",
             "wakeWord",
@@ -924,8 +1045,11 @@ mod tests {
             "device",
             "privacy",
             "browser",
+            "hear",
             "updates",
             "voices",
+            "abilities",
+            "emergency",
         ];
         let obj = v.as_object().unwrap();
         assert_eq!(obj.len(), fields.len());
@@ -1141,6 +1265,21 @@ mod tests {
     }
 
     #[test]
+    fn lessons_and_web_search_are_on_and_old_settings_keep_them_on() {
+        let base = Settings::default();
+        assert!(base.abilities.lessons && base.abilities.web_search);
+        // Settings saved before the area existed read as both on.
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("abilities");
+        let read = serde_json::from_value::<Settings>(old).unwrap();
+        assert!(read.abilities.lessons && read.abilities.web_search);
+        // One switch off leaves the other as it was.
+        let next = merge_patch(&base, &json!({ "abilities": { "lessons": false } })).unwrap();
+        assert!(!next.abilities.lessons && next.abilities.web_search);
+        assert!(merge_patch(&base, &json!({ "abilities": { "webSearch": "yes" } })).is_err());
+    }
+
+    #[test]
     fn the_remote_model_for_agent_is_off_until_turned_on() {
         let base = Settings::default();
         assert!(!base.agent_remote_model);
@@ -1247,5 +1386,17 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{ "sounds": true }"#).unwrap();
         assert_eq!(old.agent_folders.len(), 3, "settings saved before folders existed get the defaults");
         assert!(old.speak_replies);
+    }
+
+    #[test]
+    fn listening_during_tasks_is_on_and_spoken_progress_off_by_default() {
+        let base = Settings::default();
+        assert!(base.agent_listen_during_tasks && !base.agent_spoken_progress);
+        let old: Settings = serde_json::from_str(r#"{ "sounds": true }"#).unwrap();
+        assert!(old.agent_listen_during_tasks && !old.agent_spoken_progress, "settings saved before these get the defaults");
+        let next = merge_patch(&base, &json!({ "agentListenDuringTasks": false, "agentSpokenProgress": true })).unwrap();
+        assert!(!next.agent_listen_during_tasks && next.agent_spoken_progress);
+        let json = serde_json::to_value(&base).unwrap();
+        assert_eq!((json["agentListenDuringTasks"].clone(), json["agentSpokenProgress"].clone()), (json!(true), json!(false)));
     }
 }

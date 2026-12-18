@@ -38,6 +38,7 @@ const NOT_DOWNLOADS: &[(&str, &str)] = &[
     ("apps/desktop/src-tauri/src/account.rs", "The account's profile photo through FlowShip's service, at most 256 KB, kept in memory only."),
     ("apps/desktop/src-tauri/src/agent/music.rs", "Obvious mode's music recipe asks Apple's public search for the best match: a short answer read in memory, no file."),
     ("apps/site/src/sections/pricing.tsx", "The site asks the cloud service for the account and checkout."),
+    ("apps/desktop/src/bridge/areas/lesson.ts", "The browser preview plays a recorded lesson from its own dev server; the app never calls it."),
     ("apps/desktop/src/bridge/mock.ts", "A sample of code shown in the browser preview's Code mode, not a call."),
     ("scripts/check-extension.mjs", "The extension check searches for the word fetch."),
     ("services/cloud/scripts/snapshot-prices.mjs", "The cloud service reads the model provider's price list."),

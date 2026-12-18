@@ -1,7 +1,20 @@
 //! The Agent overlay: a transparent window over the main screen (route
-//! /overlay) that draws Flow's own pixel cursor and the screen ring. It is
-//! created the first time a run shows it, shown while Flow works, and hidden
-//! after. It never takes focus and never moves the user's real cursor.
+//! /overlay) that draws Flow's own pixel cursor and the screen ring. It
+//! never takes focus and never moves the user's real cursor.
+//!
+//! On a Mac with the notch surface it is made at launch (`prewarm`) and its
+//! page loaded and drawn once, see-through, so Agent mode never waits for a
+//! page to load. It is on screen only while something is drawn on it (a
+//! task, an action's cursor, Flow's drawings, the pointer companion, a test):
+//! a window over the screen, even a see-through one that lets clicks pass,
+//! stops macOS from sending a playing video straight to the display, so
+//! video is composited every frame and stutters (owner, 2026-12-17: "video
+//! performance ... stuttering frames"). Once nothing is drawn it waits for
+//! the page's fades to end (`ORDER_OUT_AFTER`) and leaves the screen; the
+//! page drew its last frame fully transparent, so ordering it in again shows
+//! nothing until the page fades its elements in (Step 4,
+//! components/agent-fade.ts). Elsewhere (Windows until Step 10) it is created
+//! the first time a run shows it, shown while Flow works, and hidden after.
 //!
 //! While Flow works on a task the ring stays up from start to finish (user
 //! request: "ALL while Flow is working, the borders should be there"), in
@@ -9,6 +22,11 @@
 //! with a notch it bends around the notch. Clicks pass through to the apps
 //! below everywhere except over the banner's buttons: the page reports where
 //! those are, and a pointer watcher lets the window take clicks only there.
+//! On a Mac the banner and Ghost mode's indicator are drawn by the notch
+//! surface instead (notch.rs), so nothing here takes clicks there. Flow's
+//! drawings (draw.rs) have small close buttons and a Clear all control: the
+//! window takes clicks only while the pointer is inside one of those
+//! (`takes_clicks`), never becomes key, and never activates FlowShip.
 
 use super::types::{AgentVisual, Mode, Rect};
 use serde::Serialize;
@@ -22,6 +40,12 @@ pub const LABEL: &str = "agent-overlay";
 const PAGE_LOAD: Duration = Duration::from_millis(700);
 /// How often the pointer watcher checks whether the pointer is over a button.
 const POINTER_POLL: Duration = Duration::from_millis(50);
+/// Once nothing is drawn, the window leaves the screen this long after: the
+/// page's exits (the ring, the cursor and the companion, 420 ms at most in
+/// components/agent-fade.ts) have ended, so its last frame is see-through.
+pub const ORDER_OUT_AFTER: Duration = Duration::from_millis(900);
+/// At launch the page loads and draws once on screen, see-through, then leaves.
+const WARM_FOR: Duration = Duration::from_millis(1500);
 
 /// The 'agent-working' event (`AgentWorking` in bridge/types.ts): Flow is
 /// working on a task, from its start to its end, not only during an action.
@@ -56,8 +80,51 @@ pub struct Overlay {
     working: Arc<Mutex<Option<AgentWorking>>>,
     /// The banner's buttons, in screen points, as the page last reported them.
     hits: Arc<Mutex<Vec<Rect>>>,
+    /// The window takes clicks now (the pointer is over one of the above).
+    taking: Arc<AtomicBool>,
     /// The pointer watcher runs while the overlay is shown.
     watching: Arc<AtomicBool>,
+    /// Flow's pointer companion is drawn on this overlay (companion.rs): it stays up for it.
+    companion: AtomicBool,
+    /// A test draws on it (`flowship --fade-test`): it stays up for the test.
+    testing: AtomicBool,
+    /// Bumped by every reason to be on screen, so a pending order-out that is no longer wanted does nothing.
+    generation: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// What keeps the overlay on screen. Pure, so the rule is tested.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wants {
+    pub acting: bool,
+    pub working: bool,
+    pub companion: bool,
+    pub testing: bool,
+}
+
+impl Wants {
+    /// Something is drawn on the overlay: it is on screen.
+    pub fn on_screen(&self) -> bool {
+        self.acting || self.working || self.companion || self.testing
+    }
+}
+
+/// Whether the overlay takes clicks with the pointer at `at` (screen points): only inside a button
+/// (the banner's). Everywhere else clicks pass through.
+pub fn takes_clicks(hits: &[Rect], at: Option<(f64, f64)>) -> bool {
+    let Some((x, y)) = at else { return false };
+    hits.iter().any(|r| x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height)
+}
+
+/// Lets the overlay take clicks or pass them through, when that changes.
+fn set_taking(app: &AppHandle, taking: &AtomicBool, on: bool) {
+    if taking.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    if let Some(window) = app.get_webview_window(LABEL)
+        && let Err(e) = crate::platform::set_overlay_interactive(&window, on)
+    {
+        log::warn!("agent: could not change the overlay's clicks: {e}");
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -83,7 +150,50 @@ pub fn main_screen(app: &AppHandle) -> Rect {
 
 impl Overlay {
     pub fn new(app: AppHandle) -> Overlay {
-        Overlay { app, shown: AtomicBool::new(false), last: Arc::default(), acting: AtomicBool::new(false), working: Arc::default(), hits: Arc::default(), watching: Arc::default() }
+        Overlay {
+            app,
+            shown: AtomicBool::new(false),
+            last: Arc::default(),
+            acting: AtomicBool::new(false),
+            working: Arc::default(),
+            hits: Arc::default(),
+            taking: Arc::default(),
+            watching: Arc::default(),
+            companion: AtomicBool::new(false),
+            testing: AtomicBool::new(false),
+            generation: Arc::default(),
+        }
+    }
+
+    fn wants(&self) -> Wants {
+        Wants { acting: self.acting.load(Ordering::SeqCst), working: self.is_working(), companion: self.companion.load(Ordering::SeqCst), testing: self.testing.load(Ordering::SeqCst) }
+    }
+
+    /// Something is drawn now: the window is on screen (ordered in if it was not), and a pending order-out is dropped.
+    fn bring_up(&self) {
+        // An app holds this Mac in a controlled session: nothing of Flow's goes over it.
+        if !crate::restricted::may_show() {
+            return;
+        }
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if !self.shown.swap(true, Ordering::SeqCst) {
+            self.show();
+        }
+    }
+
+    /// The overlay window is on screen now (`flowship --transition-test`).
+    pub fn on_screen(&self) -> bool {
+        self.shown.load(Ordering::SeqCst)
+    }
+
+    /// A test draws on the overlay (`flowship --fade-test`): it stays on screen until the test lets go.
+    pub fn hold_for_test(&self, on: bool) {
+        self.testing.store(on, Ordering::SeqCst);
+        if on {
+            self.bring_up();
+        } else {
+            self.hide();
+        }
     }
 
     /// Sends the visual to the overlay page and shows or hides the window.
@@ -100,10 +210,8 @@ impl Overlay {
             log::warn!("agent: could not send the overlay update: {e}");
         }
         if visual.active {
-            if !self.shown.swap(true, Ordering::SeqCst) {
-                self.show();
-            }
-        } else if !self.is_working() {
+            self.bring_up();
+        } else {
             self.hide();
         }
     }
@@ -119,9 +227,7 @@ impl Overlay {
         if mode == Mode::Watch {
             crate::escape::set_agent(true);
         }
-        if !self.shown.swap(true, Ordering::SeqCst) {
-            self.show();
-        }
+        self.bring_up();
     }
 
     /// The task ended (finished, failed, or stopped).
@@ -131,11 +237,26 @@ impl Overlay {
             if working.as_ref().is_some_and(|w| w.plan_id.as_deref() == Some(plan_id)) { working.take() } else { None }
         };
         let Some(ended) = ended else { return };
+        // A note box still open on the overlay closes with the task.
+        if crate::escape::note_open() {
+            crate::agent::close_note(&self.app);
+        }
         let _ = self.app.emit("agent-working", &AgentWorking { active: false, since: 0, ..ended });
         if !self.acting.load(Ordering::SeqCst) {
             crate::escape::set_agent(false);
-            self.hide();
         }
+        self.hide();
+    }
+
+    /// Everything on the overlay goes now, whatever put it there (`crate::emergency`, `crate::restricted`).
+    pub fn take_down(&self) {
+        let task = lock(&self.working).as_ref().and_then(|w| w.plan_id.clone());
+        if let Some(plan_id) = task {
+            self.end_work(&plan_id);
+        }
+        let mode = lock(&self.last).as_ref().map(|v| v.mode).unwrap_or_default();
+        self.apply(&AgentVisual::off(mode));
+        crate::escape::set_agent(false);
     }
 
     /// Flow is working on a task right now.
@@ -153,11 +274,72 @@ impl Overlay {
         *lock(&self.hits) = rects.into_iter().filter(|r| r.width > 0.0 && r.height > 0.0).take(8).collect();
     }
 
+    /// The pointer moved (screen points): the window takes clicks only while it is over a button.
+    pub fn pointer_at(&self, at: Option<(f64, f64)>) {
+        let on = self.shown.load(Ordering::SeqCst) && takes_clicks(&lock(&self.hits), at);
+        set_taking(&self.app, &self.taking, on);
+    }
+
+    /// The pointer companion came on screen or went: the overlay shows for it,
+    /// and hides after it unless Flow is working or acting.
+    pub fn set_companion(&self, on: bool) {
+        if self.companion.swap(on, Ordering::SeqCst) == on {
+            return;
+        }
+        if on {
+            self.bring_up();
+        } else {
+            self.hide();
+        }
+    }
+
+    /// On a Mac with the notch surface: makes the overlay at launch and lets its page load and draw once on
+    /// screen, see-through and click-through, then takes it off the screen until something is drawn on it. Agent
+    /// mode then orders a warm window in, whose first frame is already the see-through page (Step 4).
+    pub fn prewarm(&self) {
+        if !cfg!(target_os = "macos") || self.app.get_webview_window(crate::notch::LABEL).is_none() {
+            return;
+        }
+        self.bring_up();
+        self.order_out_later(WARM_FOR);
+        log::info!("agent: the overlay is made and warm; it is on screen only while Flow draws on it");
+    }
+
     fn hide(&self) {
+        if self.wants().on_screen() || !self.shown.load(Ordering::SeqCst) {
+            return;
+        }
+        // On a Mac the page fades its elements out first; elsewhere the window goes at once, as before.
+        if cfg!(target_os = "macos") {
+            self.order_out_later(ORDER_OUT_AFTER);
+        } else {
+            self.order_out(self.generation.load(Ordering::SeqCst));
+        }
+    }
+
+    /// Takes the window off the screen after `after`, unless something is drawn on it by then.
+    fn order_out_later(&self, after: Duration) {
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let app = self.app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(after).await;
+            if let Some(agent) = app.try_state::<crate::agent::AgentState>() {
+                agent.overlay_order_out(generation);
+            }
+        });
+    }
+
+    /// The window leaves the screen, if nothing was drawn on it since `generation` was taken.
+    pub fn order_out(&self, generation: u64) {
+        if self.generation.load(Ordering::SeqCst) != generation || self.wants().on_screen() {
+            return;
+        }
         if !self.shown.swap(false, Ordering::SeqCst) {
             return;
         }
         self.watching.store(false, Ordering::SeqCst);
+        // Off the screen it takes no clicks, and comes back taking none.
+        set_taking(&self.app, &self.taking, false);
         if let Some(window) = self.app.get_webview_window(LABEL)
             && let Err(e) = crate::platform::hide_overlay(&window)
         {
@@ -169,32 +351,24 @@ impl Overlay {
 
     /// While the overlay is up, lets it take clicks only while the pointer is over a button.
     fn watch_pointer(&self) {
+        // With the notch surface nothing on the overlay takes clicks: no need to watch.
+        if self.app.get_webview_window(crate::notch::LABEL).is_some() {
+            return;
+        }
         if self.watching.swap(true, Ordering::SeqCst) {
             return;
         }
         let app = self.app.clone();
         let hits = self.hits.clone();
+        let taking = self.taking.clone();
         let watching = self.watching.clone();
         let spawned = std::thread::Builder::new().name("overlay-pointer".into()).spawn(move || {
-            let mut inside = false;
-            let set = |on: bool| {
-                if let Some(window) = app.get_webview_window(LABEL)
-                    && let Err(e) = crate::platform::set_overlay_interactive(&window, on)
-                {
-                    log::warn!("agent: could not change the overlay's clicks: {e}");
-                }
-            };
             while watching.load(Ordering::SeqCst) {
                 std::thread::sleep(POINTER_POLL);
-                let over = crate::platform::pointer_location().is_some_and(|(x, y)| lock(&hits).iter().any(|r| x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height));
-                if over != inside {
-                    inside = over;
-                    set(over);
-                }
+                let over = takes_clicks(&lock(&hits), crate::platform::pointer_location());
+                set_taking(&app, &taking, over);
             }
-            if inside {
-                set(false);
-            }
+            set_taking(&app, &taking, false);
         });
         if let Err(e) = spawned {
             self.watching.store(false, Ordering::SeqCst);
@@ -229,7 +403,9 @@ impl Overlay {
     }
 
     fn create(&self, screen: Rect) -> tauri::Result<WebviewWindow> {
-        let window = WebviewWindowBuilder::new(&self.app, LABEL, WebviewUrl::App("index.html#/overlay".into()))
+        // On a Mac the banner and Ghost mode's indicator live in the notch (notch.rs); the page is told so.
+        let page = if self.app.get_webview_window(crate::notch::LABEL).is_some() { "index.html#/overlay?surface=notch" } else { "index.html#/overlay" };
+        let window = WebviewWindowBuilder::new(&self.app, LABEL, WebviewUrl::App(page.into()))
             .title(self.app.package_info().name.clone())
             .position(screen.x, screen.y)
             .inner_size(screen.width, screen.height)
@@ -252,6 +428,20 @@ impl Overlay {
         if let Err(e) = crate::platform::make_overlay(&window, false) {
             log::warn!("agent: could not make the overlay click-through: {e}");
         }
+        // A display added, removed or rearranged while the overlay is up: it covers the main display again.
+        let refit = self.app.clone();
+        crate::platform::on_screens_changed(Box::new(move || {
+            let app = refit.clone();
+            tauri::async_runtime::spawn(async move {
+                let Some(window) = app.get_webview_window(LABEL) else { return };
+                if !window.is_visible().unwrap_or(false) {
+                    return;
+                }
+                let screen = main_screen(&app);
+                let _ = window.set_position(LogicalPosition::new(screen.x, screen.y));
+                let _ = window.set_size(LogicalSize::new(screen.width, screen.height));
+            });
+        }));
         // The page cannot hear the first update; send the latest one again once it has loaded.
         let app = self.app.clone();
         let last = self.last.clone();
@@ -278,5 +468,44 @@ fn resend(app: &AppHandle, last: &Mutex<Option<AgentVisual>>, working: &Mutex<Op
     let work = lock(working).clone();
     if let Some(work) = work {
         let _ = app.emit("agent-working", &work);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clicks_reach_the_overlay_only_inside_a_button() {
+        let close = Rect { x: 100.0, y: 100.0, width: 22.0, height: 22.0 };
+        let clear_all = Rect { x: 700.0, y: 900.0, width: 96.0, height: 28.0 };
+        assert!(takes_clicks(&[close, clear_all], Some((111.0, 111.0))), "inside a button");
+        assert!(takes_clicks(&[close, clear_all], Some((750.0, 910.0))), "inside another");
+        assert!(!takes_clicks(&[close, clear_all], Some((99.0, 111.0))), "just outside: the click passes through");
+        assert!(!takes_clicks(&[close, clear_all], Some((400.0, 400.0))), "anywhere else: passes through");
+        assert!(!takes_clicks(&[close], None), "no pointer: passes through");
+        assert!(!takes_clicks(&[], Some((111.0, 111.0))), "the buttons went: nothing takes clicks");
+        // The window gives up clicks when it leaves the screen.
+        let code = include_str!("overlay.rs");
+        assert!(code.split("pub fn order_out(").nth(1).unwrap().split("\n    }\n").next().unwrap().contains("set_taking(&self.app, &self.taking, false)"));
+    }
+
+    #[test]
+    fn the_overlay_is_on_screen_only_while_something_is_drawn_on_it() {
+        assert!(!Wants::default().on_screen(), "idle: off the screen, so video goes straight to the display");
+        for w in [Wants { acting: true, ..Wants::default() }, Wants { working: true, ..Wants::default() }, Wants { companion: true, ..Wants::default() }, Wants { testing: true, ..Wants::default() }] {
+            assert!(w.on_screen(), "{w:?}");
+        }
+    }
+
+    #[test]
+    fn the_overlay_leaves_the_screen_after_its_fades_and_is_never_kept_up_at_idle() {
+        let code = include_str!("overlay.rs").split("#[cfg(test)]").next().unwrap_or_default().to_string();
+        assert!(!code.contains("keep_up"), "nothing keeps the window up while nothing is drawn");
+        // Longer than the longest exit on the page (agent-fade.ts EXIT and the ring's), so its last frame is see-through.
+        assert!(ORDER_OUT_AFTER >= Duration::from_millis(600) && ORDER_OUT_AFTER <= Duration::from_millis(1200));
+        // Every way onto the screen goes through bring_up, which drops a pending order-out.
+        assert_eq!(code.matches("self.show();").count(), 1);
+        assert!(code.split("fn bring_up(").nth(1).unwrap().split("\n    }\n").next().unwrap().contains("self.show();"));
     }
 }

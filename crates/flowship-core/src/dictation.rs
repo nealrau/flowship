@@ -14,6 +14,23 @@ pub const UNDO_WINDOW_MS: u64 = 3000;
 pub const DEFAULT_MAX_MS: u64 = 20 * 60 * 1000;
 pub const WARN_BEFORE_MAX_MS: u64 = 60 * 1000;
 
+use crate::bindings::Function;
+
+/// The machine event that starts a function picked by a chord (idea 1): a
+/// bound second key, or a modifier held with the trigger
+/// (`bindings::modifier_function`). None for dictation, which the trigger
+/// already started. Paste last drops the recording the trigger started (it
+/// was not speech); the app then pastes.
+pub fn chord_event(function: Function) -> Option<Event> {
+    match function {
+        Function::Dictation => None,
+        Function::HandsFree => Some(Event::SpaceWithTrigger),
+        Function::VoiceEdit => Some(Event::CommandWithTrigger),
+        Function::Assistant | Function::Code => Some(Event::AssistantWithTrigger),
+        Function::PasteLast => Some(Event::OtherWithTrigger),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// Hold to talk, release to insert.
@@ -32,8 +49,14 @@ pub enum Event {
     TriggerUp,
     SpaceWithTrigger,
     CommandWithTrigger,
-    /// A chord bound to the assistant, pressed while the trigger is held (idea 1).
+    /// A chord bound to the assistant, pressed while the trigger is held (idea 1):
+    /// fn + Control by default (Agent mode). Also from a hold under way.
     AssistantWithTrigger,
+    /// The wake word ("Hey Flow") was heard in the live words of a dictation:
+    /// the session switches to Agent mode. A hold becomes an Agent recording
+    /// (release ends it); a hands-free dictation stays hands-free (a tap ends
+    /// it) and the app routes its words to Flow. A voice edit is not switched.
+    WakeWord,
     Escape,
     OtherWithTrigger,
     /// The bubble's stop button.
@@ -121,6 +144,16 @@ impl Dictation {
         matches!(self.state, State::Idle | State::Cancelled { .. })
     }
 
+    /// The mode of the recording under way: a press not yet known to be a
+    /// hold counts as `Hold`. None when nothing is recording.
+    pub fn mode(&self) -> Option<Mode> {
+        match self.state {
+            State::Pressed { .. } => Some(Mode::Hold),
+            State::Recording { mode, .. } => Some(mode),
+            _ => None,
+        }
+    }
+
     pub fn handle(&mut self, event: Event, now: u64) -> Vec<Action> {
         use Action::*;
         let mut out = Vec::new();
@@ -190,6 +223,15 @@ impl Dictation {
                 State::Recording { mode: Mode::Assistant, started_at: down_at, trigger_down: true, warned: false }
             }
             (State::Recording { mode: Mode::Hold, started_at, trigger_down, warned }, Event::AssistantWithTrigger) => {
+                out.push(SetMode(Mode::Assistant));
+                State::Recording { mode: Mode::Assistant, started_at, trigger_down, warned }
+            }
+            /* ---------- the wake word in the live words ---------- */
+            (State::Pressed { down_at, .. }, Event::WakeWord) => {
+                out.push(SetMode(Mode::Assistant));
+                State::Recording { mode: Mode::Assistant, started_at: down_at, trigger_down: true, warned: false }
+            }
+            (State::Recording { mode: Mode::Hold, started_at, trigger_down, warned }, Event::WakeWord) => {
                 out.push(SetMode(Mode::Assistant));
                 State::Recording { mode: Mode::Assistant, started_at, trigger_down, warned }
             }
@@ -347,6 +389,115 @@ mod tests {
         let (_, a) = run(&[(Event::TriggerDown, 0), (Event::MicLive, 20), (Event::Tick, 600), (Event::TriggerUp, 1200)]);
         assert_eq!(a.iter().filter(|x| **x == CaptureEscape(true)).count(), 1);
         assert_eq!(a.iter().filter(|x| **x == CaptureEscape(false)).count(), 1);
+    }
+
+    /// Keys as the platform listener reports them, through the same routing
+    /// the app uses: a modifier picks its function (`modifier_function`), the
+    /// function its event (`chord_event`).
+    #[derive(Clone, Copy)]
+    enum K {
+        Fn,
+        FnUp,
+        Control,
+        Option,
+        Mic,
+        Tick,
+        Wake,
+    }
+
+    fn keys(voice_edit: VoiceEditKey, events: &[(K, u64)]) -> (Dictation, Vec<Action>) {
+        let mut d = Dictation::default();
+        let mut all = Vec::new();
+        for &(k, t) in events {
+            let event = match k {
+                K::Fn => Some(Event::TriggerDown),
+                K::FnUp => Some(Event::TriggerUp),
+                K::Control => modifier_function(Modifier::Primary, voice_edit).and_then(chord_event),
+                K::Option => modifier_function(Modifier::Secondary, voice_edit).and_then(chord_event),
+                K::Mic => Some(Event::MicLive),
+                K::Tick => Some(Event::Tick),
+                K::Wake => Some(Event::WakeWord),
+            };
+            if let Some(e) = event {
+                all.extend(d.handle(e, t));
+            }
+        }
+        (d, all)
+    }
+
+    use crate::bindings::{Modifier, VoiceEditKey, modifier_function};
+    const DEFAULT_EDIT: VoiceEditKey = VoiceEditKey::Secondary;
+
+    #[test]
+    fn modes_fn_alone_is_dictation() {
+        let (d, a) = keys(DEFAULT_EDIT, &[(K::Fn, 0), (K::Mic, 60), (K::Tick, 600), (K::FnUp, 2400)]);
+        assert_eq!(a, vec![StartRecording, CaptureEscape(true), StopAndProcess(Mode::Hold), CaptureEscape(false)]);
+        assert!(!a.contains(&SetMode(Mode::Assistant)));
+        assert_eq!(d.mode(), None);
+    }
+
+    #[test]
+    fn modes_fn_and_control_is_agent_mode() {
+        // Control down first: the listener reports the trigger and Control together.
+        let (_, a) = keys(DEFAULT_EDIT, &[(K::Fn, 0), (K::Control, 0), (K::Mic, 60), (K::Tick, 600), (K::FnUp, 2400)]);
+        assert_eq!(a, vec![StartRecording, CaptureEscape(true), SetMode(Mode::Assistant), StopAndProcess(Mode::Assistant), CaptureEscape(false)]);
+        // fn a moment before Control, as fingers land.
+        let (_, a) = keys(DEFAULT_EDIT, &[(K::Fn, 0), (K::Control, 90), (K::Mic, 120), (K::FnUp, 1800)]);
+        assert!(a.contains(&SetMode(Mode::Assistant)) && a.contains(&StopAndProcess(Mode::Assistant)));
+        // A quick fn + Control still asks Flow: the chord says what it is, so it is not a tap.
+        let (_, a) = keys(DEFAULT_EDIT, &[(K::Fn, 0), (K::Control, 50), (K::Mic, 80), (K::FnUp, 300)]);
+        assert!(a.contains(&StopAndProcess(Mode::Assistant)));
+    }
+
+    #[test]
+    fn modes_control_added_mid_hold_switches_the_session_to_agent_mode() {
+        // Long after the stray-key window: a modifier never cancels, it switches.
+        let (d, a) = keys(DEFAULT_EDIT, &[(K::Fn, 0), (K::Mic, 60), (K::Tick, 600), (K::Tick, 2000), (K::Control, 2100)]);
+        assert_eq!(a.last(), Some(&SetMode(Mode::Assistant)));
+        assert_eq!(d.mode(), Some(Mode::Assistant));
+        assert!(!a.iter().any(|x| matches!(x, Cancel { .. })));
+        // Control let go before fn: still Agent mode. fn let go ends it, and Flow gets the request.
+        let mut d = d;
+        let up = d.handle(Event::TriggerUp, 3000);
+        assert_eq!(up, vec![StopAndProcess(Mode::Assistant), CaptureEscape(false)]);
+        // Pressed again later in the same hold: no second switch.
+        let (_, a) = keys(DEFAULT_EDIT, &[(K::Fn, 0), (K::Control, 10), (K::Tick, 600), (K::Control, 900), (K::FnUp, 1200)]);
+        assert_eq!(a.iter().filter(|x| **x == SetMode(Mode::Assistant)).count(), 1);
+    }
+
+    #[test]
+    fn modes_voice_edits_use_option_or_the_key_the_user_chose() {
+        let (_, a) = keys(DEFAULT_EDIT, &[(K::Fn, 0), (K::Option, 40), (K::Mic, 60), (K::FnUp, 1500)]);
+        assert!(a.contains(&StopAndProcess(Mode::Command)));
+        // Voice edits set to Control: Control edits, Option does nothing and the dictation goes on.
+        let (_, a) = keys(VoiceEditKey::Primary, &[(K::Fn, 0), (K::Control, 40), (K::Mic, 60), (K::FnUp, 1500)]);
+        assert!(a.contains(&StopAndProcess(Mode::Command)));
+        let (_, a) = keys(VoiceEditKey::Primary, &[(K::Fn, 0), (K::Mic, 60), (K::Tick, 600), (K::Option, 700), (K::FnUp, 1500)]);
+        assert!(a.contains(&StopAndProcess(Mode::Hold)));
+        // Voice edits off: Control is still Agent mode.
+        let (_, a) = keys(VoiceEditKey::Off, &[(K::Fn, 0), (K::Control, 40), (K::Mic, 60), (K::FnUp, 1500)]);
+        assert!(a.contains(&StopAndProcess(Mode::Assistant)));
+    }
+
+    #[test]
+    fn modes_the_wake_word_switches_a_dictation_to_agent_mode() {
+        let (d, a) = keys(DEFAULT_EDIT, &[(K::Fn, 0), (K::Mic, 60), (K::Tick, 600), (K::Wake, 2200)]);
+        assert_eq!(a.last(), Some(&SetMode(Mode::Assistant)));
+        assert_eq!(d.mode(), Some(Mode::Assistant));
+        // Heard again in later live words: no second switch.
+        let (_, a) = keys(DEFAULT_EDIT, &[(K::Fn, 0), (K::Mic, 60), (K::Tick, 600), (K::Wake, 2200), (K::Wake, 2700), (K::FnUp, 3000)]);
+        assert_eq!(a.iter().filter(|x| **x == SetMode(Mode::Assistant)).count(), 1);
+        assert!(a.contains(&StopAndProcess(Mode::Assistant)));
+        // Hands-free stays hands-free (a tap ends it); the app sends its words to Flow.
+        let (_, a) = keys(DEFAULT_EDIT, &[(K::Fn, 0), (K::FnUp, 150), (K::Fn, 400), (K::FnUp, 480), (K::Mic, 500), (K::Wake, 3000), (K::Fn, 6000)]);
+        assert!(!a.contains(&SetMode(Mode::Assistant)));
+        assert!(a.contains(&StopAndProcess(Mode::HandsFree)));
+        // A voice edit is never switched.
+        let (_, a) = keys(DEFAULT_EDIT, &[(K::Fn, 0), (K::Option, 40), (K::Mic, 60), (K::Wake, 900), (K::FnUp, 1500)]);
+        assert!(a.contains(&StopAndProcess(Mode::Command)));
+        // Nothing recording: the wake word does nothing here (the always-on listener has its own path).
+        let mut idle = Dictation::default();
+        assert!(idle.handle(Event::WakeWord, 10).is_empty());
     }
 
     #[test]

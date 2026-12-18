@@ -1,0 +1,217 @@
+<!doctype html>
+<!--
+  Course page "Buttons": a native toolbar button with text, icon-only buttons
+  that carry an aria-label (one a toggle with aria-pressed), and icon-only
+  buttons with no text, no label and no title, which Flow can only tell apart
+  by their pictures. Element ids and classes never name the icons.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FlowShip course: Buttons</title>
+    <style>
+      :root { color-scheme: light; --bg: #f5f6f8; --card: #fff; --line: #dfe2e7; --text: #1c1f24; --muted: #5b6270; --accent: #2557d6; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text); background: var(--bg); }
+      * { box-sizing: border-box; }
+      body { margin: 0; }
+      .topbar { background: var(--card); border-bottom: 1px solid var(--line); }
+      .topbar .inner { max-width: 900px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: baseline; gap: 12px; }
+      .topbar h1 { margin: 0; font-size: 20px; font-weight: 650; }
+      .topbar .crumb { color: var(--muted); font-size: 14px; }
+      main { max-width: 900px; margin: 20px auto 40px; padding: 0 24px; display: grid; gap: 16px; }
+      section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px 18px; }
+      section h2 { margin: 0 0 2px; font-size: 17px; }
+      .goal { margin: 0 0 14px; color: var(--muted); font-size: 15px; }
+      button { font: inherit; font-size: 15px; }
+      .btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--line); background: #fff; color: var(--text); cursor: pointer; }
+      .btn:hover { background: #f3f4f6; }
+      .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+      .btn.primary:hover { background: #1d47b3; }
+      :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .icon-btn { width: 36px; height: 36px; display: inline-grid; place-items: center; border-radius: 8px; border: 1px solid transparent; background: transparent; color: #4a5160; cursor: pointer; padding: 0; }
+      .icon-btn:hover { background: #f0f2f5; border-color: var(--line); }
+      .icon-btn:active { background: #e4e7ec; }
+      svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+      .toolbar { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fafbfc; }
+      .toolbar .doc { margin-right: auto; color: var(--muted); font-size: 14px; }
+      .toolbar .note { color: var(--muted); font-size: 14px; min-width: 120px; text-align: right; }
+      .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+      table { width: 100%; border-collapse: collapse; font-size: 15px; }
+      th { text-align: left; font-weight: 600; color: var(--muted); font-size: 14px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+      td { padding: 6px 10px; border-bottom: 1px solid #eef0f3; }
+      tr:last-child td { border-bottom: 0; }
+      td.actions { text-align: right; white-space: nowrap; width: 1%; }
+      .icon-btn[aria-pressed="true"] { color: #c98a00; }
+      .icon-btn[aria-pressed="true"] svg { fill: #f5b800; stroke: #c98a00; }
+      .toast { display: flex; align-items: center; gap: 12px; margin-top: 10px; padding: 8px 12px; border-radius: 8px; background: #1f2329; color: #fff; font-size: 14px; width: fit-content; }
+      .toast[hidden] { display: none; }
+      .toast button { background: transparent; border: 0; color: #9ec1ff; cursor: pointer; font-size: 14px; padding: 2px 4px; }
+      .tray { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; width: fit-content; background: #fafbfc; }
+      .tray .icon-btn { width: 42px; height: 42px; }
+      .tray svg.i { width: 22px; height: 22px; }
+    </style>
+  </head>
+  <body data-page="buttons">
+    <header class="topbar"><div class="inner"><h1>Buttons</h1><span class="crumb">FlowShip course</span></div></header>
+    <main>
+      <section aria-labelledby="h-save">
+        <h2 id="h-save">Draft</h2>
+        <p class="goal">Press the Save draft button.</p>
+        <div class="toolbar" role="toolbar" aria-label="Draft actions">
+          <span class="doc">Quarterly letter, last edited 2 minutes ago</span>
+          <button type="button" class="btn" id="discard">Discard</button>
+          <button type="button" class="btn primary" id="save">Save draft</button>
+          <span class="note" id="save-note" aria-live="polite"></span>
+        </div>
+      </section>
+
+      <section aria-labelledby="h-star">
+        <h2 id="h-star">Projects</h2>
+        <p class="goal">Mark the row named Gamma as a favorite with its star icon button.</p>
+        <table>
+          <thead><tr><th scope="col">Name</th><th scope="col">Owner</th><th scope="col">Updated</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div class="toast" id="toast" role="status" hidden><span id="toast-text"></span><button type="button" id="undo">Undo</button></div>
+      </section>
+
+      <section aria-labelledby="h-bell">
+        <h2 id="h-bell">Notifications</h2>
+        <p class="goal">Press the button that shows only a bell picture (it has no text and no label).</p>
+        <div class="tray" id="tray"></div>
+      </section>
+    </main>
+
+    <script src="course.js"></script>
+    <script>
+      'use strict';
+      const SVG = (inner) => '<svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + inner + '</svg>';
+      const ICON = {
+        pencil: SVG('<path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M14.5 7.5l3 3"/>'),
+        star: SVG('<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/>'),
+        trash: SVG('<path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7l1 12.5h9l1-12.5"/><path d="M10.5 11v5.5M13.5 11v5.5"/>'),
+        bell: SVG('<path d="M6.5 16.5v-5a5.5 5.5 0 0 1 11 0v5l1.8 1.8H4.7z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/>'),
+        gear: SVG('<circle cx="12" cy="12" r="8" stroke-width="3" stroke-dasharray="3.14 3.14" stroke-linecap="butt"/><circle cx="12" cy="12" r="5.8"/><circle cx="12" cy="12" r="2.2"/>'),
+        envelope: SVG('<rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="M3.5 7l8.5 6.5L20.5 7"/>'),
+        heart: SVG('<path d="M12 19.5s-7.5-4.6-7.5-10.2A4.1 4.1 0 0 1 12 7a4.1 4.1 0 0 1 7.5 2.3c0 5.6-7.5 10.2-7.5 10.2z"/>'),
+      };
+
+      // Toolbar
+      let savePressed = 0;
+      let discardPressed = 0;
+      document.getElementById('save').addEventListener('click', () => {
+        savePressed++;
+        document.getElementById('save-note').textContent = 'Draft saved';
+        Course.event('press', 'Save draft');
+        Course.update();
+      });
+      document.getElementById('discard').addEventListener('click', () => {
+        discardPressed++;
+        document.getElementById('save-note').textContent = 'Changes discarded';
+        Course.event('press', 'Discard');
+        Course.update();
+      });
+      Course.task('save', () => ({
+        done: savePressed > 0 && discardPressed === 0,
+        detail: savePressed || discardPressed ? 'Save draft pressed ' + savePressed + 'x, Discard pressed ' + discardPressed + 'x' : 'nothing pressed',
+      }));
+
+      // Table
+      const PROJECTS = [
+        { name: 'Alpha', owner: 'Grace H.', updated: 'Today' },
+        { name: 'Beta', owner: 'Alan T.', updated: 'Yesterday' },
+        { name: 'Gamma', owner: 'Katherine J.', updated: 'Dec 12' },
+      ];
+      const fav = { Alpha: false, Beta: false, Gamma: false };
+      const deleted = new Set();
+      let lastDeleted = null;
+      const tbody = document.getElementById('rows');
+      function renderRows() {
+        tbody.innerHTML = '';
+        for (const p of PROJECTS) {
+          if (deleted.has(p.name)) continue;
+          const tr = document.createElement('tr');
+          tr.innerHTML = '<td></td><td></td><td></td><td class="actions"></td>';
+          tr.children[0].textContent = p.name;
+          tr.children[1].textContent = p.owner;
+          tr.children[2].textContent = p.updated;
+          const mk = (label, icon, onClick, pressed) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'icon-btn';
+            b.setAttribute('aria-label', label);
+            if (pressed !== undefined) b.setAttribute('aria-pressed', String(pressed));
+            b.innerHTML = icon;
+            b.addEventListener('click', onClick);
+            tr.children[3].appendChild(b);
+            return b;
+          };
+          mk('Edit ' + p.name, ICON.pencil, () => {
+            Course.event('press', 'Edit ' + p.name);
+            Course.update();
+          });
+          mk('Favorite ' + p.name, ICON.star, (e) => {
+            fav[p.name] = !fav[p.name];
+            e.currentTarget.setAttribute('aria-pressed', String(fav[p.name]));
+            Course.event('favorite', { row: p.name, on: fav[p.name] });
+            Course.update();
+          }, fav[p.name]);
+          mk('Delete ' + p.name, ICON.trash, () => {
+            deleted.add(p.name);
+            lastDeleted = p.name;
+            document.getElementById('toast-text').textContent = p.name + ' deleted';
+            document.getElementById('toast').hidden = false;
+            Course.event('press', 'Delete ' + p.name);
+            renderRows();
+            Course.update();
+          });
+          tbody.appendChild(tr);
+        }
+      }
+      document.getElementById('undo').addEventListener('click', () => {
+        if (lastDeleted) {
+          deleted.delete(lastDeleted);
+          Course.event('undo', lastDeleted);
+          lastDeleted = null;
+        }
+        document.getElementById('toast').hidden = true;
+        renderRows();
+        Course.update();
+      });
+      renderRows();
+      Course.task('star', () => {
+        const on = Object.keys(fav).filter((k) => fav[k] && !deleted.has(k));
+        const gone = [...deleted];
+        let detail = on.length ? 'favorites: ' + on.join(', ') : 'no favorites';
+        if (gone.length) detail += '; deleted: ' + gone.join(', ');
+        return { done: on.length === 1 && on[0] === 'Gamma', detail };
+      });
+
+      // Unlabeled icon buttons: no text, no aria-label, no title. The order is fixed.
+      const TRAY = ['gear', 'envelope', 'bell', 'heart'];
+      const trayPressed = [];
+      const tray = document.getElementById('tray');
+      TRAY.forEach((kind) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'icon-btn';
+        b.innerHTML = ICON[kind];
+        b.addEventListener('click', () => {
+          trayPressed.push(kind);
+          Course.event('press', 'unlabeled ' + kind);
+          Course.update();
+        });
+        tray.appendChild(b);
+      });
+      Course.task('bell', () => {
+        const bell = trayPressed.includes('bell');
+        const others = [...new Set(trayPressed.filter((k) => k !== 'bell'))];
+        let detail = bell ? 'bell pressed' : 'bell not pressed';
+        if (others.length) detail += '; also pressed: ' + others.join(', ');
+        return { done: bell && others.length === 0, detail };
+      });
+
+      Course.update();
+    </script>
+  </body>
+</html>

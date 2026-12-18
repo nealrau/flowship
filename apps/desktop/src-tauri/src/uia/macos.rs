@@ -100,11 +100,18 @@ unsafe extern "C" {
     fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
     fn CGEventKeyboardSetUnicodeString(event: *mut c_void, length: c_ulong, string: *const u16);
     fn CGEventPostToPid(pid: i32, event: *mut c_void);
+    fn CFPreferencesCopyAppValue(key: core_foundation::string::CFStringRef, application: core_foundation::string::CFStringRef) -> CFTypeRef;
+    fn CGEventCreate(source: *mut c_void) -> *mut c_void;
+    fn CGEventCreateMouseEvent(source: *mut c_void, kind: u32, point: Point, button: u32) -> *mut c_void;
+    fn CGEventGetLocation(event: *mut c_void) -> Point;
     fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
     fn CGEventGetIntegerValueField(event: *mut c_void, field: u32) -> i64;
     fn CGEventTapCreate(tap: u32, place: u32, options: u32, events: u64, callback: InputTapCallback, info: *mut c_void) -> *mut c_void;
     fn CGEventTapEnable(tap: *mut c_void, enable: bool);
     fn CGEventTapIsEnabled(tap: *mut c_void) -> bool;
+    fn CGEventPost(tap: u32, event: *mut c_void);
+    fn CGWarpMouseCursorPosition(point: Point) -> i32;
+    fn CGAssociateMouseAndMouseCursorPosition(connected: u32) -> i32;
 }
 
 type InputTapCallback = unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> *mut c_void;
@@ -727,7 +734,9 @@ fn read_info(element: &Ax) -> Result<Option<Info>, ()> {
         (Some(p), Some(s)) => Some([p.x, p.y, s.width, s.height]),
         _ => None,
     };
-    let actions = if may_act(&role) { element.action_names() } else { Vec::new() };
+    // Plain text is not pressed, so its actions are not asked for; a web page's list option is text
+    // with a title of its own (WebKit names options so), and it is pressed to choose it.
+    let actions = if may_act(&role) || (role == "AXStaticText" && !text(2).trim().is_empty()) { element.action_names() } else { Vec::new() };
     let value_settable = may_take_value(&role) && !secure && element.settable("AXValue");
     Ok(Some(Info {
         subrole,
@@ -1028,20 +1037,39 @@ impl Platform for Mac {
     }
 
     fn pick(&self, h: &Ax, title: &str) -> Result<(), UiaError> {
-        self.perform(h, "AXPress")?;
-        std::thread::sleep(Duration::from_millis(200));
-        let menu = h.elements("AXChildren", 8).into_iter().find(|c| c.string("AXRole").as_deref() == Some("AXMenu"));
-        let Some(menu) = menu else {
-            return Err(UiaError::NotPossible("That pop-up button did not open a menu.".into()));
+        let open_menu = || h.elements("AXChildren", 8).into_iter().find(|c| c.string("AXRole").as_deref() == Some("AXMenu"));
+        // The menu opens inside the pop-up (or menu button), in an app in the background too.
+        let menu = match open_menu() {
+            Some(menu) => menu,
+            None => {
+                let opener = if h.action_names().iter().any(|a| a == "AXPress") { "AXPress" } else { "AXShowMenu" };
+                self.perform(h, opener)?;
+                let started = Instant::now();
+                loop {
+                    if let Some(menu) = open_menu() {
+                        break menu;
+                    }
+                    if started.elapsed() >= Duration::from_millis(1_500) {
+                        return Err(UiaError::NotPossible("That pop-up did not open a menu Flow can read. Read the screen to see what it shows.".into()));
+                    }
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+            }
         };
         let items = menu.elements("AXChildren", 500);
-        let titles: Vec<String> = items.iter().filter_map(|i| i.string("AXTitle")).filter(|t| !t.is_empty()).collect();
-        if let Some(item) = items.iter().find(|i| i.string("AXTitle").is_some_and(|t| menu_title_matches(title, &t))) {
-            return self.perform(item, "AXPress");
+        // Separators have no title: they keep their place, and nothing matches them.
+        let titles: Vec<String> = items.iter().map(|i| i.string("AXTitle").unwrap_or_default()).collect();
+        if let Some(i) = super::typing::pick_option(&titles, title) {
+            self.perform(&items[i], "AXPress")?;
+            // Wait for the menu to close, so a reading right after shows the choice.
+            let started = Instant::now();
+            while open_menu().is_some() && started.elapsed() < Duration::from_millis(600) {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            return Ok(());
         }
         menu.perform("AXCancel");
-        let shown: Vec<String> = titles.into_iter().take(12).collect();
-        Err(UiaError::NotFound(format!("That pop-up has no item \"{title}\". Its items include: {}.", shown.join(", "))))
+        Err(UiaError::NotFound(format!("That pop-up has no item \"{title}\". Its items include: {}.", super::typing::some_options(&titles, 20))))
     }
 
     fn focus(&self, h: &Ax) -> Result<(), UiaError> {
@@ -1092,6 +1120,11 @@ impl Platform for Mac {
             if ctx.secure {
                 return Err(UiaError::Refused("That field is a password field, so Flow will not type into it.".into()));
             }
+            if ctx.editable && typed_by_hand(text) {
+                // Typed as a person types it, key by key, where the user watches.
+                type_keys(app.pid, text, stopped)?;
+                return Ok("keys");
+            }
             if ctx.editable {
                 // Flow's own typing: the user's clipboard always comes back, and
                 // the text is never left on it when the paste cannot be done.
@@ -1110,17 +1143,27 @@ impl Platform for Mac {
         // reaches their scripts, so math editors and checked answer boxes stay
         // empty), so text in a web page is typed first.
         let web = in_web_page(target);
+        if super::typing::has_moves(text) {
+            // Math for an editor: only real keys build it, and its text never reads back as typed.
+            type_keys(app.pid, text, stopped)?;
+            return Ok("keys");
+        }
         if !web && target.set("AXSelectedText", &CFString::new(text).as_CFType()) == kAXErrorSuccess {
             return Ok("accessibility");
         }
         let before = target.string("AXValue");
-        let units: Vec<u16> = text.encode_utf16().collect();
-        for chunk in units.chunks(KEYSTROKE_UNITS) {
-            if stopped() {
-                return Err(UiaError::Stopped);
+        if typed_by_hand(text) {
+            // One key per character, as a page expects from a person.
+            type_keys(app.pid, text, stopped)?;
+        } else {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            for chunk in units.chunks(KEYSTROKE_UNITS) {
+                if stopped() {
+                    return Err(UiaError::Stopped);
+                }
+                post_unicode(app.pid, chunk)?;
+                std::thread::sleep(Duration::from_millis(8));
             }
-            post_unicode(app.pid, chunk)?;
-            std::thread::sleep(Duration::from_millis(8));
         }
         if !web || front {
             return Ok("keys");
@@ -1219,6 +1262,14 @@ impl Platform for Mac {
         Some(format!("{}+{}", keys.join("+"), key.trim().to_lowercase()).trim_start_matches('+').to_string())
     }
 
+    fn in_web(&self, element: &Ax) -> bool {
+        in_web_page(element)
+    }
+
+    fn type_keys(&self, pid: i32, text: &str, stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
+        type_keys(pid, text, stopped)
+    }
+
     fn parent(&self, element: &Ax) -> Option<Ax> {
         element.element("AXParent")
     }
@@ -1306,6 +1357,345 @@ impl Platform for Mac {
             return false;
         }
         Ax::owned(raw).and_then(|e| e.pid()) == Some(pid)
+    }
+
+    fn element_at(&self, x: f64, y: f64, pid: Option<i32>) -> Option<(Ax, Info, AppRef)> {
+        // A FlowShip window over the spot would answer the hit test in this process (D89), and Flow never acts there.
+        if flowship_at(x, y) {
+            return None;
+        }
+        let root = match pid {
+            Some(pid) => Ax::application(pid)?,
+            None => Ax::system()?,
+        };
+        let mut raw: AXUIElementRef = ptr::null_mut();
+        // SAFETY: live element, valid out pointer; the result is +1.
+        let err = unsafe { AXUIElementCopyElementAtPosition(root.0, x as f32, y as f32, &mut raw) };
+        if err != kAXErrorSuccess {
+            return None;
+        }
+        let element = Ax::owned(raw)?;
+        let owner = element.pid()?;
+        let info = self.read(&element)?;
+        let app = self.find_app(&format!("pid:{owner}")).ok()?;
+        Some((element, info, app))
+    }
+
+    fn pointer(&self, event: &super::pointer::PointerEvent, pid: Option<i32>) -> Result<(), UiaError> {
+        post_pointer(event, pid)
+    }
+
+    fn web_pointer(&self, app: &AppRef, area: Option<super::Frame>, events: &[super::pointer::PointerEvent]) -> Result<super::PageResult, UiaError> {
+        if !super::pointer::is_safari(app) {
+            return Err(UiaError::NotPossible(format!("Flow runs a page's own script only in Safari, not in {}.", app.name)));
+        }
+        let script = super::pointer::page_script(events, area);
+        let tell = format!("tell application id \"{}\" to do JavaScript (item 1 of argv) in current tab of front window", app.bundle_id);
+        let (status, out, err) = run_osascript(&["-e", "on run argv", "-e", &tell, "-e", "end run", &script], Duration::from_secs(6))?;
+        if let Some(result) = page_answer(status, &out, &err) {
+            return result;
+        }
+        Err(UiaError::Failed(format!("Safari did not run the page's script ({}).", err.lines().next().unwrap_or("no answer").trim())))
+    }
+
+    fn real_pointer(&self, events: &[super::pointer::PointerEvent], stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
+        use super::pointer::{Button, PointerEvent};
+        let saved = self.pointer_location().ok_or_else(|| UiaError::NotPossible("Flow cannot tell where your pointer is.".into()))?;
+        let mut expect = saved;
+        let mut outcome = Ok(());
+        for event in events {
+            if stopped() {
+                outcome = Err(UiaError::Stopped);
+                break;
+            }
+            // The person's hand on the pointer: it is not where Flow left it.
+            if let Some(now) = self.pointer_location()
+                && ((now.0 - expect.0).powi(2) + (now.1 - expect.1).powi(2)).sqrt() > 2.0
+            {
+                outcome = Err(UiaError::interrupted("You moved your pointer while Flow used it for a moment, so Flow let go and left it with you.".to_string()));
+                break;
+            }
+            match *event {
+                PointerEvent::Move { at } => warp(at),
+                PointerEvent::Down { button, .. } => {
+                    // Noted first: whoever lets go finds it, whatever happens here after.
+                    REAL_DOWN.store(
+                        match button {
+                            Button::Left => 1,
+                            Button::Right => 2,
+                            Button::Middle => 3,
+                        },
+                        Ordering::SeqCst,
+                    );
+                    post_pointer_hid(event)?;
+                }
+                PointerEvent::Up { .. } => {
+                    // Already let go by the emergency stop: not twice.
+                    if REAL_DOWN.swap(0, Ordering::SeqCst) != 0 {
+                        post_pointer_hid(event)?;
+                    }
+                }
+                PointerEvent::Dragged { .. } | PointerEvent::Scroll { .. } => post_pointer_hid(event)?,
+            }
+            if let PointerEvent::Move { at } | PointerEvent::Down { at, .. } | PointerEvent::Up { at, .. } | PointerEvent::Dragged { at, .. } = *event {
+                expect = at;
+            }
+            std::thread::sleep(event.brief_pause());
+        }
+        // Never leave a button down.
+        release_real_button(expect);
+        // The pointer goes back to where the person left it, unless they took it.
+        if !matches!(outcome, Err(UiaError::Interrupted(..))) {
+            warp(saved);
+        }
+        outcome
+    }
+
+    fn pointer_still(&self) -> Option<Duration> {
+        // Hardware state: moves and drags of the person's pointer (a warp makes no event).
+        // SAFETY: plain queries with constant arguments.
+        let since = |kind: u32| unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, kind) };
+        let seconds = [MOUSE_MOVED, LEFT_DRAGGED, 7, 27].iter().map(|k| since(*k)).filter(|v| v.is_finite() && *v >= 0.0).fold(f64::INFINITY, f64::min);
+        seconds.is_finite().then(|| Duration::from_secs_f64(seconds))
+    }
+
+    fn hold_modifiers(&self, flags: u64) {
+        HELD_MODIFIERS.store(flags, Ordering::SeqCst);
+    }
+
+    fn select(&self, row: &Ax) -> Result<(), UiaError> {
+        // The row's own selected state, where the app lets it be set.
+        if row.settable("AXSelected") && row.set("AXSelected", &CFBoolean::true_value().as_CFType()) == kAXErrorSuccess {
+            return Ok(());
+        }
+        // Else its table, outline or list: its selected rows become this one.
+        let mut current = row.element("AXParent");
+        for _ in 0..4 {
+            let Some(container) = current else { break };
+            if matches!(container.string("AXRole").as_deref(), Some("AXTable" | "AXOutline" | "AXList" | "AXBrowser")) && container.settable("AXSelectedRows") {
+                // SAFETY: one live AXUIElement, retained by the array (kCFTypeArrayCallBacks) and released with it.
+                let rows: CFArray<CFType> = unsafe {
+                    let values = [row.0 as *const c_void];
+                    let array = core_foundation::array::CFArrayCreate(ptr::null(), values.as_ptr(), 1, &core_foundation::array::kCFTypeArrayCallBacks);
+                    CFArray::wrap_under_create_rule(array)
+                };
+                return match container.set("AXSelectedRows", &rows.as_CFType()) {
+                    e if e == kAXErrorSuccess => Ok(()),
+                    e => Err(ax_error(e, "select that row")),
+                };
+            }
+            current = container.element("AXParent");
+        }
+        Err(UiaError::NotPossible("That row cannot be selected through Accessibility.".into()))
+    }
+
+    fn reduce_motion(&self) -> bool {
+        // The Accessibility setting "Reduce motion", as System Settings keeps it.
+        let key = CFString::new("reduceMotion");
+        let domain = CFString::new("com.apple.universalaccess");
+        // SAFETY: both strings live for the call; the result is +1 and released once.
+        unsafe {
+            let value = CFPreferencesCopyAppValue(key.as_concrete_TypeRef(), domain.as_concrete_TypeRef());
+            if value.is_null() {
+                return false;
+            }
+            let on = core_foundation::base::CFGetTypeID(value) == core_foundation::boolean::CFBooleanGetTypeID() && value == core_foundation::boolean::kCFBooleanTrue as CFTypeRef;
+            CFRelease(value);
+            on
+        }
+    }
+
+    fn pointer_location(&self) -> Option<(f64, f64)> {
+        // SAFETY: a null source makes an event that only carries the current location; released once.
+        unsafe {
+            let event = CGEventCreate(ptr::null_mut());
+            if event.is_null() {
+                return None;
+            }
+            let at = CGEventGetLocation(event);
+            CFRelease(event as CFTypeRef);
+            Some((at.x, at.y))
+        }
+    }
+}
+
+/// CGEventType values for the pointer.
+const MOUSE_MOVED: u32 = 5;
+const LEFT_DOWN: u32 = 1;
+const LEFT_UP: u32 = 2;
+const RIGHT_DOWN: u32 = 3;
+const RIGHT_UP: u32 = 4;
+const LEFT_DRAGGED: u32 = 6;
+const OTHER_DOWN: u32 = 25;
+const OTHER_UP: u32 = 26;
+/// `kCGMouseEventClickState`: 1 for a click, 2 for the second click of a double click.
+const FIELD_CLICK_STATE: u32 = 1;
+/// Modifier flags Flow's next pointer events carry (`Platform::hold_modifiers`): a shift-click or a
+/// command-click in the app, with nothing pressed on the person's keyboard.
+static HELD_MODIFIERS: AtomicU64 = AtomicU64::new(0);
+
+/// Posts one pointer event to app `pid` only, tagged as FlowShip's own. Flow acts with its own cursor:
+/// nothing goes in at the HID level, so the person's pointer never moves.
+fn post_pointer(event: &super::pointer::PointerEvent, pid: Option<i32>) -> Result<(), UiaError> {
+    let Some(pid) = pid else {
+        return Err(UiaError::NotPossible("Flow acts with its own cursor and never moves your pointer.".into()));
+    };
+    let made = make_pointer_event(event)?;
+    // SAFETY: a live event, posted and released once.
+    unsafe {
+        CGEventPostToPid(pid, made);
+        CFRelease(made as CFTypeRef);
+    }
+    Ok(())
+}
+
+/// The button of the real pointer Flow holds down now: 0 none, 1 left, 2 right, 3 middle.
+static REAL_DOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Lets go of the real pointer's button, when Flow holds one. Once, whoever asks first.
+fn release_real_button(at: (f64, f64)) {
+    use super::pointer::{Button, PointerEvent};
+    let button = match REAL_DOWN.swap(0, Ordering::SeqCst) {
+        1 => Button::Left,
+        2 => Button::Right,
+        3 => Button::Middle,
+        _ => return,
+    };
+    let _ = post_pointer_hid(&PointerEvent::Up { at, button, count: 1 });
+}
+
+/// See `super::let_go_of_input`.
+pub(crate) fn let_go_of_input() {
+    HELD_MODIFIERS.store(0, Ordering::SeqCst);
+    if REAL_DOWN.load(Ordering::SeqCst) != 0 {
+        release_real_button(crate::platform::pointer_location().unwrap_or((0.0, 0.0)));
+    }
+}
+
+/// `kCGHIDEventTap`: where the system's own pointer events enter.
+const HID_TAP: u32 = 0;
+
+/// Posts one pointer event at the system's input level, tagged as FlowShip's own (`real_pointer` only).
+fn post_pointer_hid(event: &super::pointer::PointerEvent) -> Result<(), UiaError> {
+    let made = make_pointer_event(event)?;
+    // SAFETY: a live event, posted and released once.
+    unsafe {
+        CGEventPost(HID_TAP, made);
+        CFRelease(made as CFTypeRef);
+    }
+    Ok(())
+}
+
+/// Moves the real pointer to `at` without an event, and lets the person's hand move it at once after
+/// (no quarter second of suppressed input).
+fn warp(at: (f64, f64)) {
+    // SAFETY: plain calls with a point and a flag.
+    unsafe {
+        CGWarpMouseCursorPosition(Point { x: at.0, y: at.1 });
+        CGAssociateMouseAndMouseCursorPosition(1);
+    }
+}
+
+/// Runs osascript with `args`, giving up after `limit`: (succeeded, stdout, stderr).
+fn run_osascript(args: &[&str], limit: Duration) -> Result<(bool, String, String), UiaError> {
+    use std::io::Read as _;
+    let mut child = flowship_mcp::process::command("/usr/bin/osascript")
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| UiaError::Failed(format!("Flow could not ask Safari: {e}")))?;
+    let began = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if began.elapsed() < limit => std::thread::sleep(Duration::from_millis(15)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(UiaError::Failed("Safari did not answer in time.".into()));
+            }
+        }
+    };
+    let (mut out, mut err) = (String::new(), String::new());
+    if let Some(mut o) = child.stdout.take() {
+        let _ = o.read_to_string(&mut out);
+    }
+    if let Some(mut e) = child.stderr.take() {
+        let _ = e.read_to_string(&mut err);
+    }
+    Ok((status.success(), out, err))
+}
+
+/// What Safari's answer to the page script says, when it says anything Flow knows.
+pub(crate) fn page_answer(ok: bool, out: &str, err: &str) -> Option<Result<super::PageResult, UiaError>> {
+    if err.contains("Allow JavaScript from Apple Events") {
+        return Some(Ok(super::PageResult::ScriptsOff));
+    }
+    if err.contains("-1743") || err.contains("Not authorized to send Apple events") {
+        return Some(Err(UiaError::NotPossible("FlowShip may not control Safari yet: allow it in System Settings, Privacy & Security, Automation".into())));
+    }
+    if !ok {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(out.trim()).ok()?;
+    let changed = v.get("changed")?.as_bool()?;
+    Some(Ok(if changed { super::PageResult::Changed } else { super::PageResult::Unchanged }))
+}
+
+/// One pointer event, tagged as FlowShip's own, with the modifiers Flow holds; the caller posts and releases it.
+fn make_pointer_event(event: &super::pointer::PointerEvent) -> Result<*mut c_void, UiaError> {
+    use super::pointer::{Button, PointerEvent};
+    let button_code = |b: Button| match b {
+        Button::Left => 0u32,
+        Button::Right => 1,
+        Button::Middle => 2,
+    };
+    // SAFETY: each created object is checked for null, used, and released once.
+    unsafe {
+        let source = CGEventSourceCreate(0);
+        let made = match *event {
+            PointerEvent::Move { at } => CGEventCreateMouseEvent(source, MOUSE_MOVED, Point { x: at.0, y: at.1 }, 0),
+            PointerEvent::Down { at, button, .. } => {
+                let kind = match button {
+                    Button::Left => LEFT_DOWN,
+                    Button::Right => RIGHT_DOWN,
+                    Button::Middle => OTHER_DOWN,
+                };
+                CGEventCreateMouseEvent(source, kind, Point { x: at.0, y: at.1 }, button_code(button))
+            }
+            PointerEvent::Up { at, button, .. } => {
+                let kind = match button {
+                    Button::Left => LEFT_UP,
+                    Button::Right => RIGHT_UP,
+                    Button::Middle => OTHER_UP,
+                };
+                CGEventCreateMouseEvent(source, kind, Point { x: at.0, y: at.1 }, button_code(button))
+            }
+            PointerEvent::Dragged { at, button } => CGEventCreateMouseEvent(source, LEFT_DRAGGED, Point { x: at.0, y: at.1 }, button_code(button)),
+            PointerEvent::Scroll { at, dx, dy } => {
+                let e = CGEventCreateScrollWheelEvent2(source, 1, 2, dy, dx, 0);
+                if !e.is_null() {
+                    CGEventSetLocation(e, Point { x: at.0, y: at.1 });
+                }
+                e
+            }
+        };
+        if !source.is_null() {
+            CFRelease(source as CFTypeRef);
+        }
+        if made.is_null() {
+            return Err(UiaError::Failed("Flow could not make a pointer event.".into()));
+        }
+        if let PointerEvent::Down { count, .. } | PointerEvent::Up { count, .. } = *event {
+            CGEventSetIntegerValueField(made, FIELD_CLICK_STATE, i64::from(count));
+        }
+        let held = HELD_MODIFIERS.load(Ordering::SeqCst);
+        if held != 0 {
+            CGEventSetFlags(made, held);
+        }
+        CGEventSetIntegerValueField(made, FIELD_SOURCE_USER_DATA, SYNTHETIC_EVENT_TAG);
+        Ok(made)
     }
 }
 
@@ -1401,6 +1791,64 @@ fn post_key(pid: i32, code: u16, flags: u64) -> Result<(), UiaError> {
                 return Err(UiaError::Failed("Flow could not make a key event.".into()));
             }
             CGEventSetFlags(event, flags);
+            CGEventSetIntegerValueField(event, FIELD_SOURCE_USER_DATA, SYNTHETIC_EVENT_TAG);
+            CGEventPostToPid(pid, event);
+            CFRelease(event as CFTypeRef);
+        }
+        if !source.is_null() {
+            CFRelease(source as CFTypeRef);
+        }
+    }
+    Ok(())
+}
+
+/// Text Flow types key by key like a person (`typing::key_by_key`): math for
+/// an editor always; other text when it is short and on one line. Longer text
+/// is pasted or inserted at once (Agent speed).
+fn typed_by_hand(text: &str) -> bool {
+    super::typing::key_by_key(text)
+}
+
+/// Types `text` one key at a time, as a person does: each character is the key
+/// a person presses for it (with Shift where they hold it) carrying the
+/// character itself, with the waits of the pace set now (`typing::pauses`). Pages see
+/// real keys, so a math editor turns "/" into a fraction and "^" into an
+/// exponent. `typing::MOVE_RIGHT` presses the Right arrow.
+fn type_keys(pid: i32, text: &str, stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
+    let pauses = super::typing::pauses(text);
+    for (c, pause) in text.chars().zip(pauses) {
+        if stopped() {
+            return Err(UiaError::Stopped);
+        }
+        if c == super::typing::MOVE_RIGHT {
+            post_key(pid, 124, 0)?;
+        } else {
+            post_char(pid, c)?;
+        }
+        std::thread::sleep(Duration::from_millis(u64::from(pause)));
+    }
+    Ok(())
+}
+
+/// One character as one key press: the key a person presses for it, carrying the character.
+fn post_char(pid: i32, c: char) -> Result<(), UiaError> {
+    let chord = super::keys::typed_key(c);
+    let mut units = [0u16; 2];
+    let units = c.encode_utf16(&mut units);
+    // SAFETY: each created object is checked for null, used, and released once;
+    // `units` outlives the call that copies it.
+    unsafe {
+        let source = CGEventSourceCreate(0);
+        for down in [true, false] {
+            let event = CGEventCreateKeyboardEvent(source, chord.map_or(0, |k| k.code), down);
+            if event.is_null() {
+                if !source.is_null() {
+                    CFRelease(source as CFTypeRef);
+                }
+                return Err(UiaError::Failed("Flow could not make a key event.".into()));
+            }
+            CGEventSetFlags(event, chord.map_or(0, |k| k.flags));
+            CGEventKeyboardSetUnicodeString(event, units.len() as c_ulong, units.as_ptr());
             CGEventSetIntegerValueField(event, FIELD_SOURCE_USER_DATA, SYNTHETIC_EVENT_TAG);
             CGEventPostToPid(pid, event);
             CFRelease(event as CFTypeRef);
@@ -1549,6 +1997,17 @@ mod tests {
             watch_event(&stamps, event_type, event, |_| 0, || 9_999, || {});
         }
         assert_eq!(times(&stamps), (1_500, 2_002));
+    }
+
+    #[test]
+    fn canvas_safaris_answers_to_the_page_script() {
+        let off = "execution error: Safari got an error: You must enable 'Allow JavaScript from Apple Events' in the Developer section of Safari Settings to use 'do JavaScript'. (8)";
+        assert_eq!(page_answer(false, "", off), Some(Ok(super::super::PageResult::ScriptsOff)));
+        assert!(matches!(page_answer(false, "", "Not authorized to send Apple events to Safari. (-1743)"), Some(Err(UiaError::NotPossible(_)))));
+        assert_eq!(page_answer(true, "{\"changed\":true}\n", ""), Some(Ok(super::super::PageResult::Changed)));
+        assert_eq!(page_answer(true, "{\"changed\":false}", ""), Some(Ok(super::super::PageResult::Unchanged)));
+        assert_eq!(page_answer(false, "", "some other error"), None);
+        assert_eq!(page_answer(true, "missing value", ""), None);
     }
 
     #[test]

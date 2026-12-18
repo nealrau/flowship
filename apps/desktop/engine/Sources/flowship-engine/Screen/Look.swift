@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 import ScreenCaptureKit
@@ -30,6 +31,13 @@ enum ScreenLook {
         let region = try rect(p, "region")
         let ocr = try p.bool("ocr", default: true)
         let maxEdge = max(64, try p.int("maxEdge", default: 1568))
+        // For Flow's locate: the text read carefully (small numbers on a graph's axes), and the
+        // picture as raw grey pixels Rust measures (staff lines, axes, keys).
+        let accurate = try p.optionalString("ocrLevel") == "accurate"
+        let gray = try p.bool("gray", default: false)
+        let grayMaxEdge = max(64, min(2400, try p.int("grayMaxEdge", default: 1600)))
+        // For Flow's zoom: a grid labelled in the window picture's pixels, so a point can be read off.
+        let grid = try gridParams(p)
         let started = Date()
 
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -67,9 +75,16 @@ enum ScreenLook {
             "frame": .array([.rounded(area.minX, places: 1), .rounded(area.minY, places: 1), .rounded(area.width, places: 1), .rounded(area.height, places: 1)]),
         ]
         if ocr {
-            out["ocr"] = .array(try recognize(image, in: area))
+            out["ocr"] = .array(try recognize(image, in: area, accurate: accurate))
         }
-        let (data, width, height) = try encode(image, maxEdge: maxEdge)
+        if gray {
+            out["gray"] = try grey(image, maxEdge: grayMaxEdge)
+        }
+        var shown = image
+        if let grid, let drawn = drawGrid(on: image, area: area, grid: grid) {
+            shown = drawn
+        }
+        let (data, width, height) = try encode(shown, maxEdge: maxEdge)
         out["image"] = [
             "mime_type": .string("image/jpeg"),
             "width": .int(width),
@@ -106,10 +121,14 @@ enum ScreenLook {
 
     /// Text with boxes in screen points. Vision's boxes are normalized with a
     /// bottom-left origin and approximate.
-    static func recognize(_ image: CGImage, in area: CGRect) throws -> [JSON] {
+    static func recognize(_ image: CGImage, in area: CGRect, accurate: Bool = false) throws -> [JSON] {
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .fast
+        request.recognitionLevel = accurate ? .accurate : .fast
         request.usesLanguageCorrection = false
+        if accurate {
+            // Axis numbers are small: read text down to a few pixels tall.
+            request.minimumTextHeight = 0.005
+        }
         try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
         return (request.results ?? []).compactMap { observation -> JSON? in
             guard let best = observation.topCandidates(1).first else { return nil }
@@ -122,6 +141,95 @@ enum ScreenLook {
                 "confidence": .rounded(Double(best.confidence), places: 2),
             ]
         }
+    }
+
+    /// A grid for zoom: lines every `step` pixels of the window picture, where picture pixel v is
+    /// screen point `origin + v / scale` (the window picture's own mapping, from Rust).
+    struct Grid {
+        var step: Double
+        var scale: Double
+        var origin: CGPoint
+    }
+
+    static func gridParams(_ p: Params) throws -> Grid? {
+        guard let value = p.values["grid"], case .object(let g) = value else { return nil }
+        guard let step = g["step"]?.doubleValue, let scale = g["scale"]?.doubleValue, step > 0, scale > 0,
+              case .array(let o)? = g["origin"], o.count == 2, let ox = o[0].doubleValue, let oy = o[1].doubleValue
+        else {
+            throw EngineError.invalidParams("grid needs step, scale and origin [x, y].")
+        }
+        return Grid(step: step, scale: scale, origin: CGPoint(x: ox, y: oy))
+    }
+
+    /// The capture with the grid drawn over it: thin lines, each labelled with its picture pixel.
+    static func drawGrid(on image: CGImage, area: CGRect, grid: Grid) -> CGImage? {
+        let (w, h) = (image.width, image.height)
+        guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            return nil
+        }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let perPoint = Double(w) / Double(area.width)
+        // Picture pixel v to image pixel, on each axis (image y runs down; the context's runs up).
+        let toX = { (v: Double) in (grid.origin.x + v / grid.scale - area.minX) * perPoint }
+        let toY = { (v: Double) in (grid.origin.y + v / grid.scale - area.minY) * perPoint }
+        let first = { (minPoint: Double, origin: Double) in ((minPoint - origin) * grid.scale / grid.step).rounded(.down) * grid.step }
+        let fontSize = max(10, min(28, 11 * perPoint))
+        let font = CTFontCreateWithName("Menlo" as CFString, fontSize, nil)
+        let line = CGColor(red: 1, green: 0, blue: 0.55, alpha: 0.55)
+        let label = CGColor(red: 0.75, green: 0, blue: 0.4, alpha: 1)
+        let back = CGColor(red: 1, green: 1, blue: 1, alpha: 0.8)
+        context.setLineWidth(max(1, perPoint * 0.5))
+        func text(_ s: String, x: Double, y: Double) {
+            let attributed = CFAttributedStringCreate(nil, s as CFString, [kCTFontAttributeName: font, kCTForegroundColorAttributeName: label] as CFDictionary)!
+            let ctLine = CTLineCreateWithAttributedString(attributed)
+            let bounds = CTLineGetImageBounds(ctLine, context)
+            let px = min(max(1, x), Double(w) - Double(bounds.width) - 2)
+            let py = min(max(2, Double(h) - y - Double(bounds.height) - 2), Double(h) - Double(bounds.height) - 2)
+            context.setFillColor(back)
+            context.fill(CGRect(x: px - 1, y: py - 2, width: Double(bounds.width) + 3, height: Double(bounds.height) + 4))
+            context.textPosition = CGPoint(x: px, y: py)
+            CTLineDraw(ctLine, context)
+        }
+        var v = first(Double(area.minX), grid.origin.x)
+        while toX(v) <= Double(w) {
+            let x = toX(v)
+            if x >= 0 {
+                context.setStrokeColor(line)
+                context.stroke(CGRect(x: x, y: 0, width: 0, height: Double(h)))
+                text(String(Int(v.rounded())), x: x + 2, y: 2)
+            }
+            v += grid.step
+        }
+        v = first(Double(area.minY), grid.origin.y)
+        while toY(v) <= Double(h) {
+            let y = toY(v)
+            if y >= 0 {
+                context.setStrokeColor(line)
+                context.stroke(CGRect(x: 0, y: Double(h) - y, width: Double(w), height: 0))
+                text(String(Int(v.rounded())), x: 2, y: y + 2)
+            }
+            v += grid.step
+        }
+        return context.makeImage()
+    }
+
+    /// The capture as 8-bit grey, one byte a pixel, rows top to bottom, at most `maxEdge` on the long side.
+    static func grey(_ image: CGImage, maxEdge: Int) throws -> JSON {
+        let longest = max(image.width, image.height)
+        let ratio = longest > maxEdge ? Double(maxEdge) / Double(longest) : 1
+        let w = max(1, Int(Double(image.width) * ratio))
+        let h = max(1, Int(Double(image.height) * ratio))
+        var pixels = [UInt8](repeating: 255, count: w * h)
+        let drawn: Bool = pixels.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else {
+                return false
+            }
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { throw EngineError("look_failed", "Could not read the capture's pixels.") }
+        return ["width": .int(w), "height": .int(h), "data": .string(Data(pixels).base64EncodedString())]
     }
 
     /// JPEG at most `maxEdge` pixels on the long side.

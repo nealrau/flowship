@@ -22,17 +22,25 @@
 //! user's real cursor or types keystrokes.
 
 mod actionlog;
+pub mod ask;
 pub mod buddies;
 mod files;
+pub mod hear;
+mod live;
 mod music;
 pub mod obvious;
 mod overlay;
 mod plan;
+mod quick;
 mod runtime;
 mod screen;
+mod settle;
 pub mod task;
 mod tools;
 mod types;
+pub mod visual;
+pub mod web;
+mod write;
 
 use crate::db::{Db, new_id, now_iso};
 use crate::settings::SettingsStore;
@@ -53,7 +61,7 @@ pub use actionlog::ActionLog;
 pub use overlay::LABEL as OVERLAY_LABEL;
 pub use overlay::main_screen;
 #[cfg_attr(not(test), allow(unused_imports))]
-pub use types::{ActionLogEntry, AgentVisual, Cursor, CursorAction, Mode, Outcome, PlanStep, Rect, StepStatus};
+pub use types::{ActionKind, ActionLogEntry, AgentVisual, Cursor, CursorAction, Glide, Mode, Outcome, PlanStep, Rect, StepStatus};
 
 /// How long Watch mode lets an app come forward before looking for its window.
 const FRONT_WAIT: Duration = Duration::from_millis(600);
@@ -77,6 +85,7 @@ impl AgentState {
         let run_overlay = overlay.clone();
         let screen_app = app.clone();
         let say_app = app.clone();
+        let visual_app = app.clone();
         let hooks = Hooks {
             emit: Arc::new(move |plan: &AgentPlan| {
                 if let Err(e) = plan_app.emit("agent-plan", plan) {
@@ -90,11 +99,14 @@ impl AgentState {
                 // Watch mode for the whole task, not only during each action.
                 crate::escape::set_agent(visual.active || run_overlay.working_in_watch());
                 run_overlay.apply(visual);
+                // A new app is a moment for spoken progress, when it is on.
+                crate::converse::visual(&visual_app, visual);
             }),
             screen: Arc::new(move || overlay::main_screen(&screen_app)),
             say: Arc::new(move |plan_id: &str, reply: &str| crate::voice::say_reply(&say_app, plan_id, reply)),
             front_wait: FRONT_WAIT,
             task: Some(task_hook(app.clone())),
+            write: Some(write::hook(app.clone())),
             present: Arc::new(crate::platform::user_present),
         };
         let folders = settings.clone();
@@ -107,6 +119,46 @@ impl AgentState {
     /// layer). Esc capture for those is set by `uia` itself.
     pub fn show_visual(&self, visual: &AgentVisual) {
         self.overlay.apply(visual);
+    }
+
+    /// Flow's pointer companion is on screen (companion.rs): the overlay stays up for it between tasks.
+    pub fn set_companion(&self, on: bool) {
+        self.overlay.set_companion(on);
+    }
+
+    /// Makes the overlay and draws its page once, so Agent mode orders in a warm window (Step 4).
+    pub fn prewarm_overlay(&self) {
+        self.overlay.prewarm();
+    }
+
+    /// A pending order-out of the overlay comes due (`Overlay::order_out`).
+    pub fn overlay_order_out(&self, generation: u64) {
+        self.overlay.order_out(generation);
+    }
+
+    /// The overlay window is on screen now (`flowship --transition-test`).
+    pub fn overlay_on_screen(&self) -> bool {
+        self.overlay.on_screen()
+    }
+
+    /// Flow is working on a task, as the overlay and Esc see it (`flowship --transition-test`).
+    pub fn overlay_working(&self) -> bool {
+        self.overlay.is_working()
+    }
+
+    /// `flowship --transition-test`: Flow starts (true) or ends working on a pretend Watch task, the same way a
+    /// real task's start and end reach the overlay (`Working`).
+    pub fn test_work(&self, plan_id: &str, on: bool) {
+        if on {
+            self.overlay.begin_work(plan_id, Mode::Watch, false);
+        } else {
+            self.overlay.end_work(plan_id);
+        }
+    }
+
+    /// A test draws on the overlay: it stays on screen until the test lets go.
+    pub fn hold_overlay_for_test(&self, on: bool) {
+        self.overlay.hold_for_test(on);
     }
 
     /// The overlay's page was loaded again: it gets the picture and the task it shows again.
@@ -122,6 +174,16 @@ impl AgentState {
 
     pub fn log_entries(&self) -> Vec<ActionLogEntry> {
         self.runtime.log_entries()
+    }
+
+    /// Only the stop flags of what `stop_active` stops, at once (`crate::emergency`).
+    pub fn flag_active(&self) {
+        self.runtime.flag(&going_ids());
+    }
+
+    /// Everything Flow shows on the overlay goes: the ring, its cursor, the banner (`crate::emergency`).
+    pub fn take_down(&self) {
+        self.overlay.take_down();
     }
 
     /// Stops the run on screen, if there is one, and every other run that is
@@ -186,6 +248,24 @@ fn task_start(request: TaskRequest) -> task::TaskStart {
     task::TaskStart { plan_id: request.plan_id, goal: request.goal, mode: request.mode, origin: request.origin, permission: request.policy.mode, rules: request.policy.rules, stop: request.stop }
 }
 
+/// Requests whose point is to put something in front of the person: the app Flow ends in stays in front.
+const SHOW_WORDS: [&str; 10] = ["open", "show", "launch", "go to", "switch to", "bring up", "pull up", "take me", "navigate to", "start"];
+
+/// After a Watch task: the pid of the app the person was in, to bring back to the front, or None. Flow moved focus
+/// to act (another app is in front now, not FlowShip, and the person's app was not FlowShip either), and the
+/// request was not to show the person something (then what Flow opened stays in front). Pure, so it is tested.
+pub fn give_back_front(mode: Mode, before: Option<i32>, after: Option<i32>, goal: &str, own: i32) -> Option<i32> {
+    let before = before?;
+    if mode != Mode::Watch || before == own || after == Some(before) {
+        return None;
+    }
+    let goal = goal.trim().to_lowercase();
+    if SHOW_WORDS.iter().any(|w| goal.starts_with(w) || goal.contains(&format!(" and {w} "))) {
+        return None;
+    }
+    Some(before)
+}
+
 /// Runs screen tasks under the policy of the run they belong to.
 fn task_hook(app: AppHandle) -> TaskHook {
     Arc::new(move |request: TaskRequest| {
@@ -195,10 +275,20 @@ fn task_hook(app: AppHandle) -> TaskHook {
             let start = task_start(request);
             // Which mode a task ran in, so a report can be diagnosed.
             log::info!("agent: screen task {} in {} mode", start.plan_id, mode_word(start.mode));
+            // The app the person was in, so Flow can give it back when a Watch task ends.
+            let (mode, goal) = (start.mode, start.goal.clone());
+            let before = if mode == Mode::Watch { tauri::async_runtime::spawn_blocking(crate::platform::front_app).await.ok().flatten() } else { None };
             let (ok, text) = match task::run(app.clone(), start).await {
                 Ok(text) => (true, text),
                 Err(text) => (false, text),
             };
+            if mode == Mode::Watch {
+                let after = tauri::async_runtime::spawn_blocking(crate::platform::front_app).await.ok().flatten();
+                if let Some(pid) = give_back_front(mode, before.as_ref().map(|b| b.1), after.as_ref().map(|a| a.1), &goal, std::process::id() as i32) {
+                    let back = tauri::async_runtime::spawn_blocking(move || crate::platform::bring_back(pid)).await.unwrap_or(false);
+                    log::info!("agent: the app you were in is in front again{}", if back { "" } else { " (it could not be brought back)" });
+                }
+            }
             // The screen task is over: Ghost mode keeps none of its fields (and the updater sees Flow free).
             if let Some(uia) = app.try_state::<crate::uia::UiaState>() {
                 uia.uia().forget_run(&plan_id);
@@ -371,12 +461,28 @@ pub async fn agent_plan(app: AppHandle, request: String) -> Result<AgentPlan, St
     plan_request(&app, request, None, Origin::Person).await
 }
 
+/// What a request is a lesson about: "teach me ..." opens one, and while the lesson window has the keyboard
+/// anything else the person says to Flow is a question about it. Never for a request the listener heard: that one
+/// may not bring a window forward (L13).
+fn lesson_topic(app: &AppHandle, request: &str, origin: Origin) -> Option<String> {
+    if origin.heard() {
+        return None;
+    }
+    flowship_core::lesson::topic(request).or_else(|| crate::lesson::in_front(app).then(String::new))
+}
+
 /// Plans a request, from the Ask box or from the wake word (D85). `context`
 /// goes to a screen task with the request (what the user had just dictated,
 /// for "send this email"), never into the plan the user sees. `origin` says
 /// where the request came from; the plan keeps it, and with it the limits of
 /// a request the always-on listener heard (L13).
 pub async fn plan_request(app: &AppHandle, request: String, context: Option<String>, origin: Origin) -> Result<AgentPlan, String> {
+    crate::restricted::check()?;
+    // The emergency stop drops the planning where it is, its connection included.
+    crate::emergency::unless_stopped(crate::emergency::Kind::Work, make_plan(app, request, context, origin)).await.unwrap_or_else(|| Err("Stopped.".into()))
+}
+
+async fn make_plan(app: &AppHandle, request: String, context: Option<String>, origin: Origin) -> Result<AgentPlan, String> {
     let state = app.state::<AppState>();
     let agent = app.state::<AgentState>();
     let request = request.trim().to_string();
@@ -387,6 +493,21 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
         return Err("That request is very long.".into());
     }
     let windows = cfg!(target_os = "windows");
+    // "Every weekday at 9 ...": saved for later, never done now (docs/schedule.md). Only the person's own words schedule.
+    if !origin.heard()
+        && context.is_none()
+        && let Some(scheduled) = crate::schedule::from_words(app, &request).await
+    {
+        let built = plan::said_plan(&request, &scheduled?, new_id(), now_iso());
+        return Ok(agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin));
+    }
+    // A lesson: decided from the words alone, so its window opens at once (docs/lessons.md).
+    if state.settings.get().abilities.lessons
+        && let Some(topic) = lesson_topic(app, &request, origin)
+    {
+        log::info!("agent: a lesson");
+        return Ok(agent.runtime.insert_from(plan::lesson_plan(&request, &topic, new_id(), now_iso()), Vars::new(), &prefs(&state).policy, origin));
+    }
     // What this Mac knows about the names in the request (D83): "DeltaMath" is
     // a site the user visits in Safari, "Ashlee" one of their contacts. The
     // person's own requests also teach Flow which names they use; a request
@@ -441,6 +562,16 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
     };
     let screen_plan = |choice: &crate::code::Choice| plan::screen_task_plan(&request, &goal, &plan::screen_model_label(&choice.provider, &choice.name, &choice.model), new_id(), now_iso());
     let fit = if windows { plan::Fit::Local } else { plan::fit(&request, &mentioned) };
+    // Agent speed: with a saved key, a request goes straight into the screen loop, which plans in its
+    // own first turn; no separate planning call (and its disclosure question) comes first.
+    if let Ok(choice) = &screen
+        && !windows
+        && fit == plan::Fit::Local
+        && plan::straight_to_screen(fit, &request, &mentioned, true)
+    {
+        log::info!("agent: smart detection: straight to a screen task, planned inline (no separate planning call)");
+        return Ok(agent.runtime.insert_from(screen_plan(choice), Vars::new(), &policy, origin));
+    }
     if fit == plan::Fit::Screen || (fit == plan::Fit::ScreenIfKey && screen.is_ok()) {
         let built = match &screen {
             Ok(choice) => screen_plan(choice),
@@ -539,6 +670,7 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
 /// The plan keeps its origin like any other, so a heard one runs in Auto
 /// mode at most and its questions offer Allow and Deny only.
 pub fn quick_plan(app: &AppHandle, text: &str, quicks: &[flowship_core::obvious::Quick], origin: Origin) -> Result<AgentPlan, String> {
+    crate::restricted::check()?;
     let state = app.state::<AppState>();
     let agent = app.state::<AgentState>();
     let built = plan::obvious_plan(text, quicks, cfg!(target_os = "windows"), new_id(), now_iso()).ok_or_else(|| format!("{} cannot do that here.", crate::brand::assistant_name()))?;
@@ -555,6 +687,7 @@ fn too_big(no_keys: bool, why: &str) -> String {
 /// Runs one waiting step, once; the next step that pauses asks again.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn agent_approve(app: AppHandle, state: State<'_, AppState>, agent: State<'_, AgentState>, plan_id: String, step_id: String) -> Result<PlanStep, String> {
+    crate::restricted::check()?;
     if crate::mcp::is_approval(&plan_id) {
         return answer_mcp(&app, &plan_id, &step_id, true);
     }
@@ -656,6 +789,7 @@ fn run_mode(origin: Origin, said: Option<Mode>, set: Mode) -> Mode {
 /// caps the permission policy of a heard plan at Auto, here and for every
 /// step, screen task and Buddy the run leads to.
 pub async fn run_plan(app: &AppHandle, plan_id: &str, mode: Option<Mode>) -> Result<AgentPlan, String> {
+    crate::restricted::check()?;
     let state = app.state::<AppState>();
     let agent = app.state::<AgentState>();
     let saved = prefs(&state);
@@ -664,13 +798,40 @@ pub async fn run_plan(app: &AppHandle, plan_id: &str, mode: Option<Mode>) -> Res
     let mode_now = run_mode(agent.runtime.origin(plan_id).unwrap_or_default(), mode, saved.mode);
     let asked = mode.is_some() && mode_now != saved.mode;
     let prefs = begin_run(saved, plan_id, Some(mode_now));
+    // A lesson opens in its own window: no overlay, no cursor, nothing said in the notch.
+    if let Some((request, topic)) = agent.runtime.lesson(plan_id).await {
+        let opened = if topic.is_empty() { crate::lesson::ask(app, &request, None) } else { crate::lesson::start(app, &topic) };
+        return agent.runtime.settle_lesson(plan_id, opened).await;
+    }
     // Which mode a run used, so a report can be diagnosed.
     log::info!("agent: running {plan_id} in {} mode{}", mode_word(prefs.mode), if asked { " (asked for in the request)" } else { "" });
     let _going = Going::start(plan_id);
+    // The permissions are watched while a run goes (restricted.rs).
+    crate::restricted::look_now();
     // The screen ring stays up from the first step to the last (overlay.rs);
     // with Ghost and Rogue the indicator shows the warning as the run starts.
     let _working = Working::begin(plan_id, &prefs, Some(&agent.overlay));
     agent.runtime.run(plan_id, &prefs).await
+}
+
+/// Continue after the Kill Switch (kill.rs): a new screen task with the same
+/// request and what Flow had done as context, run the way a typed request
+/// runs (it shows in the notch). It reads the screen fresh; nothing of the old
+/// task is replayed. No planning call: the request went to a screen task before.
+pub async fn continue_task(app: &AppHandle, request: String, context: String) -> Result<AgentPlan, String> {
+    crate::restricted::check()?;
+    let state = app.state::<AppState>();
+    let agent = app.state::<AgentState>();
+    let keys = state.db.keys_list().unwrap_or_default();
+    let premium = crate::account::premium_access(app);
+    let choice = crate::code::choose_for_flow(&keys, premium.as_ref()).map_err(|e| format!("Screen tasks run on a saved API key. {e}"))?;
+    let goal = format!("{request}\n\n{context}");
+    let built = plan::screen_task_plan(&request, &goal, &plan::screen_model_label(&choice.provider, &choice.name, &choice.model), new_id(), now_iso());
+    let (origin, policy) = (Origin::Person, prefs(&state).policy);
+    let plan = agent.runtime.insert_from(built, Vars::new(), &policy, origin);
+    mark_wake(&plan.id);
+    let _ = app.emit("agent-wake", serde_json::json!({ "plan": plan, "running": true }));
+    run_plan(app, &plan.id, None).await
 }
 
 /// Plans started by the wake word (D85). A step that needs the user's OK
@@ -687,6 +848,11 @@ pub fn stop_plan(app: &AppHandle, plan_id: &str) {
     let _ = agent.runtime.stop(plan_id, run_prefs(&state, plan_id).mode);
     // Nothing of a stopped request waits in the approval queue.
     crate::approvals::forget_scope(app, &format!("task:{plan_id}"));
+}
+
+/// The plan only says what was settled (a session saved for later).
+pub fn is_said(plan: &AgentPlan) -> bool {
+    plan::is_said(plan)
 }
 
 pub fn mark_wake(plan_id: &str) {
@@ -732,6 +898,71 @@ pub fn agent_open_note(app: AppHandle) {
     crate::ui::show_main(&app);
     let _ = app.emit("navigate", serde_json::json!({ "route": "/agent" }));
     let _ = app.emit("agent-note-open", serde_json::json!({}));
+}
+
+/// Tell Flow on screen: opens a note box (in the notch's panel on a Mac,
+/// `notch.rs`; in the overlay's banner elsewhere) and gives it the keyboard,
+/// without bringing FlowShip forward, so the app Flow works in stays in front
+/// and the task is not interrupted. Flow holds its next action until the note
+/// comes or the box closes. Returns false where that window cannot take
+/// typing; the page then uses `agent_open_note`.
+#[tauri::command]
+pub fn agent_note_begin(app: AppHandle) -> Result<bool, String> {
+    let Some(window) = crate::notch::typing_window(&app) else { return Ok(false) };
+    // The notch's panel closed before the click's request came (a click away): nothing to hold.
+    if !crate::notch::may_type(&app, &window) {
+        return Ok(false);
+    }
+    let notes = app.state::<TaskNotes>();
+    let Some(plan) = notes.start_writing_inline() else { return Err("Flow is not working on a task right now.".into()) };
+    match crate::platform::set_overlay_typing(&window, true) {
+        Ok(true) => {
+            crate::escape::set_note(true);
+            if !crate::notch::typing_on(&app, &window, crate::notch::Field::Note) {
+                // The panel closed while it took the keyboard: Flow goes on, nothing is held.
+                close_note(&app);
+                return Ok(false);
+            }
+            log::info!("agent: Tell Flow on the overlay; holding {plan} for a note");
+            Ok(true)
+        }
+        Ok(false) => {
+            notes.cancel_inline();
+            Ok(false)
+        }
+        Err(e) => {
+            notes.cancel_inline();
+            log::warn!("agent: the overlay could not take typing: {e}");
+            Ok(false)
+        }
+    }
+}
+
+/// The overlay's note box closed (sent, cancelled, or Esc): `why`, for the notch's log.
+#[tauri::command]
+pub fn agent_note_end(app: AppHandle, why: Option<String>) {
+    close_note_why(&app, why.as_deref().unwrap_or("closed"));
+}
+
+/// Closes the overlay's note box: the keyboard goes back to the app in front
+/// and Flow goes on. Also for Esc while the box is open, and when Flow stops
+/// waiting for the note.
+pub fn close_note(app: &AppHandle) {
+    close_note_why(app, "closed");
+}
+
+/// `close_note`, saying why the note box let go of the keyboard (the notch logs it once).
+pub fn close_note_why(app: &AppHandle, why: &str) {
+    crate::escape::set_note(false);
+    // Let go before the hand-back, so the panel resigning key is not taken for the person leaving.
+    crate::notch::typing_off(app, why);
+    app.state::<TaskNotes>().cancel_inline();
+    if let Some(window) = crate::notch::typing_window(app)
+        && let Err(e) = crate::platform::give_back_overlay_typing(&window)
+    {
+        log::warn!("agent: could not give the keyboard back: {e}");
+    }
+    let _ = app.emit("agent-note-close", serde_json::json!({}));
 }
 
 /// Stops a plan after its current step; the rest are skipped and logged.
@@ -1129,10 +1360,20 @@ mod origin_tests {
         let agent: String = code(include_str!("agent.rs")).split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(agent.contains("let mentioned = if origin.heard() { state.knowledge.mentions(&request) } else { state.knowledge.learn_request(&request) };"));
         assert_eq!(agent.matches("learn_request(").count(), 1);
-        // Every plan `plan_request` stores carries the origin: an obvious one, a built-in plan, a screen task or its needs-a-key note,
-        // a screen task as the fallback, and a planned one. So does the plan `quick_plan` stores for an obvious part of a longer request.
-        assert_eq!(agent.matches("agent.runtime.insert_from(").count(), 6);
-        assert_eq!(agent.matches("agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin)").count(), 3, "both of Obvious mode's plans and the built-in one, each with its origin");
+        // Every plan `plan_request` stores carries the origin: an obvious one, a built-in plan, a screen task planned inline (no separate
+        // planning call), a screen task or its needs-a-key note, a screen task as the fallback, and a planned one. So does the plan
+        // `quick_plan` stores for an obvious part of a longer request.
+        // And `continue_task` (a task continued after the Kill Switch, the person's own), a lesson, and a session saved for later.
+        assert_eq!(agent.matches("agent.runtime.insert_from(").count(), 10);
+        for call in agent.split("agent.runtime.insert_from(").skip(1) {
+            let args = call.split([';', '}']).next().unwrap_or_default();
+            assert!(args.trim_end().ends_with("origin))") || args.trim_end().ends_with("origin)"), "a plan stored without its origin: {args}");
+        }
+        assert_eq!(
+            agent.matches("agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin)").count(),
+            4,
+            "both of Obvious mode's plans, the built-in one and a session saved for later, each with its origin"
+        );
         assert!(!agent.contains("agent.runtime.insert("), "no plan is stored without its origin");
         assert_eq!(agent.matches("origin }").count(), 2, "the dictated context and the remote planner both ask with the origin");
         assert!(agent.contains("plan::build_plan_from(origin,"));
@@ -1156,6 +1397,28 @@ mod origin_tests {
         let tools: Vec<&str> = task::tool_specs().iter().map(|t| t.name).collect();
         for never in ["approve", "answer", "allow", "confirm_ask"] {
             assert!(!tools.iter().any(|t| t.contains(never)), "a task has no tool that answers a question: {tools:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod give_back_tests {
+    use super::*;
+
+    #[test]
+    fn after_a_watch_task_the_persons_app_comes_back_unless_they_asked_to_be_shown_something() {
+        let own = 1;
+        // Flow worked in System Settings (pid 30) while the person was in Notes (pid 20): Notes comes back.
+        assert_eq!(give_back_front(Mode::Watch, Some(20), Some(30), "turn on dark mode", own), Some(20));
+        assert_eq!(give_back_front(Mode::Watch, Some(20), Some(30), "find the Wi-Fi pane and tell me the network", own), Some(20));
+        // Nothing moved, or the person's app is FlowShip itself, or Ghost mode (which never moves focus): nothing to do.
+        assert_eq!(give_back_front(Mode::Watch, Some(20), Some(20), "turn on dark mode", own), None);
+        assert_eq!(give_back_front(Mode::Watch, Some(own), Some(30), "turn on dark mode", own), None);
+        assert_eq!(give_back_front(Mode::Ghost, Some(20), Some(30), "turn on dark mode", own), None);
+        assert_eq!(give_back_front(Mode::Watch, None, Some(30), "turn on dark mode", own), None);
+        // A request to see something keeps what Flow opened in front.
+        for goal in ["Open Safari", "show me my calendar", "go to the downloads folder", "switch to Mail", "find the report and open it in Preview"] {
+            assert_eq!(give_back_front(Mode::Watch, Some(20), Some(30), goal, own), None, "{goal}");
         }
     }
 }

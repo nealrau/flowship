@@ -4,7 +4,7 @@ In an AI chat or a coding agent, Prompt Mode turns what you say into a prompt fo
 
 Prompt Mode only orders, labels, and cleans what you said. It never adds a request, a file, a check, or a fact you did not say, because you send the prompt as your own. A request of one or two short sentences goes in as you said it.
 
-The code is in `crates/flowship-core/src/prompt.rs` (detection, the rules, and the layout used without the model), `crates/flowship-llm/src/lib.rs` (`PROMPT`, the model's instructions, and the checks on its answer), and `apps/desktop/src-tauri/src/scribe.rs` (where the two meet).
+The code is in `crates/flowship-core/src/prompt.rs` (detection, the rules, the layout, and the cloud model's instructions with worked examples), `crates/flowship-core/src/faithful.rs` (the checks on a model's answer), `crates/flowship-core/src/gate.rs` (the output gate), `apps/desktop/src-tauri/src/refine.rs` (the cloud request), and `apps/desktop/src-tauri/src/scribe.rs` (where they meet).
 
 ## The kind of request
 
@@ -25,8 +25,8 @@ FlowShip tells the assistant by the app, the window title, and the page address.
 
 | Assistant | Recognized by | Layout |
 |---|---|---|
-| Claude | the Claude app, claude.ai | Each part in XML tags: `<task>`, `<context>`, `<requirements>` |
-| Claude Code | claude.ai/code, a terminal or window titled Claude Code | XML tags, with `<constraints>` and `<done_when>` for a coding task |
+| Claude | the Claude app, claude.ai | The request, then `Context:` and `Requirements:` with a dash list |
+| Claude Code | claude.ai/code, a terminal or window titled Claude Code | `Goal:`, `Context:`, `Constraints:`, `Done when:` |
 | ChatGPT | the ChatGPT app, chatgpt.com | The request, then `Context:` and `Requirements:` with a dash list |
 | Codex | the Codex app, chatgpt.com/codex | `Goal:`, `Context:`, `Constraints:`, `Done when:` |
 | Cursor | cursor.com/agents | `Goal:`, `Context:`, `Constraints:`, `Done when:` |
@@ -41,8 +41,8 @@ In the Cursor editor itself FlowShip cannot tell the agent's chat box from a cod
 
 Read on 2026-12-06. Each rule in `prompt.rs` names its source in a comment next to it.
 
-- Anthropic, [Prompting best practices](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices) and the [prompt engineering overview](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/overview): be explicit about the action wanted; keep the reason behind an instruction with it; separate instructions, context, and inputs with XML tags; say what to do rather than what not to do. This gives Claude and Claude Code their tagged layout.
-- Anthropic, [Best practices for Claude Code](https://code.claude.com/docs/en/best-practices): name the file, the symptom, and what fixed means; give a pass or fail check such as a test; leave out what Claude can find by reading the repository. This gives the Code kind its order and the `<done_when>` part.
+- Anthropic, [Prompting best practices](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices) and the [prompt engineering overview](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/overview): be explicit about the action wanted; keep the reason behind an instruction with it; separate instructions, context, and inputs clearly (the guide allows XML tags; FlowShip uses plain labels, because you send the prompt as your own and tags in your text read as noise); say what to do rather than what not to do.
+- Anthropic, [Best practices for Claude Code](https://code.claude.com/docs/en/best-practices): name the file, the symptom, and what fixed means; give a pass or fail check such as a test; leave out what Claude can find by reading the repository. This gives the Code kind its order and the `Done when:` part.
 - OpenAI, [Prompt engineering](https://developers.openai.com/api/docs/guides/prompt-engineering): Markdown labels and lists for sections; precise, explicit instructions for GPT models. This gives ChatGPT its labeled layout.
 - OpenAI, [GPT-5 prompting guide](https://developers.openai.com/cookbook/examples/gpt-5/gpt-5_prompting_guide): remove contradictory or vague instructions; state the format and length. This is why only the speaker's final version of a changed requirement is kept.
 - OpenAI, [Reasoning best practices](https://developers.openai.com/api/docs/guides/reasoning-best-practices): keep prompts simple and direct, give a concrete success criterion, and do not add "think step by step". Prompt Mode adds no such phrases.
@@ -56,6 +56,15 @@ Read on 2026-12-06. Each rule in `prompt.rs` names its source in a comment next 
 
 xAI's prompting page for Grok answered with an error when it was read, so Grok gets the general rules.
 
-## Without the model
+## How the prompt is made
 
-When the on-device model is off, slow, or its answer fails a check, FlowShip uses the same kind and assistant to lay out your sentences itself: the request, the background, the requirements, and what done means, labeled for that assistant. The model's answer is checked the same way a cleanup is, after its labels and tags are set aside: it must reuse your words, must not answer the request, and a question must stay a question.
+Speed comes first: the prompt is in the app about two seconds after you stop at most, and usually at once.
+
+- **On device** (Settings, Prompt Mode refinement). FlowShip lays out your own sentences: each one is the request, background, a requirement, or what done means, and the sections are labeled for the assistant. It takes a few milliseconds, and every sentence you said appears once, in your words; only lead-ins such as "so" or "oh and", and "can you" before a request, are dropped. Flow's on-device language model is not used for this: measured on a MacBook Pro it took 5 to 12 seconds for a long request, and its answers invented requirements and merged separate asks.
+- **Cloud** (the default once you add a provider key or Premium). The words of that one dictation, cleaned on this computer, go to your key's provider (its fast model, such as Claude Haiku, when Flow chose a pair for the key), or on Premium through FlowShip's service, with the same rules and worked examples in the assistant's layout. Nothing else is sent: not your screen, not the text in the field, not names from your Mac. If the answer does not arrive within about 2.5 seconds of the stop, or fails a check, the on-device layout goes in instead.
+
+A cloud answer is checked before it is used (`faithful.rs`): it must keep every content word you said but a few, add almost nothing, keep a question a question, and lay out a request of three or more sentences in sections. A request of one or two short sentences goes in as you said it, with no wait.
+
+## The output gate
+
+Every dictation and every prompt passes one last step before it is typed (`gate.rs`): it removes the delimiters FlowShip puts in its prompts to a model (`<transcript>`, `<guide>`, `<selection>`), the tags of the old XML layout, chat-template tokens such as `<|im_start|>`, a model's `<think>` block, and a tag cut in half at either end. It matches only those exact forms, so nothing you said, such as "less than start" or a `<div>` in code, is ever removed.

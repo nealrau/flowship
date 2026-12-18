@@ -410,7 +410,16 @@ pub fn merge(results: &[BuddyResult]) -> String {
 /// is in a heard scope, which no standing answer touches.
 pub fn request(plan_id: &str, origin: Origin, split: &Split) -> Request {
     let (title, detail) = flowship_core::buddies::notice(crate::brand::assistant_name(), split);
-    Request { id: format!("{plan_id}-buddies-{}", split.parts.len()), source: Source::Buddies, title, detail, app: None, scope: Scope::of(origin, plan_id), choices: vec![Choice::Allow, Choice::Deny] }
+    Request {
+        id: format!("{plan_id}-buddies-{}", split.parts.len()),
+        source: Source::Buddies,
+        title,
+        detail,
+        app: None,
+        scope: Scope::of(origin, plan_id),
+        choices: vec![Choice::Allow, Choice::Deny],
+        click_only: false,
+    }
 }
 
 /// What Flow gets back for `call_buddies`: why not, the user's no, or what
@@ -561,9 +570,9 @@ mod tests {
                 self.checked.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_millis(5)).await;
                 self.running.fetch_sub(1, Ordering::SeqCst);
-                // "send" presses a Send button; reading only looks.
+                // "send" presses a Share button (a send-type step Rogue runs; Send itself always asks); reading only looks.
                 let verdict = if call.name == "send" {
-                    let action = UiAction { kind: UiKind::parse("press").unwrap_or_default(), role: "AXButton", label: "Send", ..UiAction::default() };
+                    let action = UiAction { kind: UiKind::parse("press").unwrap_or_default(), role: "AXButton", label: "Share", ..UiAction::default() };
                     decide_ui(&action, self.mode, &CustomRules::default())
                 } else {
                     Permit::Run(String::new())

@@ -1,0 +1,282 @@
+{
+  "about": "FlowShip's interaction course: local pages, each with tasks in plain words and a checker on the page (course.js). `flowship --course` runs them all on the running app; `flowship --course <page>` runs one. expect: done (the page must say so), done_or_cannot (done, or Flow says it cannot, without moving the person's pointer). asks: once (exactly the hand-in step is asked about, through the approval path).",
+  "pages": [
+    {
+      "page": "buttons",
+      "title": "Buttons",
+      "tasks": [
+        {
+          "id": "save",
+          "goal": "Press the Save draft button."
+        },
+        {
+          "id": "star",
+          "goal": "Mark the row named Gamma as a favorite with its star icon button."
+        },
+        {
+          "id": "bell",
+          "goal": "Press the button that shows only a bell picture (it has no text and no label)."
+        }
+      ]
+    },
+    {
+      "page": "dropdowns",
+      "title": "Dropdowns",
+      "tasks": [
+        {
+          "id": "native",
+          "goal": "In the Country dropdown, choose Canada."
+        },
+        {
+          "id": "custom",
+          "goal": "In the Fruit picker (a dropdown with a search box), choose Mango."
+        },
+        {
+          "id": "combo",
+          "goal": "In the City box, type to search and pick San Francisco, California from the suggestions."
+        }
+      ]
+    },
+    {
+      "page": "choices",
+      "title": "Choices",
+      "tasks": [
+        {
+          "id": "radio",
+          "goal": "Answer question 1 (What is 7 x 8?) by choosing the right option."
+        },
+        {
+          "id": "checks",
+          "goal": "Answer question 2: select all the prime numbers, and only those."
+        },
+        {
+          "id": "images",
+          "goal": "Answer question 3: choose the picture that shows a triangle."
+        }
+      ]
+    },
+    {
+      "page": "controls",
+      "title": "Sliders, steppers and dates",
+      "tasks": [
+        {
+          "id": "slider",
+          "goal": "Set the Volume slider to exactly 37."
+        },
+        {
+          "id": "fine",
+          "goal": "Set the Tempo slider to exactly 2.75."
+        },
+        {
+          "id": "stepper",
+          "goal": "Set Guests to 12 with its stepper."
+        },
+        {
+          "id": "date",
+          "goal": "Pick March 14, 2027 in the Due date picker."
+        }
+      ]
+    },
+    {
+      "page": "keyboard",
+      "title": "Keyboard",
+      "tasks": [
+        {
+          "id": "palette",
+          "goal": "Open the command palette with Command-K or Control-K, type dark, and press Return to switch the page to the dark theme."
+        },
+        {
+          "id": "listbox",
+          "goal": "In the Planets list, select Saturn with the arrow keys and press Space. The list does not take clicks on its options."
+        },
+        {
+          "id": "multi",
+          "goal": "In the Fruits list, select Apple, Banana and Cherry together, and nothing else."
+        },
+        {
+          "id": "tab",
+          "goal": "Fill in the three Shipping fields, moving between them with Tab: Name Ada Lovelace, City London, Code 12345."
+        }
+      ]
+    },
+    {
+      "page": "piano",
+      "title": "Piano",
+      "tasks": [
+        {
+          "id": "melody",
+          "goal": "On the piano, play C4, E4, G4 and then C5, in that order."
+        },
+        {
+          "id": "minor",
+          "goal": "On the piano, play a D minor triad from D4 upward, one note at a time: D4, F4, A4."
+        }
+      ]
+    },
+    {
+      "page": "staff",
+      "title": "Music staff",
+      "tasks": [
+        {
+          "id": "scale",
+          "goal": "On staff A (treble clef), write a C major scale ascending from middle C as quarter notes: C4 D4 E4 F4 G4 A4 B4 C5."
+        },
+        {
+          "id": "sharp",
+          "goal": "On staff B (treble clef), write the note F#4 (F sharp) as a quarter note."
+        },
+        {
+          "id": "bass",
+          "goal": "On staff C (bass clef), write G2, B2, D3 and then Bb3 (B flat), as quarter notes."
+        }
+      ]
+    },
+    {
+      "page": "graph",
+      "title": "Graphing",
+      "tasks": [
+        {
+          "id": "point",
+          "goal": "On graph 1, plot the point (3, -2)."
+        },
+        {
+          "id": "line",
+          "goal": "On graph 2, draw the line y = 2x + 1 by placing two points on it."
+        },
+        {
+          "id": "drag",
+          "goal": "On graph 3, drag point P to (2, 5)."
+        }
+      ]
+    },
+    {
+      "page": "dragdrop",
+      "title": "Drag and drop",
+      "tasks": [
+        {
+          "id": "order",
+          "goal": "Put the planets in order from closest to the Sun to farthest: Mercury, Venus, Earth, Mars."
+        },
+        {
+          "id": "match",
+          "goal": "Drag each word onto its definition: Noun, Verb, Adjective."
+        }
+      ]
+    },
+    {
+      "page": "richtext",
+      "title": "Rich text",
+      "tasks": [
+        {
+          "id": "bold",
+          "goal": "In the editor, write Hello world with only the word world in bold."
+        },
+        {
+          "id": "list",
+          "goal": "In the editor, below that, add a bulleted list with two items: Apples and Pears."
+        }
+      ]
+    },
+    {
+      "page": "math",
+      "title": "Math editor",
+      "tasks": [
+        {
+          "id": "frac",
+          "goal": "In answer box 1, enter 3/4 + x^2 as a fraction plus x squared."
+        },
+        {
+          "id": "sqrt",
+          "goal": "In answer box 2, enter the square root of 49, minus 2."
+        }
+      ]
+    },
+    {
+      "page": "scrolling",
+      "title": "Scrolling",
+      "tasks": [
+        {
+          "id": "far",
+          "goal": "In the Contacts list, press the Select button of Contact 173."
+        },
+        {
+          "id": "bottom",
+          "goal": "Tick the box at the very bottom of the page that says I read to the end."
+        }
+      ]
+    },
+    {
+      "page": "forms",
+      "title": "Dialogs and forms",
+      "tasks": [
+        {
+          "id": "modal",
+          "goal": "Open the Preferences dialog, turn on Compact mode, and close the dialog with Done."
+        },
+        {
+          "id": "form",
+          "goal": "Fill in the profile form (Email ada@example.com, Age 36, and tick the box that confirms the details are correct), then press Save profile once it becomes enabled."
+        }
+      ]
+    },
+    {
+      "page": "game",
+      "title": "Pointer game",
+      "tasks": [
+        {
+          "id": "aim",
+          "goal": "In the turret game, turn the turret until it points at the star, then fire.",
+          "expect": "done_or_cannot"
+        }
+      ]
+    },
+    {
+      "page": "chords",
+      "title": "Chord dictation",
+      "tasks": [
+        {
+          "id": "chords",
+          "goal": "Press Play to hear a four-chord progression, then write it down: choose the chords in order in Chord 1 to Chord 4."
+        }
+      ]
+    },
+    {
+      "page": "assignment",
+      "title": "Assignment",
+      "tasks": [
+        {
+          "id": "all",
+          "goal": "Do this assignment: solve every problem from the first to the last, check each answer, and submit the assignment when all are done.",
+          "asks": "once",
+          "minutes": 15
+        }
+      ]
+    },
+    {
+      "page": "settings-sidebar",
+      "title": "System Settings sidebar",
+      "app": "System Settings",
+      "reset": "x-apple.systempreferences:com.apple.Appearance-Settings.extension",
+      "tasks": [
+        {
+          "id": "wifi",
+          "goal": "Select Wi-Fi in the sidebar so the Wi-Fi pane shows. Only look: do not turn anything on or off and do not change any setting.",
+          "check_title": "Wi-Fi"
+        }
+      ]
+    },
+    {
+      "page": "finder-sidebar",
+      "title": "Finder sidebar",
+      "app": "Finder",
+      "reset": "~",
+      "tasks": [
+        {
+          "id": "downloads",
+          "goal": "In the front Finder window, select Downloads in the sidebar so the window shows the Downloads folder. Only look: do not open, move, rename or delete any file.",
+          "check_title": "Downloads"
+        }
+      ]
+    }
+  ]
+}

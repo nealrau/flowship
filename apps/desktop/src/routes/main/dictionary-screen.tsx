@@ -206,7 +206,7 @@ export function DictionaryScreen() {
         >
           <p className="text-[13px] leading-5">
             Words you correct right after dictating are added here. Learning is {learning ? 'on' : 'off'}.{' '}
-            <LinkButton onClick={() => go('settings', { section: 'cleanup', focus: true })}>Change</LinkButton>
+            <LinkButton onClick={() => go('settings', { section: 'dictation', page: 'cleanup', focus: true })}>Change</LinkButton>
           </p>
         </ScreenHeader>
 

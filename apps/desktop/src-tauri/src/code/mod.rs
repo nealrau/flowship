@@ -53,19 +53,36 @@ pub struct CodeState {
 
 impl Default for CodeState {
     fn default() -> CodeState {
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(30))
-            .user_agent(format!("{}/{}", crate::brand::app_name(), env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|e| format!("The network client could not start: {e}"));
-        CodeState { sessions: Mutex::default(), http }
+        CodeState { sessions: Mutex::default(), http: provider_client() }
     }
+}
+
+/// The client for the AI providers. Connections are kept open between tasks (`crate::ready` opens one at launch
+/// and refreshes it), so a task never waits for DNS, TCP and TLS. One whose other end has gone (a network that
+/// changed, a Mac that slept) is found out in about half a minute, not minutes.
+pub(crate) fn provider_client() -> Result<reqwest::Client, String> {
+    crate::net::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .pool_idle_timeout(Duration::from_secs(15 * 60))
+        .tcp_keepalive(Duration::from_secs(10))
+        .tcp_keepalive_interval(Duration::from_secs(5))
+        .tcp_keepalive_retries(4u32)
+        .user_agent(format!("{}/{}", crate::brand::app_name(), env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("The network client could not start: {e}"))
 }
 
 impl CodeState {
     /// The shared network client (Agent's screen tasks use it too).
     pub fn http(&self) -> Result<reqwest::Client, String> {
         self.http.clone()
+    }
+
+    /// Stops every session (`crate::emergency`).
+    pub fn stop_all(&self) {
+        for (_, broker) in self.sessions().drain() {
+            broker.stop();
+        }
     }
 
     fn sessions(&self) -> MutexGuard<'_, HashMap<String, Arc<Broker>>> {
@@ -261,6 +278,7 @@ pub async fn code_shape_task(state: State<'_, AppState>, spoken: String) -> Resu
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn code_start(app: AppHandle, state: State<'_, AppState>, code: State<'_, CodeState>, task: Value, project_dir: String) -> Result<Value, String> {
+    crate::restricted::check()?;
     let prompt = task_prompt(&task)?;
     let root = project_root(&project_dir)?;
     let choice = choose(&state.db.keys_list()?)?;

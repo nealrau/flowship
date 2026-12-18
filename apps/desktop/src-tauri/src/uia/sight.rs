@@ -407,7 +407,12 @@ impl<'a> Tree<'a> {
                     if matches!(item.role.as_str(), "AXGroup" | "AXRow" | "AXStaticText") && self.children[k].iter().all(|&c| self.hidden(c) || self.is_inline(c)) {
                         let text = self.inline_text(k);
                         let text = if text.is_empty() { own_text(item) } else { text };
-                        self.push(out, k, format!("- {text}"));
+                        // An option of a web dropdown's list is pressed to choose it: it keeps its id.
+                        let line = match self.id(k).filter(|_| item.actions.iter().any(|a| a == "AXPress")) {
+                            Some(id) => format!("- [{id}] option {}{}", quote(&truncate(&text, 120)), if item.selected { " (selected)" } else { "" }),
+                            None => format!("- {text}"),
+                        };
+                        self.push(out, k, line);
                     } else {
                         self.block(k, out);
                     }
@@ -511,6 +516,13 @@ impl<'a> Tree<'a> {
                         | "AXDisclosureTriangle"
                 ) {
                     self.children_blocks(i, out);
+                } else if matches!(role, "AXPopUpButton" | "AXMenuButton" | "AXComboBox") {
+                    // Its menu or list, while it is open: the options it offers, to choose by id.
+                    for &k in &self.children[i] {
+                        if matches!(self.info(k).role.as_str(), "AXMenu" | "AXList") && !self.hidden(k) {
+                            self.block(k, out);
+                        }
+                    }
                 } else if role == "AXCell" || role == "AXLink" {
                     // Their words are in the label already.
                 }

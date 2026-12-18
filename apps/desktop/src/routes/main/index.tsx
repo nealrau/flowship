@@ -28,7 +28,6 @@ import { deviceWord, pushKeyCaps } from './format';
 import { HomeScreen } from './home-screen';
 import { HistoryScreen } from './history-screen';
 import { DictionaryScreen } from './dictionary-screen';
-import { ContextScreen } from './context-screen';
 import { SnippetsScreen } from './snippets-screen';
 import { SmartModeScreen } from './smart-mode-screen';
 import { SettingsScreen } from './settings-screen';
@@ -39,7 +38,6 @@ import { RELOAD_LABEL, readyNotice, rolledBackNotice } from './update-view';
 import { useMainSettings } from './use-main-settings';
 import {
   SCRIBE_VIEWS,
-  SETTINGS_SECTIONS,
   VIEWS,
   defaultPage,
   isScribeView,
@@ -47,30 +45,10 @@ import {
   pagesOf,
   parseLocation,
   routeFor,
-  sectionPages,
+  settingsCommands,
   type ScribeView,
-  type SettingsSection,
   type View,
 } from './routes';
-
-const SECTION_COMMAND_LABEL: Record<SettingsSection, string> = {
-  keyboard: 'Keyboard settings',
-  sound: 'Sound settings',
-  bubble: 'Speech bubble settings',
-  cleanup: 'Cleanup settings',
-  language: 'Language settings',
-  speech: 'Speech engine and models',
-  polish: 'Polish model',
-  performance: 'Performance: quality, balanced, or battery',
-  history: 'History retention',
-  appearance: 'Theme and launch at login',
-  updates: 'Updates and channel',
-  privacy: 'Privacy and network',
-  agent: 'Agent settings: permissions',
-  'other-agents': 'Other agents: Claude Code, Codex, MCP',
-  account: 'Account and plan: Free or Premium',
-  about: `About ${brand.name}`,
-};
 
 export function MainWindow() {
   const route = useRoute();
@@ -271,6 +249,9 @@ export function MainWindow() {
     [notify, dismiss],
   );
 
+  // The dictation key took the emergency stop's key, so the stop moved to another one: said once, wherever the person is.
+  useEffect(() => bridge.on('emergency-moved', ({ text }) => notify({ id: 'emergency-moved', kind: 'info', title: 'Emergency stop', message: text })), [notify]);
+
   // Updates: one notice per ready version, and a word after a check the user asked for.
   const announcedVersion = useRef<string | null>(null);
   useEffect(() => {
@@ -371,15 +352,9 @@ export function MainWindow() {
       }
     }
     list.push({ item: { label: 'Settings', group: 'Go to', shortcut: apple ? ['cmd', ','] : undefined, keywords: 'preferences options' }, run: () => go('settings', { focus: true }) });
-    for (const s of SETTINGS_SECTIONS) {
-      list.push({ item: { label: SECTION_COMMAND_LABEL[s.id], group: 'Settings', keywords: s.keywords }, run: () => go('settings', { section: s.id, focus: true }) });
-      // A section's other pages: Agent settings' Voice, Other agents' Connect an app.
-      for (const p of sectionPages(s.id).slice(1)) {
-        list.push({
-          item: { label: `${s.id === 'agent' ? 'Agent settings' : s.label}: ${p.label}`, group: 'Settings', keywords: `${s.keywords ?? ''} ${p.keywords ?? ''}` },
-          run: () => go('settings', { section: s.id, page: p.id, focus: true }),
-        });
-      }
+    // One line per settings page, with the words of its section and of the sections it came from.
+    for (const c of settingsCommands()) {
+      list.push({ item: { label: c.label, group: 'Settings', keywords: c.keywords }, run: () => go('settings', { section: c.section, page: c.page, focus: true }) });
     }
     list.push(
       { item: { label: 'Switch to Scribe', group: 'Modes', keywords: 'dictation dictate' }, run: () => go(lastScribe, { focus: true }) },
@@ -438,7 +413,6 @@ export function MainWindow() {
   else if (view === 'dictionary') screen = <DictionaryScreen />;
   else if (view === 'snippets') screen = <SnippetsScreen />;
   else if (view === 'smart') screen = <SmartModeScreen page={page} />;
-  else if (view === 'context') screen = <ContextScreen />;
   else if (view === 'agent') screen = <AgentScreen page={page} />;
   else if (view === 'code') screen = <CodeScreen page={page} />;
 
@@ -465,9 +439,9 @@ export function MainWindow() {
             if (view === 'settings') go(m === 'scribe' ? lastScribe : m);
           }}
           onNavigate={(v, p) => go(v, { page: p, focus: true })}
-          settingsSection={location.section ?? 'keyboard'}
+          settingsSection={location.section ?? 'general'}
           page={location.page}
-          onSettingsSection={(section) => go('settings', { section, focus: true })}
+          onSettingsSection={(section, page) => go('settings', { section, page, focus: true })}
           backView={lastMode === 'scribe' ? lastScribe : lastMode}
           onOpenPalette={(from) => {
             setPaletteOrigin(from ?? null);
@@ -493,7 +467,7 @@ export function MainWindow() {
           <main ref={mainRef} id="main-content" tabIndex={-1} aria-label={VIEWS[view].label} className="@container relative min-h-0 flex-1 overflow-y-auto outline-none">
             <div data-transition-root className="min-h-full">
               {view === 'settings' ? (
-                <SettingsScreen section={location.section ?? 'keyboard'} page={location.page} />
+                <SettingsScreen section={location.section ?? 'general'} page={location.page} />
               ) : (
                 <div role="tabpanel" id={ids.panel} aria-labelledby={ids.tab} className="min-h-full">
                   {screen}

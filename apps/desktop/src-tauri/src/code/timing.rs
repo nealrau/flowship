@@ -63,6 +63,16 @@ pub struct Timing {
     pub waiting_pacing: Duration,
     /// Changes between the fast and the strong model.
     pub switches: u32,
+    /// Each action's step latency, in order: from the end of the action before
+    /// it (or the task's start) to its own end, model time included.
+    pub steps_ms: Vec<u64>,
+    /// Live-view pictures sent with turns.
+    pub pictures: u32,
+    /// Agent speed, from the request being sent (typed or heard): the set-up before the first model
+    /// request, the first byte of the first reply, and the first action that changes something.
+    pub setup_ms: Option<u64>,
+    pub first_byte_ms: Option<u64>,
+    pub first_action_ms: Option<u64>,
 }
 
 impl Timing {
@@ -76,6 +86,42 @@ impl Timing {
             Wait::Screen => self.waiting_screen += took,
             Wait::Person => self.waiting_person += took,
         }
+    }
+
+    /// One action ended, `took` after the one before it (or the task's start).
+    pub fn step(&mut self, took: Duration) {
+        self.steps_ms.push(took.as_millis() as u64);
+    }
+
+    /// Actions a minute over the whole task.
+    pub fn actions_per_minute(&self, total: Duration) -> f64 {
+        let minutes = total.as_secs_f64() / 60.0;
+        if minutes <= 0.0 { 0.0 } else { self.steps_ms.len() as f64 / minutes }
+    }
+
+    /// The median step latency, or None before the first action.
+    pub fn median_step(&self) -> Option<Duration> {
+        let mut sorted = self.steps_ms.clone();
+        sorted.sort_unstable();
+        let n = sorted.len();
+        match n {
+            0 => None,
+            _ if n % 2 == 1 => Some(Duration::from_millis(sorted[n / 2])),
+            _ => Some(Duration::from_millis((sorted[n / 2 - 1] + sorted[n / 2]) / 2)),
+        }
+    }
+
+    /// The pace line for the log: "pace: 12 actions in 40.0 s, 18.0 a minute, median step 2100 ms".
+    pub fn pace(&self, total: Duration) -> String {
+        let median = self.median_step().map_or_else(|| "none".to_string(), |d| format!("{} ms", d.as_millis()));
+        format!("pace: {} actions in {:.1} s, {:.1} a minute, median step {median}", self.steps_ms.len(), total.as_secs_f64(), self.actions_per_minute(total))
+    }
+
+    /// "latency: set-up 92 ms, first byte 1470 ms, first action none", for the log (the first spoken
+    /// words have their own line, from the voice).
+    pub fn latency(&self) -> String {
+        let ms = |v: Option<u64>| v.map_or_else(|| "none".to_string(), |ms| format!("{ms} ms"));
+        format!("latency from the request: set-up {}, first byte {}, first action {}", ms(self.setup_ms), ms(self.first_byte_ms), ms(self.first_action_ms))
     }
 
     /// Time the models spent on the task: every turn, less its pacing.
@@ -114,6 +160,24 @@ mod tests {
     use crate::code::events::Usage;
 
     #[test]
+    fn skydive_speed_pace_counts_actions_a_minute_and_the_median_step() {
+        let mut t = Timing::default();
+        assert_eq!(t.median_step(), None);
+        assert_eq!(t.pace(Duration::from_secs(10)), "pace: 0 actions in 10.0 s, 0.0 a minute, median step none");
+        for ms in [900, 300, 2_000, 400, 500] {
+            t.step(Duration::from_millis(ms));
+        }
+        assert_eq!(t.median_step(), Some(Duration::from_millis(500)));
+        assert!((t.actions_per_minute(Duration::from_secs(30)) - 10.0).abs() < 1e-9);
+        assert_eq!(t.pace(Duration::from_secs(30)), "pace: 5 actions in 30.0 s, 10.0 a minute, median step 500 ms");
+        t.step(Duration::from_millis(700));
+        assert_eq!(t.median_step(), Some(Duration::from_millis(600)), "an even count takes the middle two");
+        assert_eq!(t.actions_per_minute(Duration::ZERO), 0.0);
+        let record: serde_json::Value = serde_json::from_str(&t.record(Duration::from_secs(30))).unwrap();
+        assert_eq!(record["steps_ms"].as_array().map(Vec::len), Some(6), "numbers only, in the log record");
+    }
+
+    #[test]
     fn speed_timing_line_and_record_hold_numbers_only() {
         let mut t = Timing::default();
         let turn = |ms: u64, paced: u64| TurnTiming { first_byte: Duration::from_millis(ms / 3), total: Duration::from_millis(ms), paced: Duration::from_millis(paced) };
@@ -129,5 +193,17 @@ mod tests {
         assert_eq!(record["turns"].as_array().unwrap().len(), 5);
         assert_eq!((record["turns"][2]["total"].as_u64(), record["turns"][2]["paced"].as_u64(), record["turns"][0]["cached"].as_u64()), (Some(2_500), Some(1_000), Some(3_500)));
         assert_eq!((record["total"].as_u64(), record["thinking"].as_u64(), record["waiting_screen"].as_u64()), (Some(14_000), Some(9_000), Some(900)));
+    }
+
+    #[test]
+    fn speed_latency_from_the_request_is_one_line_of_numbers() {
+        let mut t = Timing::default();
+        assert_eq!(t.latency(), "latency from the request: set-up none, first byte none, first action none");
+        t.setup_ms = Some(92);
+        t.first_byte_ms = Some(1_470);
+        assert_eq!(t.latency(), "latency from the request: set-up 92 ms, first byte 1470 ms, first action none");
+        t.first_action_ms = Some(2_100);
+        let record: serde_json::Value = serde_json::from_str(&t.record(Duration::from_secs(3))).unwrap();
+        assert_eq!((record["setup_ms"].as_u64(), record["first_byte_ms"].as_u64(), record["first_action_ms"].as_u64()), (Some(92), Some(1_470), Some(2_100)));
     }
 }

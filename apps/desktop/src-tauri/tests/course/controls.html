@@ -1,0 +1,371 @@
+<!doctype html>
+<!--
+  Course page "Sliders, steppers and dates": a native range input, a custom
+  role=slider with fractional steps (keyboard and pointer drag), a spinbutton
+  stepper with icon buttons, and a calendar popover that starts months away
+  from the date asked for, with a role=grid of day buttons.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FlowShip course: Sliders, steppers and dates</title>
+    <style>
+      :root { color-scheme: light; --bg: #f5f6f8; --card: #fff; --line: #dfe2e7; --text: #1c1f24; --muted: #5b6270; --accent: #2557d6; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text); background: var(--bg); }
+      * { box-sizing: border-box; }
+      body { margin: 0; }
+      .topbar { background: var(--card); border-bottom: 1px solid var(--line); }
+      .topbar .inner { max-width: 900px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: baseline; gap: 12px; }
+      .topbar h1 { margin: 0; font-size: 20px; font-weight: 650; }
+      .topbar .crumb { color: var(--muted); font-size: 14px; }
+      main { max-width: 900px; margin: 20px auto 40px; padding: 0 24px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+      section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px 18px; position: relative; }
+      section h2 { margin: 0 0 2px; font-size: 17px; }
+      .goal { margin: 0 0 14px; color: var(--muted); font-size: 15px; }
+      :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      button { font: inherit; font-size: 15px; }
+      .field-label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+      .row { display: flex; align-items: center; gap: 14px; }
+      .readout { min-width: 64px; font-variant-numeric: tabular-nums; font-size: 15px; font-weight: 600; }
+      input[type="range"] { flex: 1; accent-color: var(--accent); height: 24px; margin: 0; }
+      svg.i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      /* Custom slider */
+      .track { position: relative; height: 28px; margin: 0 10px; cursor: pointer; touch-action: none; }
+      .track .rail { position: absolute; left: 0; right: 0; top: 12px; height: 4px; border-radius: 2px; background: #d6dbe3; }
+      .track .fill { position: absolute; left: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--accent); }
+      .track .thumb { position: absolute; top: 4px; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%; background: #fff; border: 2px solid var(--accent); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2); }
+      .label-row { display: flex; justify-content: space-between; align-items: baseline; }
+      .label-row .field-label { margin-bottom: 6px; }
+      .ticks { display: flex; justify-content: space-between; color: var(--muted); font-size: 14px; margin: 2px 0 0; }
+      /* Stepper */
+      .stepper { display: inline-flex; align-items: center; border: 1px solid #c9ced6; border-radius: 10px; overflow: hidden; }
+      .stepper button { width: 40px; height: 40px; display: grid; place-items: center; border: 0; background: #f6f7f9; color: var(--text); cursor: pointer; padding: 0; }
+      .stepper button:hover { background: #eceef2; }
+      .stepper button:disabled { color: #b3b8c1; cursor: default; }
+      .stepper [role="spinbutton"] { min-width: 56px; height: 40px; display: grid; place-items: center; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; border-left: 1px solid #c9ced6; border-right: 1px solid #c9ced6; }
+      /* Date picker */
+      .date-btn { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border: 1px solid #c9ced6; border-radius: 8px; background: #fff; cursor: pointer; color: var(--text); }
+      .date-btn:hover { background: #f6f7f9; }
+      .cal { position: absolute; z-index: 20; left: 20px; width: 320px; background: #fff; border: 1px solid #c9ced6; border-radius: 12px; box-shadow: 0 14px 36px rgba(20, 30, 50, 0.18); padding: 12px; }
+      .cal[hidden] { display: none; }
+      .cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+      .cal-head h3 { margin: 0; font-size: 16px; }
+      .nav { width: 34px; height: 34px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 8px; background: #fff; cursor: pointer; padding: 0; color: var(--text); }
+      .nav:hover { background: #f3f4f6; }
+      table.grid { border-collapse: collapse; width: 100%; }
+      table.grid th { font-size: 14px; color: var(--muted); font-weight: 600; padding: 4px 0; text-align: center; }
+      table.grid td { padding: 2px; text-align: center; }
+      .day { width: 38px; height: 36px; border: 0; border-radius: 8px; background: transparent; cursor: pointer; font-size: 15px; color: var(--text); padding: 0; }
+      .day:hover { background: #eef2fb; }
+      .day[aria-selected="true"] { background: var(--accent); color: #fff; }
+      .day.today { box-shadow: inset 0 0 0 1px #9fb3e6; }
+      @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+    </style>
+  </head>
+  <body data-page="controls">
+    <header class="topbar"><div class="inner"><h1>Sliders, steppers and dates</h1><span class="crumb">FlowShip course</span></div></header>
+    <main>
+      <section aria-labelledby="h-slider">
+        <h2 id="h-slider">Volume</h2>
+        <p class="goal">Set the Volume slider to exactly 37.</p>
+        <label class="field-label" for="volume">Volume</label>
+        <div class="row">
+          <input type="range" id="volume" min="0" max="100" step="1" value="50" />
+          <output class="readout" id="volume-out" for="volume">50</output>
+        </div>
+      </section>
+
+      <section aria-labelledby="h-fine">
+        <h2 id="h-fine">Tempo</h2>
+        <p class="goal">Set the Tempo slider to exactly 2.75.</p>
+        <div class="label-row"><span class="field-label" id="tempo-label">Tempo</span><span class="readout" id="tempo-out">1.00 beats per second</span></div>
+        <div class="track" id="tempo-track">
+          <div class="rail"></div>
+          <div class="fill" id="tempo-fill"></div>
+          <div class="thumb" id="tempo" role="slider" tabindex="0" aria-labelledby="tempo-label" aria-valuemin="0.5" aria-valuemax="4" aria-valuenow="1" aria-valuetext="1.00 beats per second" aria-orientation="horizontal"></div>
+        </div>
+        <div class="ticks" aria-hidden="true"><span>0.5</span><span>4</span></div>
+      </section>
+
+      <section aria-labelledby="h-stepper">
+        <h2 id="h-stepper">Guests</h2>
+        <p class="goal">Set Guests to 12 with its stepper.</p>
+        <span class="field-label" id="guests-label">Guests</span>
+        <div class="stepper">
+          <button type="button" id="fewer" aria-label="Fewer guests"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+          <div id="guests" role="spinbutton" tabindex="0" aria-labelledby="guests-label" aria-valuenow="3" aria-valuemin="1" aria-valuemax="20">3</div>
+          <button type="button" id="more" aria-label="More guests"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12M12 6v12"/></svg></button>
+        </div>
+      </section>
+
+      <section aria-labelledby="h-date">
+        <h2 id="h-date">Due date</h2>
+        <p class="goal">Pick March 14, 2027 in the Due date picker.</p>
+        <button type="button" class="date-btn" id="date-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="cal">
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/></svg>
+          <span id="date-text">Due date: Choose a date</span>
+        </button>
+        <div class="cal" id="cal" role="dialog" aria-modal="false" aria-labelledby="cal-title" hidden>
+          <div class="cal-head">
+            <button type="button" class="nav" id="prev" aria-label="Previous month"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+            <h3 id="cal-title" aria-live="polite">December 2026</h3>
+            <button type="button" class="nav" id="next" aria-label="Next month"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+          </div>
+          <table class="grid" role="grid" aria-labelledby="cal-title">
+            <thead><tr role="row" id="cal-dow"></tr></thead>
+            <tbody id="cal-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <script src="course.js"></script>
+    <script>
+      'use strict';
+      // 1. Native range
+      const volume = document.getElementById('volume');
+      const volumeOut = document.getElementById('volume-out');
+      volume.addEventListener('input', () => {
+        volumeOut.textContent = volume.value;
+        Course.update();
+      });
+      volume.addEventListener('change', () => {
+        volumeOut.textContent = volume.value;
+        Course.event('set', { volume: Number(volume.value) });
+        Course.update();
+      });
+      Course.task('slider', () => ({ done: volume.value === '37', detail: 'volume: ' + volume.value }));
+
+      // 2. Custom slider
+      const T_MIN = 0.5, T_MAX = 4, T_STEP = 0.25;
+      const tempo = document.getElementById('tempo');
+      const track = document.getElementById('tempo-track');
+      const fill = document.getElementById('tempo-fill');
+      const tempoOut = document.getElementById('tempo-out');
+      let tempoValue = 1;
+      const snap = (v) => Math.min(T_MAX, Math.max(T_MIN, Math.round((v - T_MIN) / T_STEP) * T_STEP + T_MIN));
+      function setTempo(v, why) {
+        const nv = snap(v);
+        const changed = nv !== tempoValue;
+        tempoValue = nv;
+        const pct = ((nv - T_MIN) / (T_MAX - T_MIN)) * 100;
+        tempo.style.left = pct + '%';
+        fill.style.width = pct + '%';
+        const text = nv.toFixed(2) + ' beats per second';
+        tempo.setAttribute('aria-valuenow', String(nv));
+        tempo.setAttribute('aria-valuetext', text);
+        tempoOut.textContent = text;
+        if (changed && why) Course.event('set', { tempo: nv, by: why });
+        Course.update();
+      }
+      tempo.addEventListener('keydown', (e) => {
+        const k = e.key;
+        let v = null;
+        if (k === 'ArrowLeft' || k === 'ArrowDown') v = tempoValue - T_STEP;
+        else if (k === 'ArrowRight' || k === 'ArrowUp') v = tempoValue + T_STEP;
+        else if (k === 'PageUp') v = tempoValue + 1;
+        else if (k === 'PageDown') v = tempoValue - 1;
+        else if (k === 'Home') v = T_MIN;
+        else if (k === 'End') v = T_MAX;
+        if (v === null) return;
+        e.preventDefault();
+        setTempo(v, 'key');
+      });
+      let dragging = false;
+      const fromX = (x) => {
+        const r = track.getBoundingClientRect();
+        return T_MIN + ((x - r.left) / r.width) * (T_MAX - T_MIN);
+      };
+      track.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        track.setPointerCapture(e.pointerId);
+        tempo.focus();
+        setTempo(fromX(e.clientX), 'pointer');
+        e.preventDefault();
+      });
+      track.addEventListener('pointermove', (e) => {
+        if (dragging) setTempo(fromX(e.clientX), 'pointer');
+      });
+      const endDrag = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        if (track.hasPointerCapture(e.pointerId)) track.releasePointerCapture(e.pointerId);
+      };
+      track.addEventListener('pointerup', endDrag);
+      track.addEventListener('pointercancel', endDrag);
+      setTempo(1, null);
+      Course.task('fine', () => ({ done: tempoValue === 2.75, detail: 'tempo: ' + tempoValue.toFixed(2) }));
+
+      // 3. Stepper
+      const G_MIN = 1, G_MAX = 20;
+      const guests = document.getElementById('guests');
+      const fewer = document.getElementById('fewer');
+      const more = document.getElementById('more');
+      let guestCount = 3;
+      function setGuests(n, why) {
+        guestCount = Math.min(G_MAX, Math.max(G_MIN, n));
+        guests.textContent = String(guestCount);
+        guests.setAttribute('aria-valuenow', String(guestCount));
+        fewer.disabled = guestCount <= G_MIN;
+        more.disabled = guestCount >= G_MAX;
+        if (why) Course.event('set', { guests: guestCount, by: why });
+        Course.update();
+      }
+      fewer.addEventListener('click', () => setGuests(guestCount - 1, 'button'));
+      more.addEventListener('click', () => setGuests(guestCount + 1, 'button'));
+      guests.addEventListener('keydown', (e) => {
+        let n = null;
+        if (e.key === 'ArrowUp') n = guestCount + 1;
+        else if (e.key === 'ArrowDown') n = guestCount - 1;
+        else if (e.key === 'Home') n = G_MIN;
+        else if (e.key === 'End') n = G_MAX;
+        if (n === null) return;
+        e.preventDefault();
+        setGuests(n, 'key');
+      });
+      setGuests(3, null);
+      Course.task('stepper', () => ({ done: guestCount === 12, detail: 'guests: ' + guestCount }));
+
+      // 4. Date picker
+      const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+      const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+      const dateBtn = document.getElementById('date-btn');
+      const dateText = document.getElementById('date-text');
+      const cal = document.getElementById('cal');
+      const calTitle = document.getElementById('cal-title');
+      const calBody = document.getElementById('cal-body');
+      const dow = document.getElementById('cal-dow');
+      DAYS.forEach((d) => {
+        const th = document.createElement('th');
+        th.setAttribute('role', 'columnheader');
+        th.setAttribute('abbr', d);
+        th.textContent = d.slice(0, 2);
+        dow.appendChild(th);
+      });
+      let viewY = 2026, viewM = 11;
+      let focusDate = null; // [y, m, d]
+      let picked = null; // [y, m, d]
+      const iso = (y, m, d) => y + '-' + String(m + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+      const longName = (y, m, d) => DAYS[new Date(y, m, d).getDay()] + ', ' + MONTHS[m] + ' ' + d + ', ' + y;
+      function renderCal() {
+        calTitle.textContent = MONTHS[viewM] + ' ' + viewY;
+        calBody.innerHTML = '';
+        const first = new Date(viewY, viewM, 1).getDay();
+        const days = new Date(viewY, viewM + 1, 0).getDate();
+        if (!focusDate || focusDate[0] !== viewY || focusDate[1] !== viewM) focusDate = [viewY, viewM, picked && picked[0] === viewY && picked[1] === viewM ? picked[2] : 1];
+        let tr = null;
+        for (let cell = 0; cell < first + days; cell++) {
+          if (cell % 7 === 0) {
+            tr = document.createElement('tr');
+            tr.setAttribute('role', 'row');
+            calBody.appendChild(tr);
+          }
+          const td = document.createElement('td');
+          td.setAttribute('role', 'gridcell');
+          const d = cell - first + 1;
+          if (d >= 1) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'day';
+            b.textContent = String(d);
+            b.setAttribute('aria-label', longName(viewY, viewM, d));
+            const isPicked = picked && picked[0] === viewY && picked[1] === viewM && picked[2] === d;
+            b.setAttribute('aria-selected', String(!!isPicked));
+            if (viewY === 2026 && viewM === 11 && d === 17) b.classList.add('today');
+            b.tabIndex = d === focusDate[2] ? 0 : -1;
+            b.dataset.d = String(d);
+            b.addEventListener('click', () => pickDate(viewY, viewM, d));
+            td.appendChild(b);
+          }
+          tr.appendChild(td);
+        }
+        while (tr && tr.children.length < 7) {
+          const td = document.createElement('td');
+          td.setAttribute('role', 'gridcell');
+          tr.appendChild(td);
+        }
+      }
+      function moveMonth(delta, why) {
+        viewM += delta;
+        while (viewM < 0) { viewM += 12; viewY--; }
+        while (viewM > 11) { viewM -= 12; viewY++; }
+        focusDate = null;
+        renderCal();
+        if (why) Course.event('month', { shown: MONTHS[viewM] + ' ' + viewY, by: why });
+        Course.update();
+      }
+      function placeCal() {
+        cal.style.top = '';
+        cal.style.bottom = '';
+        const r = dateBtn.getBoundingClientRect();
+        const sec = dateBtn.closest('section').getBoundingClientRect();
+        const h = cal.offsetHeight;
+        if (r.bottom + 8 + h > window.innerHeight && r.top - 8 - h > 0) {
+          cal.style.top = (r.top - sec.top - 8 - h) + 'px';
+        } else {
+          cal.style.top = (r.bottom - sec.top + 6) + 'px';
+        }
+      }
+      function openCal() {
+        if (picked) { viewY = picked[0]; viewM = picked[1]; }
+        else { viewY = 2026; viewM = 11; }
+        focusDate = null;
+        renderCal();
+        cal.hidden = false;
+        dateBtn.setAttribute('aria-expanded', 'true');
+        placeCal();
+        const f = calBody.querySelector('.day[tabindex="0"]');
+        if (f) f.focus();
+        Course.event('open', 'date picker');
+      }
+      function closeCal(refocus) {
+        if (cal.hidden) return;
+        cal.hidden = true;
+        dateBtn.setAttribute('aria-expanded', 'false');
+        if (refocus) dateBtn.focus();
+      }
+      function pickDate(y, m, d) {
+        picked = [y, m, d];
+        dateText.textContent = 'Due date: ' + MONTHS[m] + ' ' + d + ', ' + y;
+        closeCal(true);
+        Course.event('pick', { date: iso(y, m, d) });
+        Course.update();
+      }
+      dateBtn.addEventListener('click', () => (cal.hidden ? openCal() : closeCal(true)));
+      document.getElementById('prev').addEventListener('click', () => moveMonth(-1, 'button'));
+      document.getElementById('next').addEventListener('click', () => moveMonth(1, 'button'));
+      cal.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeCal(true);
+          return;
+        }
+        const t = e.target;
+        if (!t.classList || !t.classList.contains('day')) return;
+        const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
+        if (step === undefined) return;
+        e.preventDefault();
+        const nd = new Date(viewY, viewM, Number(t.dataset.d) + step);
+        if (nd.getFullYear() !== viewY || nd.getMonth() !== viewM) {
+          viewY = nd.getFullYear();
+          viewM = nd.getMonth();
+          Course.event('month', { shown: MONTHS[viewM] + ' ' + viewY, by: 'key' });
+        }
+        focusDate = [viewY, viewM, nd.getDate()];
+        renderCal();
+        const f = calBody.querySelector('.day[tabindex="0"]');
+        if (f) f.focus();
+      });
+      document.addEventListener('mousedown', (e) => {
+        if (!cal.hidden && !cal.contains(e.target) && !dateBtn.contains(e.target)) closeCal(false);
+      });
+      Course.task('date', () => {
+        if (!picked) return { done: false, detail: 'no date picked' };
+        const v = iso(picked[0], picked[1], picked[2]);
+        return { done: v === '2027-03-14', detail: 'picked: ' + v };
+      });
+
+      Course.update();
+    </script>
+  </body>
+</html>

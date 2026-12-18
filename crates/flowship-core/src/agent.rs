@@ -157,6 +157,14 @@ pub const TOOLS: &[Tool] = &[
     },
     // Obvious mode's recipes (`obvious.rs`). No model is offered these: they run only from a request Obvious mode recognized.
     Tool {
+        name: "lesson.start",
+        description: "Teach a subject in the lesson window.",
+        parameters: r#"{"type":"object","properties":{"topic":{"type":"string"}},"required":["topic"]}"#,
+        risk: Risk::Read,
+        macos: true,
+        windows: true,
+    },
+    Tool {
         name: "music.play",
         description: "Search Apple Music for a genre, an artist, a song or one of the user's playlists and play the best match (macOS).",
         parameters: r#"{"type":"object","properties":{"query":{"type":"string"},"kind":{"type":"string"},"artist":{"type":"string"},"label":{"type":"string"}},"required":["query"]}"#,
@@ -181,6 +189,46 @@ pub const TOOLS: &[Tool] = &[
         windows: false,
     },
     Tool {
+        name: "text.write",
+        description: "Write a short text with the on-device model and type it where the caret is, or copy it when nothing takes text. Never sends it (macOS).",
+        parameters: r#"{"type":"object","properties":{"task":{"type":"string"},"request":{"type":"string"},"language":{"type":"string"}},"required":["task","request"]}"#,
+        risk: Risk::Change,
+        macos: true,
+        windows: false,
+    },
+    Tool {
+        name: "answer.compute",
+        description: "Work out a question with one certain answer: arithmetic, percentages, units, dates, the time in a city, a spelling (macOS).",
+        parameters: r#"{"type":"object","properties":{"question":{"type":"string"}},"required":["question"]}"#,
+        risk: Risk::Read,
+        macos: true,
+        windows: false,
+    },
+    Tool {
+        name: "system.quick",
+        description: "Turn dark mode on or off, save a screenshot, or lock the screen (macOS).",
+        parameters: r#"{"type":"object","properties":{"action":{"type":"string"}},"required":["action"]}"#,
+        risk: Risk::Change,
+        macos: true,
+        windows: false,
+    },
+    Tool {
+        name: "note.add",
+        description: "Make a new note in Notes (macOS).",
+        parameters: r#"{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"#,
+        risk: Risk::Change,
+        macos: true,
+        windows: false,
+    },
+    Tool {
+        name: "reminder.add",
+        description: "Add a reminder to the default list in Reminders (macOS).",
+        parameters: r#"{"type":"object","properties":{"what":{"type":"string"},"when":{"type":"string"}},"required":["what"]}"#,
+        risk: Risk::Change,
+        macos: true,
+        windows: false,
+    },
+    Tool {
         name: "handoff.install",
         description: "Hand an installation to the user: FlowShip opens the official page and the user clicks Install themselves.",
         parameters: r#"{"type":"object","properties":{"what":{"type":"string"},"url":{"type":"string"}},"required":["what"]}"#,
@@ -194,7 +242,8 @@ pub const TOOLS: &[Tool] = &[
 /// they run only from a request Obvious mode recognized, so what a planner
 /// is offered is what it was offered before.
 pub fn planner_tools() -> impl Iterator<Item = &'static Tool> {
-    TOOLS.iter().filter(|t| !crate::obvious::TOOLS.contains(&t.name))
+    // Lessons and Obvious mode's recipes are recognised from the words, never planned by a model.
+    TOOLS.iter().filter(|t| !crate::obvious::TOOLS.contains(&t.name) && t.name != "lesson.start")
 }
 
 pub fn tool(name: &str) -> Option<&'static Tool> {

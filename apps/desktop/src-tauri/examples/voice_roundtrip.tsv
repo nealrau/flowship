@@ -1,0 +1,154 @@
+# Hard words and sentences for the voice round trip (docs/voices.md): as Flow writes it, a tab, and what a person would say.
+Sulfate is a polyatomic ion.	sulfate is a polyatomic ion
+Ammonium has a positive charge.	ammonium has a positive charge
+The hypotenuse is the longest side.	the hypotenuse is the longest side
+Photosynthesis happens in the chloroplast.	photosynthesis happens in the chloroplast
+Mitochondria make energy for the cell.	mitochondria make energy for the cell
+Stoichiometry balances the atoms.	stoichiometry balances the atoms
+An isosceles triangle has two equal sides.	an isosceles triangle has two equal sides
+Meiosis makes four cells.	meiosis makes four cells
+Eukaryotes have a nucleus.	eukaryotes have a nucleus
+Prokaryotes do not have a nucleus.	prokaryotes do not have a nucleus
+Ribosomes build proteins.	ribosomes build proteins
+Deoxyribonucleic acid stores genes.	deoxyribonucleic acid stores genes
+The equation was found by Euler.	the equation was found by euler
+Avogadro counted particles.	avogadro counted particles
+An isotope has extra neutrons.	an isotope has extra neutrons
+The electronegativity of fluorine is high.	the electronegativity of fluorine is high
+Covalent bonds share electrons.	covalent bonds share electrons
+The anion moves to the anode.	the anion moves to the anode
+The cation moves to the cathode.	the cation moves to the cathode
+Find the derivative of the polynomial.	find the derivative of the polynomial
+The asymptote is a vertical line.	the asymptote is a vertical line
+Solve the quadratic equation.	solve the quadratic equation
+A rhombus is a quadrilateral.	a rhombus is a quadrilateral
+The logarithm is the inverse.	the logarithm is the inverse
+Integrate the cosine function.	integrate the cosine function
+The trapezoid has parallel sides.	the trapezoid has parallel sides
+Perpendicular lines meet at right angles.	perpendicular lines meet at right angles
+The eigenvalue is negative.	the eigenvalue is negative
+Archaeologists study the Mesopotamian ruins.	archaeologists study the mesopotamian ruins
+The bourgeoisie led the revolution.	the bourgeoisie led the revolution
+Onomatopoeia imitates a sound.	onomatopoeia imitates a sound
+That is a hyperbole, not a simile.	that is a hyperbole not a simile
+Nietzsche was a philosopher.	nietzsche was a philosopher
+The orchestra played Tchaikovsky.	the orchestra played tchaikovsky
+Open Figma and then Slack.	open figma and then slack
+The app runs on Kubernetes.	the app runs on kubernetes
+Restart the Nginx server.	restart the nginx server
+Deploy it to Vercel.	deploy it to vercel
+The table is in Supabase.	the table is in supabase
+Open the project in Xcode.	open the project in xcode
+I pushed it to GitHub.	i pushed it to github
+Play it on Spotify.	play it on spotify
+Ask Claude or ChatGPT.	ask claude or chat gpt
+Edit it in Photoshop.	edit it in photoshop
+Send it on WhatsApp.	send it on whatsapp
+The Xiaomi phone is cheap.	the xiaomi phone is cheap
+I bought it at IKEA.	i bought it at ikea
+She drives a Hyundai.	she drives a hyundai
+He wears Adidas shoes.	he wears adidas shoes
+The server is an Ubuntu machine.	the server is an ubuntu machine
+The cache is stale.	the cache is stale
+Add the async keyword.	add the async keyword
+Iterate over the tuple.	iterate over the tuple
+Escape the regex.	escape the regex
+Check the daemon logs.	check the daemon logs
+Siobhan sent you a message.	siobhan sent you a message
+Nguyen is on the call.	nguyen is on the call
+Call Joaquin tomorrow.	call joaquin tomorrow
+Xavier and Chloe are here.	xavier and chloe are here
+Sean met Zoe at noon.	sean met zoe at noon
+Priyanka wrote back.	priyanka wrote back
+Michaela and Isaiah agreed.	michaela and isaiah agreed
+Drive to Worcester, Massachusetts.	drive to worcester massachusetts
+The flight goes to Edinburgh.	the flight goes to edinburgh
+We stayed in Tucson, Arizona.	we stayed in tucson arizona
+The trip to Phuket was fun.	the trip to phuket was fun
+I ordered the quinoa salad.	i ordered the quinoa salad
+Have an espresso and a croissant.	have an espresso and a croissant
+Pass the Worcestershire sauce.	pass the worcestershire sauce
+It was a subtle segue.	it was a subtle segue
+The colonel gave a eulogy.	the colonel gave a eulogy
+That is a niche genre.	that is a niche genre
+Thorough research takes time.	thorough research takes time
+The choir sang a hymn.	the choir sang a hymn
+Put it on the schedule.	put it on the schedule
+I have read the report.	i have read the report
+Let me read the report.	let me read the report
+The concert is live tonight.	the concert is live tonight
+They live in Chicago.	they live in chicago
+Stay close to the door.	stay close to the door
+Close the window, please.	close the window please
+Lead is a heavy metal.	lead is a heavy metal
+The lead pipe is old.	the lead pipe is old
+I found 1,234 files.	i found one thousand two hundred thirty four files
+It grew 3.5% this year.	it grew three point five percent this year
+Pick 10-20 photos.	pick ten to twenty photos
+She came 21st.	she came twenty first
+It opened in 1999.	it opened in nineteen ninety nine
+It opened in 2008.	it opened in two thousand eight
+The list has 2000 words.	the list has two thousand words
+It ran from 2019-2023.	it ran from twenty nineteen to twenty twenty three
+It is due Dec 18, 2026.	it is due december eighteenth twenty twenty six
+The file is from 2026-03-05.	the file is from march fifth twenty twenty six
+Meet me at 3:05 PM.	meet me at three oh five p m
+The call is at 4:00.	the call is at four o'clock
+Call 555-123-4567 now.	call five five five one two three four five six seven now
+Add 3/4 of a cup.	add three quarters of a cup
+Use 1 1/2 cups of flour.	use one and one half cups of flour
+The population is 8,100,000,000.	the population is eight billion one hundred million
+Pi is about 3.14159.	pi is about three point one four one five nine
+It costs $5.99.	it costs five dollars and ninety nine cents
+They raised $1.5M.	they raised one point five million dollars
+The plan is $10/month.	the plan is ten dollars per month
+It is 72°F outside.	it is seventy two degrees fahrenheit outside
+It fell to -5 °C.	it fell to minus five degrees celsius
+Run 5 km today.	run five kilometers today
+The limit is 65 mph.	the limit is sixty five miles per hour
+It needs 16 GB of memory.	it needs sixteen gigabytes of memory
+It took 250 ms.	it took two hundred fifty milliseconds
+Gravity is 9.8 m/s^2.	gravity is nine point eight meters per second squared
+She is 5'10" tall.	she is five foot ten tall
+Solve x^2 + 3x = 10.	solve x squared plus three x equals ten
+The line is y = mx + b.	the line is y equals m x plus b
+Find sqrt(16).	find the square root of sixteen
+Stop when x <= 5.	stop when x is less than or equal to five
+The value of a is 3.	the value of a is three
+The area is πr².	the area is pi r squared
+So sin(θ) = 1/2.	so sine of theta equals one half
+Write it as 10^-3.	write it as ten to the negative three
+The formula is H2O.	the formula is h two o
+Nitrate is NO3-.	nitrate is n o three minus
+Sulfate is SO4 2-.	sulfate is s o four two minus
+Calcium forms Ca2+.	calcium forms c a two plus
+Ammonium is NH4+.	ammonium is n h four plus
+The ion is S O four, two minus.	the ion is s o four two minus
+Update to version 2.1.3.	update to version two point one point three
+It needs Python 3.12.	it needs python three point twelve
+I saved notes.txt for you.	i saved notes dot t x t for you
+Open src/main.rs first.	open source slash main dot r s first
+Email sam@example.com today.	email sam at example dot com today
+See https://docs.python.org/3/library for more.	see docs dot python dot org for more
+Press Cmd+Shift+4.	press command shift four
+Press ⌘S to save.	press command s to save
+The API returns HTML.	the a p i returns h t m l
+Copy the URL to the USB drive.	copy the u r l to the u s b drive
+NASA studied the DNA.	nasa studied the d n a
+The JPEG uses less RAM.	the jay peg uses less ram
+Write the SQL query.	write the sequel query
+Dr. Smith lives on Oak St. now.	doctor smith lives on oak street now
+Use a browser, e.g. Safari.	use a browser for example safari
+It is cats vs. dogs.	it is cats versus dogs
+I renamed fetchProfile for you.	i renamed fetch profile for you
+Set max_retry_count to 3.	set max retry count to three
+Henry VIII had six wives.	henry the eighth had six wives
+World War II ended in 1945.	world war two ended in nineteen forty five
+Read Chapter IV tonight.	read chapter four tonight
+Open Settings > General.	open settings then general
+Salt & pepper are on sale at 50% off.	salt and pepper are on sale at fifty percent off
+The new model is GPT-4.	the new model is g p t four
+Learn C++ or C#.	learn c plus plus or c sharp
+Type npm install in the folder.	type n p m install in the folder
+Pass --verbose to see more.	pass dash dash verbose to see more
+Play an MP3 over Wi-Fi.	play an m p three over wifi

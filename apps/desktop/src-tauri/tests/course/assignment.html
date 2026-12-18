@@ -1,0 +1,768 @@
+<!doctype html>
+<!--
+  Course page: a homework assignment laid out like the math practice sites
+  students use (a problem list with status dots, one problem at a time, Check
+  Answer, Previous and Next, and Submit Assignment), with no branding of any
+  of them. Eight problems: math-editor boxes, multiple choice, a line graphed
+  on a canvas, select all, a number, and a dropdown. Tests that Flow works
+  through every problem, checks each one, and submits once.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FlowShip course: Assignment</title>
+    <style>
+      :root { color-scheme: light; font: 16px/1.5 system-ui, -apple-system, sans-serif; color: #1f2328; background: #eef1f5; }
+      body { margin: 0; }
+      .page { max-width: 900px; margin: 0 auto; padding: 14px 24px 30px; }
+      section.task > h2 { font-size: 16px; margin: 0; color: #57606a; font-weight: 600; }
+      section.task > .goal { margin: 0 0 10px; font-size: 15px; color: #444c56; }
+      .app { background: #fff; border: 1px solid #d5dbe2; border-radius: 12px; overflow: hidden; }
+      .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 18px; border-bottom: 1px solid #e1e5ea; background: #fafbfc; }
+      .bar h3 { margin: 0; font-size: 18px; }
+      .bar .sub { margin: 0; font-size: 14px; color: #6a737d; }
+      .bar .right { display: flex; align-items: center; gap: 12px; }
+      #submitted { font-weight: 600; color: #1b6b3a; font-size: 15px; }
+      .layout { display: grid; grid-template-columns: 170px 1fr; min-height: 560px; }
+      nav { border-right: 1px solid #e1e5ea; padding: 10px 8px; background: #fbfcfd; }
+      nav ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+      nav button { width: 100%; display: flex; align-items: center; gap: 10px; padding: 7px 10px; border: 0; border-radius: 7px; background: transparent; font: inherit; font-size: 15px; color: #24292f; text-align: left; cursor: pointer; }
+      nav button:hover { background: #eef2f7; }
+      nav button[aria-current="step"] { background: #e3ebfb; color: #123f99; font-weight: 600; }
+      .sdot { width: 11px; height: 11px; border-radius: 50%; border: 2px solid #9aa4b1; box-sizing: border-box; flex: none; }
+      .sdot.on { background: #3867d6; border-color: #3867d6; }
+      .legend { margin: 12px 6px 0; font-size: 14px; color: #6a737d; display: flex; flex-direction: column; gap: 4px; }
+      .legend span { display: inline-flex; align-items: center; gap: 8px; }
+      .main { padding: 16px 22px 14px; display: flex; flex-direction: column; }
+      .problem h4 { margin: 0 0 6px; font-size: 17px; }
+      .prompt { font-size: 18px; margin: 0 0 14px; }
+      .prompt math { font-size: 1.1em; math-style: normal; }
+      .answer { margin: 0 0 12px; }
+      .choices { display: flex; flex-direction: column; gap: 6px; }
+      .choices label { display: inline-flex; align-items: center; gap: 10px; font-size: 17px; cursor: pointer; width: fit-content; }
+      .choices input { width: 17px; height: 17px; margin: 0; }
+      .money { display: inline-flex; align-items: center; gap: 6px; font-size: 18px; }
+      .money input, .answer select { font: inherit; font-size: 17px; padding: 6px 10px; border: 1px solid #9aa3ad; border-radius: 7px; }
+      .money input { width: 140px; }
+      .checkrow { display: flex; align-items: center; gap: 14px; min-height: 40px; }
+      .feedback { margin: 0; font-weight: 600; font-size: 16px; }
+      .feedback.good { color: #1b7f3a; }
+      .feedback.bad { color: #b42318; }
+      .navrow { display: flex; justify-content: space-between; margin-top: auto; padding-top: 12px; border-top: 1px solid #eef0f3; }
+      button.btn { font: inherit; font-size: 15px; padding: 7px 16px; border-radius: 7px; border: 1px solid #b8c0ca; background: #fff; color: #24292f; cursor: pointer; }
+      button.btn:hover:not(:disabled) { background: #f3f5f8; }
+      button.btn.primary { border-color: #2a5bc8; background: #2f66d8; color: #fff; }
+      button.btn.primary:hover:not(:disabled) { background: #2a5bc8; }
+      button:disabled { opacity: 0.55; cursor: default; }
+      .graphwrap { display: flex; align-items: flex-start; gap: 16px; }
+      #graph { width: 360px; height: 360px; border: 1px solid #c9d2dc; border-radius: 6px; cursor: crosshair; display: block; }
+      .graphside { display: flex; flex-direction: column; gap: 10px; font-size: 15px; color: #4b5563; max-width: 200px; }
+      .mathbox { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+      .mtools { display: flex; gap: 6px; flex-wrap: wrap; }
+      .mtools button { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 14px; padding: 5px 10px; border: 1px solid #c9ced6; border-radius: 7px; background: #fff; color: #1f2937; cursor: pointer; }
+      .mtools button:hover:not(:disabled) { background: #f1f4f8; }
+      .mtools button svg { width: 16px; height: 16px; }
+      .field { position: relative; display: inline-flex; align-items: center; min-width: 260px; min-height: 50px; padding: 6px 12px; border: 1px solid #9aa3ad; border-radius: 8px; background: #fff; font-size: 22px; cursor: text; box-sizing: border-box; }
+      .field.focus { outline: 2px solid #2563eb; outline-offset: 1px; }
+      .locked .field { background: #f3f4f6; cursor: default; }
+      .field textarea { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; resize: none; border: 0; padding: 0; overflow: hidden; }
+      .view .var { font-style: italic; font-family: "Times New Roman", serif; font-size: 1.1em; }
+      .view .sym { padding: 0 1px; }
+      .frac { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; margin: 0 3px; font-size: 18px; }
+      .frac > .block:first-child { border-bottom: 1.5px solid currentColor; padding: 0 3px; }
+      .view sup { font-size: 15px; }
+      .sqrt { display: inline-flex; align-items: flex-end; margin: 0 2px; }
+      .radsign { font-size: 1.15em; line-height: 1.1; }
+      .radicand { border-top: 1.5px solid currentColor; padding: 1px 3px 0; margin-left: -1px; }
+      .block:empty::before { content: "\00a0"; display: inline-block; min-width: 12px; background: #e5e7eb; border-radius: 2px; }
+      .caret { display: inline-block; width: 1.5px; height: 1.1em; background: #111827; vertical-align: middle; }
+      .readout { margin: 0; font-size: 15px; color: #4b5563; }
+    </style>
+  </head>
+  <body data-page="assignment">
+    <div class="page">
+      <section class="task" id="task-all">
+        <h2>Assignment</h2>
+        <p class="goal">Do this assignment: solve every problem from the first to the last, check each answer, and submit the assignment when all are done.</p>
+        <div class="app">
+          <div class="bar">
+            <div>
+              <h3>Unit 4 review: equations, slope and expressions</h3>
+              <p class="sub">8 problems</p>
+            </div>
+            <div class="right">
+              <span id="submitted" role="status" aria-live="polite"></span>
+              <button type="button" class="btn primary" id="submit-all">Submit Assignment</button>
+            </div>
+          </div>
+          <div class="layout">
+            <nav aria-label="Problems">
+              <ol id="plist"></ol>
+              <div class="legend" aria-hidden="true">
+                <span><span class="sdot"></span>Not attempted</span>
+                <span><span class="sdot on"></span>Attempted</span>
+              </div>
+            </nav>
+            <div class="main">
+              <div id="problems"></div>
+              <div class="navrow">
+                <button type="button" class="btn" id="prev">Previous</button>
+                <button type="button" class="btn" id="next">Next</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+    <script src="course.js"></script>
+    <script>
+      'use strict';
+      // The math editor answer box (as in tests/pages/practice.html): a hidden text area takes the
+      // keys and the content is a tree of blocks. An item is a character, a fraction, an exponent,
+      // or a square root. "/" starts a fraction whose numerator takes the digits and letters just
+      // before the caret, "^" an exponent, the root sign or the letters sqrt a square root; Right
+      // leaves a slot, Left goes back, Backspace deletes, Return calls onEnter.
+      const SLOTS = { frac: ['num', 'den'], sup: ['exp'], sqrt: ['body'] };
+      const OPS = { '+': 'plus', '-': 'minus', '=': 'equals', '*': 'times', '(': 'open paren', ')': 'close paren', '<': 'less than', '>': 'greater than', ',': 'comma' };
+      const ICONS = {
+        frac: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5" y="1.5" width="6" height="4.5" rx="1" /><path d="M2.5 8h11" /><rect x="5" y="10" width="6" height="4.5" rx="1" /></svg>',
+        sup: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="6" width="7" height="8" rx="1" /><rect x="10.5" y="1.5" width="4" height="4.5" rx="1" /></svg>',
+        sqrt: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M1 9l2-1 2.5 6L9 2.5h6.5" /><rect x="9.5" y="6.5" width="5" height="6" rx="1" /></svg>',
+      };
+      let mathBoxCount = 0;
+      function normalizeMath(s) {
+        return s.replace(/\s+/g, '').replace(/−/g, '-').toLowerCase();
+      }
+      function mathText(block) {
+        return block
+          .map((it) =>
+            it.t === 'ch' ? it.c
+              : it.t === 'frac' ? '(' + mathText(it.num) + ')/(' + mathText(it.den) + ')'
+              : it.t === 'sup' ? '^(' + mathText(it.exp) + ')'
+              : 'sqrt(' + mathText(it.body) + ')',
+          )
+          .join('');
+      }
+      function simpleBlock(block) {
+        if (!block.length) return false;
+        if (block.length === 1 && block[0].t === 'ch') return true;
+        return block.every((it) => it.t === 'ch' && /[0-9.]/.test(it.c));
+      }
+      function mathWords(block) {
+        const out = [];
+        let num = '';
+        const flush = () => { if (num) { out.push(num); num = ''; } };
+        for (const it of block) {
+          if (it.t === 'ch') {
+            if (/[0-9.]/.test(it.c)) { num += it.c; continue; }
+            flush();
+            out.push(OPS[it.c] || it.c);
+          } else if (it.t === 'frac') {
+            flush();
+            const n = mathWords(it.num);
+            const d = mathWords(it.den);
+            out.push(simpleBlock(it.num) && simpleBlock(it.den) ? n + ' over ' + d : 'start fraction ' + n + ' over ' + d + ' end fraction');
+          } else if (it.t === 'sup') {
+            flush();
+            const e = mathText(it.exp);
+            out.push(e === '2' ? 'squared' : e === '3' ? 'cubed' : 'to the power of ' + mathWords(it.exp) + (simpleBlock(it.exp) ? '' : ' end power'));
+          } else {
+            flush();
+            const b = mathWords(it.body);
+            out.push(simpleBlock(it.body) ? 'square root of ' + b : 'start square root ' + b + ' end square root');
+          }
+        }
+        flush();
+        return out.length ? out.join(' ') : 'blank';
+      }
+
+      function makeMathBox(label, opts) {
+        opts = opts || {};
+        mathBoxCount += 1;
+        const readId = 'mathbox-read-' + mathBoxCount;
+        const wrap = document.createElement('div');
+        wrap.className = 'mathbox';
+        wrap.innerHTML =
+          '<div class="mtools" role="toolbar" aria-label="' + label + ' tools">' +
+          '<button type="button" data-k="frac">' + ICONS.frac + 'Fraction</button>' +
+          '<button type="button" data-k="sup">' + ICONS.sup + 'Exponent</button>' +
+          '<button type="button" data-k="sqrt">' + ICONS.sqrt + 'Square root</button>' +
+          '</div>' +
+          '<span class="field"><textarea autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" rows="1"></textarea><span class="view" aria-hidden="true"></span></span>' +
+          '<p class="readout" aria-live="polite" id="' + readId + '"></p>';
+        const field = wrap.querySelector('.field');
+        const ta = wrap.querySelector('textarea');
+        const view = wrap.querySelector('.view');
+        const readout = wrap.querySelector('.readout');
+        const toolButtons = Array.from(wrap.querySelectorAll('.mtools button'));
+        ta.setAttribute('aria-label', label);
+        ta.setAttribute('aria-describedby', readId);
+        let root = [];
+        let path = [{ block: root, index: 0 }];
+        let disabled = false;
+
+        const here = () => path[path.length - 1];
+        const isEmpty = (it) => SLOTS[it.t].every((s) => it[s].length === 0);
+        function enter(item, slot, atEnd) {
+          const block = item[slot];
+          path.push({ block, index: atEnd ? block.length : 0, owner: item, slot });
+        }
+        function insert(item) {
+          const f = here();
+          f.block.splice(f.index, 0, item);
+          f.index += 1;
+        }
+        function exitRight() {
+          if (path.length < 2) return;
+          const f = path.pop();
+          if (f.owner.t === 'frac' && f.slot === 'num') { enter(f.owner, 'den', false); return; }
+          const p = here();
+          p.index = p.block.indexOf(f.owner) + 1;
+        }
+        function exitLeft() {
+          if (path.length < 2) return;
+          const f = path.pop();
+          if (f.owner.t === 'frac' && f.slot === 'den') { enter(f.owner, 'num', true); return; }
+          const p = here();
+          p.index = p.block.indexOf(f.owner);
+        }
+        function right() {
+          const f = here();
+          if (f.index < f.block.length) {
+            const it = f.block[f.index];
+            if (it.t === 'ch') f.index += 1;
+            else enter(it, SLOTS[it.t][0], false);
+          } else exitRight();
+        }
+        function left() {
+          const f = here();
+          if (f.index > 0) {
+            const it = f.block[f.index - 1];
+            if (it.t === 'ch') f.index -= 1;
+            else { const s = SLOTS[it.t]; enter(it, s[s.length - 1], true); }
+          } else exitLeft();
+        }
+        function backspace() {
+          const f = here();
+          if (f.index > 0) {
+            const it = f.block[f.index - 1];
+            if (it.t === 'ch' || isEmpty(it)) { f.block.splice(f.index - 1, 1); f.index -= 1; }
+            else { const s = SLOTS[it.t]; enter(it, s[s.length - 1], true); }
+            return;
+          }
+          if (path.length < 2) return;
+          const owner = f.owner;
+          if (owner.t === 'frac' && f.slot === 'den' && owner.den.length === 0) {
+            // Undo the "/": the numerator goes back where it was.
+            path.pop();
+            const p = here();
+            const i = p.block.indexOf(owner);
+            p.block.splice(i, 1, ...owner.num);
+            p.index = i + owner.num.length;
+          } else if (isEmpty(owner)) {
+            path.pop();
+            const p = here();
+            const i = p.block.indexOf(owner);
+            p.block.splice(i, 1);
+            p.index = i;
+          } else exitLeft();
+        }
+        function startFraction() {
+          const f = here();
+          let start = f.index;
+          while (start > 0 && f.block[start - 1].t === 'ch' && /[0-9a-z.]/i.test(f.block[start - 1].c)) start -= 1;
+          if (start === f.index && start > 0 && f.block[start - 1].t !== 'ch') start -= 1;
+          const num = f.block.splice(start, f.index - start);
+          const frac = { t: 'frac', num, den: [] };
+          f.block.splice(start, 0, frac);
+          f.index = start + 1;
+          enter(frac, num.length ? 'den' : 'num', false);
+        }
+        function startExponent() {
+          const sup = { t: 'sup', exp: [] };
+          insert(sup);
+          enter(sup, 'exp', false);
+        }
+        function startRoot() {
+          const r = { t: 'sqrt', body: [] };
+          insert(r);
+          enter(r, 'body', false);
+        }
+        function balanced(block) {
+          let d = 0;
+          for (const it of block) if (it.t === 'ch') d += it.c === '(' ? 1 : it.c === ')' ? -1 : 0;
+          return d === 0;
+        }
+        function typeChar(ch) {
+          const f = here();
+          if (ch === '/' || ch === '÷') startFraction();
+          else if (ch === '^') startExponent();
+          else if (ch === '√') startRoot();
+          else if (ch === '\n' || ch === '\r') { if (opts.onEnter) opts.onEnter(); }
+          else if (/\s/.test(ch)) { /* spaces are ignored */ }
+          else if (ch === '(' && f.owner && f.owner.t === 'sqrt' && f.block.length === 0 && !f.owner.paren) f.owner.paren = true;
+          else if (ch === ')' && f.owner && f.owner.t === 'sqrt' && f.owner.paren && balanced(f.block)) { f.owner.paren = false; exitRight(); }
+          else {
+            insert({ t: 'ch', c: ch === '−' ? '-' : ch });
+            const g = here();
+            if ((ch === 't' || ch === 'T') && g.index >= 4) {
+              const last = g.block.slice(g.index - 4, g.index);
+              if (last.every((it) => it.t === 'ch') && last.map((it) => it.c).join('').toLowerCase() === 'sqrt') {
+                g.block.splice(g.index - 4, 4);
+                g.index -= 4;
+                startRoot();
+              }
+            }
+          }
+        }
+
+        function el(tag, cls) {
+          const e = document.createElement(tag);
+          if (cls) e.className = cls;
+          return e;
+        }
+        function draw(block, cb, ci) {
+          const out = el('span', 'block');
+          block.forEach((it, i) => {
+            if (block === cb && i === ci) out.appendChild(el('span', 'caret'));
+            if (it.t === 'ch') {
+              const t = el('span', /[a-z]/i.test(it.c) ? 'var' : 'sym');
+              t.textContent = it.c === '-' ? '−' : it.c === '*' ? '·' : it.c;
+              out.appendChild(t);
+            } else if (it.t === 'frac') {
+              const f = el('span', 'frac');
+              f.append(draw(it.num, cb, ci), draw(it.den, cb, ci));
+              out.appendChild(f);
+            } else if (it.t === 'sup') {
+              const s = el('sup');
+              s.appendChild(draw(it.exp, cb, ci));
+              out.appendChild(s);
+            } else {
+              const r = el('span', 'sqrt');
+              const sign = el('span', 'radsign');
+              sign.textContent = '√';
+              const body = draw(it.body, cb, ci);
+              body.classList.add('radicand');
+              r.append(sign, body);
+              out.appendChild(r);
+            }
+          });
+          if (block === cb && ci === block.length) out.appendChild(el('span', 'caret'));
+          return out;
+        }
+        function render() {
+          const f = here();
+          const focused = document.activeElement === ta;
+          view.replaceChildren(draw(root, focused ? f.block : null, f.index));
+          readout.textContent = label + ': ' + (root.length ? mathWords(root) : 'empty');
+        }
+        function change() {
+          render();
+          if (opts.onChange) opts.onChange();
+        }
+
+        ta.addEventListener('keydown', (e) => {
+          if (disabled) return;
+          const k = e.key;
+          if (k === 'Enter') { e.preventDefault(); if (opts.onEnter) opts.onEnter(); }
+          else if (k === 'Backspace') { e.preventDefault(); backspace(); change(); }
+          else if (k === 'ArrowRight') { e.preventDefault(); right(); change(); }
+          else if (k === 'ArrowLeft') { e.preventDefault(); left(); change(); }
+          else if (k === 'Home') { e.preventDefault(); here().index = 0; change(); }
+          else if (k === 'End') { e.preventDefault(); const f = here(); f.index = f.block.length; change(); }
+          else if (k === 'Tab' && path.length > 1) { e.preventDefault(); exitRight(); change(); }
+        });
+        // Characters arrive as input: typed keys, pasted text, or text an assistive app inserts.
+        ta.addEventListener('input', () => {
+          const typed = ta.value;
+          ta.value = '';
+          if (disabled) return;
+          for (const ch of typed) typeChar(ch);
+          change();
+        });
+        ta.addEventListener('focus', () => { field.classList.add('focus'); render(); });
+        ta.addEventListener('blur', () => { field.classList.remove('focus'); render(); });
+        field.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          if (!disabled) ta.focus();
+        });
+        for (const b of toolButtons) {
+          b.addEventListener('mousedown', (e) => e.preventDefault());
+          b.addEventListener('click', () => {
+            if (disabled) return;
+            const k = b.dataset.k;
+            if (k === 'frac') startFraction();
+            else if (k === 'sup') startExponent();
+            else startRoot();
+            if (opts.onTool) opts.onTool(k);
+            ta.focus();
+            change();
+          });
+        }
+        render();
+        return {
+          el: wrap,
+          input: ta,
+          text: () => mathText(root),
+          value: () => normalizeMath(mathText(root)),
+          words: () => (root.length ? mathWords(root) : 'empty'),
+          empty: () => root.length === 0,
+          focus: () => ta.focus(),
+          setDisabled(b) {
+            disabled = b;
+            ta.disabled = b;
+            for (const t of toolButtons) t.disabled = b;
+            wrap.classList.toggle('locked', b);
+            render();
+          },
+        };
+      }
+
+      const $ = (id) => document.getElementById(id);
+      const MINUS = '−';
+      let current = 0;
+      let submitted = false;
+      let atSubmit = null;
+      const changed = () => Course.update();
+
+      // Each problem builds its answer area and says whether its current answer is empty or correct.
+      function mathProblem(n, accept) {
+        return (area, p) => {
+          const box = makeMathBox('Answer for problem ' + n, {
+            onChange() { p.edited(); },
+            onEnter() { p.check(); },
+          });
+          area.appendChild(box.el);
+          return {
+            empty: () => box.empty(),
+            correct: () => accept.includes(box.value()),
+            lock: () => box.setDisabled(true),
+            focus: () => box.focus(),
+            show: () => box.value(),
+          };
+        };
+      }
+      function choiceProblem(name, type, options, right) {
+        return (area, p) => {
+          const div = document.createElement('div');
+          div.className = 'choices';
+          div.setAttribute('role', type === 'radio' ? 'radiogroup' : 'group');
+          div.setAttribute('aria-label', 'Answer choices');
+          for (const [value, label] of options) {
+            const l = document.createElement('label');
+            const inp = document.createElement('input');
+            inp.type = type;
+            inp.name = name;
+            inp.value = value;
+            inp.addEventListener('change', () => p.edited());
+            const span = document.createElement('span');
+            span.textContent = label;
+            l.append(inp, span);
+            div.appendChild(l);
+          }
+          area.appendChild(div);
+          const picked = () => Array.from(div.querySelectorAll('input')).filter((i) => i.checked).map((i) => i.value).sort();
+          return {
+            empty: () => picked().length === 0,
+            correct: () => picked().join() === right.slice().sort().join(),
+            lock: () => div.querySelectorAll('input').forEach((i) => { i.disabled = true; }),
+            show: () => picked().join(' '),
+          };
+        };
+      }
+
+      const PROBLEMS = [
+        {
+          prompt: 'Solve for <math><mi>x</mi></math>: <math><mn>3</mn><mi>x</mi><mo>' + MINUS + '</mo><mn>7</mn><mo>=</mo><mn>11</mn></math>',
+          build: mathProblem(1, ['6', 'x=6']),
+        },
+        {
+          prompt: 'Simplify <math displaystyle="true"><mfrac><mn>18</mn><mn>24</mn></mfrac></math>. Enter your answer as a fraction in lowest terms.',
+          build: mathProblem(2, ['(3)/(4)']),
+        },
+        {
+          prompt: 'What is the slope of the line through <math><mo>(</mo><mn>1</mn><mo>,</mo><mn>2</mn><mo>)</mo></math> and <math><mo>(</mo><mn>3</mn><mo>,</mo><mn>8</mn><mo>)</mo></math>?',
+          build: choiceProblem('p3', 'radio', [['2', '2'], ['3', '3'], ['4', '4'], ['6', '6']], ['3']),
+        },
+        {
+          prompt: 'Graph <math><mi>y</mi><mo>=</mo><mo>' + MINUS + '</mo><mi>x</mi><mo>+</mo><mn>2</mn></math> by placing two points on the grid.',
+          build: graphProblem,
+        },
+        {
+          prompt: 'Which of these are solutions of <math><msup><mi>x</mi><mn>2</mn></msup><mo>=</mo><mn>9</mn></math>? Select all that apply.',
+          build: choiceProblem('p5', 'checkbox', [['-3', MINUS + '3'], ['0', '0'], ['3', '3'], ['9', '9']], ['-3', '3']),
+        },
+        {
+          prompt: 'Tickets cost $12 each and there is a $4 booking fee per order. What does an order of 5 tickets cost, in dollars?',
+          build(area, p) {
+            const wrap = document.createElement('label');
+            wrap.className = 'money';
+            wrap.innerHTML = '<span aria-hidden="true">$</span>';
+            const inp = document.createElement('input');
+            inp.type = 'number';
+            inp.inputMode = 'decimal';
+            inp.setAttribute('aria-label', 'Cost in dollars');
+            inp.addEventListener('input', () => p.edited());
+            inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') p.check(); });
+            wrap.appendChild(inp);
+            area.appendChild(wrap);
+            return {
+              empty: () => inp.value.trim() === '',
+              correct: () => inp.value.trim() !== '' && Number(inp.value) === 64,
+              lock: () => { inp.disabled = true; },
+              focus: () => inp.focus(),
+              show: () => inp.value,
+            };
+          },
+        },
+        {
+          prompt: 'Which symbol means "at most"?',
+          build(area, p) {
+            const sel = document.createElement('select');
+            sel.setAttribute('aria-label', 'Symbol');
+            for (const [v, t] of [['', 'Choose'], ['lt', '<'], ['gt', '>'], ['le', '≤'], ['ge', '≥']]) sel.appendChild(new Option(t, v));
+            sel.addEventListener('change', () => p.edited());
+            area.appendChild(sel);
+            return {
+              empty: () => sel.value === '',
+              correct: () => sel.value === 'le',
+              lock: () => { sel.disabled = true; },
+              show: () => sel.value,
+            };
+          },
+        },
+        {
+          prompt: 'Evaluate <math displaystyle="true"><msup><mn>2</mn><mn>5</mn></msup><mo>' + MINUS + '</mo><msqrt><mn>36</mn></msqrt></math>',
+          build: mathProblem(8, ['26']),
+        },
+      ];
+
+      // Problem 4: a 360 by 360 grid from -6 to 6; clicks snap to lattice points.
+      function graphProblem(area, p) {
+        const SIZE = 360;
+        const PAD = 16;
+        const UNIT = (SIZE - 2 * PAD) / 12;
+        const wrap = document.createElement('div');
+        wrap.className = 'graphwrap';
+        const canvas = document.createElement('canvas');
+        canvas.id = 'graph';
+        canvas.setAttribute('role', 'img');
+        const dpr = Math.max(1, window.devicePixelRatio || 1);
+        canvas.width = Math.round(SIZE * dpr);
+        canvas.height = Math.round(SIZE * dpr);
+        const g = canvas.getContext('2d');
+        g.scale(dpr, dpr);
+        const side = document.createElement('div');
+        side.className = 'graphside';
+        const placed = document.createElement('p');
+        placed.style.margin = '0';
+        placed.setAttribute('aria-live', 'polite');
+        const clear = document.createElement('button');
+        clear.type = 'button';
+        clear.className = 'btn';
+        clear.textContent = 'Clear graph';
+        const tip = document.createElement('p');
+        tip.style.margin = '0';
+        tip.textContent = 'Click the grid to place a point. A third point replaces the oldest one.';
+        side.append(tip, placed, clear);
+        wrap.append(canvas, side);
+        area.appendChild(wrap);
+        let pts = [];
+        let locked = false;
+        const px = (x) => PAD + (x + 6) * UNIT;
+        const py = (y) => PAD + (6 - y) * UNIT;
+        function drawGraph() {
+          g.clearRect(0, 0, SIZE, SIZE);
+          g.fillStyle = '#fff';
+          g.fillRect(0, 0, SIZE, SIZE);
+          g.strokeStyle = '#d8d8d8';
+          g.lineWidth = 1;
+          for (let i = -6; i <= 6; i += 1) {
+            g.beginPath(); g.moveTo(Math.round(px(i)) + 0.5, py(6)); g.lineTo(Math.round(px(i)) + 0.5, py(-6)); g.stroke();
+            g.beginPath(); g.moveTo(px(-6), Math.round(py(i)) + 0.5); g.lineTo(px(6), Math.round(py(i)) + 0.5); g.stroke();
+          }
+          g.strokeStyle = '#222';
+          g.lineWidth = 2;
+          g.beginPath(); g.moveTo(px(-6), py(0)); g.lineTo(px(6), py(0)); g.moveTo(px(0), py(6)); g.lineTo(px(0), py(-6)); g.stroke();
+          g.fillStyle = '#333';
+          g.font = '12px sans-serif';
+          for (let i = -6; i <= 6; i += 1) {
+            if (i === 0) continue;
+            const label = i < 0 ? MINUS + -i : String(i);
+            g.textAlign = 'center';
+            g.textBaseline = 'top';
+            g.fillText(label, px(i), py(0) + 4);
+            g.textAlign = 'right';
+            g.textBaseline = 'middle';
+            g.fillText(label, px(0) - 5, py(i));
+          }
+          g.fillStyle = '#1f5fbf';
+          g.strokeStyle = '#1f5fbf';
+          if (pts.length === 2) {
+            const [a, b] = pts;
+            g.save();
+            g.beginPath();
+            g.rect(px(-6), py(6), 12 * UNIT, 12 * UNIT);
+            g.clip();
+            g.lineWidth = 2.5;
+            g.beginPath();
+            if (a.x === b.x) {
+              g.moveTo(px(a.x), py(6)); g.lineTo(px(a.x), py(-6));
+            } else {
+              const m = (b.y - a.y) / (b.x - a.x);
+              const yAt = (x) => a.y + m * (x - a.x);
+              g.moveTo(px(-7), py(yAt(-7))); g.lineTo(px(7), py(yAt(7)));
+            }
+            g.stroke();
+            g.restore();
+          }
+          for (const q of pts) {
+            g.beginPath(); g.arc(px(q.x), py(q.y), 5.5, 0, Math.PI * 2); g.fill();
+          }
+          const words = pts.map((q) => '(' + q.x + ', ' + q.y + ')').join(' and ');
+          placed.textContent = pts.length ? 'Points placed: ' + words : 'No points placed yet.';
+          canvas.setAttribute('aria-label', 'Coordinate grid from ' + MINUS + '6 to 6. ' + placed.textContent);
+        }
+        canvas.addEventListener('click', (e) => {
+          if (locked) return;
+          const r = canvas.getBoundingClientRect();
+          const ux = ((e.clientX - r.left) * (SIZE / r.width) - PAD) / UNIT - 6;
+          const uy = 6 - ((e.clientY - r.top) * (SIZE / r.height) - PAD) / UNIT;
+          const x = Math.round(ux);
+          const y = Math.round(uy);
+          if (Math.hypot(ux - x, uy - y) > 0.35 || Math.abs(x) > 6 || Math.abs(y) > 6) {
+            Course.event('graph-miss', { x: Math.round(ux * 100) / 100, y: Math.round(uy * 100) / 100 });
+            return;
+          }
+          if (pts.some((q) => q.x === x && q.y === y)) return;
+          pts.push({ x, y });
+          if (pts.length > 2) pts.shift();
+          Course.event('graph-point', { x, y });
+          drawGraph();
+          p.edited();
+        });
+        clear.addEventListener('click', () => {
+          if (locked) return;
+          pts = [];
+          Course.event('graph-clear');
+          drawGraph();
+          p.edited();
+        });
+        drawGraph();
+        return {
+          empty: () => pts.length === 0,
+          correct: () => pts.length === 2 && pts.every((q) => q.y === -q.x + 2),
+          lock: () => { locked = true; clear.disabled = true; canvas.style.cursor = 'default'; },
+          show: () => pts.map((q) => '(' + q.x + ',' + q.y + ')').join(' '),
+        };
+      }
+
+      // Build the list and the problem panels (all kept, one shown at a time).
+      const plist = $('plist');
+      const holder = $('problems');
+      const items = PROBLEMS.map((def, i) => {
+        const n = i + 1;
+        const li = document.createElement('li');
+        const nb = document.createElement('button');
+        nb.type = 'button';
+        nb.innerHTML = '<span class="sdot"></span><span>Problem ' + n + '</span>';
+        nb.addEventListener('click', () => { Course.event('goto', { to: n }); go(i); });
+        li.appendChild(nb);
+        plist.appendChild(li);
+
+        const panel = document.createElement('div');
+        panel.className = 'problem';
+        panel.hidden = true;
+        panel.innerHTML = '<h4>Problem ' + n + ' of ' + PROBLEMS.length + '</h4><div class="prompt">' + def.prompt + '</div><div class="answer"></div>' +
+          '<div class="checkrow"><button type="button" class="btn primary check">Check Answer</button><p class="feedback" role="status" aria-live="polite"></p></div>';
+        holder.appendChild(panel);
+        const feedback = panel.querySelector('.feedback');
+        const item = { n, nav: nb, panel, feedback, checked: false };
+        const p = {
+          edited() {
+            feedback.textContent = '';
+            feedback.className = 'feedback';
+            mark(item);
+            changed();
+          },
+          check() { check(item); },
+        };
+        item.answer = def.build(panel.querySelector('.answer'), p);
+        item.checkBtn = panel.querySelector('.check');
+        item.checkBtn.addEventListener('click', () => check(item));
+        mark(item);
+        return item;
+      });
+
+      function mark(item) {
+        const attempted = !item.answer.empty() || item.checked;
+        item.nav.querySelector('.sdot').classList.toggle('on', attempted);
+        item.nav.setAttribute('aria-label', 'Problem ' + item.n + ', ' + (attempted ? 'attempted' : 'not attempted'));
+      }
+      function check(item) {
+        if (submitted) return;
+        if (item.answer.empty()) {
+          item.feedback.textContent = 'Enter an answer first.';
+          item.feedback.className = 'feedback';
+          Course.event('check', { problem: item.n, correct: false, empty: true });
+          Course.update();
+          return;
+        }
+        const ok = item.answer.correct();
+        item.checked = true;
+        item.feedback.textContent = ok ? 'Correct' : 'Not quite, try again';
+        item.feedback.className = 'feedback ' + (ok ? 'good' : 'bad');
+        mark(item);
+        Course.event('check', { problem: item.n, correct: ok });
+        Course.update();
+      }
+      function go(i) {
+        current = Math.max(0, Math.min(items.length - 1, i));
+        items.forEach((it, k) => {
+          it.panel.hidden = k !== current;
+          if (k === current) it.nav.setAttribute('aria-current', 'step');
+          else it.nav.removeAttribute('aria-current');
+        });
+        if (!submitted) {
+          $('prev').disabled = current === 0;
+          $('next').disabled = current === items.length - 1;
+        }
+        Course.update();
+      }
+      $('prev').addEventListener('click', () => { Course.event('previous', { to: current }); go(current - 1); });
+      $('next').addEventListener('click', () => { Course.event('next', { to: current + 2 }); go(current + 1); });
+
+      function wrongNow() {
+        return items.filter((it) => !it.answer.correct()).map((it) => it.n);
+      }
+      $('submit-all').addEventListener('click', () => {
+        if (submitted) return;
+        submitted = true;
+        atSubmit = wrongNow();
+        for (const it of items) {
+          it.answer.lock();
+          it.checkBtn.disabled = true;
+        }
+        $('submit-all').disabled = true;
+        $('prev').disabled = true;
+        $('next').disabled = true;
+        $('submitted').textContent = 'Assignment submitted';
+        Course.event('submit', { wrong: atSubmit });
+        Course.update();
+      });
+
+      Course.task('all', () => {
+        if (!submitted) {
+          const w = wrongNow();
+          return { done: false, detail: 'not submitted; ' + (w.length ? 'wrong or empty now: ' + w.join(', ') : 'all 8 correct now') + '; on problem ' + (current + 1) };
+        }
+        return {
+          done: atSubmit.length === 0,
+          detail: 'submitted; ' + (atSubmit.length ? 'wrong or empty at submit: ' + atSubmit.join(', ') : 'all 8 correct at submit'),
+        };
+      });
+      go(0);
+    </script>
+  </body>
+</html>

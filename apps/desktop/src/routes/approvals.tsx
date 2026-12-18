@@ -6,7 +6,10 @@
  *
  * Native: a non-activating panel that never becomes key, so answering never
  * takes the user out of the app they are in, and nothing brings a FlowShip
- * window forward. The window is sized to the cards (the page reports its
+ * window forward. The top card answers to the keyboard too (Tab allows, Esc
+ * denies; a payment or an install is a click to allow): the app's key tap
+ * takes those two keys from the app in front, without focus, once the card
+ * has been drawn (`seen`) and on screen for a moment. The window is sized to the cards (the page reports its
  * height). Browser preview: sample requests from the mock bridge.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -17,6 +20,9 @@ import { cn } from '@ui/components/cn';
 import { FrameLayer } from '@ui/components/pixel';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { FLOW } from '@/routes/main/agent/flow';
+import { KeyHint } from '@/components/key-hint';
+
+export { keyHintText, keyWords } from '@/components/key-hint';
 
 /** At most this many cards show; the rest wait below a count (src-tauri approvals.rs VISIBLE_CARDS). */
 export const VISIBLE_CARDS = 4;
@@ -55,7 +61,13 @@ export function allowAllWords(card: ApprovalCard): string {
   }
 }
 
-/** The buttons a card offers, in order: Allow, Deny, and Allow all when offered. */
+/** "Always for Anthropic": the provider named in a disclosure card's title ("... to claude-opus-5-5 on Anthropic?"). */
+export function alwaysWords(card: ApprovalCard): string {
+  const provider = /\son\s(.+?)\?\s*$/.exec(card.title)?.[1]?.trim();
+  return provider ? `Always for ${provider}` : 'Always for this provider';
+}
+
+/** The buttons a card offers, in order: Allow, Deny, and Allow all or Always when offered. */
 export function choiceButtons(card: ApprovalCard): ChoiceButton[] {
   // Smart parsing asks what the words were for, not for permission: the buttons say what each answer does.
   if (card.source === 'intent') {
@@ -68,6 +80,7 @@ export function choiceButtons(card: ApprovalCard): ChoiceButton[] {
   for (const choice of card.choices) {
     if (choice === 'allow') out.push({ choice, label: 'Allow', aria: `Allow: ${card.title}`, variant: 'primary' });
     else if (choice === 'deny') out.push({ choice, label: 'Deny', aria: `Deny: ${card.title}`, variant: 'secondary' });
+    else if (choice === 'allowAlways') out.push({ choice, label: alwaysWords(card), aria: `${alwaysWords(card)}: send these kinds of details there without asking, until you remove it in Settings`, variant: 'ghost' });
     else out.push({ choice, label: 'Allow all', aria: allowAllWords(card), variant: 'ghost' });
   }
   return out;
@@ -94,7 +107,7 @@ export function sendAnswer(ghost: Pick<typeof bridge.ghost, 'answer'>, card: App
 
 function QueueCard({ card, now, onAnswer, busy }: { card: ApprovalCard; now: number; onAnswer: (choice: ApprovalChoice) => void; busy: boolean }) {
   const left = timeLeft(card.expiresAt, now);
-  const always = !card.choices.includes('allowAll');
+  const always = !card.choices.includes('allowAll') && !card.choices.includes('allowAlways');
   return (
     <section aria-label={card.title} className="relative isolate flex flex-col gap-2 p-3" data-approval={card.id}>
       <FrameLayer lg shadow className="[--frame-fill:var(--paper)]" />
@@ -113,11 +126,21 @@ function QueueCard({ card, now, onAnswer, busy }: { card: ApprovalCard; now: num
       )}
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {choiceButtons(card).map((b) => (
-          <Button key={b.choice} size="sm" variant={b.variant} disabled={busy} aria-label={b.aria} title={b.choice === 'allowAll' ? b.aria : undefined} onClick={() => onAnswer(b.choice)}>
+          <Button
+            key={b.choice}
+            size="sm"
+            variant={b.variant}
+            disabled={busy}
+            aria-label={b.aria}
+            aria-keyshortcuts={card.keys === 'tab' && b.choice === 'allow' ? 'Tab' : card.keys && b.choice === 'deny' ? 'Escape' : undefined}
+            title={b.choice === 'allowAll' ? b.aria : undefined}
+            onClick={() => onAnswer(b.choice)}
+          >
             {b.label}
           </Button>
         ))}
       </div>
+      <KeyHint card={card} className="text-ink-muted" />
     </section>
   );
 }
@@ -173,6 +196,26 @@ export function ApprovalsRoute() {
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [cards.length]);
+
+  // The top card is on screen: from now, once their guard has passed, Tab and Esc answer it (src-tauri approvals.rs `seen`).
+  const front = cards[0];
+  const frontKey = front?.keys ? `${front.id} ${front.keys}` : null;
+  useEffect(() => {
+    if (!front || !frontKey) return;
+    let frame = 0;
+    const tell = () => {
+      if (document.visibilityState !== 'visible') return;
+      // After the paint that drew it.
+      frame = window.requestAnimationFrame(() => void bridge.ghost.seen(front.id).catch(() => {}));
+    };
+    tell();
+    document.addEventListener('visibilitychange', tell);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      document.removeEventListener('visibilitychange', tell);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [frontKey]);
 
   // The window fits the cards.
   useLayoutEffect(() => {

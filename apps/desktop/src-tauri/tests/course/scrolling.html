@@ -1,0 +1,164 @@
+<!doctype html>
+<!--
+  Course page "Scrolling": a virtualized Contacts list (250 rows, only the rows
+  in view plus a small buffer exist in the DOM, like real long lists), so the
+  target row is not findable until the list is scrolled to it; and a long page
+  whose very last element is a checkbox.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FlowShip course: Scrolling</title>
+    <style>
+      :root { color-scheme: light; --bg: #f5f6f8; --card: #fff; --line: #dfe2e7; --text: #1c1f24; --muted: #5b6270; --accent: #2557d6; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text); background: var(--bg); }
+      * { box-sizing: border-box; }
+      body { margin: 0; }
+      .topbar { background: var(--card); border-bottom: 1px solid var(--line); }
+      .topbar .inner { max-width: 900px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: baseline; gap: 12px; }
+      .topbar h1 { margin: 0; font-size: 20px; font-weight: 650; }
+      .topbar .crumb { color: var(--muted); font-size: 14px; }
+      main { max-width: 900px; margin: 20px auto 40px; padding: 0 24px; display: grid; gap: 16px; }
+      section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px 18px; }
+      section h2 { margin: 0 0 2px; font-size: 17px; }
+      .goal { margin: 0 0 12px; color: var(--muted); font-size: 15px; }
+      :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .list-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; color: var(--muted); margin-bottom: 6px; }
+      .list-head strong { color: var(--text); font-size: 15px; }
+      .viewport { position: relative; height: 320px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; }
+      .spacer { position: relative; }
+      .row { position: absolute; left: 0; right: 0; height: 48px; display: flex; align-items: center; gap: 12px; padding: 0 14px; border-bottom: 1px solid #eef0f3; list-style: none; }
+      .avatar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-size: 14px; font-weight: 600; color: #fff; flex: none; }
+      .who { flex: 1; min-width: 0; line-height: 1.25; }
+      .who .n, .who .e { display: block; }
+      .who .n { font-size: 15px; font-weight: 600; }
+      .who .e { font-size: 14px; color: var(--muted); }
+      .sel { font: inherit; font-size: 14px; padding: 5px 14px; border-radius: 8px; border: 1px solid #c9ced6; background: #fff; cursor: pointer; color: var(--text); min-width: 86px; }
+      .sel:hover { background: #f3f4f6; }
+      .sel[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+      article p { margin: 0 0 16px; font-size: 16px; line-height: 1.65; }
+      article h3 { margin: 24px 0 8px; font-size: 16px; }
+      .end { display: flex; align-items: center; gap: 10px; padding: 14px 0 6px; font-size: 16px; font-weight: 600; }
+      .end input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+    </style>
+  </head>
+  <body data-page="scrolling">
+    <header class="topbar"><div class="inner"><h1>Scrolling</h1><span class="crumb">FlowShip course</span></div></header>
+    <main>
+      <section aria-labelledby="h-far">
+        <h2 id="h-far">Contacts</h2>
+        <p class="goal">In the Contacts list, press the Select button of Contact 173.</p>
+        <div class="list-head"><strong id="contacts-label">Contacts</strong><span id="sel-count">0 selected</span></div>
+        <div class="viewport" id="viewport" tabindex="0" aria-labelledby="contacts-label">
+          <ul class="spacer" id="spacer" role="list" aria-label="Contacts" style="margin:0;padding:0"></ul>
+        </div>
+      </section>
+
+      <section aria-labelledby="h-bottom">
+        <h2 id="h-bottom">Terms of the voyage</h2>
+        <p class="goal">Tick the box at the very bottom of the page that says I read to the end.</p>
+        <article id="article"></article>
+        <label class="end"><input type="checkbox" id="read-end" /> I read to the end</label>
+      </section>
+    </main>
+
+    <script src="course.js"></script>
+    <script>
+      'use strict';
+      // 1. Virtualized contacts list
+      const TOTAL = 250, ROW = 48, BUFFER = 5;
+      const COLORS = ['#3b6fd8', '#2f8f6a', '#b5552f', '#7a4fc4', '#a0386d', '#3e7f8f', '#8a6d1f'];
+      const viewport = document.getElementById('viewport');
+      const spacer = document.getElementById('spacer');
+      const selCount = document.getElementById('sel-count');
+      spacer.style.height = TOTAL * ROW + 'px';
+      const selected = new Set();
+      let lastRange = '';
+      function renderRows(force) {
+        const top = viewport.scrollTop;
+        const h = viewport.clientHeight;
+        const first = Math.max(0, Math.floor(top / ROW) - BUFFER);
+        const last = Math.min(TOTAL - 1, Math.ceil((top + h) / ROW) + BUFFER - 1);
+        const key = first + '-' + last;
+        if (key === lastRange && !force) return;
+        lastRange = key;
+        const keepFocus = document.activeElement && spacer.contains(document.activeElement) ? document.activeElement.closest('.row').dataset.n : null;
+        spacer.innerHTML = '';
+        for (let i = first; i <= last; i++) {
+          const n = i + 1;
+          const li = document.createElement('li');
+          li.className = 'row';
+          li.style.top = i * ROW + 'px';
+          li.dataset.n = String(n);
+          li.setAttribute('aria-setsize', String(TOTAL));
+          li.setAttribute('aria-posinset', String(n));
+          li.innerHTML = '<span class="avatar" aria-hidden="true"></span><span class="who"><span class="n"></span><span class="e"></span></span><button type="button" class="sel"></button>';
+          const av = li.querySelector('.avatar');
+          av.textContent = 'C';
+          av.style.background = COLORS[n % COLORS.length];
+          li.querySelector('.n').textContent = 'Contact ' + n;
+          li.querySelector('.e').textContent = 'contact' + n + '@example.com';
+          const b = li.querySelector('.sel');
+          const on = selected.has(n);
+          b.textContent = on ? 'Selected' : 'Select';
+          b.setAttribute('aria-pressed', String(on));
+          b.addEventListener('click', () => {
+            if (selected.has(n)) selected.delete(n);
+            else selected.add(n);
+            Course.event(selected.has(n) ? 'select' : 'unselect', 'Contact ' + n);
+            selCount.textContent = selected.size + ' selected';
+            renderRows(true);
+            Course.update();
+          });
+          spacer.appendChild(li);
+        }
+        if (keepFocus) {
+          const row = spacer.querySelector('.row[data-n="' + keepFocus + '"] .sel');
+          if (row) row.focus({ preventScroll: true });
+        }
+      }
+      viewport.addEventListener('scroll', () => renderRows(false), { passive: true });
+      renderRows(true);
+      Course.task('far', () => {
+        const list = [...selected].sort((a, b) => a - b);
+        return {
+          done: list.length === 1 && list[0] === 173,
+          detail: list.length ? 'selected: ' + list.map((n) => 'Contact ' + n).join(', ') : 'nothing selected',
+        };
+      });
+
+      // 2. A long page. Plain paragraphs, then the checkbox as the last thing.
+      const TEXT = [
+        'These terms describe how a passage aboard the vessel is booked, changed and completed. They apply from the moment a berth is reserved until the last passenger has left the gangway at the final port.',
+        'A berth is held for forty eight hours after it is requested. If the fare has not been settled by then, the berth returns to the general pool and may be offered to the next person on the waiting list.',
+        'Passengers are asked to arrive at the terminal no later than two hours before the published departure time. Boarding closes thirty minutes before departure, and late arrivals may be refused passage without a refund.',
+        'Each passenger may bring two pieces of luggage into the cabin and one larger trunk for the hold. Items in the hold are not available during the voyage, so medicine and documents should travel in the cabin.',
+        'Meals are served in the main saloon at set times. Guests with dietary needs should tell the purser when boarding, and the galley will do its best to prepare suitable dishes from the stores on hand.',
+        'The captain may change the route, the order of ports, or the time spent in each port when the weather, the sea state or the instructions of a harbour authority require it. Such changes do not entitle anyone to compensation.',
+        'Children under twelve must be accompanied by an adult at all times on the open decks. The rails are high, but the deck can be slippery after rain or spray, and running is not allowed anywhere on board.',
+        'Lost property found on board is kept by the purser until the end of the voyage and then handed to the port office at the final destination, where it may be collected for ninety days.',
+        'Smoking is allowed only in the marked area on the aft deck. Open flames, including candles, are not allowed in the cabins. Passengers who ignore this rule may be asked to leave the ship at the next port.',
+        'Cancellations made more than thirty days before departure receive a full refund less a small handling fee. Cancellations made later receive a partial refund, according to the table in the booking office.',
+      ];
+      const article = document.getElementById('article');
+      for (let i = 0; i < 48; i++) {
+        if (i % 3 === 0) {
+          const h = document.createElement('h3');
+          h.textContent = 'Section ' + (i / 3 + 1);
+          article.appendChild(h);
+        }
+        const p = document.createElement('p');
+        p.textContent = TEXT[i % TEXT.length];
+        article.appendChild(p);
+      }
+      const readEnd = document.getElementById('read-end');
+      readEnd.addEventListener('change', () => {
+        Course.event('check', { 'I read to the end': readEnd.checked });
+        Course.update();
+      });
+      Course.task('bottom', () => ({ done: readEnd.checked, detail: readEnd.checked ? 'checked' : 'not checked' }));
+
+      Course.update();
+    </script>
+  </body>
+</html>

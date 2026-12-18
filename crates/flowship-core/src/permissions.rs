@@ -222,6 +222,9 @@ pub fn classify_auto(step: &ValidStep) -> Verdict {
             // Obvious mode's recipes: the person asked for exactly this, and saying the opposite undoes it.
             "music.play" | "music.control" => Verdict::Run("Only plays, pauses or skips music. Pause or skip again to undo it.".into()),
             "volume.set" => Verdict::Run("Only changes how loud the sound is. Set it back at any time.".into()),
+            "text.write" => Verdict::Run("Only types or copies a short text you asked for. It is never sent, and Undo takes it out.".into()),
+            "system.quick" => Verdict::Run("Only changes light or dark mode, saves a screenshot or locks the screen, as you asked.".into()),
+            "note.add" | "reminder.add" => Verdict::Run("Only adds a note or a reminder you asked for. Undo takes it away.".into()),
             "shortcuts.run" => Verdict::Pause("Shortcuts can do anything they are built to do, so Flow checks with you first.".into()),
             _ => Verdict::Pause("Flow is not sure this change is safe, so it checks with you first.".into()),
         },

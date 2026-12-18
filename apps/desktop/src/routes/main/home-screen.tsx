@@ -8,6 +8,7 @@ import { Button } from '@ui/components/button';
 import { Textarea } from '@ui/components/input';
 import { DotLoader, DOT_FRAMES } from '@ui/components/dot-flow';
 import { FrameLayer } from '@ui/components/pixel';
+import { ModeBadge, type VoiceKind } from '@/components/voice-mode';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { bridge, isNative } from '@/bridge';
 import type { BubbleState, HistoryEntry, PermissionKind, PermissionState, PermissionStatus } from '@/bridge/types';
@@ -16,6 +17,7 @@ import { useDictationLive, useHistory } from '@/lib/use-bridge';
 import { brand } from './brand';
 import { useMain } from './context';
 import {
+  agentModifierCap,
   appKindLabel,
   commandModifierCap,
   describeMinutes,
@@ -207,21 +209,41 @@ function GetSetUp({ issues }: { issues: Issue[] }) {
 
 /* ------------------------------------------------------------ how to */
 
-function Tips({ talk, talkWords, space, modifier, doubleTap, withSpace }: { talk: KeySpec[]; talkWords: string; space: KeySpec; modifier: KeySpec | null; doubleTap: boolean; withSpace: boolean }) {
-  const rows: { keys: KeySpec[]; text: string }[] = [{ keys: talk, text: 'Hold to talk. Let go, and your words appear where the cursor is.' }];
+function Tips({
+  talk,
+  talkWords,
+  space,
+  modifier,
+  agent,
+  wakeWord,
+  doubleTap,
+  withSpace,
+}: {
+  talk: KeySpec[];
+  talkWords: string;
+  space: KeySpec;
+  modifier: KeySpec | null;
+  agent: KeySpec | null;
+  wakeWord: string;
+  doubleTap: boolean;
+  withSpace: boolean;
+}) {
+  const rows: { keys: KeySpec[]; text: string; kind?: VoiceKind }[] = [{ keys: talk, text: 'Hold to talk. Let go, and your words appear where the cursor is.', kind: 'dictation' }];
   if (doubleTap || withSpace) {
     const how = doubleTap && withSpace ? `Press both together, or double-tap ${talkWords}.` : withSpace ? 'Press both together.' : `Double-tap ${talkWords}.`;
-    rows.push({ keys: withSpace ? [...talk, space] : [...talk, ...talk], text: `Hands-free, for longer thoughts. ${how} Tap ${talkWords} again when you are done.` });
+    rows.push({ keys: withSpace ? [...talk, space] : [...talk, ...talk], text: `Hands-free, for longer thoughts. ${how} Tap ${talkWords} again when you are done.`, kind: 'dictation' });
   }
+  if (agent) rows.push({ keys: [...talk, agent], text: `Agent mode. Hold both and say what Flow should do. While you dictate, saying “${wakeWord}” switches to it too.`, kind: 'flow' });
   rows.push({ keys: [key('esc')], text: 'Cancel while you talk. Nothing gets typed.' });
-  if (modifier) rows.push({ keys: [...talk, modifier], text: 'Edit selected text by voice. Select it, hold both, and say something like “make this shorter”.' });
+  if (modifier) rows.push({ keys: [...talk, modifier], text: 'Edit selected text by voice. Select it, hold both, and say something like “make this shorter”.', kind: 'editing' });
   return (
     <Panel tone="quiet" className="px-4 py-1">
       <dl className="grid grid-cols-[max-content_1fr] items-start gap-x-5">
         {rows.map((row, i) => (
           <div key={i} className="contents">
-            <dt className={i > 0 ? 'border-t border-dotted border-rule py-3' : 'py-3'}>
+            <dt className={i > 0 ? 'flex flex-col gap-1.5 border-t border-dotted border-rule py-3' : 'flex flex-col gap-1.5 py-3'}>
               <Keys keys={row.keys} />
+              {row.kind && <ModeBadge kind={row.kind} />}
             </dt>
             <dd className={i > 0 ? 'border-t border-dotted border-rule py-3 text-[14px] leading-6 text-ink' : 'py-3 text-[14px] leading-6 text-ink'}>{row.text}</dd>
           </div>
@@ -579,6 +601,8 @@ export function HomeScreen({ page }: { page?: string } = {}) {
               talkWords={talkWords}
               space={key('space')}
               modifier={commandModifierCap(settings?.commandModifier, platform)}
+              agent={agentModifierCap(settings?.commandModifier, platform)}
+              wakeWord={settings?.wakeWord || 'Hey Flow'}
               doubleTap={settings?.handsFree.doubleTap ?? true}
               withSpace={settings?.handsFree.withSpace ?? true}
             />

@@ -63,20 +63,23 @@ pub struct MicState {
     pub dictation: bool,
     /// The always-on listener has the microphone open for the wake word.
     pub listening: bool,
+    /// Flow listens to the person while it works on a task (`crate::converse`).
+    pub task: bool,
 }
 
 impl MicState {
     /// The indicator is on whenever the microphone is open, for any reason.
     pub fn on(self) -> bool {
-        self.dictation || self.listening
+        self.dictation || self.listening || self.task
     }
 
     /// The menu bar tooltip.
     pub fn label(self, app_name: &str, wake_word: &str) -> String {
-        match (self.dictation, self.listening) {
-            (true, _) => format!("{app_name}: recording"),
-            (false, true) => format!("{app_name}: listening for \"{wake_word}\""),
-            (false, false) => app_name.to_string(),
+        match (self.dictation, self.task, self.listening) {
+            (true, _, _) => format!("{app_name}: recording"),
+            (false, true, _) => format!("{app_name}: listening while {} works", crate::brand::assistant_name()),
+            (false, false, true) => format!("{app_name}: listening for \"{wake_word}\""),
+            (false, false, false) => app_name.to_string(),
         }
     }
 }
@@ -87,21 +90,22 @@ impl MicState {
 struct Counts {
     dictation: u32,
     listening: u32,
+    task: u32,
 }
 
-static MIC: Mutex<Counts> = Mutex::new(Counts { dictation: 0, listening: 0 });
+static MIC: Mutex<Counts> = Mutex::new(Counts { dictation: 0, listening: 0, task: 0 });
 static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 
 pub fn mic() -> MicState {
     let c = MIC.lock().unwrap_or_else(|e| e.into_inner());
-    MicState { dictation: c.dictation > 0, listening: c.listening > 0 }
+    MicState { dictation: c.dictation > 0, listening: c.listening > 0, task: c.task > 0 }
 }
 
 fn change_mic(f: impl FnOnce(&mut Counts)) -> MicState {
     let next = {
         let mut c = MIC.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut c);
-        MicState { dictation: c.dictation > 0, listening: c.listening > 0 }
+        MicState { dictation: c.dictation > 0, listening: c.listening > 0, task: c.task > 0 }
     };
     if let Some(app) = APP.get() {
         crate::tray::set_mic(app, next);
@@ -122,6 +126,31 @@ fn listening_opened() {
 
 fn listening_closed() {
     change_mic(|c| c.listening = c.listening.saturating_sub(1));
+}
+
+/// Who opened a listener piece: the always-on listener, or Flow listening during a task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Who {
+    Wake,
+    Task,
+}
+
+fn opened(who: Who) {
+    match who {
+        Who::Wake => listening_opened(),
+        Who::Task => {
+            change_mic(|c| c.task += 1);
+        }
+    }
+}
+
+fn closed(who: Who) {
+    match who {
+        Who::Wake => listening_closed(),
+        Who::Task => {
+            change_mic(|c| c.task = c.task.saturating_sub(1));
+        }
+    }
 }
 
 /// The microphone's state now, for the UI.
@@ -164,6 +193,10 @@ pub trait Control: Send + Sync {
     /// How the device profile says the listener runs (`crate::device::wake_listening`).
     fn listening(&self) -> WakeListening;
     fn wake_word(&self) -> String;
+    /// Flow is listening to the person during a task (`crate::converse`), which has the microphone: the wake word listener steps aside.
+    fn yielded(&self) -> bool {
+        false
+    }
 }
 
 /// What came of what was heard.
@@ -309,7 +342,7 @@ pub fn sweep(dir: &Path) -> usize {
 }
 
 /// Reads a piece and deletes its file, whatever happens.
-fn take_piece(path: &Path) -> Vec<f32> {
+pub(crate) fn take_piece(path: &Path) -> Vec<f32> {
     let samples = crate::audio::read_wav(path).unwrap_or_default();
     let _ = std::fs::remove_file(path);
     samples
@@ -340,7 +373,7 @@ pub async fn run<M: Mic, C: Control>(mic: &M, ctl: &C, dir: &Path, timing: Timin
     let mut last: Option<Vec<f32>> = None;
     // The recording open now: one for as long as the listener hears, cut into pieces with the microphone left on.
     let mut open: Option<String> = None;
-    let quiet = |ctl: &C| ctl.dictating() || !ctl.present() || ctl.speaking();
+    let quiet = |ctl: &C| ctl.dictating() || !ctl.present() || ctl.speaking() || ctl.yielded();
     while ctl.running() {
         pieces.how = ctl.listening();
         if quiet(ctl) {
@@ -354,15 +387,12 @@ pub async fn run<M: Mic, C: Control>(mic: &M, ctl: &C, dir: &Path, timing: Timin
         }
         let id = match &open {
             Some(id) => id.clone(),
-            None => match mic.start().await {
-                Ok(id) => {
-                    register(dir, &id);
-                    listening_opened();
-                    *OPEN_PIECE.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.clone());
+            None => match open_piece(mic, dir, Who::Wake).await {
+                Some(id) => {
                     open = Some(id.clone());
                     id
                 }
-                Err(_) => {
+                None => {
                     tokio::time::sleep(timing.poll).await;
                     continue;
                 }
@@ -400,8 +430,25 @@ pub async fn run<M: Mic, C: Control>(mic: &M, ctl: &C, dir: &Path, timing: Timin
     }
 }
 
+/// Opens the microphone for a listener: the piece is on the list of pieces on
+/// disk (so a crash leaves nothing behind), a dictation can take the
+/// microphone from it (`yield_mic`), and the indicator counts it. None when
+/// the engine is busy or not ready.
+pub(crate) async fn open_piece<M: Mic>(mic: &M, dir: &Path, who: Who) -> Option<String> {
+    let id = mic.start().await.ok()?;
+    register(dir, &id);
+    opened(who);
+    *OPEN_PIECE.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.clone());
+    Some(id)
+}
+
 /// Ends the listener's recording: the microphone closes, the audio not cut yet is read and its file deleted.
 async fn close<M: Mic>(mic: &M, dir: &Path, id: &str) -> Vec<f32> {
+    close_piece(mic, dir, id, Who::Wake).await
+}
+
+/// `close` for either listener.
+pub(crate) async fn close_piece<M: Mic>(mic: &M, dir: &Path, id: &str, who: Who) -> Vec<f32> {
     {
         let mut open = OPEN_PIECE.lock().unwrap_or_else(|e| e.into_inner());
         if open.as_deref() == Some(id) {
@@ -409,20 +456,30 @@ async fn close<M: Mic>(mic: &M, dir: &Path, id: &str) -> Vec<f32> {
         }
     }
     let path = mic.cancel(id).await;
-    listening_closed();
+    closed(who);
     let samples = take_piece(&path);
     unregister(dir, id);
     samples
 }
 
 /// The real engine.
-struct EngineMic {
+pub(crate) struct EngineMic {
     app: AppHandle,
     backend: crate::speech::Backend,
     locale: String,
 }
 
 impl EngineMic {
+    /// The engine, for Flow listening during a task: the open speech model only.
+    pub(crate) fn for_task(app: &AppHandle) -> Option<EngineMic> {
+        let state = app.try_state::<AppState>()?;
+        let settings = state.settings.get();
+        match state.speech.backend_for(&settings.speech_engine) {
+            Ok(backend @ crate::speech::Backend::Open(_)) => Some(EngineMic { app: app.clone(), backend, locale: settings.language.clone() }),
+            _ => None,
+        }
+    }
+
     fn speech(&self) -> Option<std::sync::Arc<crate::speech::Speech>> {
         self.app.try_state::<AppState>().map(|s| s.speech.clone())
     }
@@ -479,6 +536,9 @@ impl Control for AppControl {
     fn wake_word(&self) -> String {
         self.app.try_state::<AppState>().map(|s| s.settings.get().wake_word).unwrap_or_default()
     }
+    fn yielded(&self) -> bool {
+        crate::converse::has_mic()
+    }
 }
 
 /// Why the always-on listener cannot be turned on here, when the system
@@ -501,9 +561,9 @@ fn can_listen_on(settings: &crate::settings::Settings, presence_known: bool) -> 
     presence_known && crate::device::allows_wake_listening(settings)
 }
 
-/// Whether the listener should run: the user said yes, and it may run here.
+/// Whether the listener should run: the user said yes, it may run here, and no app holds this Mac in a controlled session.
 pub fn wanted(settings: &crate::settings::Settings) -> bool {
-    settings.triggers.listen && can_listen(settings)
+    settings.triggers.listen && can_listen(settings) && crate::restricted::refusal().is_none()
 }
 
 /// Whether the switch for the listener works on this computer, and if not, why.
@@ -542,6 +602,14 @@ pub fn turn_off(app: &AppHandle) {
         log::warn!("could not turn listening off: {e}");
     }
     settings_changed(app);
+}
+
+/// Drops what the listener is in the middle of hearing and starts it afresh, when it runs (`crate::emergency`).
+pub fn start_over(app: &AppHandle) {
+    if RUNNING.load(Ordering::SeqCst) {
+        stop();
+        settings_changed(app);
+    }
 }
 
 fn stop() {
@@ -1087,12 +1155,16 @@ mod tests {
     fn mic_state_is_on_whenever_the_microphone_is_open() {
         let closed = MicState::default();
         assert!(!closed.on());
-        assert!(MicState { dictation: true, listening: false }.on());
-        assert!(MicState { dictation: false, listening: true }.on());
-        assert_eq!(MicState { dictation: false, listening: true }.label("FlowShip", "Hey Flow"), "FlowShip: listening for \"Hey Flow\"");
+        assert!(MicState { dictation: true, listening: false, task: false }.on());
+        assert!(MicState { dictation: false, listening: true, task: false }.on());
+        assert!(MicState { dictation: false, listening: false, task: true }.on(), "Flow listening during a task is the microphone open too");
+        assert_eq!(MicState { dictation: false, listening: true, task: false }.label("FlowShip", "Hey Flow"), "FlowShip: listening for \"Hey Flow\"");
+        let flow = crate::brand::assistant_name();
+        assert_eq!(MicState { dictation: false, listening: true, task: true }.label("FlowShip", "Hey Flow"), format!("FlowShip: listening while {flow} works"));
+        assert_eq!(MicState { dictation: true, listening: false, task: true }.label("FlowShip", "Hey Flow"), "FlowShip: recording");
         assert_eq!(closed.label("FlowShip", "Hey Flow"), "FlowShip");
-        let json = serde_json::to_value(MicState { dictation: false, listening: true }).unwrap();
-        assert_eq!(json, serde_json::json!({ "dictation": false, "listening": true }));
+        let json = serde_json::to_value(MicState { dictation: false, listening: true, task: false }).unwrap();
+        assert_eq!(json, serde_json::json!({ "dictation": false, "listening": true, "task": false }));
     }
 
     #[test]

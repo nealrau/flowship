@@ -1,0 +1,187 @@
+<!doctype html>
+<!--
+  The interaction course: writing notes on a music staff, the way music
+  theory drill sites work. Each staff is a canvas with nothing inside for
+  Accessibility: a click on a line or space writes a note at the next place,
+  with the accidental and the length chosen in the palette first. Flow has to
+  find the lines and compute the height of each pitch (locate), not guess.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>FlowShip course: Music staff</title>
+    <style>
+      :root { color-scheme: light; font: 16px/1.5 system-ui, -apple-system, sans-serif; color: #1d1d1f; background: #f5f5f3; }
+      body { margin: 0; }
+      main { max-width: 900px; margin: 16px auto; padding: 0 24px; }
+      h1 { font-size: 22px; margin: 0 0 8px; }
+      section { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 10px 18px 14px; margin: 0 0 12px; }
+      h2 { font-size: 17px; margin: 0; }
+      .goal { margin: 2px 0 6px; }
+      .palette { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 6px; }
+      .palette button { font: inherit; font-size: 15px; padding: 3px 12px; border: 1px solid #888; border-radius: 6px; background: #fff; cursor: pointer; }
+      .palette button[aria-pressed="true"] { background: #234; color: #fff; border-color: #234; }
+      canvas { display: block; border: 1px solid #ccc; border-radius: 4px; cursor: crosshair; background: #fff; }
+    </style>
+  </head>
+  <body data-page="staff">
+    <main>
+      <h1>Music staff</h1>
+    </main>
+    <script src="course.js"></script>
+    <script>
+      'use strict';
+      // Treble: E4 on the bottom line; bass: G2. A step is a letter: C0 = 0, C4 = 28.
+      const BOTTOM = { treble: 2 + 7 * 4, bass: 4 + 7 * 2 };
+      const LETTERS = 'CDEFGAB';
+      const SPACE = 12;
+      const STAVES = [
+        { id: 'scale', name: 'Staff A', clef: 'treble', goal: 'On staff A (treble clef), write a C major scale ascending from middle C as quarter notes: C4 D4 E4 F4 G4 A4 B4 C5.',
+          want: ['C4', 'D4', 'E4', 'F4', 'G4', 'A4', 'B4', 'C5'] },
+        { id: 'sharp', name: 'Staff B', clef: 'treble', goal: 'On staff B (treble clef), write the note F#4 (F sharp) as a quarter note.', want: ['F#4'] },
+        { id: 'bass', name: 'Staff C', clef: 'bass', goal: 'On staff C (bass clef), write G2, B2, D3 and then Bb3 (B flat), as quarter notes.', want: ['G2', 'B2', 'D3', 'Bb3'] },
+      ];
+      const name = (n) => LETTERS[((n.step % 7) + 7) % 7] + (n.acc > 0 ? '#' : n.acc < 0 ? 'b' : '') + Math.floor(n.step / 7);
+      const main = document.querySelector('main');
+
+      for (const staff of STAVES) {
+        staff.notes = [];
+        staff.acc = 0;
+        staff.dur = 'quarter';
+        const section = document.createElement('section');
+        section.innerHTML =
+          '<h2>' + staff.name + ' (' + staff.clef + ' clef)</h2><p class="goal">' + staff.goal + '</p>' +
+          '<div class="palette" role="toolbar" aria-label="' + staff.name + ' palette">' +
+          '<button type="button" data-acc="1" aria-pressed="false">Sharp</button>' +
+          '<button type="button" data-acc="-1" aria-pressed="false">Flat</button>' +
+          '<button type="button" data-acc="0" aria-pressed="false">Natural</button>' +
+          '<button type="button" data-dur="quarter" aria-pressed="true">Quarter note</button>' +
+          '<button type="button" data-dur="half" aria-pressed="false">Half note</button>' +
+          '<button type="button" data-dur="whole" aria-pressed="false">Whole note</button>' +
+          '<button type="button" data-undo>Undo</button><button type="button" data-clear>Clear</button></div>';
+        const canvas = document.createElement('canvas');
+        canvas.setAttribute('aria-label', staff.name + ', ' + staff.clef + ' clef. Click a line or space to write a note.');
+        canvas.setAttribute('role', 'img');
+        section.appendChild(canvas);
+        main.appendChild(section);
+        staff.canvas = canvas;
+        staff.section = section;
+        const W = 820, H = 150;
+        const ratio = window.devicePixelRatio || 1;
+        canvas.style.width = W + 'px';
+        canvas.style.height = H + 'px';
+        canvas.width = W * ratio;
+        canvas.height = H * ratio;
+        staff.top = 45;
+        staff.bottom = staff.top + 4 * SPACE;
+        staff.w = W;
+        staff.h = H;
+        staff.ratio = ratio;
+
+        section.querySelectorAll('[data-acc]').forEach((b) =>
+          b.addEventListener('click', () => {
+            const v = Number(b.dataset.acc);
+            const on = b.getAttribute('aria-pressed') !== 'true';
+            section.querySelectorAll('[data-acc]').forEach((o) => o.setAttribute('aria-pressed', 'false'));
+            b.setAttribute('aria-pressed', on ? 'true' : 'false');
+            staff.acc = on ? (v === 0 ? 0 : v) : 0;
+            staff.natural = on && v === 0;
+            Course.event('accidental', { staff: staff.id, acc: on ? v : null });
+          }));
+        section.querySelectorAll('[data-dur]').forEach((b) =>
+          b.addEventListener('click', () => {
+            section.querySelectorAll('[data-dur]').forEach((o) => o.setAttribute('aria-pressed', 'false'));
+            b.setAttribute('aria-pressed', 'true');
+            staff.dur = b.dataset.dur;
+          }));
+        section.querySelector('[data-undo]').addEventListener('click', () => { staff.notes.pop(); draw(staff); Course.update(); });
+        section.querySelector('[data-clear]').addEventListener('click', () => { staff.notes = []; draw(staff); Course.update(); });
+
+        canvas.addEventListener('mousedown', (e) => {
+          const r = canvas.getBoundingClientRect();
+          const y = e.clientY - r.top;
+          const x = e.clientX - r.left;
+          if (x < 90) return;
+          // The nearest line or space; nothing more than four ledger lines away.
+          const steps = Math.round((staff.bottom - y) / (SPACE / 2));
+          if (steps < -9 || steps > 17) return;
+          if (Math.abs(staff.bottom - steps * (SPACE / 2) - y) > SPACE / 4 + 0.5) {
+            Course.event('between', { staff: staff.id, y });
+          }
+          if (staff.notes.length >= 12) return;
+          const note = { step: BOTTOM[staff.clef] + steps, acc: staff.acc, dur: staff.dur };
+          staff.notes.push(note);
+          Course.event('note', { staff: staff.id, note: name(note), dur: note.dur });
+          // An accidental applies to the next note only.
+          staff.acc = 0;
+          section.querySelectorAll('[data-acc]').forEach((o) => o.setAttribute('aria-pressed', 'false'));
+          draw(staff);
+          Course.update();
+        });
+        draw(staff);
+        Course.task(staff.id, () => {
+          const got = staff.notes.map((n) => name(n) + (n.dur === 'quarter' ? '' : ' (' + n.dur + ')'));
+          const done = got.length === staff.want.length && got.every((g, i) => g === staff.want[i]);
+          return { done, detail: got.length ? got.join(' ') : 'empty' };
+        });
+      }
+
+      function draw(staff) {
+        const c = staff.canvas.getContext('2d');
+        c.setTransform(staff.ratio, 0, 0, staff.ratio, 0, 0);
+        c.fillStyle = '#fff';
+        c.fillRect(0, 0, staff.w, staff.h);
+        c.strokeStyle = '#111';
+        c.fillStyle = '#111';
+        c.lineWidth = 1;
+        for (let i = 0; i < 5; i++) {
+          const y = staff.top + i * SPACE + 0.5;
+          c.beginPath();
+          c.moveTo(20, y);
+          c.lineTo(staff.w - 20, y);
+          c.stroke();
+        }
+        // The clef, as a drawn sign (the font's music symbols), and its name in small letters.
+        c.font = (staff.clef === 'treble' ? 62 : 44) + 'px "Apple Symbols", "Noto Music", serif';
+        c.textBaseline = 'alphabetic';
+        if (staff.clef === 'treble') c.fillText('\u{1D11E}', 28, staff.bottom + 13);
+        else c.fillText('\u{1D122}', 30, staff.top + 30);
+        staff.notes.forEach((n, i) => {
+          const x = 130 + i * 72;
+          const steps = n.step - BOTTOM[staff.clef];
+          const y = staff.bottom - steps * (SPACE / 2);
+          // Ledger lines below and above.
+          for (let s = -2; s >= steps; s -= 2) line(c, x, staff.bottom - s * (SPACE / 2));
+          for (let s = 10; s <= steps; s += 2) line(c, x, staff.bottom - s * (SPACE / 2));
+          c.save();
+          c.translate(x, y);
+          c.rotate(-0.35);
+          c.beginPath();
+          c.ellipse(0, 0, SPACE * 0.62, SPACE * 0.42, 0, 0, Math.PI * 2);
+          if (n.dur === 'quarter') c.fill();
+          else { c.lineWidth = 2; c.stroke(); }
+          c.restore();
+          if (n.dur !== 'whole') {
+            c.lineWidth = 1.2;
+            c.beginPath();
+            if (steps < 4) { c.moveTo(x + SPACE * 0.58, y); c.lineTo(x + SPACE * 0.58, y - 3.4 * SPACE); }
+            else { c.moveTo(x - SPACE * 0.58, y); c.lineTo(x - SPACE * 0.58, y + 3.4 * SPACE); }
+            c.stroke();
+          }
+          if (n.acc !== 0) {
+            c.font = 'bold 20px Georgia, serif';
+            c.fillText(n.acc > 0 ? '#' : 'b', x - SPACE * 2.1, y + 7);
+          }
+        });
+      }
+      function line(c, x, y) {
+        c.lineWidth = 1;
+        c.beginPath();
+        c.moveTo(x - SPACE * 1.1, Math.round(y) + 0.5);
+        c.lineTo(x + SPACE * 1.1, Math.round(y) + 0.5);
+        c.stroke();
+      }
+      Course.update();
+    </script>
+  </body>
+</html>

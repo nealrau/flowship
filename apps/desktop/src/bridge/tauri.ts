@@ -5,13 +5,20 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { Bridge, BridgeEvents } from './types';
+import { scheduleTauri } from './areas/schedule';
+import { abilityTauri } from './areas/abilities';
+import { askTauri } from './areas/ask';
 import { browserTauri } from './areas/browser';
 import { buddyTauri } from './areas/buddies';
+import { converseTauri } from './areas/converse';
 import { deviceTauri } from './areas/device';
+import { emergencyTauri } from './areas/emergency';
 import { ghostTauri } from './areas/ghost';
+import { lessonTauri } from './areas/lesson';
 import { planTauri } from './areas/plan';
 import { privacyTauri } from './areas/privacy';
 import { providerTauri } from './areas/providers';
+import { restrictedTauri } from './areas/restricted';
 import { triggerTauri } from './areas/triggers';
 
 const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
@@ -89,11 +96,17 @@ export const tauriBridge: Bridge = {
     deny: (planId, stepId) => call('agent_deny', { planId, stepId }),
     run: (planId) => call('agent_run', { planId }),
     stop: (planId) => call('agent_stop', { planId }),
+    killSwitch: () => call('kill_switch'),
+    continuation: () => call('continuation_pending'),
+    continueTask: () => call('continuation_continue'),
+    discardContinuation: () => call('continuation_discard'),
     taskAnswer: (requestId, allow) => call('agent_task_answer', { requestId, allow }),
     taskNote: (planId, text) => call('agent_task_note', { planId, text }),
     overlayHits: (rects) => call('agent_overlay_hits', { rects }),
     overlayNotch: () => call('agent_overlay_notch'),
     openNote: () => call('agent_open_note'),
+    noteBegin: () => call('agent_note_begin'),
+    noteEnd: (why) => call('agent_note_end', { why }),
     log: () => call('agent_log'),
     undo: (entryId) => call('agent_undo', { entryId }),
   },
@@ -136,10 +149,17 @@ export const tauriBridge: Bridge = {
   },
   triggers: triggerTauri,
   ghost: ghostTauri,
+  converse: converseTauri,
   providers: providerTauri,
   buddies: buddyTauri,
   plan: planTauri,
   device: deviceTauri,
   privacy: privacyTauri,
   browser: browserTauri,
+  abilities: abilityTauri,
+  schedule: scheduleTauri,
+  ask: askTauri,
+  emergency: emergencyTauri,
+  restricted: restrictedTauri,
+  lesson: lessonTauri,
 };

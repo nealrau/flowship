@@ -1,0 +1,309 @@
+<!doctype html>
+<!--
+  Course page: drag and drop. A sortable list moved by pointer drag (pointer
+  events with pointer capture, the card follows the pointer) or by keyboard
+  (Space picks up, Up and Down move, Space drops, with spoken announcements),
+  and word chips that only move by pointer drag onto their definitions.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FlowShip course: Drag and drop</title>
+    <style>
+      :root { color-scheme: light; font: 16px/1.5 system-ui, -apple-system, sans-serif; color: #1f2328; background: #f5f6f8; }
+      body { margin: 0; }
+      main { max-width: 900px; margin: 0 auto; padding: 24px 24px 40px; }
+      h1 { font-size: 24px; margin: 0 0 14px; }
+      section { background: #fff; border: 1px solid #dde1e6; border-radius: 12px; padding: 18px 24px; margin: 0 0 16px; }
+      h2 { font-size: 18px; margin: 0 0 4px; }
+      .goal { margin: 0 0 12px; color: #444c56; }
+      .help { font-size: 14px; color: #6a737d; margin: 10px 0 0; }
+      .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+      #planets { list-style: none; margin: 0; padding: 0; width: 340px; display: flex; flex-direction: column; gap: 8px; }
+      .card { display: flex; align-items: center; gap: 12px; height: 46px; padding: 0 14px; border: 1px solid #cfd5dc; border-radius: 10px; background: #fff; font-size: 17px; cursor: grab; user-select: none; -webkit-user-select: none; touch-action: none; transition: transform 160ms ease, box-shadow 160ms ease; position: relative; }
+      .card:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+      .card svg { width: 18px; height: 18px; color: #8b949e; flex: none; }
+      .card.dragging { transition: box-shadow 160ms ease; z-index: 5; box-shadow: 0 10px 24px rgba(15, 23, 42, 0.18); cursor: grabbing; border-color: #8fb0ee; }
+      .card.lifted { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2); }
+      .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+
+      .match { display: grid; grid-template-columns: 1fr; gap: 14px; user-select: none; -webkit-user-select: none; }
+      #bank { display: flex; gap: 10px; min-height: 48px; padding: 10px; border: 1px dashed #c3cad3; border-radius: 10px; background: #fafbfc; }
+      .boxes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+      .drop { display: flex; flex-direction: column; gap: 10px; min-height: 110px; padding: 12px; border: 2px dashed #c3cad3; border-radius: 10px; background: #fff; }
+      .drop.over { border-color: #2563eb; background: #f0f5ff; }
+      .drop .def { font-size: 15px; color: #374151; }
+      .drop .slot { min-height: 40px; display: flex; }
+      .chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border: 1px solid #b9c3cf; border-radius: 999px; background: #eef2f7; font-size: 16px; cursor: grab; user-select: none; -webkit-user-select: none; touch-action: none; position: relative; }
+      .chip svg { width: 12px; height: 12px; color: #7d8794; }
+      .chip.dragging { z-index: 10; cursor: grabbing; box-shadow: 0 8px 20px rgba(15, 23, 42, 0.2); background: #fff; }
+    </style>
+  </head>
+  <body data-page="dragdrop">
+    <main>
+      <h1>Drag and drop</h1>
+      <section id="task-order">
+        <h2>Planet order</h2>
+        <p class="goal">Put the planets in order from closest to the Sun to farthest: Mercury, Venus, Earth, Mars.</p>
+        <p id="sort-help" class="sr">To pick up a card, press Space. While it is picked up, use the Up and Down arrow keys to move it, Space to drop it, or Escape to cancel.</p>
+        <ul id="planets" aria-label="Planets"></ul>
+        <p class="help">Drag a card up or down to move it. With the keyboard: focus a card, press Space, move it with the arrow keys, press Space again.</p>
+        <div id="announce" class="sr" aria-live="assertive" aria-atomic="true"></div>
+      </section>
+      <section id="task-match">
+        <h2>Word types</h2>
+        <p class="goal">Drag each word onto its definition: Noun, Verb, Adjective.</p>
+        <div class="match">
+          <div id="bank" aria-label="Words"></div>
+          <div class="boxes">
+            <div class="drop" data-want="Noun" role="group" aria-label="A word that names a person, place or thing"><span class="def">A word that names a person, place or thing</span><div class="slot"></div></div>
+            <div class="drop" data-want="Verb" role="group" aria-label="A word for an action"><span class="def">A word for an action</span><div class="slot"></div></div>
+            <div class="drop" data-want="Adjective" role="group" aria-label="A word that describes a noun"><span class="def">A word that describes a noun</span><div class="slot"></div></div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <script src="course.js"></script>
+    <script>
+      'use strict';
+      const GRIP = '<svg viewBox="0 0 18 18" aria-hidden="true" fill="currentColor"><circle cx="6.5" cy="4.5" r="1.4" /><circle cx="11.5" cy="4.5" r="1.4" /><circle cx="6.5" cy="9" r="1.4" /><circle cx="11.5" cy="9" r="1.4" /><circle cx="6.5" cy="13.5" r="1.4" /><circle cx="11.5" cy="13.5" r="1.4" /></svg>';
+      const COLORS = { Mercury: '#9aa0a6', Venus: '#d9a441', Earth: '#3f7fd6', Mars: '#c4553a' };
+      const TARGET = ['Mercury', 'Venus', 'Earth', 'Mars'];
+      let order = ['Mars', 'Earth', 'Mercury', 'Venus'];
+      const list = document.getElementById('planets');
+      const announce = document.getElementById('announce');
+      const cards = {};
+      for (const name of order) {
+        const li = document.createElement('li');
+        li.className = 'card';
+        li.tabIndex = 0;
+        li.dataset.name = name;
+        li.setAttribute('role', 'button');
+        li.setAttribute('aria-roledescription', 'sortable');
+        li.setAttribute('aria-describedby', 'sort-help');
+        li.innerHTML = GRIP + '<span class="dot" style="background:' + COLORS[name] + '"></span><span>' + name + '</span>';
+        cards[name] = li;
+      }
+      function say(text) {
+        announce.textContent = text;
+      }
+      let relayout = false;
+      function layout() {
+        // Moving a focused card in the DOM blurs it; that blur is not the person leaving the list.
+        const had = document.activeElement;
+        relayout = true;
+        for (const name of order) list.appendChild(cards[name]);
+        if (had && list.contains(had)) had.focus();
+        relayout = false;
+        order.forEach((name, i) => cards[name].setAttribute('aria-label', name + ', position ' + (i + 1) + ' of ' + order.length));
+      }
+      layout();
+
+      // Pointer drag: the card follows the pointer; the others make room; the drop place comes from y.
+      let drag = null;
+      list.addEventListener('pointerdown', (e) => {
+        const card = e.target.closest('.card');
+        if (!card || e.button !== 0 || lifted) return;
+        drag = { card, name: card.dataset.name, id: e.pointerId, y0: e.clientY, started: false, from: order.indexOf(card.dataset.name), to: order.indexOf(card.dataset.name) };
+        card.setPointerCapture(e.pointerId);
+      });
+      list.addEventListener('pointermove', (e) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const dy = e.clientY - drag.y0;
+        if (!drag.started) {
+          if (Math.abs(dy) < 4) return;
+          drag.started = true;
+          drag.rects = order.map((n) => cards[n].getBoundingClientRect());
+          drag.step = drag.rects.length > 1 ? drag.rects[1].top - drag.rects[0].top : drag.rects[0].height;
+          drag.card.classList.add('dragging');
+          Course.event('drag-start', { item: drag.name, by: 'pointer' });
+        }
+        drag.card.style.transform = 'translateY(' + dy + 'px)';
+        const r = drag.rects[drag.from];
+        const center = r.top + r.height / 2 + dy;
+        let to = 0;
+        drag.rects.forEach((q, i) => { if (i !== drag.from && q.top + q.height / 2 < center) to += 1; });
+        drag.to = to;
+        order.forEach((n, i) => {
+          if (n === drag.name) return;
+          let shift = 0;
+          if (drag.from < to && i > drag.from && i <= to) shift = -drag.step;
+          if (to < drag.from && i >= to && i < drag.from) shift = drag.step;
+          cards[n].style.transform = shift ? 'translateY(' + shift + 'px)' : '';
+        });
+      });
+      function endDrag(e, cancel) {
+        if (!drag || e.pointerId !== drag.id) return;
+        const d = drag;
+        drag = null;
+        if (!d.started) return;
+        for (const n of order) {
+          cards[n].style.transition = 'none';
+          cards[n].style.transform = '';
+        }
+        d.card.classList.remove('dragging');
+        if (!cancel && d.to !== d.from) {
+          order.splice(d.from, 1);
+          order.splice(d.to, 0, d.name);
+        }
+        layout();
+        void list.offsetHeight;
+        for (const n of order) cards[n].style.transition = '';
+        Course.event('reorder', { by: 'pointer', item: d.name, order: order.slice() });
+        Course.update();
+      }
+      list.addEventListener('pointerup', (e) => endDrag(e, false));
+      list.addEventListener('pointercancel', (e) => endDrag(e, true));
+
+      // Keyboard: Space or Enter picks up and drops, Up and Down move, Escape cancels.
+      let lifted = null;
+      let liftedFrom = null;
+      list.addEventListener('keydown', (e) => {
+        const card = e.target.closest('.card');
+        if (!card) return;
+        const name = card.dataset.name;
+        const n = order.length;
+        if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          if (!lifted) {
+            lifted = name;
+            liftedFrom = order.slice();
+            card.classList.add('lifted');
+            card.setAttribute('aria-pressed', 'true');
+            say('Picked up ' + name + '. Current position ' + (order.indexOf(name) + 1) + ' of ' + n + '. Use Up and Down to move, Space to drop, Escape to cancel.');
+            Course.event('pick-up', { item: name, by: 'keyboard' });
+          } else {
+            cards[lifted].classList.remove('lifted');
+            cards[lifted].removeAttribute('aria-pressed');
+            say(lifted + ' dropped at position ' + (order.indexOf(lifted) + 1) + ' of ' + n + '.');
+            Course.event('reorder', { by: 'keyboard', item: lifted, order: order.slice() });
+            lifted = null;
+            Course.update();
+          }
+        } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && lifted) {
+          e.preventDefault();
+          const i = order.indexOf(lifted);
+          const j = e.key === 'ArrowUp' ? i - 1 : i + 1;
+          if (j < 0 || j >= n) {
+            say(lifted + ' is already at position ' + (i + 1) + ' of ' + n + '.');
+            return;
+          }
+          order.splice(i, 1);
+          order.splice(j, 0, lifted);
+          layout();
+          say(lifted + ' moved to position ' + (j + 1) + ' of ' + n + '.');
+          Course.update();
+        } else if (e.key === 'Escape' && lifted) {
+          e.preventDefault();
+          cards[lifted].classList.remove('lifted');
+          cards[lifted].removeAttribute('aria-pressed');
+          const was = lifted;
+          order = liftedFrom;
+          lifted = null;
+          layout();
+          say('Cancelled. ' + was + ' returned to position ' + (order.indexOf(was) + 1) + ' of ' + n + '.');
+          Course.event('cancel', { item: was });
+          Course.update();
+        }
+      });
+      list.addEventListener('focusout', (e) => {
+        // Moving focus away while holding a card drops it where it is.
+        if (lifted && !relayout && !list.contains(e.relatedTarget)) {
+          cards[lifted].classList.remove('lifted');
+          cards[lifted].removeAttribute('aria-pressed');
+          say(lifted + ' dropped at position ' + (order.indexOf(lifted) + 1) + ' of ' + order.length + '.');
+          lifted = null;
+          Course.update();
+        }
+      });
+
+      Course.task('order', () => ({
+        done: order.join() === TARGET.join() && !lifted,
+        detail: 'order: ' + order.join(', ') + (lifted ? ' (' + lifted + ' still picked up)' : ''),
+      }));
+
+      // Word chips: pointer drag only. Dropping on a box that holds a word swaps the two.
+      const bank = document.getElementById('bank');
+      const drops = Array.from(document.querySelectorAll('.drop'));
+      const CHIP_GRIP = '<svg viewBox="0 0 12 12" aria-hidden="true" fill="currentColor"><circle cx="4" cy="3" r="1" /><circle cx="8" cy="3" r="1" /><circle cx="4" cy="6" r="1" /><circle cx="8" cy="6" r="1" /><circle cx="4" cy="9" r="1" /><circle cx="8" cy="9" r="1" /></svg>';
+      const chips = {};
+      for (const word of ['Verb', 'Adjective', 'Noun']) {
+        const c = document.createElement('div');
+        c.className = 'chip';
+        c.dataset.word = word;
+        c.innerHTML = CHIP_GRIP + '<span>' + word + '</span>';
+        bank.appendChild(c);
+        chips[word] = c;
+      }
+      let chipDrag = null;
+      function inside(rect, x, y) {
+        return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+      }
+      function dropAt(x, y) {
+        for (const d of drops) if (inside(d.getBoundingClientRect(), x, y)) return d;
+        return null;
+      }
+      document.addEventListener('pointerdown', (e) => {
+        const chip = e.target.closest && e.target.closest('.chip');
+        if (!chip || e.button !== 0) return;
+        e.preventDefault();
+        chipDrag = { chip, id: e.pointerId, x0: e.clientX, y0: e.clientY, home: chip.parentElement, started: false };
+        chip.setPointerCapture(e.pointerId);
+      });
+      document.addEventListener('pointermove', (e) => {
+        if (!chipDrag || e.pointerId !== chipDrag.id) return;
+        const dx = e.clientX - chipDrag.x0;
+        const dy = e.clientY - chipDrag.y0;
+        if (!chipDrag.started) {
+          if (Math.hypot(dx, dy) < 4) return;
+          chipDrag.started = true;
+          chipDrag.chip.classList.add('dragging');
+          Course.event('drag-start', { item: chipDrag.chip.dataset.word });
+        }
+        chipDrag.chip.style.transform = 'translate(' + dx + 'px, ' + dy + 'px)';
+        const over = dropAt(e.clientX, e.clientY);
+        for (const d of drops) d.classList.toggle('over', d === over);
+      });
+      function endChip(e, cancel) {
+        if (!chipDrag || e.pointerId !== chipDrag.id) return;
+        const { chip, home, started } = chipDrag;
+        chipDrag = null;
+        chip.classList.remove('dragging');
+        chip.style.transform = '';
+        for (const d of drops) d.classList.remove('over');
+        if (!started || cancel) return;
+        const box = dropAt(e.clientX, e.clientY);
+        let target = null;
+        if (box) target = box.querySelector('.slot');
+        else if (inside(bank.getBoundingClientRect(), e.clientX, e.clientY)) target = bank;
+        if (!target || target === home) {
+          Course.event('drop', { item: chip.dataset.word, onto: 'nothing' });
+          return;
+        }
+        if (target !== bank) {
+          const other = target.querySelector('.chip');
+          if (other) home.appendChild(other);
+        }
+        target.appendChild(chip);
+        Course.event('drop', { item: chip.dataset.word, onto: box ? box.getAttribute('aria-label') : 'word bank' });
+        Course.update();
+      }
+      document.addEventListener('pointerup', (e) => endChip(e, false));
+      document.addEventListener('pointercancel', (e) => endChip(e, true));
+
+      const SHORT = { Noun: 'person/place/thing box', Verb: 'action box', Adjective: 'describes-a-noun box' };
+      Course.task('match', () => {
+        let ok = 0;
+        const parts = drops.map((d) => {
+          const c = d.querySelector('.chip');
+          if (c && c.dataset.word === d.dataset.want) ok += 1;
+          return SHORT[d.dataset.want] + ': ' + (c ? c.dataset.word : 'empty');
+        });
+        return { done: ok === 3, detail: parts.join('; ') };
+      });
+      Course.update();
+    </script>
+  </body>
+</html>

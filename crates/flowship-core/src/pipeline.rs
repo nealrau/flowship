@@ -376,6 +376,50 @@ mod tests {
         assert_eq!(out.text, " see you soon");
     }
 
+    /// Over two minutes of natural speech, full of words that once read as corrections or lists
+    /// ("delete that file", "the first thing", "sorry about", "make that button"): nothing said may be lost.
+    const LONG_DICTATION: &str = "Okay so um this is the update on the billing work for this week. \
+The first thing is the invoice page, which was showing the wrong total whenever a coupon was applied. \
+We found that the discount was applied twice, once in the cart and once in the invoice builder, so we moved it into the invoice builder only. \
+Sorry about the delay on that one, it took longer than we planned because the tests were flaky. \
+The second thing is the export. Finance asked us to add the tax number to every row, and they want the dates in the day month year format. \
+Can you make that button on the export page say Download CSV instead of Export, because people keep missing it. \
+We also need to delete that old migration file from last spring, it still creates a table nobody uses. \
+Please don't forget that the auditors come on the fourteenth, so the report has to be ready two days before. \
+You should ignore that warning in the build log for now, it is a known issue in the charting library and it does not affect anything. \
+Never mind the cost of the extra database replica, we agreed it is worth it for the reporting queries. \
+I also want to thank Priya and Marcus for staying late on Thursday to fix the payment retries. \
+On the support side, we answered sixty two tickets, and most of them were about the new login screen. \
+People are confused by the second password field, so design is going to look at it next sprint. \
+For next week, the plan is to finish the refunds flow, write the help article for the export, and start on the annual pricing page. \
+If anything here looks wrong, reply to this email and I will fix it before the review on Monday. \
+Thanks everyone, and have a good weekend.";
+
+    #[test]
+    fn a_long_dictation_loses_nothing() {
+        assert!(LONG_DICTATION.split_whitespace().count() > 300, "over two minutes of speech at 150 words a minute");
+        for opts in [Options::light(), Options { app_kind: Some(AppKind::AiChat), prompt_agent: crate::prompt::Agent::ChatGpt, ..Options::light() }] {
+            let out = process(LONG_DICTATION, &opts, &Context::default());
+            let c = crate::faithful::coverage(&out.text, LONG_DICTATION);
+            assert_eq!(c.missing, 0, "{:?} lost words:\n{}", opts.app_kind, out.text);
+            assert_eq!(c.novel, 0, "{:?} added words:\n{}", opts.app_kind, out.text);
+            assert!(out.text.chars().count() as f64 > LONG_DICTATION.chars().count() as f64 * 0.85, "{}", out.text);
+        }
+        // Plain dictation keeps the sentences that once vanished, word for word.
+        let plain = process(LONG_DICTATION, &Options::light(), &Context::default()).text;
+        for kept in [
+            "make that button on the export page say Download CSV",
+            "delete that old migration file from last spring",
+            "don't forget that the auditors come on the fourteenth",
+            "ignore that warning in the build log",
+            "Never mind the cost of the extra database replica",
+            "Sorry about the delay on that one",
+            "The first thing is the invoice page",
+        ] {
+            assert!(plain.contains(kept), "{kept:?} not in:\n{plain}");
+        }
+    }
+
     #[test]
     fn smart_mode_switches_by_app() {
         let chat = Options { app_kind: Some(AppKind::AiChat), tone: Some(Tone::VeryCasual), ..Options::light() };
@@ -385,7 +429,7 @@ mod tests {
         // The agent picks the layout, and the tags and lines come through the rest of the pipeline whole.
         let codex = Options { app_kind: Some(AppKind::AiChat), prompt_agent: Agent::ClaudeCode, ..Options::light() };
         let out = process("um so the profile page is flaky. can you add a retry to fetch profile. don't touch the auth code", &codex, &Context { before_cursor: "> ".into(), ..Default::default() });
-        assert_eq!(out.text, "<task>Add a retry to fetch profile.</task>\n\n<context>The profile page is flaky.</context>\n\n<constraints>\n- Don't touch the auth code\n</constraints>");
+        assert_eq!(out.text, "Goal: Add a retry to fetch profile.\n\nContext: The profile page is flaky.\n\nConstraints:\n- Don't touch the auth code");
         let term = Options { app_kind: Some(AppKind::Terminal), ..Options::light() };
         assert_eq!(process("git status", &term, &Context::default()).text, "Git status");
         let off = Options { smart: false, ..Options::light() };

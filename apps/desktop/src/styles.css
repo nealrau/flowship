@@ -4,3 +4,50 @@
 @source "../../../packages/art/src";
 @source "../../site/src";
 @import "../../site/src/site.css";
+
+/* The notch card's progress for a task with no list of steps: a short segment travels while it runs (transform only). */
+@keyframes notch-travel {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(400%); }
+}
+.notch-travel {
+  animation: notch-travel 1.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .notch-travel { animation: none; }
+}
+
+/* Flow's words fade in one after another, and a dot pulses after the last
+ * while it writes (components/rich-text.tsx). Reduce Motion: no fade, a still dot. */
+@keyframes rich-word-in {
+  from { opacity: 0; filter: blur(2px); }
+  to { opacity: 1; filter: blur(0); }
+}
+@keyframes rich-dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.7); }
+}
+.rich-word { animation: rich-word-in 220ms ease-out both; }
+.rich-dot { animation: rich-dot-pulse 900ms ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .rich-word { animation: none; }
+  .rich-dot { animation: none; opacity: 0.7; }
+}
+
+/* Flow's action effects (components/flow-action.tsx): a mark bar that flickers
+ * in steps under a field while Flow types, and one subtle scan line down the
+ * screen while it reads. Opacity and transform only; both end on their own.
+ * Reduce Motion: neither is drawn. */
+@keyframes flow-type-flicker {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+@keyframes flow-read-sweep {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(0, var(--sweep-to, 100vh), 0); }
+}
+.flow-type-flicker { animation: flow-type-flicker 240ms steps(2, jump-none) 5 both; }
+.flow-read-sweep { animation: flow-read-sweep 900ms cubic-bezier(0.4, 0, 0.6, 1) 1 both; will-change: transform; }
+@media (prefers-reduced-motion: reduce) {
+  .flow-type-flicker, .flow-read-sweep { animation: none; display: none; }
+}

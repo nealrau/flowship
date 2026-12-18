@@ -2,10 +2,11 @@
 //! See docs/flow-upgrade/contracts.md. Standard library only, like the rest of this crate.
 //!
 //! The trigger key alone, or held with one more key (a letter or a digit),
-//! starts a function the user assigns: fn for dictation, fn + A for the
-//! assistant. Hands-free (double tap, or Space while holding) and voice
-//! edits (Control while holding) keep their own settings and work as before;
-//! a chord can start them too.
+//! starts a function the user assigns: fn alone for dictation. Agent mode is
+//! the trigger with a modifier (fn + Control on a Mac, `modifier_function`),
+//! voice edits are fn + Option by default, and hands-free (double tap, or
+//! Space while holding) keeps its own settings; a chord can start any of
+//! them too.
 //!
 //! A second key is the character the user sees on their own keyboard layout
 //! (on AZERTY, "fn + A" is the key labelled A). A default second key exists
@@ -202,10 +203,55 @@ pub fn replaces(trigger: TriggerKind, key: char) -> Option<&'static str> {
     }
 }
 
-/// A fresh install: the trigger dictates, and trigger + A asks Flow (used only
-/// with fn/Globe and F19, see `effective`).
+/// A modifier key held together with the trigger. Platform-neutral: each
+/// system's key listener says which of its keys is which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Modifier {
+    /// Control on a Mac (fn + Control); Alt on Windows (Ctrl + Win + Alt).
+    Primary,
+    /// Option on a Mac (fn + Option). Windows reports none yet.
+    Secondary,
+}
+
+/// The modifier that turns a dictation into a voice edit of the selection
+/// (`Settings::command_modifier`): Control, Option, or none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceEditKey {
+    Primary,
+    Secondary,
+    Off,
+}
+
+/// What a modifier held with the trigger starts. The primary modifier
+/// (Control on a Mac) starts Agent mode: what is said goes to Flow. Only a
+/// user who put voice edits on that same key gets voice edits there instead.
+/// The secondary modifier (Option) starts voice edits when they use it, and
+/// otherwise does nothing (it passes through, the dictation goes on).
+///
+/// Pressed at any time while the trigger is held, so fn then Control (one
+/// finger after the other) switches the dictation under way to Agent mode,
+/// the same idea as saying the wake word.
+pub fn modifier_function(modifier: Modifier, voice_edit: VoiceEditKey) -> Option<Function> {
+    match (modifier, voice_edit) {
+        (Modifier::Primary, VoiceEditKey::Primary) => Some(Function::VoiceEdit),
+        (Modifier::Primary, _) => Some(Function::Assistant),
+        (Modifier::Secondary, VoiceEditKey::Secondary) => Some(Function::VoiceEdit),
+        (Modifier::Secondary, _) => None,
+    }
+}
+
+/// A fresh install: the trigger dictates. Agent mode is the trigger with
+/// Control (`modifier_function`), so no letter is taken by default.
 pub fn defaults() -> Vec<Binding> {
-    vec![Binding::new(Chord::Trigger, Function::Dictation), Binding::new(Chord::With('a'), Function::Assistant)]
+    vec![Binding::new(Chord::Trigger, Function::Dictation)]
+}
+
+/// Agent mode moved to the trigger with Control: an install that still has
+/// the old default second key for Flow (trigger + A, never confirmed by the
+/// user) loses it, so each mode has one chord and fn + A is macOS's again.
+/// A second key the user chose stays.
+pub fn without_old_agent_default(list: &[Binding]) -> Vec<Binding> {
+    list.iter().copied().filter(|b| !(b.chord == Chord::With('a') && b.function == Function::Assistant && !b.confirmed)).collect()
 }
 
 /// An existing install from before chords: nothing new, so no key changes
@@ -291,16 +337,45 @@ pub fn from_saved(saved: &[(String, String, bool)], fallback: Vec<Binding>) -> V
 mod tests {
     use super::*;
 
+    /// The defaults of 0.2.x: fn + A asked Flow.
+    fn old_defaults() -> Vec<Binding> {
+        vec![Binding::new(Chord::Trigger, Function::Dictation), Binding::new(Chord::With('a'), Function::Assistant)]
+    }
+
     #[test]
-    fn bindings_default_to_dictation_and_trigger_a_for_the_assistant() {
+    fn bindings_default_to_dictation_and_take_no_letter() {
         let d = defaults();
         assert_eq!(lookup(&d, Chord::Trigger), Some(Function::Dictation));
-        assert_eq!(lookup(&d, Chord::With('a')), Some(Function::Assistant));
-        assert_eq!(lookup(&d, Chord::With('b')), None);
-        assert_eq!(bound_keys(&d), vec!['a']);
+        assert_eq!(lookup(&d, Chord::With('a')), None, "Agent mode is fn + Control now, so fn + A stays macOS's");
+        assert!(bound_keys(&d).is_empty());
         assert!(validate(&d).is_ok());
-        assert_eq!(bound_keys(&effective(&d, TriggerKind::Globe)), vec!['a']);
-        assert_eq!(bound_keys(&effective(&d, TriggerKind::F19)), vec!['a']);
+        assert!(bound_keys(&effective(&d, TriggerKind::Globe)).is_empty());
+    }
+
+    #[test]
+    fn bindings_control_starts_agent_mode_unless_voice_edits_use_it() {
+        // The defaults: Control asks Flow, Option edits the selection.
+        assert_eq!(modifier_function(Modifier::Primary, VoiceEditKey::Secondary), Some(Function::Assistant));
+        assert_eq!(modifier_function(Modifier::Secondary, VoiceEditKey::Secondary), Some(Function::VoiceEdit));
+        // Voice edits off: Control still asks Flow, Option does nothing.
+        assert_eq!(modifier_function(Modifier::Primary, VoiceEditKey::Off), Some(Function::Assistant));
+        assert_eq!(modifier_function(Modifier::Secondary, VoiceEditKey::Off), None);
+        // A user who put voice edits on Control keeps them there.
+        assert_eq!(modifier_function(Modifier::Primary, VoiceEditKey::Primary), Some(Function::VoiceEdit));
+        assert_eq!(modifier_function(Modifier::Secondary, VoiceEditKey::Primary), None);
+    }
+
+    #[test]
+    fn bindings_the_old_default_for_flow_leaves_and_a_chosen_key_stays() {
+        assert_eq!(without_old_agent_default(&old_defaults()), defaults());
+        // fn + A for Flow that the user added on purpose stays.
+        let chosen = vec![Binding::new(Chord::Trigger, Function::Dictation), Binding { chord: Chord::With('a'), function: Function::Assistant, confirmed: true }];
+        assert_eq!(without_old_agent_default(&chosen), chosen);
+        // fn + A for another function stays, and so does every other key.
+        let mine = bind(&old_defaults(), Chord::With('a'), Function::Code).unwrap();
+        assert_eq!(without_old_agent_default(&mine), mine);
+        let more = vec![Binding::new(Chord::Trigger, Function::Dictation), Binding::new(Chord::With('a'), Function::Assistant), Binding::new(Chord::With('p'), Function::PasteLast)];
+        assert_eq!(lookup(&without_old_agent_default(&more), Chord::With('p')), Some(Function::PasteLast));
     }
 
     #[test]
@@ -328,14 +403,14 @@ mod tests {
 
     #[test]
     fn bindings_a_user_binding_replaces_a_default() {
-        let list = bind(&defaults(), Chord::With('a'), Function::Code).unwrap();
+        let list = bind(&old_defaults(), Chord::With('a'), Function::Code).unwrap();
         assert_eq!(lookup(&list, Chord::With('a')), Some(Function::Code));
         assert!(list.iter().find(|b| b.chord == Chord::With('a')).unwrap().confirmed);
         assert_eq!(list.len(), 2);
         let list = bind(&list, Chord::Trigger, Function::Assistant).unwrap();
         assert_eq!(lookup(&list, Chord::Trigger), Some(Function::Assistant));
         // Moving a function to a new chord frees its old one.
-        let moved = bind(&defaults(), Chord::With('j'), Function::Assistant).unwrap();
+        let moved = bind(&old_defaults(), Chord::With('j'), Function::Assistant).unwrap();
         assert_eq!(lookup(&moved, Chord::With('a')), None);
         assert_eq!(lookup(&moved, Chord::With('j')), Some(Function::Assistant));
     }
@@ -355,7 +430,7 @@ mod tests {
         assert_eq!(bind(&defaults(), Chord::Trigger, Function::PasteLast), Err(BindError::NotAlone(Function::PasteLast)));
         assert_eq!(unbind(&defaults(), Chord::Trigger), Err(BindError::NoTrigger));
         assert_eq!(validate(&[Binding::new(Chord::With('a'), Function::Assistant)]), Err(BindError::NoTrigger));
-        assert_eq!(unbind(&defaults(), Chord::With('a')).unwrap(), vec![Binding::new(Chord::Trigger, Function::Dictation)]);
+        assert_eq!(unbind(&old_defaults(), Chord::With('a')).unwrap(), vec![Binding::new(Chord::Trigger, Function::Dictation)]);
     }
 
     #[test]

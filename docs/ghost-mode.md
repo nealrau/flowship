@@ -6,8 +6,37 @@ Flow can work in two ways, and it can ask your OK in one place. This page says w
 
 Choose how Flow works in Settings, Agent.
 
-- **Watch.** Apps come forward, Flow's cursor shows each step, and a yellow ring marks the screen. Press Esc to stop.
-- **Ghost.** Steps run in the background while you keep working. Flow's own cursor shows where it is. Your mouse and keyboard stay yours. The only sign on screen is a small indicator just under the top edge, below the notch on a Mac that has one. It says that Flow is working and in which app.
+- **Watch.** Apps come forward, Flow's cursor shows each step, and a yellow ring marks the screen. Press Esc twice to stop; moving the mouse or typing pauses Flow until you stop.
+- **Ghost.** Steps run in the background while you keep working. Your mouse and keyboard stay yours. The only sign on screen is the notch at the top of the screen. It says that Flow is working and in which app.
+
+## The notch
+
+On a Mac, Flow shows what it is doing at the top of the screen. On a Mac with a notch, a black shape grows out of the notch. On a display without one, a small box sits at the top centre.
+
+- **Idle.** Nothing to see: the notch itself, or a thin line at the top.
+- **Listening.** While you dictate or talk to Flow, a microphone and its level.
+- **Speaking.** While Flow talks, its voice as a moving line.
+- **Working.** While Flow works, a small card grows out of the notch by itself: what you asked, whether it is running or waiting, what Flow is doing now, and how far along it is. When the task ends, the card says how it went for a few seconds, then goes away.
+
+Point at it and it opens. You see what Flow is doing, with Stop, and in Ghost mode Use it now when Flow waits for the app you are in. You can also type to Flow there: what you type goes to Flow as if you said it in Agent mode, and Flow's answers and its steps show under it. While Flow works, what you type is a note for the task, as Tell Flow. Move the pointer away and it closes after a moment. It also closes when you switch to another app or Space, or the screen sleeps or locks.
+
+The notch only takes a click on its black shape. Everywhere else, the menu bar beside it included, your click goes to what is under it. Pointing on and off it quickly turns the shape back from where it is, smoothly. Each finished change of shape writes one line to FlowShip's log, for example `notch: open in 458 ms, 56 frames, longest 9 ms, 0 window moves`.
+
+The notch, Flow's ring and cursor, Flow beside the pointer, the dictation popup and the approval queue stay on top of everything: on every Space, over an app in full screen (a video too), over the Dock and the menu bar, and over other apps' floating panels. They never bring FlowShip forward or take you out of your Space. The screen saver and the lock screen still cover them. To see the order on screen, run `flowship --layers` (inside FlowShip.app, Contents/MacOS): it lists the windows front to back, says which app is in front, and ends with PASS when every FlowShip surface on screen is above every other app. `flowship --layers 5` also watches for 5 seconds and counts any moment one dropped behind or left the screen. `scripts/fullscreen/check.sh` in the repository runs the whole check with a small test app in full screen, in about 13 seconds. While an app zooms into full screen, macOS draws that app's window over everything for about a second; the notch is back on top when the zoom ends.
+
+Pointing at the notch never takes the keyboard from the app you are in. Only a click into its field does, and the keyboard goes back when you send, press Esc, or click somewhere else. Questions that need your OK still wait in the approval queue at the right edge.
+
+## How Agent mode comes in
+
+When Agent mode starts (fn and Control, "Hey Flow", a request typed in the notch, or a task starting), what Flow shows comes in one part after another: Flow's ring first (it shows while Flow works on a task), then what the notch shows, then Flow beside the pointer, 420 ms in all, each part in about a quarter of a second. A part that comes later, such as the ring when a task starts after you spoke, fades in by itself. When Agent mode ends they leave the other way round, in 220 ms. Starting or ending again mid-fade carries on from what is on screen, so quick presses never flash. With Reduce Motion on (System Settings, Accessibility, Display) it is one short plain cross-fade. The fade is only what you see: Flow listens and works from the first moment.
+
+To time it on your Mac, run `flowship --fade-test` (inside FlowShip.app, Contents/MacOS) while FlowShip runs. It enters and leaves Agent mode once on the real ring, notch and companion, without starting a task or the microphone, and prints the fade's frames, the longest frame, and how many frames dropped, ending with PASS when none did. It runs once whatever number you give it, takes about four seconds, and takes down what it showed. The ring shows on the screen while it runs. In the browser preview, /fade-preview freezes the entrance at a time (`?t=210`) with 8 frames side by side.
+
+## Flow beside the pointer
+
+While Flow listens, works or speaks, its ghost mark sits just below and to the right of your pointer and moves with it. Flow's short answers and how a task ended show in a small bubble next to it, then fade. When Flow shows you a place on screen, the mark flies there, rests with a short label, and comes back. It never takes a click or the keyboard. Turn it off in Settings, Agent, Permissions: "Flow beside the pointer". For now it shows on the main display only.
+
+On Windows, the banner and the indicator stay as they were for now, and there is no notch or companion yet.
 
 You can also say "in ghost mode" or "in watch mode" when you ask Flow by voice, to choose for that one task.
 
@@ -26,7 +55,7 @@ On Windows, Ghost mode does not open apps, pages, or Settings yet. Those steps s
 
 ## Obvious mode
 
-A plain request, such as "play some Christmas music" or "open Safari", runs from a fixed recipe instead of being planned by a model. Its steps are ordinary steps: they follow Watch or Ghost and your permission mode, and one that needs your OK waits in the approval queue like any other. See [Obvious mode](obvious-mode.md).
+A plain request, such as "play some Christmas music" or "open Safari", runs from a fixed recipe instead of being planned by a model, and short writing ("write a warm greeting to Ashlee") is done by the model on your Mac and goes in where your own cursor is. Its steps are ordinary steps: they follow Watch or Ghost and your permission mode, and one that needs your OK waits in the approval queue like any other. See [Obvious mode](obvious-mode.md).
 
 ## The approval queue
 

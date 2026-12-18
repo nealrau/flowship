@@ -12,6 +12,8 @@ import type { BubbleSnapshot } from '@/bridge/types';
 import { SpeechBubble } from '@/components/speech-bubble';
 import { PopupLayer, usePopupMotion, type PopupPhase } from '@/components/popup-motion';
 import { TranscriptBox, useLiveTranscript } from '@/components/transcript-box';
+import { CALL_HINT_KEY, callHintFor } from '@/components/voice-mode';
+import { useReducedMotion } from '@ui/components/hooks';
 
 const HIDDEN: BubbleSnapshot = { state: 'hidden' };
 
@@ -40,6 +42,25 @@ export function finalText(snapshot: BubbleSnapshot): string | undefined {
   return snapshot.transcript?.[snapshot.transcript.length - 1]?.text;
 }
 
+const RECORDING = new Set(['listening', 'handsfree', 'command']);
+
+/** A recording starts: it shows the call hint when it is one of the first few, and counts it. */
+export function takeCallHint(store: Pick<Storage, 'getItem' | 'setItem'> | undefined): boolean {
+  if (!store) return false;
+  const seen = Number.parseInt(store.getItem(CALL_HINT_KEY) ?? '0', 10) || 0;
+  if (!callHintFor(seen)) return false;
+  store.setItem(CALL_HINT_KEY, String(seen + 1));
+  return true;
+}
+
+function storage(): Storage | undefined {
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The buttons' rectangles in the popup window, for the panel to take clicks only there. */
 export function buttonRects(root: ParentNode | null): HitRect[] {
   if (!root) return [];
@@ -57,6 +78,15 @@ export function BubbleRoute() {
   const popup = useRef<HTMLDivElement | null>(null);
   const sentHits = useRef('');
   const phase = usePopupMotion(snapshot.state !== 'hidden');
+  const reduced = useReducedMotion();
+  // "Hold fn to dictate · fn + Control for Flow" on the first few recordings only, decided once per recording.
+  const [callHint, setCallHint] = useState(false);
+  const recording = RECORDING.has(snapshot.state);
+  const wasRecording = useRef(false);
+  useEffect(() => {
+    if (recording && !wasRecording.current) setCallHint(takeCallHint(storage()));
+    wasRecording.current = recording;
+  }, [recording]);
 
   useEffect(() => {
     document.documentElement.style.background = 'transparent';
@@ -104,7 +134,7 @@ export function BubbleRoute() {
     onCopy: () => void bridge.dictation.copyLast(),
     onAction: () => void bridge.dictation.action(),
   };
-  const compact = <SpeechBubble snapshot={{ ...shown, live: false }} {...handlers} />;
+  const compact = <SpeechBubble snapshot={{ ...shown, live: false }} callHint={callHint} reduced={reduced} {...handlers} />;
 
   return (
     <div className="fixed inset-0 flex items-end justify-center pb-3">
@@ -114,6 +144,8 @@ export function BubbleRoute() {
             <BubbleBoundary key={`box-${session}`} fallback={compact}>
               <SpeechBubble
                 snapshot={shown}
+                callHint={callHint}
+                reduced={reduced}
                 renderTranscript={(text) => <TranscriptBox transcript={live.transcript} now={live.now} text={text} liveWords={shown.liveWords ?? false} announce={finalText(shown)} onLines={live.onLines} />}
                 {...handlers}
               />

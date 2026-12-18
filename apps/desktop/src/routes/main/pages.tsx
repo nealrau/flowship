@@ -30,6 +30,8 @@ export interface PageTabsProps {
   label: string;
   /** Base for the tab and panel ids (pageTabIds). */
   idBase: string;
+  /** Settings uses the small size, so a section's pages fit one row at the window's default width. */
+  size?: 'sm' | 'md';
   className?: string;
 }
 
@@ -38,12 +40,12 @@ export interface PageTabsProps {
  * as tabs. Arrow keys move between pages and keep focus on the tabs (the tabs
  * pattern); the page itself changes route.
  */
-export function PageTabs({ view, section, pages, current, label, idBase, className }: PageTabsProps) {
+export function PageTabs({ view, section, pages, current, label, idBase, size = 'md', className }: PageTabsProps) {
   const { go } = useMain();
   return (
     <SegmentedControl<string>
       kind="tabs"
-      size="md"
+      size={size}
       aria-label={label}
       value={current}
       onValueChange={(page) => go(view, { section, page })}
@@ -338,9 +340,9 @@ export function Pager({ page, pageCount, onPage, label, className }: PagerProps)
 /* -------------------------------------------------------- settings page */
 
 /**
- * One Settings section as its own page: its name as the page heading (h1), a
- * line on what it is for, page tabs when the section has pages, then the
- * section itself.
+ * One Settings section: its name as the page heading (h1), where the shown
+ * page runs (RunsWhere) right after it, the page tabs when the section has
+ * more than one page, then the page.
  */
 export function SettingsPage({
   section,
@@ -352,7 +354,7 @@ export function SettingsPage({
 }: {
   section: SettingsSection;
   title: string;
-  /** Right after the title: where the feature runs (RunsWhere). */
+  /** Right after the title: where the shown page runs (RunsWhere). */
   marker?: ReactNode;
   description?: ReactNode;
   tabs?: ReactNode;
@@ -373,5 +375,22 @@ export function SettingsPage({
       {tabs}
       {children}
     </section>
+  );
+}
+
+/**
+ * One page of a Settings section, under the tabs: its name as a heading for
+ * screen readers (the tab already shows it), a line on what it is for, then
+ * the settings. `titleId` labels groups on the page (pageTitleId in routes.ts).
+ */
+export function SettingsPageBody({ titleId, title, description, children, className }: { titleId: string; title: string; description?: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <div className={cn('flex flex-col gap-4', className)}>
+      <h2 id={titleId} className="sr-only">
+        {title}
+      </h2>
+      {description && <div className="max-w-[62ch] text-[14px] leading-6 text-ink-muted">{description}</div>}
+      {children}
+    </div>
   );
 }

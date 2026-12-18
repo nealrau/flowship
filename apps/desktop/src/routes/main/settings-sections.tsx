@@ -14,18 +14,19 @@ import { FrameLayer } from '@ui/components/pixel';
 import { PixelIcon, type IconName } from '@ui/icons/PixelIcon';
 import { playSound } from '@ui/sound/sfx';
 import { bridge } from '@/bridge';
+import { ghostDefaults } from '@/bridge/areas/ghost';
 import type { CleanupLevel, ModelInfo, PushKey, Settings, UpdateChannel } from '@/bridge/types';
 import { usePermissions, useUpdates } from '@/lib/use-bridge';
 import { useDevice } from '@/lib/use-device';
 import { localModel } from '@/lib/model-names';
 import { brand, repoUrl } from './brand';
 import { useMain } from './context';
-import { commandModifierCap, deviceWord, languageName, pushKeyCaps, pushKeyWords } from './format';
+import { agentModifierCap, commandModifierCap, deviceWord, languageName, pushKeyCaps, pushKeyWords } from './format';
 import { Keys, LinkButton, MarkNote, Note, Panel, RadioCards, Rule, Section, SettingRow } from './kit';
-import { sectionDomId, type SettingsSection } from './routes';
+import { pageTitleId } from './routes';
 import { useAgentRemoteModel } from './agent-remote';
-import { SettingsPage } from './pages';
-import { RunsWhere } from './runs-where';
+import { FLOW } from './agent/flow';
+import { SettingsPageBody } from './pages';
 import { CHOICE_NAMES } from '../onboarding/device-choice';
 import { TriggerBindings } from './trigger-bindings';
 import { OldKeysLine } from './old-keys';
@@ -33,12 +34,12 @@ import { CHANNELS, RELOAD_LABEL, channelInfo, switchNote, updateLine } from './u
 
 /* ------------------------------------------------------------ shared */
 
-/** Each section is its own page: its title is the page heading, with where it runs after it for features. */
-function SettingsSectionFrame({ id, title, description, local, children }: { id: SettingsSection; title: string; description?: ReactNode; local?: boolean; children: ReactNode }) {
+/** One page of a Settings section, under its tabs (settings-screen.tsx draws the section's heading and tabs). */
+function SettingsSectionFrame({ id, title, description, children }: { id: string; title: string; description?: ReactNode; children: ReactNode }) {
   return (
-    <SettingsPage section={id} title={title} description={description} marker={local ? <RunsWhere where="local" /> : undefined}>
+    <SettingsPageBody titleId={pageTitleId(id)} title={title} description={description}>
       {children}
-    </SettingsPage>
+    </SettingsPageBody>
   );
 }
 
@@ -81,6 +82,9 @@ export function KeyboardSection() {
   const pushKey: PushKey = windows ? 'ctrl-win' : settings?.pushKey ?? 'fn';
   const globe = permissions ? GLOBE_DOES[permissions.globeKeyAction] : undefined;
   const modifier = commandModifierCap(settings?.commandModifier, platform);
+  const agentKey = agentModifierCap(settings?.commandModifier, platform);
+  const primary = windows ? 'Alt' : 'Control';
+  const wakeWord = settings?.wakeWord || 'Hey Flow';
   const [fixing, setFixing] = useState(false);
   const [fixFailed, setFixFailed] = useState(false);
 
@@ -168,8 +172,24 @@ export function KeyboardSection() {
         </SettingRow>
         <Rule />
         <SettingRow
+          label="Agent mode"
+          labelAs="span"
+          description={
+            agentKey
+              ? `Hold ${talk} and ${agentKey.name}, and say what Flow should do. Pressing ${agentKey.name} while you dictate switches to Agent mode, and so does saying “${wakeWord}”.`
+              : `Voice edits use ${primary} now, so ${talk} and ${primary} edit text. ${windows ? 'Turn voice edits off' : 'Set voice edits to Option'} to start Agent mode with ${primary}.`
+          }
+        >
+          {() => (agentKey ? <Keys keys={[...pushKeyCaps(pushKey, platform), agentKey]} /> : <span className="text-[13px] text-ink-muted">Off</span>)}
+        </SettingRow>
+        <Rule />
+        <SettingRow
           label="Edit selected text by voice"
-          description={modifier ? `Select text, hold ${talk} and ${modifier.name}, and say an edit like “make this friendlier”.` : undefined}
+          description={
+            modifier
+              ? `Select text, hold ${talk} and ${modifier.name}, and say an edit like “make this friendlier”.${settings?.commandModifier === 'control' ? ` ${talk} and ${primary} then no longer start Agent mode.` : ''}`
+              : undefined
+          }
         >
           {(ids) =>
             windows ? (
@@ -185,11 +205,11 @@ export function KeyboardSection() {
                 aria-labelledby={ids.labelId}
                 aria-describedby={ids.descriptionId}
                 options={[
-                  { value: 'control', label: `${talk} + Control` },
                   { value: 'option', label: `${talk} + Option` },
+                  { value: 'control', label: `${talk} + Control` },
                   { value: 'off', label: 'Off' },
                 ]}
-                value={settings?.commandModifier ?? 'control'}
+                value={settings?.commandModifier ?? 'option'}
                 disabled={!settings}
                 onValueChange={(value) => void updateSettings({ commandModifier: value })}
                 className="w-52"
@@ -205,6 +225,10 @@ export function KeyboardSection() {
 }
 
 /* ------------------------------------------------------------ sound */
+
+/** The notch's taps on the trackpad. They live here, in Sound and feel; Flow > The notch links to them. */
+export const HAPTICS_LABEL = 'Feel the notch';
+export const HAPTICS_LINE = `A tap on the trackpad when your pointer reaches or leaves the notch, a firmer one when ${FLOW} starts listening, and a double tap when its answer is ready.`;
 
 export function SoundSection() {
   const { settings, updateSettings } = useMain();
@@ -226,7 +250,7 @@ export function SoundSection() {
   };
 
   return (
-    <SettingsSectionFrame id="sound" title="Sound">
+    <SettingsSectionFrame id="sound" title="Sound and feel">
       <Panel tone="quiet" className="px-4 py-1">
         <SettingRow label="Sounds" description="A blip when the microphone opens and one when it closes. They follow your system volume.">
           {(ids) => <RowSwitch ids={ids} checked={on} disabled={!settings} onChange={(next) => void updateSettings({ sounds: next })} />}
@@ -256,6 +280,18 @@ export function SoundSection() {
           )}
         </SettingRow>
       </Panel>
+      <Panel tone="quiet" className="px-4 py-1">
+        <SettingRow label={HAPTICS_LABEL} description={HAPTICS_LINE}>
+          {(ids) => (
+            <RowSwitch
+              ids={ids}
+              checked={settings?.ghost?.haptics ?? true}
+              disabled={!settings}
+              onChange={(haptics) => void updateSettings({ ghost: { ...(settings?.ghost ?? ghostDefaults), haptics } })}
+            />
+          )}
+        </SettingRow>
+      </Panel>
     </SettingsSectionFrame>
   );
 }
@@ -277,7 +313,7 @@ export function BubbleSection() {
         <SegmentedControl<Settings['bubble']>
           kind="radio"
           size="sm"
-          aria-labelledby={`${sectionDomId('bubble')}-title`}
+          aria-labelledby={pageTitleId('bubble')}
           aria-describedby="settings-bubble-note"
           className="self-start"
           disabled={!settings}
@@ -320,12 +356,12 @@ export function CleanupSection() {
   ];
   const level = settings?.cleanup ?? 'light';
   return (
-    <SettingsSectionFrame id="cleanup" title="Cleanup" local>
+    <SettingsSectionFrame id="cleanup" title="Cleanup">
       <Panel tone="quiet" className="flex flex-col gap-3 px-4 py-4">
         <SegmentedControl<CleanupLevel>
           kind="radio"
           size="sm"
-          aria-labelledby={`${sectionDomId('cleanup')}-title`}
+          aria-labelledby={pageTitleId('cleanup')}
           aria-describedby="settings-cleanup-note"
           className="self-start"
           disabled={!settings}
@@ -366,30 +402,27 @@ export function CleanupSection() {
 
 const LANGUAGES = ['auto', 'en', 'es', 'fr', 'de', 'it', 'pt', 'nl', 'sv', 'da', 'nb', 'fi', 'pl', 'cs', 'tr', 'ru', 'uk', 'ja', 'ko', 'zh', 'hi', 'ar'];
 
-export function LanguageSection() {
+/** The language you speak: a row on the Speech engine and language page. */
+function LanguageRow() {
   const { settings, updateSettings } = useMain();
   const options: SelectOption[] = LANGUAGES.map((code) => ({ value: code, label: code === 'auto' ? 'Automatic' : languageName(code) }));
   const value = settings?.language ?? 'auto';
   if (!options.some((o) => o.value === value)) options.push({ value, label: languageName(value) });
   return (
-    <SettingsSectionFrame id="language" title="Language" local>
-      <Panel tone="quiet" className="px-4 py-1">
-        <SettingRow label="Language you speak" description="Pick one if FlowShip keeps guessing wrong, for example when you mix languages.">
-          {(ids) => (
-            <Select
-              id={ids.controlId}
-              aria-labelledby={ids.labelId}
-              aria-describedby={ids.descriptionId}
-              options={options}
-              value={value}
-              disabled={!settings}
-              onValueChange={(language) => void updateSettings({ language })}
-              className="w-52"
-            />
-          )}
-        </SettingRow>
-      </Panel>
-    </SettingsSectionFrame>
+    <SettingRow label="Language you speak" description="Pick one if FlowShip keeps guessing wrong, for example when you mix languages.">
+      {(ids) => (
+        <Select
+          id={ids.controlId}
+          aria-labelledby={ids.labelId}
+          aria-describedby={ids.descriptionId}
+          options={options}
+          value={value}
+          disabled={!settings}
+          onValueChange={(language) => void updateSettings({ language })}
+          className="w-52"
+        />
+      )}
+    </SettingRow>
   );
 }
 
@@ -591,11 +624,12 @@ export function SpeechSection() {
   return (
     <SettingsSectionFrame
       id="speech"
-      title="Speech engine and models"
+      title="Speech engine and language"
       description={`Your voice turns into text on this ${deviceWord(system?.platform)}, never on a server.`}
-      local
     >
       <Panel tone="quiet" className="px-4 py-1">
+        <LanguageRow />
+        <Rule />
         <LiveTranscriptRow
           on={settings?.triggers.liveTranscript ?? true}
           disabled={!settings}
@@ -644,10 +678,9 @@ export function PolishSection() {
       id="polish"
       title="Polish model"
       description="For Medium cleanup and voice edits of selected text. Agent uses it too."
-      local
     >
       <RadioCards
-        aria-labelledby={`${sectionDomId('polish')}-title`}
+        aria-labelledby={pageTitleId('polish')}
         options={options}
         value={settings?.polishModel}
         onValueChange={(polishModel) => void updateSettings({ polishModel })}
@@ -679,7 +712,7 @@ export function HistorySection() {
   const value = String(settings?.historyRetentionDays ?? 30);
   const options = RETENTION.some((o) => o.value === value) ? RETENTION : [...RETENTION, { value, label: `${value} days` }];
   return (
-    <SettingsSectionFrame id="history" title="History" description={`Kept on this ${deviceWord(system?.platform)} only.`} local>
+    <SettingsSectionFrame id="history" title="History" description={`Kept on this ${deviceWord(system?.platform)} only.`}>
       <Panel tone="quiet" className="px-4 py-1">
         <SettingRow
           label="Keep history for"
@@ -943,7 +976,7 @@ export function PrivacySection() {
       {!remote && (
         <p className="text-[13px] leading-5 text-ink-muted">
           Agent can use a remote model instead.{' '}
-          <LinkButton onClick={() => go('settings', { section: 'agent', page: 'remote', focus: true })}>Remote model</LinkButton>
+          <LinkButton onClick={() => go('settings', { section: 'performance', page: 'models', focus: true })}>Remote model</LinkButton>
         </p>
       )}
     </SettingsSectionFrame>

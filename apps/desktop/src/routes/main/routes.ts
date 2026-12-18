@@ -8,8 +8,9 @@
 import type { IconName } from '@ui/icons/icons';
 import type { FlowMode } from '@ui/components/pixel';
 import { isNative } from '@/bridge';
+import { brand } from './brand';
 
-export type ScribeView = 'home' | 'history' | 'dictionary' | 'snippets' | 'smart' | 'context';
+export type ScribeView = 'home' | 'history' | 'dictionary' | 'snippets' | 'smart';
 export type View = ScribeView | 'settings' | 'agent' | 'code';
 
 export interface ViewInfo {
@@ -25,13 +26,22 @@ export const VIEWS: Record<View, ViewInfo> = {
   dictionary: { label: 'Dictionary', icon: 'dictionary', path: 'dictionary' },
   snippets: { label: 'Snippets', icon: 'snippet', path: 'snippets' },
   smart: { label: 'Smart mode', icon: 'bolt', path: 'smart-mode' },
-  context: { label: 'What Flow knows', icon: 'context', path: 'what-flow-knows' },
   settings: { label: 'Settings', icon: 'settings', path: 'settings' },
   agent: { label: 'Agent', icon: 'agent', path: 'agent' },
   code: { label: 'Code', icon: 'code', path: 'code' },
 };
 
-export const SCRIBE_VIEWS: readonly ScribeView[] = ['home', 'history', 'dictionary', 'snippets', 'smart', 'context'];
+/**
+ * Scribe's views in the sidebar, in groups split by a rule (no labels): what
+ * you said, your words, and what shapes the text.
+ */
+export const SCRIBE_GROUPS: readonly (readonly ScribeView[])[] = [
+  ['home', 'history'],
+  ['dictionary', 'snippets'],
+  ['smart'],
+];
+
+export const SCRIBE_VIEWS: readonly ScribeView[] = SCRIBE_GROUPS.flat();
 
 /*
  * Pages. No screen is a long scroll: what does not fit the window at its
@@ -61,9 +71,10 @@ export const VIEW_PAGES: Partial<Record<View, readonly PageInfo[]>> = {
   ],
   agent: [
     { id: 'ask', label: 'Ask', icon: 'agent', keywords: 'plan run request' },
+    { id: 'lessons', label: 'Lessons', icon: 'edit', keywords: 'teach me learn lesson board tutor study explain 3d' },
+    { id: 'scheduled', label: 'Scheduled', icon: 'clock', keywords: 'schedule later every day cloud lid closed overnight' },
     { id: 'activity', label: 'Activity', icon: 'history', keywords: 'action log undo' },
     { id: 'knows', label: 'What Flow knows', icon: 'context', keywords: 'names contacts apps sites folders context learn' },
-    { id: 'about', label: 'What Flow can do', icon: 'chip', keywords: 'capabilities remote model' },
   ],
   code: [
     { id: 'task', label: 'Task', icon: 'edit', keywords: 'say type task card' },
@@ -86,78 +97,204 @@ export function isScribeView(view: View): view is ScribeView {
 
 /* ------------------------------------------------------------ settings */
 
-export type SettingsSection =
-  | 'keyboard'
-  | 'sound'
-  | 'bubble'
-  | 'cleanup'
-  | 'language'
-  | 'speech'
-  | 'polish'
-  | 'performance'
-  | 'history'
-  | 'appearance'
-  | 'updates'
-  | 'privacy'
-  | 'agent'
-  | 'other-agents'
-  | 'account'
-  | 'about';
+/*
+ * Settings: one level of sections in the sidebar, and each section's pages as
+ * tabs at the top of the content. Seven sections: General, Dictation, Flow,
+ * Rules and access, Privacy and data, Performance, About. Earlier builds had
+ * seventeen flat sections; LEGACY_SETTINGS maps each of their addresses to
+ * its new page, so old links and native deep links still land.
+ */
+export type SettingsSection = 'general' | 'dictation' | 'flow' | 'access' | 'privacy' | 'performance' | 'about';
 
 export interface SectionInfo {
   id: SettingsSection;
   label: string;
   icon: IconName;
-  /** Extra words the command menu also matches. */
+  /** Extra words the command menu also matches, for the section and every page in it. */
   keywords?: string;
 }
 
 export const SETTINGS_SECTIONS: readonly SectionInfo[] = [
-  { id: 'keyboard', label: 'Keyboard', icon: 'keyboard', keywords: 'push to talk fn hotkey shortcut hands-free double tap' },
-  { id: 'sound', label: 'Sound', icon: 'sound-on', keywords: 'volume sounds audio' },
-  { id: 'bubble', label: 'Speech bubble', icon: 'bubble', keywords: 'overlay pill indicator' },
-  { id: 'cleanup', label: 'Cleanup', icon: 'polish', keywords: 'filler words backtrack spoken formatting learn corrections' },
-  { id: 'language', label: 'Language', icon: 'language', keywords: 'english spanish locale' },
-  { id: 'speech', label: 'Speech engine and models', icon: 'waveform', keywords: 'sounder parakeet whisper apple speech download model engine' },
-  { id: 'polish', label: 'Polish model', icon: 'chip', keywords: 'helm tiller language model apple intelligence foundation' },
-  { id: 'performance', label: 'Performance', icon: 'power', keywords: 'battery quality balanced speed memory laptop older low power device model size download' },
-  { id: 'history', label: 'History', icon: 'history', keywords: 'retention keep delete days' },
-  { id: 'appearance', label: 'Appearance and startup', icon: 'sun', keywords: 'theme dark light launch at login' },
-  { id: 'updates', label: 'Updates', icon: 'download', keywords: 'version channel stable dev check' },
-  { id: 'privacy', label: 'Privacy', icon: 'shield', keywords: 'network telemetry offline data' },
-  // "ninja" stays a hidden keyword here and in the Agent pages (alias): Ghost
+  { id: 'general', label: 'General', icon: 'sliders', keywords: 'preferences options' },
+  { id: 'dictation', label: 'Dictation', icon: 'mic', keywords: 'scribe dictate transcribe' },
+  // "ninja" stays a hidden keyword here and in the Flow pages (alias): Ghost
   // mode was called Ninja before, and a search for the old name still finds it.
-  { id: 'agent', label: 'Agent', icon: 'agent', keywords: 'watch ghost ninja background cursor remote model execution' },
-  { id: 'other-agents', label: 'Other agents', icon: 'link', keywords: 'mcp claude code codex claude desktop plugin computer use clients connect' },
-  { id: 'account', label: 'Account and plan', icon: 'user', keywords: 'premium free plan subscription sign in google billing pay' },
+  { id: 'flow', label: 'Flow', icon: 'agent', keywords: 'agent assistant watch ghost ninja background cursor' },
+  { id: 'access', label: 'Permissions and safety', icon: 'shield', keywords: 'rules and access permissions allow ask' },
+  { id: 'privacy', label: 'Privacy and data', icon: 'lock', keywords: 'data private' },
+  { id: 'performance', label: 'Models and speed', icon: 'chip', keywords: 'battery quality balanced speed memory laptop older low power device model size download' },
   { id: 'about', label: 'About', icon: 'info', keywords: 'version license github source' },
 ];
 
 const SECTION_IDS = new Set<string>(SETTINGS_SECTIONS.map((s) => s.id));
 
-/** Settings sections too big for one page, split into pages with tabs at the top. */
-export const SECTION_PAGES: Partial<Record<SettingsSection, readonly PageInfo[]>> = {
-  agent: [
-    { id: 'permissions', label: 'Permissions', icon: 'shield', keywords: 'watch ghost ninja manual auto rogue custom' },
-    { id: 'rules', label: 'Custom rules', icon: 'mode-custom', keywords: 'ask allow trusted folders sites tools' },
-    { id: 'voice', label: 'Voice', icon: 'sound-on', keywords: 'spoken replies voices pace pitch expressiveness volume preview download' },
-    { id: 'wake', label: 'Wake word', icon: 'mic', keywords: 'hey flow trigger dictate call agent code ghost ninja' },
-    { id: 'folders', label: 'Folders', icon: 'folder', keywords: 'approved folders files' },
-    { id: 'remote', label: 'Remote model', icon: 'runs-cloud', keywords: 'leaves your mac provider key cloud' },
+export interface SettingsPageInfo extends PageInfo {
+  /** The command menu's line for the page. Without it: "Section: Page". */
+  command?: string;
+  /**
+   * A sub-page of another page of the section (Apps that asked, under Other
+   * agents): reached from that page, not a tab of its own. Its parent's tab
+   * stays selected while it shows.
+   */
+  under?: string;
+}
+
+/** Each section's pages, in tab order. A section with one page has no tabs. */
+export const SECTION_PAGES: Record<SettingsSection, readonly SettingsPageInfo[]> = {
+  general: [
+    { id: 'account', label: 'Account', icon: 'user', command: 'Account and plan: Free or Premium', keywords: 'account and plan premium free plan subscription sign in google billing pay' },
+    { id: 'appearance', label: 'Appearance', icon: 'sun', command: 'Theme and launch at login', keywords: 'appearance and startup theme dark light launch at login name' },
+    { id: 'keyboard', label: 'Keyboard', icon: 'keyboard', command: 'Keyboard settings', keywords: 'push to talk fn hotkey shortcut hands-free double tap' },
+    { id: 'sound', label: 'Sound and feel', icon: 'sound-on', command: 'Sound and feel', keywords: 'volume sounds audio haptics trackpad tap feel the notch' },
+    { id: 'updates', label: 'Updates', icon: 'download', command: 'Updates and channel', keywords: 'version channel stable dev check' },
   ],
-  'other-agents': [
-    { id: 'connection', label: 'Connection', icon: 'link', keywords: 'switch on off permission pauses' },
-    { id: 'apps', label: 'Apps that asked', icon: 'app-window', keywords: 'clients allow deny forget' },
-    { id: 'connect', label: 'Connect an app', icon: 'terminal', keywords: 'setup claude code codex chatgpt desktop plugin vs code grok cursor' },
+  dictation: [
+    { id: 'speech', label: 'Speech', icon: 'waveform', command: 'Speech engine, models and language', keywords: 'speech engine and language sounder parakeet whisper apple speech download model engine live transcript language english spanish locale' },
+    { id: 'cleanup', label: 'Cleanup', icon: 'polish', command: 'Cleanup settings', keywords: 'filler words backtrack spoken formatting learn corrections' },
+    { id: 'bubble', label: 'Speech bubble', icon: 'bubble', command: 'Speech bubble settings', keywords: 'overlay pill indicator' },
   ],
+  flow: [
+    { id: 'behavior', label: 'Behavior', icon: 'mode-watch', command: 'Flow: watch or ghost, and when it pauses', keywords: 'permissions execution watch ghost ninja when flow pauses manual auto rogue custom listen during tasks spoken progress obvious mode the notch pointer companion beside the pointer haptics' },
+    { id: 'abilities', label: 'Abilities', icon: 'bolt', command: 'Flow: abilities', keywords: 'capabilities what flow can do buddies helpers' },
+    { id: 'voice', label: 'Voice', icon: 'sound-on', command: 'Flow: voice', keywords: 'spoken replies voices pace pitch expressiveness volume preview download' },
+    { id: 'wake', label: 'Wake word', icon: 'mic', command: 'Flow: wake word', keywords: 'hey flow trigger dictate call agent code ghost ninja' },
+  ],
+  access: [
+    { id: 'permissions', label: 'Rules', icon: 'shield', command: 'When Flow asks: manual, auto, rogue or custom', keywords: 'permissions manual auto rogue custom when flow pauses hard limits' },
+    { id: 'emergency', label: 'Emergency stop', icon: 'stop', command: 'Emergency stop: stop everything from the keyboard', keywords: 'panic abort cancel halt shortcut key taps right command stop everything' },
+    { id: 'mac', label: 'Mac access', icon: 'lock', command: 'Mac access: what macOS allows', keywords: 'accessibility screen recording microphone automation network proxy offline exam kiosk lockdown full screen managed diagnostics fix' },
+    { id: 'rules', label: 'Custom rules', icon: 'mode-custom', under: 'permissions', command: 'Custom rules', keywords: 'ask allow trusted folders sites tools' },
+    { id: 'folders', label: 'Folders', icon: 'folder', command: 'Approved folders', keywords: 'approved folders files' },
+    { id: 'other-agents', label: 'Other agents', icon: 'link', command: 'Other agents: Claude Code, Codex, MCP', keywords: 'mcp claude code codex claude desktop plugin computer use clients connect switch on off permission pauses connection' },
+    { id: 'apps', label: 'Apps that asked', icon: 'app-window', under: 'other-agents', command: 'Other agents: Apps that asked', keywords: 'mcp clients allow deny forget' },
+    { id: 'connect', label: 'Connect an app', icon: 'terminal', under: 'other-agents', command: 'Other agents: Connect an app', keywords: 'mcp setup claude code codex chatgpt desktop plugin vs code grok cursor' },
+  ],
+  privacy: [
+    { id: 'privacy', label: 'Privacy', icon: 'lock', command: 'Privacy and network', keywords: 'network telemetry offline data' },
+    { id: 'history', label: 'History', icon: 'history', command: 'History retention', keywords: 'retention keep delete days streak' },
+    { id: 'knows', label: 'What Flow knows', icon: 'context', command: 'What Flow knows: where your data is', keywords: 'names contacts apps sites folders context learn data map cloud names' },
+  ],
+  performance: [
+    { id: 'performance', label: 'Speed and battery', icon: 'power', command: 'Performance: quality, balanced, or battery', keywords: 'performance' },
+    { id: 'polish', label: 'On this device', icon: 'chip', command: 'Polish model', keywords: 'polish model local helm tiller language model apple intelligence foundation' },
+    { id: 'models', label: 'In the cloud', icon: 'runs-cloud', command: 'Cloud model for Flow', keywords: 'remote model leaves your mac provider key cloud on device local' },
+  ],
+  about: [{ id: 'about', label: 'About', icon: 'info', command: `About ${brand.name}` }],
 };
 
-export function sectionPages(section: SettingsSection): readonly PageInfo[] {
+export function sectionPages(section: SettingsSection): readonly SettingsPageInfo[] {
   return SECTION_PAGES[section] ?? [];
+}
+
+/** The pages shown as tabs: every page that is not a sub-page of another. */
+export function sectionTabs(section: SettingsSection): readonly SettingsPageInfo[] {
+  return sectionPages(section).filter((p) => !p.under);
+}
+
+/** The page a section shows for `page`: the page itself when it is one of the section's, else the first. */
+export function settingsPage(section: SettingsSection, page: string | undefined): string {
+  const pages = sectionPages(section);
+  return pages.some((p) => p.id === page) ? (page as string) : (pages[0]?.id ?? section);
+}
+
+/** The tab that is selected for a page: its own, or its parent's for a sub-page. */
+export function settingsTab(section: SettingsSection, page: string | undefined): string {
+  const id = settingsPage(section, page);
+  return sectionPages(section).find((p) => p.id === id)?.under ?? id;
 }
 
 /** The DOM id of a settings section, for scrolling and aria-labelledby. */
 export const sectionDomId = (section: SettingsSection) => `settings-${section}`;
+
+/** The DOM id of a settings page's title (a heading for screen readers under the section's tabs). */
+export const pageTitleId = (page: string) => `settings-page-${page}-title`;
+
+/**
+ * Every address of the seventeen sections before (and their pages), with the
+ * section and page it is on now. parseLocation reads these, so an old link, a
+ * bookmark in the browser preview, or a native deep link lands on the page
+ * that holds the same settings.
+ */
+/**
+ * Pages that moved between the sections of today, so their addresses from
+ * 0.2.x still land.
+ */
+export const MOVED_PAGES: Readonly<Record<string, string>> = {
+  'dictation/polish': 'performance/polish',
+  'flow/notch': 'flow/behavior',
+  'flow/models': 'performance/models',
+  'flow/emergency': 'access/emergency',
+};
+
+export const LEGACY_SETTINGS: Readonly<Record<string, { section: SettingsSection; page: string; pages?: Readonly<Record<string, string>> }>> = {
+  keyboard: { section: 'general', page: 'keyboard' },
+  sound: { section: 'general', page: 'sound' },
+  appearance: { section: 'general', page: 'appearance' },
+  updates: { section: 'general', page: 'updates' },
+  account: { section: 'general', page: 'account' },
+  bubble: { section: 'dictation', page: 'bubble' },
+  cleanup: { section: 'dictation', page: 'cleanup' },
+  language: { section: 'dictation', page: 'speech' },
+  speech: { section: 'dictation', page: 'speech' },
+  polish: { section: 'performance', page: 'polish' },
+  history: { section: 'privacy', page: 'history' },
+  agent: {
+    section: 'flow',
+    page: 'behavior',
+    // Permissions held how a plan runs, when Flow pauses, listening and the pointer: Flow > Behavior now.
+    pages: { permissions: 'flow/behavior', rules: 'access/rules', voice: 'flow/voice', wake: 'flow/wake', folders: 'access/folders', remote: 'performance/models' },
+  },
+  'other-agents': {
+    section: 'access',
+    page: 'other-agents',
+    pages: { connection: 'access/other-agents', apps: 'access/apps', connect: 'access/connect' },
+  },
+};
+
+/** Reads `/settings/<first>/<second>`: a section of today, or an address from before. */
+function parseSettings(first: string | undefined, second: string | undefined): Pick<Location, 'section' | 'page'> {
+  if (!first) return {};
+  const now = second ? MOVED_PAGES[`${first}/${second}`] : undefined;
+  if (now) {
+    const [section, page] = now.split('/') as [SettingsSection, string];
+    return { section, page };
+  }
+  if (SECTION_IDS.has(first)) {
+    const section = first as SettingsSection;
+    return { section, page: knownPage(sectionPages(section), second) };
+  }
+  const old = LEGACY_SETTINGS[first];
+  if (!old) return {};
+  const moved = second ? old.pages?.[second] : undefined;
+  if (moved) {
+    const [section, page] = moved.split('/') as [SettingsSection, string];
+    return { section, page };
+  }
+  return { section: old.section, page: old.page };
+}
+
+/** One line of the command menu for a settings page. */
+export interface SettingsCommand {
+  label: string;
+  keywords: string;
+  section: SettingsSection;
+  page: string;
+}
+
+/**
+ * The command menu's settings lines: one per page, with the section's words
+ * and the page's own, so every word that found a setting before still finds it.
+ */
+export function settingsCommands(): SettingsCommand[] {
+  const out: SettingsCommand[] = [];
+  for (const s of SETTINGS_SECTIONS) {
+    for (const p of sectionPages(s.id)) {
+      const label = p.command ?? (sectionPages(s.id).length === 1 ? s.label : `${s.label}: ${p.label}`);
+      out.push({ label, keywords: ['settings', s.label, p.label, s.keywords, p.keywords].filter(Boolean).join(' '), section: s.id, page: p.id });
+    }
+  }
+  return out;
+}
 
 /* ------------------------------------------------------------ locations */
 
@@ -193,15 +330,16 @@ export function parseLocation(route: string): Location {
       return { view: 'smart', page: knownPage(pagesOf('smart'), second) };
     case 'what-flow-knows':
     case 'context':
-      return { view: 'context' };
+      // One home for it, under Agent; the old address still lands.
+      return { view: 'agent', page: 'knows' };
     case 'agent':
+      // "What Flow can do" is Settings, Flow, Abilities now.
+      if (second === 'about') return { view: 'settings', section: 'flow', page: 'abilities' };
       return { view: 'agent', page: knownPage(pagesOf('agent'), second) };
     case 'code':
       return { view: 'code', page: knownPage(pagesOf('code'), second) };
-    case 'settings': {
-      const section = second && SECTION_IDS.has(second) ? (second as SettingsSection) : undefined;
-      return { view: 'settings', section, page: section ? knownPage(sectionPages(section), third) : undefined };
-    }
+    case 'settings':
+      return { view: 'settings', ...parseSettings(second, third) };
     default:
       return { view: 'home' };
   }

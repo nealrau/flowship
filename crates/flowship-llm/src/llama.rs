@@ -106,7 +106,15 @@ pub struct Llama {
     release_kept: bool,
     /// A request let go of the kept context and it has not been taken back yet (`take_back`).
     released: bool,
+    /// When the request being served must be answered by (`timeoutMs`): past it, writing stops and the request
+    /// fails as not answered in time, so a dictation that no longer waits does not hold up the next one.
+    deadline: Option<Instant>,
+    /// Hears each piece of the answer as it is written, when the request asked for that (`stream`).
+    on_piece: Option<OnPiece>,
 }
+
+/// Hears each piece of an answer, as whole characters, the moment it is written.
+pub type OnPiece = Box<dyn FnMut(&str)>;
 
 struct Loaded {
     /// The context kept between requests. Declared before `model`, because
@@ -156,6 +164,8 @@ impl Llama {
             request_max,
             release_kept,
             released: false,
+            deadline: None,
+            on_piece: None,
         })
     }
 
@@ -174,6 +184,16 @@ impl Llama {
         let hybrid = model.chat_template(None).ok().and_then(|t| t.to_string().ok()).is_some_and(|t| t.contains("<think>") && t.contains("enable_thinking"));
         self.model = Some(Loaded { cache: None, path: path.to_string(), model, hybrid });
         Ok(started.elapsed().as_millis())
+    }
+
+    /// Sets (or clears) the time by which the next request must be answered.
+    pub fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.deadline = deadline;
+    }
+
+    /// Sets (or clears) what hears the next request's answer while it is written.
+    pub fn set_on_piece(&mut self, on_piece: Option<OnPiece>) {
+        self.on_piece = on_piece;
     }
 
     pub fn loaded(&self) -> Option<&str> {
@@ -318,7 +338,23 @@ fn warm_step(ctx: &mut LlamaContext<'_>, held: &mut Vec<LlamaToken>) -> Result<(
 /// model ended it, or it used all of `max_tokens` and the model was not done (the
 /// token after the last one is looked at, so an answer that fits exactly counts
 /// as finished).
-fn answer(ctx: &mut LlamaContext<'_>, held: &mut Vec<LlamaToken>, mut batch: LlamaBatch<'static>, model: &LlamaModel, request: &Generate) -> Result<Answer, TaskError> {
+/// The error for a request whose answer was not written by its deadline.
+pub fn late() -> TaskError {
+    TaskError::new("timed_out", "The on-device model did not answer in time.")
+}
+
+fn answer(
+    ctx: &mut LlamaContext<'_>,
+    held: &mut Vec<LlamaToken>,
+    mut batch: LlamaBatch<'static>,
+    model: &LlamaModel,
+    request: &Generate,
+    deadline: Option<Instant>,
+    on_piece: Option<&mut OnPiece>,
+) -> Result<Answer, TaskError> {
+    let mut on_piece = on_piece;
+    // How much of `out` was handed on, up to a whole character.
+    let mut heard = 0;
     let vocab = model.vocab();
     let mut sampler = match &request.json_schema {
         Some(schema) => {
@@ -339,8 +375,22 @@ fn answer(ctx: &mut LlamaContext<'_>, held: &mut Vec<LlamaToken>, mut batch: Lla
             // The room is used up and the model had more to write.
             break Stop::OutOfRoom;
         }
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return Err(late());
+        }
         written += 1;
         out.extend(vocab.token_to_piece(token, false, None));
+        if let Some(on_piece) = on_piece.as_mut() {
+            let whole = match std::str::from_utf8(&out[heard..]) {
+                Ok(piece) => piece,
+                // The rest of a character comes with the next token.
+                Err(e) => std::str::from_utf8(&out[heard..heard + e.valid_up_to()]).unwrap_or_default(),
+            };
+            if !whole.is_empty() {
+                on_piece(whole);
+                heard += whole.len();
+            }
+        }
         batch.clear();
         let position = i32::try_from(held.len()).unwrap_or(i32::MAX);
         let wrote =
@@ -357,6 +407,7 @@ fn answer(ctx: &mut LlamaContext<'_>, held: &mut Vec<LlamaToken>, mut batch: Lla
 
 impl Generator for Llama {
     fn generate(&mut self, request: &Generate) -> Result<Answer, TaskError> {
+        let mut on_piece = self.on_piece.take();
         let loaded = self.model.as_mut().ok_or_else(|| TaskError::new("not_loaded", "No model is loaded."))?;
         let tokens = prompt_tokens(loaded, &request.system, &request.user, true)?;
         let wanted = u32::try_from(tokens.len()).unwrap_or(u32::MAX).saturating_add(request.max_tokens).saturating_add(SPARE_TOKENS);
@@ -369,14 +420,17 @@ impl Generator for Llama {
         // SAFETY: used only during this call, while `self.model` holds `loaded`.
         let model = unsafe { model_of(loaded) };
         // The kept context is for requests with its instructions (or the first request, if nothing was read ahead).
-        let ours = loaded.cache.as_ref().is_none_or(|c| c.held.is_empty() || reusable(&c.held, &tokens) >= SAME_INSTRUCTIONS);
+        // The polish is what a dictation waits on: it always uses the kept context, which `prime` fills again
+        // while the person speaks after another request took it.
+        let ours = flowship_llm::kept_instructions(&request.system) || loaded.cache.as_ref().is_none_or(|c| c.held.is_empty() || reusable(&c.held, &tokens) >= SAME_INSTRUCTIONS);
+        let deadline = self.deadline;
         if self.cache_on
             && ours
             && admission == Admission::Normal
             && let Some(cache) = kept(&self.backend, loaded, wanted, (self.cache_min, self.cache_max))?
         {
             let batch = read_prompt(&mut cache.ctx, &mut cache.held, cache.n_ctx, &tokens, self.debug)?;
-            return answer(&mut cache.ctx, &mut cache.held, batch, model, request);
+            return answer(&mut cache.ctx, &mut cache.held, batch, model, request, deadline, on_piece.as_mut());
         }
         // Other instructions, too long to keep, or over the profile's limit: a context of its own, sized to the
         // request. A light device lets go of the kept one first, so the two never sit in memory together, and a
@@ -390,7 +444,7 @@ impl Generator for Llama {
         let mut ctx = model.new_context(&self.backend, params).map_err(|e| failed("Making a context failed", e))?;
         let mut held = Vec::new();
         let batch = read_prompt(&mut ctx, &mut held, n_ctx, &tokens, self.debug)?;
-        answer(&mut ctx, &mut held, batch, model, request)
+        answer(&mut ctx, &mut held, batch, model, request, deadline, on_piece.as_mut())
     }
 }
 

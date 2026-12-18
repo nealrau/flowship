@@ -79,10 +79,38 @@ pub struct BubbleAction {
     pub model_id: Option<String>,
 }
 
+/// What the person's voice is for, so the popup and the notch show it
+/// unmistakably (`voice-mode.ts` maps it to an icon, a label and a tint).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VoiceKind {
+    /// Words typed where the cursor is (hold fn).
+    #[default]
+    Dictation,
+    /// A request to Flow (fn + Control, or "Hey Flow" while dictating).
+    Flow,
+    /// An edit of the selected text by voice (fn + Option).
+    Editing,
+}
+
+impl VoiceKind {
+    fn is_dictation(&self) -> bool {
+        *self == VoiceKind::Dictation
+    }
+}
+
+/// The kind a state change leaves: a voice edit is Editing; anything else keeps the kind.
+pub fn kind_after(state: BubbleState, kind: VoiceKind) -> VoiceKind {
+    if state == BubbleState::Command { VoiceKind::Editing } else { kind }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BubbleSnapshot {
     pub state: BubbleState,
+    /// What the voice is for: dictation (a new recording, left out), Flow, or editing.
+    #[serde(skip_serializing_if = "VoiceKind::is_dictation")]
+    pub kind: VoiceKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partial: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -361,6 +389,7 @@ impl BubbleCore {
         self.change(
             |s| {
                 s.state = state;
+                s.kind = kind_after(state, s.kind);
                 s.message = None;
                 s.action = None;
                 if !state.is_recording() {
@@ -372,6 +401,15 @@ impl BubbleCore {
         );
         if state != BubbleState::Hidden {
             self.show(&mut out);
+        }
+        out
+    }
+
+    /// The recording turned to Flow (fn + Control, or "Hey Flow" mid-utterance).
+    pub(crate) fn set_kind(&mut self, kind: VoiceKind) -> Vec<Effect> {
+        let mut out = Vec::new();
+        if self.snap.kind != kind {
+            self.change(|s| s.kind = kind, &mut out);
         }
         out
     }
@@ -539,6 +577,11 @@ impl Bubble {
 
     pub fn set_state(&self, state: BubbleState) {
         self.with(|c| c.set_state(state));
+    }
+
+    /// What the voice is for now (Flow after "Hey Flow" or fn + Control).
+    pub fn set_kind(&self, kind: VoiceKind) {
+        self.with(|c| c.set_kind(kind));
     }
 
     /// A note under the current state (time limit warning, device problem).
@@ -757,6 +800,25 @@ mod tests {
                 _ => None,
             })
             .expect("a final state holds")
+    }
+
+    #[test]
+    fn voice_kind_says_dictating_flow_or_editing_and_a_new_recording_starts_as_dictating() {
+        let mut c = BubbleCore::new(BubbleMode::Always);
+        c.begin(None, None);
+        assert_eq!(c.snapshot().kind, VoiceKind::Dictation);
+        assert_eq!(serde_json::to_value(c.snapshot()).unwrap().get("kind"), None, "left out: the bridge reads it as dictation");
+        // "Hey Flow" mid-utterance, or fn + Control: Flow, through processing.
+        assert!(!c.set_kind(VoiceKind::Flow).is_empty());
+        assert!(c.set_kind(VoiceKind::Flow).is_empty(), "no change, no update");
+        c.set_state(BubbleState::Processing);
+        assert_eq!(serde_json::to_value(c.snapshot()).unwrap()["kind"], json!("flow"));
+        // The next recording is plain dictation again; a voice edit is Editing.
+        c.begin(None, None);
+        assert_eq!(c.snapshot().kind, VoiceKind::Dictation);
+        c.set_state(BubbleState::Command);
+        assert_eq!(serde_json::to_value(c.snapshot()).unwrap()["kind"], json!("editing"));
+        assert_eq!(kind_after(BubbleState::Listening, VoiceKind::Flow), VoiceKind::Flow);
     }
 
     fn orders_out(effects: &[Effect]) -> usize {
@@ -1087,6 +1149,7 @@ mod tests {
     fn snapshot_serializes_like_the_bridge() {
         let s = BubbleSnapshot {
             state: BubbleState::Handsfree,
+            kind: VoiceKind::Dictation,
             partial: Some("hey".into()),
             elapsed_ms: Some(1200),
             target_app: Some(AppRef { name: "Slack".into(), bundle_id: "com.tinyspeck.slackmacgap".into() }),

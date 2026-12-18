@@ -36,8 +36,15 @@ pub fn today() -> String {
     streak::local_date(now, local_offset_seconds(now))
 }
 
+/// The local time of day now, as "14:03:12".
+pub fn clock_now() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| i64::try_from(d.as_secs()).unwrap_or(0)).unwrap_or(0);
+    let local = (now + local_offset_seconds(now)).rem_euclid(86_400);
+    format!("{:02}:{:02}:{:02}", local / 3600, local % 3600 / 60, local % 60)
+}
+
 #[cfg(unix)]
-fn local_offset_seconds(unix: i64) -> i64 {
+pub(crate) fn local_offset_seconds(unix: i64) -> i64 {
     let t = unix as libc::time_t;
     // SAFETY: `tm` is plain data that localtime_r fills in; both live for the call.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -47,7 +54,7 @@ fn local_offset_seconds(unix: i64) -> i64 {
 
 /// Windows counts days in UTC until a local-time source is added there.
 #[cfg(not(unix))]
-fn local_offset_seconds(_unix: i64) -> i64 {
+pub(crate) fn local_offset_seconds(_unix: i64) -> i64 {
     0
 }
 

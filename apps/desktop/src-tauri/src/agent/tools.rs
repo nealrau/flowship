@@ -63,6 +63,10 @@ pub trait Host: Send + Sync {
     fn run(&self, program: &str, args: &[String], cwd: Option<&Path>, timeout: Duration) -> Result<RunOutput, String>;
     /// The frame of the frontmost window that is not FlowShip's, for Flow's cursor in Watch mode.
     fn front_window(&self) -> Option<Rect>;
+    /// macOS lets FlowShip see the screen (a screenshot without it shows only the wallpaper).
+    fn sees_screen(&self) -> bool {
+        true
+    }
 }
 
 pub struct ExecEnv {
@@ -306,6 +310,24 @@ pub fn describe(tool: &str, args: &Args, windows: bool) -> Option<String> {
             (None, "mute") => "Mutes the sound.".to_string(),
             _ => "Turns the sound back on.".to_string(),
         },
+        "text.write" => match a("task") {
+            "rewrite" => "Changes the selected text with the on-device model.".to_string(),
+            "title" | "summary" => "Writes it from the selected text with the on-device model, and copies it.".to_string(),
+            "translate" => format!("Translates into {} with the on-device model.", a("language")),
+            _ => format!("Writes {} with the on-device model, where your cursor is. It is not sent.", a("request")),
+        },
+        "answer.compute" => "Works out the answer on this computer.".to_string(),
+        "system.quick" => match a("action") {
+            "dark-on" => "Turns on dark mode.".to_string(),
+            "dark-off" => "Turns off dark mode.".to_string(),
+            "screenshot" => "Saves a picture of the screen where macOS keeps screenshots.".to_string(),
+            _ => "Locks the screen.".to_string(),
+        },
+        "note.add" => format!("Makes a new note in Notes: {}", a("text")),
+        "reminder.add" => match arg(args, "when") {
+            Some(when) => format!("Adds to Reminders: {}, {when}.", a("what")),
+            None => format!("Adds to Reminders: {}.", a("what")),
+        },
         "handoff.install" => {
             let app = crate::brand::app_name();
             match arg(args, "url") {
@@ -481,6 +503,22 @@ fn run_tool(tool: &str, args: &Args, vars: &Vars, host: &dyn Host, env: &ExecEnv
             macos_only("Changing the volume this way")?;
             super::music::volume(host, args)
         }
+        "answer.compute" => {
+            macos_only("Working that out")?;
+            super::quick::answer(host, args)
+        }
+        "system.quick" => {
+            macos_only("This")?;
+            super::quick::system(host, args)
+        }
+        "note.add" => {
+            macos_only("Notes")?;
+            super::quick::note(host, args)
+        }
+        "reminder.add" => {
+            macos_only("Reminders")?;
+            super::quick::reminder(host, args)
+        }
         "handoff.install" => {
             let app = crate::brand::app_name();
             match arg(args, "url") {
@@ -568,6 +606,10 @@ impl Host for SystemHost {
 
     fn front_window(&self) -> Option<Rect> {
         super::screen::front_window_frame()
+    }
+
+    fn sees_screen(&self) -> bool {
+        crate::platform::permission_state(crate::platform::PermissionKind::ScreenRecording) == crate::platform::PermissionState::Granted
     }
 }
 

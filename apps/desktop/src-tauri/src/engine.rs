@@ -79,6 +79,8 @@ struct Inner {
     events: broadcast::Sender<EngineEvent>,
     status: watch::Sender<Status>,
     info: Mutex<Option<Value>>,
+    /// The helper's process id while it runs, 0 otherwise.
+    pid: std::sync::atomic::AtomicU32,
     shutdown: AtomicBool,
     shutdown_signal: watch::Sender<bool>,
 }
@@ -127,6 +129,7 @@ impl Engine {
                 events,
                 status,
                 info: Mutex::new(None),
+                pid: std::sync::atomic::AtomicU32::new(0),
                 shutdown: AtomicBool::new(false),
                 shutdown_signal,
             }),
@@ -243,6 +246,20 @@ impl Engine {
         self.inner.shutdown_signal.send_replace(true);
     }
 
+    /// Ends the helper's process now, without asking it or the async runtime: the microphone and any sound it plays
+    /// end with it. The supervisor starts it again. For the emergency stop, when the helper does not answer.
+    pub fn end_now(&self) {
+        let pid = self.inner.pid.load(Ordering::SeqCst);
+        #[cfg(unix)]
+        if pid != 0 {
+            log::warn!("ending the speech engine; it starts again by itself");
+            // SAFETY: a plain signal to this app's own child, which is not reaped before `pid` goes back to 0.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
+        #[cfg(not(unix))]
+        let _ = pid;
+    }
+
     async fn wait_running(&self, max: Duration) -> Result<(), EngineError> {
         let mut rx = self.inner.status.subscribe();
         let wait = async {
@@ -333,6 +350,7 @@ impl Engine {
             return RunOutcome::SpawnFailed("the engine's pipes could not be opened".into());
         };
 
+        self.inner.pid.store(child.id().unwrap_or(0), Ordering::SeqCst);
         let (wtx, wrx) = mpsc::unbounded_channel::<String>();
         *lock(&self.inner.writer) = Some(wtx);
         tauri::async_runtime::spawn(write_loop(stdin, wrx));
@@ -365,6 +383,8 @@ impl Engine {
             }
         }
 
+        // Before the process is reaped: its id may belong to another one after.
+        self.inner.pid.store(0, Ordering::SeqCst);
         let code = match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
             Ok(Ok(status)) => status.code(),
             _ => {
@@ -455,7 +475,7 @@ async fn stderr_loop(stderr: ChildStderr) {
 
 /// Finds the engine: `FLOWSHIP_ENGINE_PATH`, then next to the app executable
 /// (where Tauri places `externalBin` sidecars), then the dev build output.
-fn resolve_binary() -> Option<PathBuf> {
+pub(crate) fn resolve_binary() -> Option<PathBuf> {
     if !cfg!(target_os = "macos") {
         return None;
     }

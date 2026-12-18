@@ -80,6 +80,31 @@ const PLATFORM: &[Row] = &[
     not_needed("accessibility_checks", "Windows has no Accessibility grant: the key hook and UI Automation need no permission, so there is nothing to log while waiting for one."),
     done("set_trigger", "src/platform/windows/keys.rs", "set_trigger"),
     done("set_capture_escape", "src/platform/windows/keys.rs", "set_capture_escape"),
+    not_yet(
+        "set_answer_front",
+        "Tab and Esc answering the approval queue's top card is built on the Mac key tap only; on Windows the queue is answered by clicking its buttons. It waits for the WH_KEYBOARD_LL hook (windows/keys.rs, chords.rs) to read the front request and swallow Tab and Esc after the same guard (flowship_core::answer_keys).",
+    ),
+    not_yet(
+        "set_answer_typing",
+        "Goes with set_answer_front: while dictation records or the person types to Flow, Tab and Esc stay theirs. It waits for the same WH_KEYBOARD_LL hook work as keyboard answers on Windows.",
+    ),
+    not_yet(
+        "set_emergency",
+        "The emergency stop's taps are counted on the Mac key tap only; on Windows the stop is in the tray menu, and Settings says so. It waits for the WH_KEYBOARD_LL hook (windows/keys.rs) to feed flowship_core::emergency::Recognizer, which is platform-neutral.",
+    ),
+    not_yet("key_listener_running", "It says yes on Windows without asking the hook. Only the emergency stop's page reads it, after set_emergency is built there; it waits for that."),
+    not_yet(
+        "watch_system",
+        "Nothing watches for an app that limits the computer on Windows (Assigned Access, a lockdown browser), so Flow does not pause for one. It waits for a documented way to tell, and for the Mac access page's Windows counterpart.",
+    ),
+    not_needed("secure_input", "Secure Event Input is a Mac feature; Windows has no mode in which an app hides typing from a low-level keyboard hook in the same session."),
+    not_yet(
+        "session_state",
+        "On Windows it answers from user_present (locked or not) and takes the session for active; another user's session on the console waits for the Mac access page's Windows counterpart.",
+    ),
+    not_yet("signed", "How the app in front is signed is asked only during a controlled session, which Windows does not recognize yet (watch_system). It waits for that, then for WinVerifyTrust."),
+    not_needed("proxy_for", "On Windows the HTTP client reads the system's HTTP and HTTPS proxy itself (reqwest's system-proxy, src/net.rs)."),
+    done("clock_ms", "src/platform/mod.rs", "clock_ms"),
     done("capture_context", "src/platform/windows/context.rs", "capture_context"),
     done("read_focused_text", "src/platform/windows/context.rs", "read_focused_text"),
     done("frontmost_app", "src/platform/windows/context.rs", "frontmost_app"),
@@ -88,6 +113,10 @@ const PLATFORM: &[Row] = &[
     done("insert_text_only", "src/platform/windows/insert.rs", "insert_text_only"),
     done("replace_selection", "src/platform/windows/insert.rs", "replace_selection"),
     done("copy_to_clipboard", "src/platform/windows/insert.rs", "copy_to_clipboard"),
+    not_yet(
+        "take_out_text",
+        "Undo of text Flow wrote by itself (Obvious mode, agent/write.rs), which writes on the Mac only: on Windows it answers no and the app's own Undo is the way. It waits for that writing on Windows, through the ValuePattern.",
+    ),
     done("permission_state", "src/platform/windows/system.rs", "permission_state"),
     done("request_permission", "src/platform/windows/system.rs", "request_permission"),
     not_needed("globe_key_action", "PC keyboards have no Globe key; the default talk key is Ctrl + Win, which Windows does not use alone."),
@@ -96,8 +125,82 @@ const PLATFORM: &[Row] = &[
     done("make_overlay", "src/platform/windows/overlay.rs", "make_overlay"),
     done("show_overlay", "src/platform/windows/overlay.rs", "show_overlay"),
     done("hide_overlay", "src/platform/windows/overlay.rs", "hide_overlay"),
+    not_needed("haptic_taps", "The tap shapes are plain data, the same on every system; only playing them is per system (haptic)."),
+    not_yet(
+        "bring_back",
+        "Bringing the person's app back to the front after a Watch task is built on macOS (NSRunningApplication activate). On Windows it waits for SetForegroundWindow with the foreground lock rules in platform/windows.rs and a hands-on test.",
+    ),
+    not_needed("on_main", "Windows has no AppKit main-thread rule, so the call runs inline there; nothing to build."),
+    not_needed("clip_overlay", "PC displays have no camera notch and Windows keeps the agent overlay's own banner (Step 10), so there is no idle notch window to clip; the call does nothing there."),
+    not_needed("haptic", "Windows precision touchpads have no haptic feedback API for apps; the notch's taps are a Mac Force Touch trackpad feature, and the call does nothing on Windows."),
     not_needed("main_screen_notch", "PC displays have no camera notch; the indicator sits at the top centre of the work area instead (indicator_position)."),
     done("set_overlay_interactive", "src/platform/windows/overlay.rs", "set_overlay_interactive"),
+    not_yet(
+        "window_list",
+        "The window list for `flowship --layers`, a check that every overlay is above other apps. It reads the macOS window server; waits for Step 10 (Windows), which can walk the z-order with EnumWindows and read WS_EX_TOPMOST.",
+    ),
+    not_yet(
+        "front_app",
+        "The app in front, with its pid, for `flowship --layers`; frontmost_app already covers Flow's own use. Waits for Step 10 (Windows), which can use GetForegroundWindow and GetWindowThreadProcessId.",
+    ),
+    not_yet(
+        "main_display",
+        "The main display's bounds, so `flowship --layers` can name each FlowShip surface by where it sits. Waits for Step 10 (Windows), which can use the primary monitor's rectangle (MonitorFromPoint at 0,0).",
+    ),
+    not_yet(
+        "main_display_hz",
+        "The main display's refresh rate, printed by `flowship --fade-test` beside the frame timing of the Agent-mode fade, which is timed on the notch surface (macOS only). Waits for Step 10 (Windows), which can read dmDisplayFrequency from EnumDisplaySettings.",
+    ),
+    not_yet(
+        "notch_screen",
+        "The notch surface (notch.rs) is made on macOS only; on Windows the overlay keeps its banner and Ghost mode's indicator at the top centre. Waits for Step 10 (Windows): the work area's top centre as the surface's screen (indicator_position).",
+    ),
+    not_yet(
+        "watch_notch_pointer",
+        "Reports the pointer's moves near the notch surface, so it opens on hover and takes clicks only on its shape. The surface is macOS only; waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL) like the companion.",
+    ),
+    // The notch window's click-through: the same Windows call as set_overlay_interactive.
+    done("set_notch_interactive", "src/platform/windows/overlay.rs", "set_overlay_interactive"),
+    not_yet(
+        "watch_pointer_moves",
+        "Moves the pointer companion with the pointer; the companion is macOS only for now, so this waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL) while the companion shows.",
+    ),
+    not_yet(
+        "watch_user_input",
+        "Pauses Flow in Watch mode while the person moves the mouse, clicks, scrolls or types (converse.rs), only while a Watch task runs; on Windows it answers false and Flow does not pause for input. Waits for Step 10 (Windows), which can use low-level mouse and keyboard hooks (WH_MOUSE_LL, WH_KEYBOARD_LL) that skip FlowShip's own injected input (LLMHF_INJECTED with its tag).",
+    ),
+    not_yet(
+        "watch_notch_clicks",
+        "Closes the notch's panel on a mouse-down away from its shape, while the panel is open or its field has the keyboard. The surface is macOS only; waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL) for button-down messages while the panel is open.",
+    ),
+    not_yet(
+        "watch_person_keys",
+        "Hears the person's own key presses (Esc or any other), without taking them, while Flow's drawings are on screen, so typing or Esc clears them. Screen tasks, and so drawings, are macOS only for now; waits for Step 10 (Windows), which can use a low-level keyboard hook (WH_KEYBOARD_LL) that passes every key on and skips FlowShip's own injected input.",
+    ),
+    not_yet(
+        "watch_person_clicks",
+        "Hears the person's own mouse-downs, without taking them, while Flow's drawings are on screen, so a click anywhere but a drawing's close button clears them. Drawings are macOS only for now; waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL) that skips FlowShip's own injected input.",
+    ),
+    not_yet(
+        "watch_drawings_pointer",
+        "Reports the pointer's moves while Flow's drawings are on screen, so a drawing's close button shows when the pointer comes near and the overlay takes the click only on it. Drawings are macOS only for now; waits for Step 10 (Windows), which can use a low-level mouse hook (WH_MOUSE_LL).",
+    ),
+    not_yet(
+        "on_notch_resign_key",
+        "Ends typing in the notch's field when its panel stops being the key window. The surface is macOS only; waits for Step 10 (Windows), which can watch WM_KILLFOCUS or EVENT_SYSTEM_FOREGROUND for the surface's window.",
+    ),
+    not_yet(
+        "on_person_away",
+        "Closes the notch's panel when another app comes forward, the desktop changes or the session locks; the surface is macOS only, so this waits for Step 10 (Windows), which can use SetWinEventHook(EVENT_SYSTEM_FOREGROUND) and WTSRegisterSessionNotification.",
+    ),
+    not_yet("on_screens_changed", "Display changes for the notch surface, which is macOS only; waits for Step 10 (Windows), which can listen for WM_DISPLAYCHANGE."),
+    // Moves and sizes in one step on macOS; elsewhere set_position and set_size, the calls every other window uses.
+    done("place_overlay", "src/platform/mod.rs", "place_overlay"),
+    not_yet(
+        "set_overlay_typing",
+        "Tell Flow's note box on the overlay needs the overlay to take the keyboard without becoming the foreground window; on Windows set_overlay_typing answers false for now, and Tell Flow brings up the Agent screen's note box instead. Waits for a no-activate overlay that can take key input (WS_EX_NOACTIVATE with a focused child), tested on Windows hardware.",
+    ),
+    not_needed("give_back_overlay_typing", "On Windows the overlay never takes the keyboard (set_overlay_typing answers false and Tell Flow uses the Agent screen), so there is nothing to give back."),
     // The bubble's click-through: the same Windows call as set_overlay_interactive.
     done("set_bubble_interactive", "src/platform/windows/overlay.rs", "set_overlay_interactive"),
     not_needed(
@@ -121,6 +224,14 @@ const PLATFORM: &[Row] = &[
 
 /// Every method of the see-and-act `Platform` trait (`src/uia/mod.rs`).
 const SEE_AND_ACT: &[Row] = &[
+    not_yet(
+        "select",
+        "Selecting a row in a list, table or sidebar is built on macOS Accessibility (AXSelected / AXSelectedRows). On Windows it waits for UI Automation's SelectionItemPattern.Select in uia/windows.rs and a hands-on test with File Explorer and Settings.",
+    ),
+    not_yet(
+        "hold_modifiers",
+        "Holding Shift, Command, Option or Control on Flow's own clicks is built on the Mac's per-app events. On Windows it waits for per-window modifier flags on the posted mouse messages in uia/windows.rs and a hands-on test.",
+    ),
     done("trusted", "src/uia/windows.rs", "trusted"),
     done("front_app", "src/uia/windows.rs", "front_app"),
     done("find_app", "src/uia/windows.rs", "find_app"),
@@ -148,6 +259,14 @@ const SEE_AND_ACT: &[Row] = &[
     done("raise_window_of", "src/uia/windows.rs", "raise_window_of"),
     done("parent", "src/uia/windows.rs", "parent"),
     not_yet(
+        "in_web",
+        "Choosing in a dropdown tells a web page's select and a page's own dropdown from an app's pop-up by it (choose_option). The default answers no, so on Windows every pop-up is chosen the way an app's is: opened, and its item pressed. It waits for an element's Chromium or WebView document ancestor to be looked for here.",
+    ),
+    not_yet(
+        "type_keys",
+        "Typing key by key with a person's rhythm, and math for an editor (type with math: true). The default says Flow cannot type key by key on this system yet, so math typing is refused on Windows with that message and other typing goes in as before; a web select is chosen by its opened list. It waits for SendInput of each character with its virtual key here.",
+    ),
+    not_yet(
         "menu_shortcut",
         "Ghost mode tells an editing menu command by its menu, its name and its shortcut (builder-ghost, decision L30). The default answers that there is none, so on Windows a command is told by its names only. It waits for the accelerator text of classic menu items (after the tab in the item's title) to be read here.",
     ),
@@ -158,6 +277,34 @@ const SEE_AND_ACT: &[Row] = &[
     not_yet(
         "windows",
         "Ghost mode tells a window the run opened from one that was already open by the app's window list before and after File > New (builder-ghost, decision L36). The default answers that it cannot list them, so on Windows no window is taken as the run's own: a menu command that acts on a window is then refused unless the window holds a field the run typed into. It waits for the app's top-level windows to be returned here.",
+    ),
+    not_yet(
+        "element_at",
+        "Flow's own pointer (click_at, drag, scroll_at, hover) judges each point by the element under it. The default answers that it cannot tell, so on Windows every pointer action is refused before anything is asked, and Flow acts by element id as before. It waits for UI Automation's ElementFromPoint, limited to the target app's process, here.",
+    ),
+    not_yet(
+        "pointer",
+        "Flow's own cursor sends its clicks, drags and scrolls here, to the target app only: the person's pointer never moves. The default says Flow cannot use its own cursor on this system yet, and nothing reaches it on Windows because element_at refuses first. It waits for PostMessage of mouse messages to the target window, with FlowShip's own tag, here.",
+    ),
+    not_yet(
+        "pointer_location",
+        "Watch mode notices the person moving their own pointer while Flow's cursor is on its way, and then does not act. The default answers that it cannot tell, so that check is skipped; nothing reaches it on Windows yet because element_at refuses first. It waits for GetCursorPos here.",
+    ),
+    not_yet(
+        "web_pointer",
+        "A drawing in a web page that ignores events sent to the app gets the click from the page's own script (Safari's do JavaScript on the Mac). The default says Flow cannot run a page's script in this browser, so the next route is tried; nothing reaches it on Windows yet because element_at refuses first, and Chrome pages go through the FlowShip extension's browser tools on both systems. It waits for a WebView2 or Edge page's ExecuteScript here.",
+    ),
+    not_yet(
+        "real_pointer",
+        "The real pointer for a moment when an app ignores every other way (Watch mode only, the person's pointer still, and back at once). The default says Flow cannot use the pointer on this system, so Flow says plainly that nothing changed; nothing reaches it on Windows yet because element_at refuses first. It waits for SetCursorPos and SendInput of the press, tagged with FlowShip's dwExtraInfo, here.",
+    ),
+    not_yet(
+        "pointer_still",
+        "How long the person's pointer has been still, before Flow borrows it. The default answers that it cannot tell, so the real pointer is never used on Windows. It waits for a low-level mouse hook's last untagged move here.",
+    ),
+    not_yet(
+        "reduce_motion",
+        "Flow's cursor jumps instead of gliding when the person asked the system to reduce motion. The default answers no, so on Windows the cursor glides on the overlay as before, which honours the setting itself in the page. It waits for SPI_GETCLIENTAREAANIMATION to be read here.",
     ),
     not_yet(
         "window_of",

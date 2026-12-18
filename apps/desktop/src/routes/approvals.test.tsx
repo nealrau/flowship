@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { applyAnswer, ghostMock, sampleApprovals, type ApprovalCard, type GhostEmit } from '@/bridge/areas/ghost';
-import { ApprovalQueue, HEARD_LINE, VISIBLE_CARDS, choiceButtons, heading, sendAnswer, timeLeft } from './approvals';
+import { applyAnswer, ghostMock, sampleApprovals, withFrontKeys, type ApprovalAnswered, type ApprovalCard, type GhostEmit } from '@/bridge/areas/ghost';
+import { ApprovalQueue, HEARD_LINE, VISIBLE_CARDS, choiceButtons, heading, keyHintText, sendAnswer, timeLeft } from './approvals';
+import approvalsSource from './approvals.tsx?raw';
 
 const NOW = 1_800_000_000_000;
 
@@ -21,6 +22,15 @@ describe('approval queue page', () => {
     expect(html.match(/>Allow all</g)).toHaveLength(2);
     expect(html).toContain('This one always waits for your answer.');
     expect(html).toContain('5 min left');
+  });
+
+  it('offers Always for the provider on a question about personal details, and it does not always wait', () => {
+    const [task] = sampleApprovals(NOW);
+    const card: ApprovalCard = { ...task!, source: 'disclosure', app: undefined, title: 'Send 3 personal items to claude-haiku-5-5 on Anthropic?', choices: ['allow', 'deny', 'allowAlways'] };
+    expect(choiceButtons(card).map((b) => b.label)).toEqual(['Allow', 'Deny', 'Always for Anthropic']);
+    expect(choiceButtons({ ...card, title: 'Send 1 personal item?' })[2]!.label).toBe('Always for this provider');
+    const html = renderToStaticMarkup(<ApprovalQueue cards={[card]} onAnswer={() => {}} now={NOW} />);
+    expect(html).not.toContain('This one always waits for your answer.');
   });
 
   it('offers the buttons in order and names what Allow all covers', () => {
@@ -109,5 +119,45 @@ describe('allow all says what it covers', () => {
     expect(words('buddies')).not.toContain("task's steps");
     expect(words('disclosure')).toContain('these same details');
     expect(words('disclosure')).toContain('cloud model');
+  });
+
+  it('says on the top card only how the keyboard answers it, in key caps', () => {
+    const cards = sampleApprovals(NOW);
+    const html = renderToStaticMarkup(<ApprovalQueue cards={cards} onAnswer={() => {}} now={NOW} />);
+    expect(html.match(/data-key-hint=/g)).toHaveLength(1);
+    expect(html).toContain('aria-label="Tab to allow · Esc to deny"');
+    expect(html).toContain('<kbd');
+    expect(html).toContain('aria-keyshortcuts="Tab"');
+    expect(html).toContain('aria-keyshortcuts="Escape"');
+    // A payment or an install on top: a click allows it, Esc still denies it.
+    const [, , pay] = cards;
+    expect(keyHintText({ ...pay!, keys: 'click' })).toBe('Click to allow · Esc to deny');
+    const buying = renderToStaticMarkup(<ApprovalQueue cards={withFrontKeys([pay!])} onAnswer={() => {}} now={NOW} />);
+    expect(buying).toContain('data-key-hint="click"');
+    expect(buying).not.toContain('aria-keyshortcuts="Tab"');
+    // Smart parsing in its own words; keyboard answers off: no line at all.
+    expect(keyHintText({ source: 'intent', keys: 'tab' })).toBe('Tab to ask Flow · Esc to type it');
+    expect(keyHintText({ source: 'agent', keys: undefined })).toBeNull();
+    expect(withFrontKeys(cards, false).some((c) => c.keys)).toBe(false);
+    expect(withFrontKeys(cards).map((c) => c.keys)).toEqual(['tab', undefined, undefined]);
+    // The page tells the app once the top card is drawn, so the keys wait out their guard from then.
+    expect(approvalsSource).toContain('bridge.ghost.seen(front.id)');
+  });
+
+  it('moves the keys to the next card after an answer and says how it was answered', async () => {
+    const events: ApprovalCard[][] = [];
+    const answered: ApprovalAnswered[] = [];
+    const mock = ghostMock(((event: string, payload: unknown) => {
+      if (event === 'approvals') events.push(payload as ApprovalCard[]);
+      if (event === 'approval-answered') answered.push(payload as ApprovalAnswered);
+    }) as GhostEmit);
+    await mock.answer('demo-1', 'allow');
+    expect(events.at(-1)!.map((c) => c.keys)).toEqual(['tab', undefined]);
+    await mock.answer('demo-2', 'deny');
+    expect(events.at(-1)!.map((c) => [c.id, c.keys])).toEqual([['demo-3', 'click']]);
+    expect(answered).toEqual([
+      { answer: 'allowed', title: 'Press "Send" in Mail' },
+      { answer: 'denied', title: 'Press "Export" in Keynote' },
+    ]);
   });
 });

@@ -92,12 +92,13 @@ pub struct ProcessResult {
 
 /// Runs text through the full Scribe pipeline without audio (playground and tests).
 #[tauri::command(rename_all = "camelCase")]
-pub async fn dictation_process(state: State<'_, AppState>, raw: String, app_bundle_id: Option<String>) -> Res<ProcessResult> {
+pub async fn dictation_process(app: tauri::AppHandle, state: State<'_, AppState>, raw: String, app_bundle_id: Option<String>) -> Res<ProcessResult> {
     let settings = state.settings.get();
     let app_id = app_bundle_id.unwrap_or_default();
     let target = scribe::Target { app_id: &app_id, ..Default::default() };
-    let plan = scribe::plan(&settings, dictionary_entries(&state), snippet_entries(&state), target, crate::llm::ready(&state.paths.models()));
-    let out = scribe::run(&state.paths.models(), &raw, &plan).await;
+    let provider_ready = settings.prompt_mode && crate::refine::provider_ready(&app);
+    let plan = scribe::plan(&settings, dictionary_entries(&state), snippet_entries(&state), target, crate::llm::ready(&state.paths.models()), provider_ready);
+    let out = scribe::run(&app, &state.paths.models(), &raw, &plan, std::time::Instant::now()).await;
     Ok(ProcessResult { text: out.text, edits: out.edits })
 }
 
@@ -174,6 +175,9 @@ pub async fn settings_get(state: State<'_, AppState>) -> Res<Settings> {
 
 #[tauri::command]
 pub async fn settings_set(app: AppHandle, state: State<'_, AppState>, patch: Value) -> Res<Settings> {
+    if let Some(why) = crate::settings::emergency::refused(&patch, state.settings.get().push_key) {
+        return Err(why);
+    }
     let (previous, next) = state.settings.apply_patch(&patch)?;
     apply_side_effects(&app, &state, &previous, &next);
     Ok(next)
@@ -220,6 +224,17 @@ pub(crate) fn apply_side_effects(app: &AppHandle, state: &AppState, previous: &S
         crate::listen::settings_changed(app);
     }
     crate::device::settings_changed(app, previous, next);
+    if previous.emergency != next.emergency {
+        crate::emergency::settings_changed(next.emergency.shortcut());
+        // The dictation key took the emergency stop's key: it moved, and the person hears where to.
+        if let Some(line) = crate::settings::emergency::moved_line(previous, next) {
+            log::info!("the emergency stop's key moved to {}", next.emergency.key.core().words());
+            let _ = app.emit("emergency-moved", json!({ "text": line }));
+        }
+    }
+    if previous.ghost.answer_keys != next.ghost.answer_keys {
+        crate::approvals::answer_keys_changed(app);
+    }
 }
 
 /// Registers or removes the login item.
@@ -456,6 +471,8 @@ pub fn emit_permissions(app: AppHandle) {
 /// Watches permissions for a minute after the user is sent to System
 /// Settings, and reports each change.
 fn watch_permissions(app: AppHandle) {
+    // Whoever waits for a permission looks again now (the key listener, a task's lost permission).
+    crate::restricted::look_now();
     static WATCHING: AtomicBool = AtomicBool::new(false);
     if WATCHING.swap(true, Ordering::SeqCst) {
         return;

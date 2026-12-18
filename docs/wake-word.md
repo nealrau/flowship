@@ -4,15 +4,28 @@ You can start Flow with a key or with your voice. This page says how each works 
 
 ## Keys
 
-- Hold the talk key (fn on a Mac, Ctrl and Win on Windows) to dictate. Let go and your words are typed.
-- On a new install, hold fn and press A to ask Flow (Agent) by voice. An install from before this existed keeps the keys it had, with no second key added.
-- With Right Option or Right Command as the talk key, no second key exists until you add one yourself. Those keys already do other things, so FlowShip warns you before it takes a combination.
+FlowShip has two modes on a Mac:
 
-Change keys in Settings, Keyboard, Shortcuts. A key function can be set, reset to the default, and never given to two functions at once.
+- **Dictation mode**: hold fn. Let go and your words are typed where the cursor is.
+- **Agent mode**: hold fn and Control. What you say goes to Flow as a request. Let go when you are done.
+
+The order does not matter. Press Control first and then fn, or fn first and then Control. If you are already dictating and press Control, that dictation becomes Agent mode, and everything you said in it goes to Flow. Letting go of Control does not change it back. Letting go of fn ends it.
+
+- Voice edits of selected text are fn and Option. In Settings, Keyboard, you can move them to fn and Control; then fn and Control edit text, and Agent mode has no key until you move voice edits back.
+- Earlier installs move once: voice edits go from Control to Option, and the old fn and A for Flow is taken off, so fn and A is the Mac's again. A key you added yourself in Shortcuts stays.
+- On Windows, hold Ctrl and Win to dictate. Alt with them edits selected text, as before. Windows keys for Agent mode come later.
+- With Right Option or Right Command as the talk key, no letter key is taken until you add one yourself. Those keys already do other things, so FlowShip warns you before it takes a combination.
+
+Change keys in Settings, Keyboard. Shortcuts there can start a function with the talk key and one more letter. A key can be set, reset to the default, and never given to two functions at once.
 
 ## The wake word while you dictate
 
-While you dictate, say "Hey Flow" and the rest of your sentence goes to Flow. What you said before it is typed as usual. For example, dictate an email, then say "Hey Flow, send this email to all of my staff". The email is typed, then Flow sends it.
+While you dictate, say "Hey Flow" and FlowShip switches to Agent mode. The rest of what you say goes to Flow. What you said before it is typed as usual, and "Hey Flow" itself is never typed. For example, dictate an email, then say "Hey Flow, send this email to all of my staff". The email is typed, then Flow sends it.
+
+- The popup switches as soon as it hears "Hey Flow" and the first words of your request, while you are still talking. It says Flow is listening.
+- Keep holding fn to finish your request, then let go. In hands-free dictation, tap fn to finish, as always.
+- When the live transcript is off, or your Mac shows words only when you stop, the popup does not switch while you talk. The result is the same when you let go.
+- A voice edit is never switched.
 
 - It is on by default. Turn it off in Settings, Agent, Wake word.
 - You can set your own wake word in the same place. Two short words work best, and it has to start a sentence.
@@ -29,7 +42,7 @@ You can also just say the request while you dictate. Flow tells a request from w
 - The same command said with the cursor in a text field could be either. A card at the edge of the screen asks, with two buttons: Ask Flow and Type it. The card never takes your typing focus. With no answer in 12 seconds, the words are typed.
 - A sentence for a person, like "send me the report by Friday" or "close the window when you leave", is typed as always.
 - In an AI chat, a code editor, or a terminal, commands are what you type. There, only "Flow" at the start hands one to Flow.
-- A voice edit and a key bound to Flow work as before. This only reads plain dictation.
+- A voice edit and Agent mode work as before. This only reads plain dictation.
 
 It is on by default. Turn it off in Settings, Agent, Wake word, with "Tell requests for Flow from dictation". The check runs on your Mac and sends nothing anywhere.
 

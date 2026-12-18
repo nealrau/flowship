@@ -33,10 +33,22 @@ Every function can be called from any thread and never panics. Failures come bac
 | `globe_key_action` | `AppleFnUsageType` in `com.apple.HIToolbox`: 0 Do Nothing, 1 Input Source, 2 Emoji, 3 Dictation; other values `Unknown`; missing means `Emoji`. Agrees with HIToolbox's own `TISGetFnUsageType` (tested). | `NotApplicable`. |
 | `fix_globe_key` | Sets "Press Globe key to" to Do Nothing for this user (`system_fix_globe_key`, only when the person presses the button): calls HIToolbox's private `TISUpdateFnUsageType(0)`, the setter System Settings' Keyboard pane imports, which writes the preference and broadcasts the change so it applies without a logout; without that symbol, writes the preference. Then reads it back and fails unless it reads Do Nothing. Tested against a scratch preferences domain; the live change is the ignored test `live_fix_globe_key` (restores the old value unless `FLOWSHIP_TEST_KEEP_GLOBE=1`). | `NotApplicable`. |
 | `open_settings_pane` | `NSWorkspace openURL:` with the deep links below, falling back to `/usr/bin/open`. | `ShellExecuteW` with `ms-settings:` URIs. |
-| `make_overlay` | Converts the window into an `NSPanel` subclass with tauri-nspanel 2.1: cannot become key or main, floating, does not hide on deactivate, works when modal. Adds the non-activating style mask; collection behavior canJoinAllSpaces, fullScreenAuxiliary, stationary, ignoresCycle; level `NSStatusWindowLevel` (25). Ignores mouse events unless `interactive`. Runs on the main thread and waits up to 2 s. | Sets tao's own flags (not focusable, always on top, skip taskbar, ignore cursor events unless `interactive`), then `WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW` and `WS_EX_TOPMOST`, plus `WS_EX_TRANSPARENT` and `WS_EX_LAYERED` when not interactive. |
+| `make_overlay` | Converts the window into an `NSPanel` subclass with tauri-nspanel 2.1: cannot become key or main, floating, does not hide on deactivate, works when modal. Gives it the overlay layer, the same for every surface (`overlay_layer`): the non-activating style mask; collection behavior canJoinAllSpaces, fullScreenAuxiliary, stationary, ignoresCycle; level `OVERLAY_LEVEL`, kCGOverlayWindowLevel (102), above full-screen apps, the Dock, the menu bar and other apps' pop-up panels (101), below tooltips, the screen saver and the lock screen. Reads the layer back and fails if any part did not take. After a Space change, a display change or a wake, every overlay is read back and given the layer again if anything moved it. Ignores mouse events unless `interactive`. Runs on the main thread and waits up to 2 s. | Sets tao's own flags (not focusable, always on top, skip taskbar, ignore cursor events unless `interactive`), then `WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW` and `WS_EX_TOPMOST`, plus `WS_EX_TRANSPARENT` and `WS_EX_LAYERED` when not interactive. |
 | `show_overlay`, `hide_overlay` | `orderFrontRegardless` (never `makeKeyAndOrderFront`) and `orderOut:`, on the main thread. | `ShowWindow(SW_SHOWNOACTIVATE)` plus the top of the topmost band (styles re-applied first), and `ShowWindow(SW_HIDE)`. |
 | `bubble_position` | Picks the screen under `NSEvent.mouseLocation` and takes the bottom centre of its `visibleFrame`, 8 pt above the Dock. Returns logical points with the origin at the top-left of the primary screen: `y = primary_height - cocoa_top_edge`, the same flip tao uses. If the main thread does not answer within 300 ms, it falls back to CoreGraphics display bounds minus a 72 pt Dock allowance. | Takes the bottom centre of the work area of the monitor under the cursor, 8 px above the taskbar. Physical pixels are divided by that monitor's scale (`GetDpiForMonitor` / 96). |
+| `notch_screen` | The main display (`NSScreen.screens[0]`) in top-left points, its notch from `safeAreaInsets.top` and the gap between `auxiliaryTopLeftArea` and `auxiliaryTopRightArea`, and its menu bar height (frame top minus visible frame top; the notch height, or 24, when the menu bar hides itself). | None: the notch surface is macOS only until Step 10. |
+| `watch_pointer_moves` | A global and a local `NSEvent` monitor for mouse moved and dragged, installed while the pointer companion shows and removed after; the position comes from `NSEvent.mouseLocation`, flipped to top-left points. Mouse moves need no permission. | Not yet (Step 10). |
+| `watch_notch_pointer` | The same pair of monitors under its own name, for the notch surface, installed when its window is made: every move reaches the notch whichever app is in front and whether or not its window takes mouse events. Nothing runs while the pointer is still. | Not yet (Step 10). |
+| `set_notch_interactive` | `setIgnoresMouseEvents:` on the notch panel: it takes clicks only while the pointer is on its visible shape. | `set_overlay_interactive`. |
+| `watch_notch_clicks` | A global and a local `NSEvent` monitor for left, right and other mouse-down, installed only while the notch's panel is open or its field has the keyboard and removed after; the place is the event's own `CGEventGetLocation`, in top-left points. Both only listen (the local one returns each event unchanged), so every click reaches what is under it. Installed and removed on a later turn of the main queue. Mouse-downs need no permission. | Not yet (Step 10). |
+| `on_notch_resign_key` | `NSWindowDidResignKeyNotification` for the notch's panel only, through a block observer: the field's typing ends when another window takes the keyboard. | Not yet (Step 10). |
+| `on_person_away` | `NSWorkspace` notifications (another app activated, active Space changed, screens slept, session resigned) and the distributed `com.apple.screenIsLocked`, each through a block observer. | Not yet (Step 10). |
+| `on_screens_changed` | `NSApplicationDidChangeScreenParametersNotification` through `NSNotificationCenter`, with a block. | Not yet (Step 10). |
+| `place_overlay` | One `setFrame:display:` on the main thread, flipped from top-left points, so the page never sees the new size at the old place. The notch calls it only when its window is made and when the displays change. | `set_position` then `set_size`. |
 | `pointer_location` | `CGEventGetLocation`: points from the main display's top-left. | `GetCursorPos` (physical pixels), minus the main monitor's origin and divided by its scale: the logical space Flow's cursor overlay draws in and reports its click areas in (`to_overlay_space`). The see-and-act layer's frames and the front window frame go through the same conversion before they reach the overlay. |
+| `web_pointer` (uia) | Safari only: AppleScript `do JavaScript` in the front window's current tab, through `/usr/bin/osascript` with a 6 s limit. The script (`pointer::page_script`) dispatches pointer and mouse events at page coordinates mapped from the web area's frame, keeps pointer capture for the page while it runs, and answers whether the page's canvases, text or title changed. Safari's "Allow JavaScript from Apple Events" off answers `ScriptsOff`; Flow says once how to turn it on and never changes it. | Not yet: the trait's default says Flow cannot. Chrome pages go through the FlowShip extension's `browser_*` tools on both systems. |
+| `real_pointer` (uia) | Watch mode only, after `pointer_still` reports 400 ms: saves the pointer, `CGWarpMouseCursorPosition` plus `CGAssociateMouseAndMouseCursorPosition` to the spot, mouse events tagged with FlowShip's tag posted at `kCGHIDEventTap` (a drag at 120 steps a second), then warps back; about 40 ms for a click. A pointer that is not where Flow left it ends the action at once: the button goes up and the pointer stays with the person. | Not yet: the trait's default says Flow cannot. |
+| `pointer_still` (uia) | `CGEventSourceSecondsSinceLastEventType` (HID system state) for mouse moved and the three dragged types: the smallest. A warp makes no event. | Not yet: `None` (the real pointer is never used). |
 
 ### Paste path
 
@@ -70,12 +82,41 @@ Every function can be called from any thread and never panics. Failures come bac
 While the trigger is held:
 
 - Space reports `SpaceWithTrigger`; it is swallowed together with its key-up.
-- The command modifier reports `CommandWithTrigger` and passes through. It is Control on macOS (also when Control was already held at trigger-down) and Alt on Windows.
+- The primary modifier reports `CommandWithTrigger` and passes through. It is Control on macOS (also when Control was already held at trigger-down) and Alt on Windows. The app starts Agent mode with it, or a voice edit when voice edits are set to it (`flowship_core::bindings::modifier_function`, platform-neutral, so another system maps its own keys to the same two modes).
+- The secondary modifier reports `OptionWithTrigger` and passes through: Option on macOS, left or right (also when already held at trigger-down), not watched while Right Option is the trigger. Voice edits by default. Windows reports none yet.
 - Any other non-modifier key down reports `OtherWithTrigger` once and passes through. Auto-repeat never reports.
 
 Esc is swallowed and reported only while capture is on; its key-up is swallowed too. On Windows, when a trigger involving Win or Alt goes down, an unassigned key (0xE8) is injected so that releasing it opens neither Start nor the menu bar.
 
 Note: Space is always swallowed while the trigger is held, as the contract says, even if the app then treats it as a cancel.
+
+### Emergency stop keys
+
+A few clean taps of one key stop everything Flow does (`flowship_core::emergency`, `src/emergency.rs`). Right Command three times by default; right Option, right Control, right Shift or Esc, and 2 to 4 taps (Esc at least 3), in Settings, Flow, Emergency stop.
+
+- **macOS**: counted in the key listener's own event tap, before anything else looks at the key. Nothing is swallowed. The callback reads the setting from an atomic, takes no lock, and sends on a channel to the `flowship-emergency` thread, which does the stopping without the async runtime, the main thread or a window. The tap also receives mouse-button-down events, only so a click starts the count over; they pass through untouched. Events with FlowShip's tag never count. While Secure Event Input is on, macOS may keep key-down events from the tap: modifier keys change flags instead, so the default key is the better choice than Esc.
+- Each part is stopped on a thread of its own with a limit, so one that hangs costs the others nothing. If Flow is not idle after 1 s, the speech helper is ended with SIGKILL (it holds the microphone and the speaker; its supervisor starts it again). If that does not help within 2 s more, the notch offers the Kill Switch. FlowShip never quits by itself here.
+- **Windows**: not yet (see Parity below). Stop everything in the tray menu works.
+
+### What the app in front allows (macOS)
+
+`platform/macos/session.rs` watches, and never polls: `-[NSApplication currentSystemPresentationOptions]` by key-value observing, NSWorkspace's notifications (another app, another Space, the session switched away and back, the screens, waking), and the screen lock's distributed notifications. `src/restricted.rs` acts on it on a thread of its own:
+
+- Full screen alone changes nothing.
+- An app that turned off app switching or Force Quit (`NSApplicationPresentationDisableProcessSwitching`, `...DisableForceQuit`) holds the Mac in a controlled session: an exam, a kiosk. Flow stops its work, starts none, reads no screen and no text around the cursor, acts in no app, also for other agents through Flow MCP, closes the wake word listener, and orders the notch and its other overlays out. The menu bar menu says why. Dictation the person starts with their own key goes on, with its popup; names from the screen, requests without a wake word and cloud shaping are off. After 1.5 s without the limit, everything comes back and a task that was cut off is offered, never restarted.
+- FlowShip does not try to get around any of this: no hiding, no window raised, no other input path. An app that limits the Mac in another way, without these options, is not recognized as a controlled session.
+- How the app is signed (Apple, App Store, notarized, Developer ID) comes from `SecStaticCodeCheckValidity` with Apple's requirement language, off the main thread. The page states only that.
+- Device management is read with `profiles status -type enrollment`, only when the Mac access page opens. Which app has Secure Event Input on is named when the session dictionary (`CGSessionCopyCurrentDictionary`) has `kCGSSessionSecureInputPID`, a key Apple does not document; without it the page says only "On".
+- A permission lost during a task stops the task cleanly. FlowShip then looks again every 2 s for a minute, every 30 s for ten minutes, and after that only when System Settings comes forward or leaves. The key listener waits the same way.
+
+### Network
+
+`src/net.rs` starts every HTTP client FlowShip builds. The system's proxy settings decide per address: HTTP, HTTPS, SOCKS, the bypass list and PAC files on macOS (`platform/macos/proxy.rs`, CFNetwork); HTTP and HTTPS on Windows (the HTTP client reads them; no PAC). A proxy that needs a name and password is reported, not signed in to. Certificates are checked by the system (`rustls-platform-verifier`), so a root an organization installed is trusted here as it is in Safari; no check is ever turned off. The updater plugin's own client, used only for an install that needs an administrator, reads the HTTP and HTTPS proxy but no PAC file.
+
+### Parity still open on Windows
+
+- The emergency stop's keys: the low-level hook would count them in `windows/keys.rs`; the recognizer is platform-neutral. Settings says the shortcut is not on this system yet.
+- Controlled sessions (Assigned Access, a lockdown browser) are not recognized, and the Mac access page has no Windows counterpart.
 
 ### Listener health
 
@@ -124,15 +165,19 @@ Note: Space is always swallowed while the trigger is held, as the contract says,
 
 macOS, needs a signed build with Accessibility and a person at the keyboard:
 
+- fn and Control held on a real keyboard, in both orders and with Control added during a hold, starting Agent mode; fn and Option starting a voice edit. The key machine and the routing are unit tested; the hardware events are not.
+
 - Swallowing the fn flags change (and keycode 179) to stop the Globe action. This is unproven on every macOS version, which is why onboarding also asks for "Do Nothing".
 - Paste timing in Electron, JetBrains, Office, terminals and remote desktop apps. Remote desktop clients may need a real Command key down/up; FlowShip sends flags only.
 - AX writes in native and web fields.
 - The `AXManualAccessibility` effect.
 - Restoring rich, file or image clipboards.
 - Behavior with the 15.4+ pasteboard privacy alert enabled.
-- The bubble over full-screen apps, in Stage Manager, on several displays and on Spaces.
+- The bubble and the approval queue over full-screen apps (the notch and the agent overlay are checked with `flowship --layers`, see docs/ghost-mode.md), in Stage Manager, and on several displays.
 - The revocation watchdog.
-- The level-ordering fix in `make_overlay`: `setFloatingPanel:` resets the level, so the Status level is set last.
+- The emergency stop's taps on a real keyboard, the time it takes in the running app, and the practice area with the system-wide keys.
+- A controlled session held by a real exam or kiosk app, and Automatic Assessment Configuration sessions.
+- A real proxy that wants a sign-in, a captive portal, and an organization's root certificate.
 - What the Input Monitoring request shows on macOS 26 and 27.
 
 Windows, all of it. In particular:

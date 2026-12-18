@@ -461,11 +461,21 @@ pub struct Steps {
     tier: Tier,
     failed_in_a_row: u32,
     pub switches: u32,
+    /// One model for the task: once it moves to the strong model it stays (`Steps::one_model`).
+    sticky: bool,
 }
 
 impl Steps {
     pub fn start(needs_plan: bool) -> Steps {
-        Steps { tier: if needs_plan { Tier::Strong } else { Tier::Fast }, failed_in_a_row: 0, switches: 0 }
+        Steps { tier: if needs_plan { Tier::Strong } else { Tier::Fast }, failed_in_a_row: 0, switches: 0, sticky: false }
+    }
+
+    /// One model for the whole task (Agent speed: a provider's prompt cache is per model, so
+    /// every change of model reads the whole history again at full price and speed). Every turn
+    /// runs on the fast model; after two failed steps in a row, or when the model asks for help,
+    /// the task moves to the strong model and stays there. At most one switch a task.
+    pub fn one_model() -> Steps {
+        Steps { tier: Tier::Fast, failed_in_a_row: 0, switches: 0, sticky: true }
     }
 
     /// The model the next turn runs on.
@@ -491,7 +501,7 @@ impl Steps {
             self.set(Tier::Strong);
             // The strong model gets its own count from here.
             self.failed_in_a_row = 0;
-        } else if self.tier == Tier::Strong && worked {
+        } else if self.tier == Tier::Strong && worked && !self.sticky {
             self.set(Tier::Fast);
         }
     }
@@ -519,6 +529,24 @@ fn reason(name: &str, m: &ModelInfo, (t, ts): (bool, Source), (v, vs): (bool, So
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Notch speed: one model for the task, so the prompt cache hits from the second turn on.
+    #[test]
+    fn notch_speed_one_model_a_task_and_a_switch_stays() {
+        let mut s = Steps::one_model();
+        assert_eq!(s.tier(), Tier::Fast, "even a task that names several things starts on the one model");
+        s.after(&[true, true], false);
+        s.after(&[false], false);
+        assert_eq!((s.tier(), s.switches), (Tier::Fast, 0), "one failure is not enough");
+        s.after(&[false], false);
+        assert_eq!((s.tier(), s.switches), (Tier::Strong, 1), "two failed steps in a row");
+        s.after(&[true, true, true], false);
+        assert_eq!((s.tier(), s.switches), (Tier::Strong, 1), "it stays on the strong model");
+        let mut help = Steps::one_model();
+        help.after(&[], true);
+        help.after(&[true], false);
+        assert_eq!((help.tier(), help.switches), (Tier::Strong, 1), "think_harder moves it once, for good");
+    }
 
     fn ids(list: &[&str]) -> Vec<ModelInfo> {
         list.iter().map(|id| ModelInfo::named(id)).collect()

@@ -1,10 +1,11 @@
 /*
- * Settings > Other agents (decision D72): let apps like Claude Code and Codex
- * use Flow for computer use through FlowShip's MCP server. Off by default.
- * Three pages: the switch and the permission mode for their actions (the same
- * picker as Agent), the apps that asked (paged), and how to connect each
- * family of apps. McpRequests is the prompt that appears, wherever you are in
- * the window, when a new app asks.
+ * Settings > Rules and access > Other agents (decision D72): let apps like
+ * Claude Code and Codex use Flow for computer use through FlowShip's MCP
+ * server. Off by default. The page has the switch and the permission mode for
+ * their actions (the same picker as Flow's), and a row for each of its two
+ * sub-pages: the apps that asked (paged), and how to connect each family of
+ * apps. McpRequests is the prompt that appears, wherever you are in the
+ * window, when a new app asks.
  */
 import { useContext, useEffect, useId, useRef, useState } from 'react';
 import { bridge } from '@/bridge';
@@ -19,8 +20,8 @@ import { Switch } from '@ui/components/switch';
 import { PixelIcon, type IconName } from '@ui/icons/PixelIcon';
 import { MainContext } from '../context';
 import { CopyButton, LinkButton, MarkNote, Panel, RadioCards, copyText } from '../kit';
-import { PagePanel, PageTabs, Pager, SettingsPage, useFitCount, usePaging } from '../pages';
-import { sectionPages } from '../routes';
+import { Pager, SettingsPageBody, useFitCount, usePaging } from '../pages';
+import { pageTitleId } from '../routes';
 import { RunsWhere } from '../runs-where';
 import { ChromePanel, ConnectClientsPanel } from './connect-clients';
 import { FLOW, APP } from './flow';
@@ -292,8 +293,44 @@ function ConnectPage() {
 
 /* ---------------------------------------------------------- the section */
 
+/** Where the Other agents pages run, after the Rules and access heading. */
+export function OtherAgentsMarker() {
+  return <RunsWhere where="cloud" what={`what ${FLOW} sees goes to the other agent's provider`} />;
+}
+
+/** A row that opens a sub-page of Other agents: icon, name, one line, and a chevron. */
+function SubPageRow({ icon, label, line, onOpen }: { icon: IconName; label: string; line: string; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="group/sub relative isolate flex w-full cursor-pointer items-start gap-3 px-3 py-2.5 text-left active:translate-y-px"
+    >
+      <FrameLayer className="[--frame-color:transparent] [--frame-fill:transparent] group-hover/sub:[--frame-color:var(--rule)] group-hover/sub:[--frame-fill:var(--paper)] group-focus-visible/sub:[--frame-color:var(--ink)]" />
+      <PixelIcon name={icon} className="mt-[3px] shrink-0 text-ink" />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="font-pixel text-px-1 text-ink">{label}</span>
+        <span className="text-[13px] leading-5 text-ink-muted">{line}</span>
+      </span>
+      <PixelIcon name="chevron-right" className="mt-[3px] shrink-0 text-ink-muted group-hover/sub:text-ink" />
+    </button>
+  );
+}
+
+/** The way back from a sub-page to Other agents. */
+function BackToOtherAgents() {
+  const main = useContext(MainContext);
+  return (
+    <p className="flex items-center gap-1 text-[13px] leading-5">
+      <PixelIcon name="chevron-left" className="shrink-0 text-ink-muted" />
+      <LinkButton onClick={() => main?.go('settings', { section: 'access', page: 'other-agents', focus: true })}>Other agents</LinkButton>
+    </p>
+  );
+}
+
 function ConnectionPage() {
   const main = useContext(MainContext);
+  const clients = useMcpClients();
   const settings = main?.settings;
   const enabled = settings?.mcpEnabled ?? false;
   const permission = useMcpPermission();
@@ -316,11 +353,25 @@ function ConnectionPage() {
           {permission.mode === 'custom' && (
             <p className="text-[13px] leading-5 text-ink-muted">
               Custom uses the same rules as {FLOW}&apos;s own plans.{' '}
-              <LinkButton onClick={() => main?.go('settings', { section: 'agent', page: 'rules', focus: true })}>Edit the rules</LinkButton>
+              <LinkButton onClick={() => main?.go('settings', { section: 'access', page: 'rules', focus: true })}>Edit the rules</LinkButton>
             </p>
           )}
         </Panel>
       )}
+      <Panel tone="quiet" className="flex flex-col gap-1 p-1">
+        <SubPageRow
+          icon="app-window"
+          label="Apps that asked"
+          line={clients.length === 0 ? 'None yet. Allow, deny or forget each app.' : `${clients.length} ${clients.length === 1 ? 'app' : 'apps'}. Allow, deny or forget each one.`}
+          onOpen={() => main?.go('settings', { section: 'access', page: 'apps', focus: true })}
+        />
+        <SubPageRow
+          icon="terminal"
+          label="Connect an app"
+          line="Set up Claude Code, Codex, Claude Desktop and more."
+          onOpen={() => main?.go('settings', { section: 'access', page: 'connect', focus: true })}
+        />
+      </Panel>
     </div>
   );
 }
@@ -331,19 +382,15 @@ function AppsPage() {
   const listRef = useRef<HTMLUListElement | null>(null);
   const perPage = useFitCount(listRef, { row: 76, reserve: 72 });
   const paging = usePaging(clients, perPage);
-  const listId = useId();
   return (
     <div className="flex flex-col gap-3">
-      <h2 id={listId} className="sr-only">
-        Apps that asked
-      </h2>
       {clients.length === 0 && (
         <p className="text-[14px] leading-6 text-ink-muted">
           No app has asked yet. A connected app asks here before its first action.{' '}
-          <LinkButton onClick={() => main?.go('settings', { section: 'other-agents', page: 'connect' })}>Connect an app</LinkButton>
+          <LinkButton onClick={() => main?.go('settings', { section: 'access', page: 'connect' })}>Connect an app</LinkButton>
         </p>
       )}
-      <ul ref={listRef} aria-labelledby={listId} className="flex flex-col">
+      <ul ref={listRef} aria-labelledby={pageTitleId('apps')} className="flex flex-col">
         {paging.items.map((client) => (
           <ClientRow key={client.id} client={client} />
         ))}
@@ -353,32 +400,34 @@ function AppsPage() {
   );
 }
 
-export function OtherAgentsSection({ page }: { page?: string } = {}) {
+/** The note on a sub-page while other agents are off, with a way to turn them on. */
+function OffNote() {
   const main = useContext(MainContext);
-  const enabled = main?.settings?.mcpEnabled ?? false;
-  const pages = sectionPages('other-agents');
-  const current = pages.some((p) => p.id === page) ? (page as string) : 'connection';
-  const idBase = 'settings-other-agents';
+  if (main?.settings?.mcpEnabled ?? false) return null;
   return (
-    <SettingsPage
-      section="other-agents"
-      title="Other agents"
-      marker={<RunsWhere where="cloud" what={`what ${FLOW} sees goes to the other agent's provider`} />}
-      tabs={<PageTabs view="settings" section="other-agents" pages={pages} current={current} label="Other agents pages" idBase={idBase} />}
-    >
-      <PagePanel idBase={idBase} page={current} className="gap-4">
-        {current !== 'connection' && !enabled && (
-          <div className="flex flex-wrap items-center gap-3">
-            <MarkNote>Other agents are off, so connected apps cannot use {FLOW}.</MarkNote>
-            <Button size="sm" onClick={() => void main?.updateSettings({ mcpEnabled: true })}>
-              Turn on
-            </Button>
-          </div>
-        )}
-        {current === 'connection' && <ConnectionPage />}
-        {current === 'apps' && <AppsPage />}
-        {current === 'connect' && <ConnectPage />}
-      </PagePanel>
-    </SettingsPage>
+    <div className="flex flex-wrap items-center gap-3">
+      <MarkNote>Other agents are off, so connected apps cannot use {FLOW}.</MarkNote>
+      <Button size="sm" onClick={() => void main?.updateSettings({ mcpEnabled: true })}>
+        Turn on
+      </Button>
+    </div>
+  );
+}
+
+/** Rules and access > Other agents, and its two sub-pages (`page`: other-agents, apps, connect). */
+export function OtherAgentsSection({ page = 'other-agents' }: { page?: string } = {}) {
+  if (page === 'apps' || page === 'connect') {
+    return (
+      <SettingsPageBody titleId={pageTitleId(page)} title={page === 'apps' ? 'Apps that asked' : 'Connect an app'}>
+        <BackToOtherAgents />
+        <OffNote />
+        {page === 'apps' ? <AppsPage /> : <ConnectPage />}
+      </SettingsPageBody>
+    );
+  }
+  return (
+    <SettingsPageBody titleId={pageTitleId('other-agents')} title="Other agents">
+      <ConnectionPage />
+    </SettingsPageBody>
   );
 }

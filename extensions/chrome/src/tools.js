@@ -243,16 +243,22 @@ export function createTools({ chrome, wait = (ms) => new Promise((r) => setTimeo
     {
       name: 'choose',
       title: 'Choose an option',
-      description: 'Chooses an option in a pop-up menu by its words, sets a checkbox or radio button with true or false, or picks an option, menu item, or tab.',
+      description: 'Chooses an option by its words in a pop-up menu or in a dropdown the page builds itself (it opens it and presses the option), sets a checkbox or radio button with true or false, or picks an option, menu item, or tab.',
       inputSchema: { type: 'object', properties: { tab: tabProp, element: elementProp, value: { type: 'string', minLength: 1, maxLength: 500 }, ghost: ghostProp }, required: ['element', 'value'], additionalProperties: false },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       async run(args) {
         const tab = await pickTab(args);
         const refused = await ghostGuard(tab, args);
         if (refused) return refused;
-        const { result, failed } = await inPage(tab, 'choose', { element: args.element, value: args.value });
-        if (failed) return failed;
-        return after(tab, result.message);
+        // A page's own dropdown takes a few steps: it opens, the page draws its list, then the option is pressed.
+        let step;
+        for (let round = 0; ; round += 1) {
+          const { result, failed } = await inPage(tab, 'choose', { element: args.element, value: args.value, step });
+          if (failed) return failed;
+          if (!result.pending || round >= 4) return after(tab, result.message);
+          step = result.next;
+          await wait(150);
+        }
       },
     },
     {

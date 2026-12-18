@@ -6,32 +6,51 @@ mod account;
 mod agent;
 mod approvals;
 mod audio;
+mod audio_check;
 mod brand;
 mod bubble;
 mod code;
 mod commands;
+mod companion;
 mod context;
+mod converse;
+mod course_test;
 mod db;
 mod device;
 mod dictation;
 mod disclosure;
+mod emergency;
 mod engine;
 mod escape;
+mod fade_test;
 mod interview;
 mod keys;
+mod kill;
 mod knowledge;
+mod latency_test;
+mod layers;
+mod lesson;
 mod listen;
 mod llm;
 mod logging;
 mod mcp;
 mod models;
+mod motion_test;
+mod net;
+mod notch;
 mod paths;
+mod perception_test;
 mod platform;
+mod ready;
+mod refine;
+mod restricted;
+mod schedule;
 mod scribe;
 mod settings;
 mod speech;
 mod state;
 mod stats;
+mod transition_test;
 mod tray;
 mod ui;
 mod uia;
@@ -52,6 +71,46 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent};
 const MAINTENANCE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub fn run() {
+    // `--layers`: print what the window server shows and exit, before anything starts or touches the running app.
+    if let Some(code) = layers::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
+    // `--fade-test N`: hand the Agent-mode fade test to the running app, print its frame timing, and exit.
+    if let Some(code) = fade_test::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
+    // `--audio-check`: hand the audio check to the running app (it has the microphone), print what every device did, and exit.
+    if let Some(code) = audio_check::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
+    // `--lesson-check <folder>`: writes real lessons and times them, with no window.
+    if let Some(code) = lesson::check::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
+    // `--latency-test [runs]`: how long a person waits when they ask to be taught something.
+    if let Some(code) = latency_test::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
+    // `--transition-test`: a pretend task starts and ends on the running app; everything must come up and go.
+    if let Some(code) = transition_test::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
+    // `--motion-test`: moves the real pointer through a few targets and reports how evenly and exactly it moved.
+    if let Some(code) = motion_test::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
+    // `--perception-test`: the compact screen state against the old outline (fixtures here), then scripted tasks on the running app.
+    if let Some(code) = perception_test::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
+    // `--course [page]`: the interaction course on the running app (course_test.rs).
+    if let Some(code) = course_test::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
+    // `--hear-test`: play two known tones while listening to the Mac, print what `hear` reports, and exit.
+    if let Some(code) = agent::hear::test_from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let paths = paths::Paths::detect();
     if let Err(e) = paths.ensure() {
         eprintln!("FlowShip could not create its folders: {e}");
@@ -63,7 +122,22 @@ pub fn run() {
 
     let builder = tauri::Builder::default()
         // Must be first: a second launch focuses the running app instead.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| ui::reopen(app)))
+        // `--notch <state>` or `--companion <what>` on a second launch shows that state (notch.rs, companion.rs), and
+        // `--fade-test-run` runs the fade test (fade_test.rs); any other launch opens the window.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !notch::demo_from_args(app, &args)
+                && !companion::demo_from_args(app, &args)
+                && !fade_test::start_from_args(app, &args, false)
+                && !perception_test::start_from_args(app, &args, false)
+                && !motion_test::start_from_args(app, &args, false)
+                && !audio_check::start_from_args(app, &args)
+                && !course_test::start_from_args(app, &args, false)
+                && !transition_test::start_from_args(app, &args)
+                && !latency_test::start_from_args(app, &args, false)
+            {
+                ui::reopen(app);
+            }
+        }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -139,6 +213,38 @@ pub fn run() {
             agent::agent_stop,
             agent::task::agent_task_answer,
             agent::task::agent_task_note,
+            kill::kill_switch,
+            emergency::emergency_stop,
+            emergency::emergency_practice,
+            emergency::emergency_state,
+            restricted::access_report,
+            restricted::restricted_now,
+            restricted::restricted_support,
+            kill::continuation_pending,
+            kill::continuation_continue,
+            kill::continuation_discard,
+            converse::converse_state,
+            converse::converse_mute,
+            converse::converse_resume,
+            agent::ask::agent_ask_answer,
+            agent::ask::agent_ask_seen,
+            agent::ask::agent_ask_now,
+            schedule::schedule_list,
+            schedule::schedule_read,
+            schedule::schedule_add,
+            schedule::schedule_set,
+            schedule::schedule_remove,
+            schedule::schedule_run,
+            schedule::schedule_lid,
+            lesson::lesson_ready,
+            lesson::lesson_start,
+            lesson::lesson_ask,
+            lesson::lesson_stop,
+            lesson::lesson_say,
+            lesson::lesson_quiet,
+            lesson::lesson_set_voice,
+            lesson::lesson_mark,
+            agent::web::agent_open_source,
             knowledge::context_status,
             knowledge::context_scan,
             knowledge::context_list,
@@ -148,12 +254,29 @@ pub fn run() {
             agent::agent_overlay_hits,
             agent::agent_overlay_notch,
             agent::agent_open_note,
+            agent::agent_note_begin,
+            agent::agent_note_end,
             agent::agent_log,
             agent::agent_undo,
             approvals::approvals_list,
             approvals::approvals_answer,
+            approvals::approvals_seen,
             approvals::approvals_fit,
             agent::ghost_use_app_now,
+            notch::notch_surface,
+            notch::notch_motion,
+            notch::notch_region,
+            notch::notch_ready,
+            notch::notch_idle,
+            notch::notch_trace,
+            notch::notch_settings,
+            companion::companion_state,
+            companion::companion_now,
+            fade_test::fade_test_report,
+            motion_test::motion_test_report,
+            notch::notch_typing,
+            notch::notch_open,
+            notch::notch_ask,
             stats::stats_get,
             stats::stats_reset,
             voice::voice_list,
@@ -228,6 +351,8 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     // Before anything opens the keychain: which saved keys exist, so only their old items are asked for.
     let saved_keys: Option<Vec<String>> = if db_read { db.keys_list().ok().map(|keys| keys.into_iter().map(|k| k.provider).collect()) } else { None };
     vault::at_startup(saved_keys.as_deref(), paths.database().parent().unwrap_or(std::path::Path::new(".")));
+    // The Kill Switch's continuation record: where it goes, and one older than 24 hours is deleted now.
+    kill::at_launch(&paths.data);
     maintenance(&db, &paths, current.history_retention_days);
     // Settings from before D74 name Apple speech as the old default: once, move them to the open model.
     let moved = db.kv_get(settings::OPEN_SPEECH_MOVED).ok().flatten().is_some();
@@ -252,6 +377,10 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     app.manage(agent::TaskAnswers::default());
     app.manage(agent::TaskNotes::default());
     app.manage(voice::VoiceState::default());
+    app.manage(notch::NotchState::default());
+    app.manage(companion::CompanionState::default());
+    app.manage(fade_test::FadeTestState::default());
+    app.manage(motion_test::MotionTestState::default());
     app.manage(uia::UiaState::new(handle.clone()));
     let mcp = mcp::McpState::new(handle.clone());
     mcp.sync(current.mcp_enabled);
@@ -261,6 +390,9 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     let knowledge = knowledge::Knowledge::new(handle.clone(), db.clone(), settings.clone(), paths.cache.join("context"));
     app.manage(knowledge.clone());
     app.manage(AppState::new(paths, settings, db, engine, speech.clone(), bubble, dictation.clone(), models, updates, knowledge.clone()));
+    // The emergency stop's own thread, before anything that could hang, and the watch for what macOS allows.
+    emergency::start(&handle);
+    restricted::start(&handle);
     if current.context.allowed {
         std::thread::spawn(|| {
             knowledge::lexicon();
@@ -270,6 +402,24 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
 
     if let Err(e) = ui::create_bubble(&handle) {
         log::warn!("the bubble window could not be created: {e}");
+    }
+    // The notch surface at the top of the main display (macOS); `--notch <state>` on this launch is shown once it is up.
+    notch::start(&handle);
+    let first_args: Vec<String> = std::env::args().collect();
+    // `--fade-test-run` on the launch that started FlowShip: the test runs once the windows are up.
+    fade_test::start_from_args(&handle, &first_args, true);
+    perception_test::start_from_args(&handle, &first_args, true);
+    motion_test::start_from_args(&handle, &first_args, true);
+    audio_check::start_from_args(&handle, &first_args);
+    course_test::start_from_args(&handle, &first_args, true);
+    transition_test::start_from_args(&handle, &first_args);
+    latency_test::start_from_args(&handle, &first_args, true);
+    if notch::parse_demo(&first_args).is_some() {
+        let demo = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            notch::demo_from_args(&demo, &first_args);
+        });
     }
     if let Err(e) = tray::create(&handle) {
         log::warn!("the menu bar icon could not be created: {e}");
@@ -292,6 +442,10 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     if !cfg!(debug_assertions) {
         sync_launch_at_login(&handle, current.launch_at_login);
     }
+    // Everything up in the background, in order, with one "ready in N ms" line (ready.rs).
+    ready::start(&handle);
+    // Scheduled sessions (docs/schedule.md): due ones run from now on.
+    schedule::start(&handle);
     start_maintenance(handle);
     Ok(())
 }
@@ -311,7 +465,11 @@ fn speech_sink(app: AppHandle, bubble: Arc<Bubble>, dictation: DictationHandle) 
             drop(last);
             let _ = app.emit("level", level);
         }
-        SpeechEvent::Partial(text) => bubble.set_partial(text),
+        SpeechEvent::Partial(text) => {
+            // The wake word in the live words switches a dictation to Agent mode (Step 1).
+            dictation.live_words(text.clone());
+            bubble.set_partial(text);
+        }
         SpeechEvent::Problem(message) => bubble.set_message(message),
     })
 }

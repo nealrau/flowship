@@ -10,6 +10,8 @@ import Foundation
 /// - 16-bit PCM streamed from the Phonon runtime in Rust (`voice.begin`, then
 ///   `voice.chunk` until `final`), played through this helper's own
 ///   AVAudioEngine with a time-pitch unit, so pace changes keep the pitch.
+///   A reply begun with `after` waits behind the one playing and follows it
+///   with no gap; a stop drops everything that waits.
 ///
 /// Events carry the reply id: `voiceStart`, `voiceWord` (`location` and
 /// `length` in UTF-16 code units, the same as JavaScript string indices),
@@ -26,17 +28,34 @@ final class VoiceOutput: NSObject, AVSpeechSynthesizerDelegate, @unchecked Senda
     /// stop can never land between a chunk's check and its scheduling. The
     /// properties below belong to it.
     private let queue = DispatchQueue(label: "app.flowship.engine.voice")
-    private var engine: AVAudioEngine?
-    private var player: AVAudioPlayerNode?
-    private var pitch: AVAudioUnitTimePitch?
+    /// On the shared output (`SharedOutput`), with the interface sounds: one output engine for everything.
+    private let player = AVAudioPlayerNode()
+    private let pitch = AVAudioUnitTimePitch()
     private var format: AVAudioFormat?
-    private var streamID: String?
-    /// Bumped by every begin and stop, so buffers from a stopped stream that
-    /// report back late are ignored even when the next reply reuses its id.
-    private var streamToken = 0
-    private var pending = 0
-    private var finalQueued = false
-    private var started = false
+    /// The shared output is held while a reply plays.
+    private var holding = false
+    /// The streamed reply playing, then the ones waiting behind it.
+    private var streams: [Stream] = []
+    /// The rate of the audio scheduled last, so a change is scheduled with the audio it belongs to.
+    private var scheduledRate: Float = 1
+
+    /// One streamed reply. A buffer that reports back for a stopped one is ignored, because the
+    /// object is no longer in `streams` even when a later reply reuses the id.
+    private final class Stream {
+        let id: String
+        var rate: Float
+        /// Audio that came while a reply before it was still being made, with the rate it plays at.
+        var held: [(buffer: AVAudioPCMBuffer, rate: Float)] = []
+        /// Buffers scheduled and not yet played.
+        var pending = 0
+        var finalQueued = false
+        var started = false
+
+        init(id: String, rate: Float) {
+            self.id = id
+            self.rate = rate
+        }
+    }
 
     override init() {
         super.init()
@@ -182,11 +201,13 @@ final class VoiceOutput: NSObject, AVSpeechSynthesizerDelegate, @unchecked Senda
 
     // MARK: Streamed PCM (Phonon)
 
-    /// Starts a streamed reply: stops anything playing and readies the player.
+    /// Starts a streamed reply and readies the player. It stops anything playing, or, with `after`,
+    /// waits behind the streamed reply that plays and follows it with no gap.
     func begin(_ p: Params) throws -> JSON {
         let id = try p.string("id")
         let sampleRate = try p.double("sampleRate", default: 24_000)
         let pace = try p.double("rate", default: 1)
+        let after = try p.bool("after", default: false)
         guard sampleRate >= 8_000, sampleRate <= 96_000 else {
             throw EngineError.invalidParams("sampleRate must be between 8000 and 96000.")
         }
@@ -194,110 +215,136 @@ final class VoiceOutput: NSObject, AVSpeechSynthesizerDelegate, @unchecked Senda
             if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
         }
         try queue.sync {
-            stopStream(emit: true)
-            do {
-                try ready(sampleRate: sampleRate)
-            } catch {
-                throw EngineError("voice_error", "Could not start audio output: \(error.localizedDescription)")
+            let behind = after && !streams.isEmpty && format?.sampleRate == sampleRate
+            if !behind {
+                stopStream(emit: true)
+                do {
+                    try ready(sampleRate: sampleRate)
+                } catch {
+                    throw EngineError("voice_error", "Could not start audio output: \(error.localizedDescription)")
+                }
+                pitch.rate = Self.rate(pace)
+                scheduledRate = pitch.rate
             }
-            pitch?.rate = Float(max(0.5, min(2, pace)))
-            streamID = id
-            streamToken += 1
-            pending = 0
-            finalQueued = false
-            started = false
+            streams.append(Stream(id: id, rate: Self.rate(pace)))
         }
         return [:]
     }
 
-    /// Queues one piece of a streamed reply. `pcm` is base64 16-bit little-endian mono.
+    private static func rate(_ pace: Double) -> Float { Float(max(0.5, min(2, pace))) }
+
+    /// Queues one piece of a streamed reply. `pcm` is base64 16-bit little-endian mono; `rate`
+    /// changes the pace from this piece on.
     func chunk(_ p: Params) throws -> JSON {
         let id = try p.string("id")
         let isFinal = try p.bool("final", default: false)
+        let pace = try p.double("rate", default: 0)
         let data = Data(base64Encoded: try p.optionalString("pcm") ?? "") ?? Data()
         let samples: [Float] = data.withUnsafeBytes { raw in
             (0..<(data.count / 2)).map { i in
                 Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: i * 2, as: Int16.self))) / 32768
             }
         }
-        let done = try queue.sync { () throws -> Bool in
-            guard streamID == id, let player, let format else {
+        try queue.sync {
+            guard let stream = streams.first(where: { $0.id == id }), let format else {
                 throw EngineError("voice_stopped", "That reply was stopped.")
             }
+            if pace > 0 { stream.rate = Self.rate(pace) }
             if !samples.isEmpty, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) {
                 buffer.frameLength = AVAudioFrameCount(samples.count)
                 if let out = buffer.floatChannelData?[0] {
                     samples.withUnsafeBufferPointer { out.update(from: $0.baseAddress!, count: samples.count) }
                 }
-                pending += 1
-                let token = streamToken
-                player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [self] _ in
-                    queue.async { self.played(id, token: token) }
-                }
-                if !started {
-                    started = true
-                    player.play()
-                    Output.shared.event("voiceStart", ["id": .string(id)])
-                }
+                stream.held.append((buffer, stream.rate))
             }
-            if isFinal {
-                finalQueued = true
-                if pending == 0 {
-                    streamID = nil
-                    return true
-                }
-            }
-            return false
+            if isFinal { stream.finalQueued = true }
+            advance()
         }
-        if done { Output.shared.event("voiceDone", ["id": .string(id)]) }
         return [:]
     }
 
-    /// A buffer finished playing (on `queue`). Late reports from a stopped stream are ignored.
-    private func played(_ id: String, token: Int) {
-        guard streamID == id, streamToken == token else { return }
-        pending -= 1
-        if finalQueued && pending == 0 {
-            streamID = nil
-            Output.shared.event("voiceDone", ["id": .string(id)])
+    /// Schedules every piece whose turn has come and reports what started and ended (on `queue`).
+    /// Audio goes to the player as soon as every reply before it has been made whole.
+    private func advance() {
+        for stream in streams {
+            for (buffer, rate) in stream.held { schedule(buffer, rate: rate, of: stream) }
+            stream.held = []
+            if !stream.finalQueued { break }
+        }
+        while let first = streams.first {
+            if !first.started, first.pending > 0 {
+                first.started = true
+                if !player.isPlaying { player.play() }
+                Output.shared.event("voiceStart", ["id": .string(first.id)])
+            }
+            guard first.finalQueued, first.pending == 0 else { return }
+            streams.removeFirst()
+            if streams.isEmpty { letGo() }
+            Output.shared.event("voiceDone", ["id": .string(first.id)])
         }
     }
 
-    /// The player for `sampleRate`, starting the output if needed (on `queue`).
+    private func schedule(_ buffer: AVAudioPCMBuffer, rate: Float, of stream: Stream) {
+        if rate != scheduledRate {
+            scheduledRate = rate
+            // The pace changes when the audio before has gone through: a moment of silence marks the place.
+            if let mark = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: AVAudioFrameCount(buffer.format.sampleRate / 100)) {
+                mark.frameLength = mark.frameCapacity
+                if let out = mark.floatChannelData?[0] { out.update(repeating: 0, count: Int(mark.frameLength)) }
+                player.scheduleBuffer(mark, completionCallbackType: .dataRendered) { [weak self, weak stream] _ in
+                    guard let self else { return }
+                    queue.async {
+                        guard let stream, self.streams.contains(where: { $0 === stream }) else { return }
+                        self.pitch.rate = rate
+                    }
+                }
+            }
+        }
+        stream.pending += 1
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self, weak stream] _ in
+            guard let self else { return }
+            queue.async {
+                guard let stream, self.streams.contains(where: { $0 === stream }) else { return }
+                stream.pending -= 1
+                self.advance()
+            }
+        }
+    }
+
+    /// The player for `sampleRate` on the shared output, started if needed (on `queue`).
     private func ready(sampleRate: Double) throws {
-        if let engine, player != nil, format?.sampleRate == sampleRate {
-            if !engine.isRunning { try engine.start() }
-            return
+        if format?.sampleRate != sampleRate {
+            guard let next = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else {
+                throw EngineError("voice_error", "Unsupported sample rate \(sampleRate).")
+            }
+            player.stop()
+            SharedOutput.shared.chain([player, pitch], format: next)
+            format = next
         }
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else {
-            throw EngineError("voice_error", "Unsupported sample rate \(sampleRate).")
+        try SharedOutput.shared.ready()
+        if !holding {
+            holding = true
+            SharedOutput.shared.hold()
         }
-        let engine = AVAudioEngine()
-        let player = AVAudioPlayerNode()
-        let pitch = AVAudioUnitTimePitch()
-        engine.attach(player)
-        engine.attach(pitch)
-        engine.connect(player, to: pitch, format: format)
-        engine.connect(pitch, to: engine.mainMixerNode, format: format)
-        engine.prepare()
-        try engine.start()
-        self.engine?.stop()
-        self.engine = engine
-        self.player = player
-        self.pitch = pitch
-        self.format = format
     }
 
-    /// Stops a streamed reply at once and reports it as stopped (on `queue`).
+    /// The reply ended or stopped: the shared output may go idle (on `queue`).
+    private func letGo() {
+        if holding {
+            holding = false
+            SharedOutput.shared.release()
+        }
+    }
+
+    /// Stops the streamed reply and all that wait behind it, at once, and reports each as stopped (on `queue`).
     private func stopStream(emit: Bool) {
-        let stopped = streamID
-        streamID = nil
-        streamToken += 1
-        pending = 0
-        finalQueued = false
-        started = false
-        player?.stop()
-        if emit, let stopped { Output.shared.event("voiceStopped", ["id": .string(stopped)]) }
+        let stopped = streams
+        streams = []
+        player.stop()
+        letGo()
+        if emit {
+            for stream in stopped { Output.shared.event("voiceStopped", ["id": .string(stream.id)]) }
+        }
     }
 
     /// Stops everything at once: the Mac voice and any streamed reply.

@@ -31,10 +31,15 @@
 //! | `dynamics` | How far the loudness moves: 1 as made |
 //! | `gain` | Volume, 0 to 2: 1 as made |
 //! | `center` | The voice's middle pitch in Hz, so `range` is right from the first word |
+//! | `trim` | True takes the model's silence off both ends, so sound starts sooner |
+//! | `pauses` | How long the pauses between clauses last, 1 to 2: 1 as made |
+//! | `pauseAfterMs` | Silence after the last sound, before the next sentence |
 
+mod pauses;
 mod shape;
 mod unigram;
 
+use pauses::{Pacer, Pauses};
 use ptts::checkpoint::{Checkpoint, ResolveOptions};
 use ptts::preprocess::Lang;
 use ptts::synth::{DeviceKind, Quant, SpeechOptions, Synth};
@@ -108,11 +113,12 @@ const MAX_TEMPERATURE: f32 = 1.2;
 pub struct Delivery {
     pub temperature: f32,
     pub shape: Shape,
+    pub pauses: Pauses,
 }
 
 impl Default for Delivery {
     fn default() -> Self {
-        Delivery { temperature: TEMPERATURE, shape: Shape::default() }
+        Delivery { temperature: TEMPERATURE, shape: Shape::default(), pauses: Pauses::from_params(&Value::Null) }
     }
 }
 
@@ -120,7 +126,7 @@ impl Delivery {
     /// From a `speak` request's params; anything missing stays as the model makes it.
     pub fn from_params(params: &Value) -> Delivery {
         let temperature = params.get("temperature").and_then(Value::as_f64).filter(|t| t.is_finite()).map_or(TEMPERATURE, |t| (t as f32).clamp(0.0, MAX_TEMPERATURE));
-        Delivery { temperature, shape: Shape::from_params(params) }
+        Delivery { temperature, shape: Shape::from_params(params), pauses: Pauses::from_params(params) }
     }
 }
 
@@ -131,14 +137,17 @@ pub fn generate(synth: &Synth, text: &str, voice: &str, delivery: &Delivery, mut
     let options = SpeechOptions::default().voice(voice).temperature(delivery.temperature);
     let stream = synth.stream_with(text, &options).map_err(|e| format!("the voice could not start: {e}"))?;
     let mut shaper = Shaper::new(delivery.shape, synth.sample_rate());
+    // The pacer listens to the voice as made, so a low volume is not taken for silence.
+    let mut pacer = Pacer::new(delivery.pauses, synth.sample_rate());
     for piece in stream {
         let pcm = piece.map_err(|e| format!("the voice stopped partway: {e}"))?;
-        let shaped = shaper.push(&pcm);
+        let shaped = shaper.push(&pacer.push(&pcm));
         if !shaped.is_empty() && !send(shaped) {
             return Ok(false);
         }
     }
-    let rest = shaper.finish();
+    let mut rest = shaper.push(&pacer.finish());
+    rest.extend(shaper.finish());
     Ok(rest.is_empty() || send(rest))
 }
 
@@ -326,7 +335,7 @@ mod tests {
         assert_eq!(Delivery::from_params(&json!({ "text": "hi", "voice": "hadley" })), Delivery::default());
         assert_eq!(Delivery::default().temperature, TEMPERATURE);
         let asked = Delivery::from_params(&json!({ "temperature": 0.7, "pitch": -2, "range": 1.8, "dynamics": 1.4, "gain": 0.5, "center": 126 }));
-        assert_eq!(asked, Delivery { temperature: 0.7, shape: Shape { pitch: -2.0, range: 1.8, dynamics: 1.4, gain: 0.5, center: Some(126.0) } });
+        assert_eq!(asked, Delivery { temperature: 0.7, shape: Shape { pitch: -2.0, range: 1.8, dynamics: 1.4, gain: 0.5, center: Some(126.0) }, ..Delivery::default() });
         // Out of range or not a number: kept in range, or left as made.
         assert_eq!(Delivery::from_params(&json!({ "temperature": 9 })).temperature, MAX_TEMPERATURE);
         assert_eq!(Delivery::from_params(&json!({ "temperature": -1 })).temperature, 0.0);

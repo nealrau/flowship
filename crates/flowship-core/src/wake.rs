@@ -423,11 +423,114 @@ pub fn find_wake(transcript: &str, wake_word: &str) -> Option<Wake> {
     None
 }
 
+/// The live words of a dictation under way hold the wake word and a request
+/// for Flow (the same careful rules as `find_wake`, so talking about the wake
+/// word never switches): the session switches to Agent mode while the person
+/// is still talking. Checked on each new live pass.
+pub fn heard_live(partial: &str, wake_word: &str) -> bool {
+    find_wake(partial, wake_word).is_some()
+}
+
+/// The final words of a dictation that switched to Agent mode on the wake
+/// word: what to type (`before`) and what Flow gets (`request`). The final
+/// pass reads the whole recording again and may write the words a little
+/// differently from the live pass, so: the careful rules decide when they
+/// find the wake word; else the wake word wherever it is splits the words;
+/// and with no wake word left in the final words at all, everything said is
+/// the request, because the person saw Agent mode start. The wake word itself
+/// is never typed.
+pub fn after_switch(transcript: &str, wake_word: &str) -> Wake {
+    if let Some(wake) = find_wake(transcript, wake_word) {
+        return wake;
+    }
+    if let Some((start, end)) = wake_anywhere(transcript, wake_word) {
+        let (request, mode) = take_mode(&transcript[end..]);
+        let request = capitalize(request.trim_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':' | '-' | '!' | '?')).trim());
+        if !request.is_empty() {
+            let before = transcript[..start].trim_end().trim_end_matches([',', ';', ':', '-']).trim_end().to_string();
+            let code = wants_code(&request);
+            return Wake { before, request, mode, code };
+        }
+    }
+    let (request, mode) = take_mode(transcript);
+    let request = capitalize(request.trim_end_matches(['.', '!']).trim());
+    let code = wants_code(&request);
+    Wake { before: String::new(), request, mode, code }
+}
+
+/// The first place the wake word is said, with no rule about what follows:
+/// byte range of the wake word in `transcript`.
+fn wake_anywhere(transcript: &str, wake_word: &str) -> Option<(usize, usize)> {
+    let wake: Vec<String> = spans(wake_word).into_iter().map(|s| s.core).collect();
+    if wake.is_empty() {
+        return None;
+    }
+    let joined: String = wake.concat();
+    let words = spans(transcript);
+    (0..words.len()).find_map(|i| {
+        if i + wake.len() <= words.len() && (0..wake.len()).all(|k| same_word(&words[i + k].core, &wake[k])) {
+            Some((words[i].start, words[i + wake.len() - 1].end))
+        } else if wake.len() > 1 && same_word(&words[i].core, &joined) {
+            Some((words[i].start, words[i].end))
+        } else {
+            None
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const HEY_FLOW: &str = "Hey Flow";
+
+    /// Live passes of one dictation, as the open model writes them while the person talks.
+    fn first_switch(passes: &[&str]) -> Option<usize> {
+        passes.iter().position(|p| heard_live(p, HEY_FLOW))
+    }
+
+    #[test]
+    fn live_words_switch_to_agent_mode_once_the_request_starts() {
+        let passes = [
+            "Send the notes",
+            "Send the notes to Marcus.",
+            "Send the notes to Marcus. Hey",
+            "Send the notes to Marcus. Hey Flow,",
+            "Send the notes to Marcus. Hey Flow, open",
+            "Send the notes to Marcus. Hey Flow, open Safari",
+            "Send the notes to Marcus. Hey Flow, open Safari and check the weather.",
+        ];
+        // Not on the wake word alone: on the first live pass with a request after it.
+        assert_eq!(first_switch(&passes), Some(5));
+        // The final words: the dictation before it is typed, the wake word is not, the rest is Flow's.
+        let wake = after_switch("Send the notes to Marcus. Hey Flow, open Safari and check the weather.", HEY_FLOW);
+        assert_eq!(wake.before, "Send the notes to Marcus.");
+        assert_eq!(wake.request, "Open Safari and check the weather");
+        assert!(!wake.before.to_lowercase().contains("flow") && !wake.request.to_lowercase().contains("hey flow"));
+    }
+
+    #[test]
+    fn live_words_about_the_wake_word_never_switch() {
+        let passes = ["I said hey Flow", "I said hey Flow and nothing happened", "I said hey Flow and nothing happened, which is odd."];
+        assert_eq!(first_switch(&passes), None);
+        assert_eq!(first_switch(&["Hey Flow is the name of the feature"]), None);
+        assert_eq!(first_switch(&["Hey Ashlee, the deck is ready."]), None);
+    }
+
+    #[test]
+    fn after_a_switch_the_final_words_still_route_to_flow() {
+        // The final pass wrote the request so the careful rules no longer take it: the wake word still splits it.
+        let wake = after_switch("Thanks for the notes. Hey Flow the weather in Paris tomorrow", HEY_FLOW);
+        assert_eq!((wake.before.as_str(), wake.request.as_str()), ("Thanks for the notes.", "The weather in Paris tomorrow"));
+        // The final pass lost the wake word: everything said is the request (Agent mode was shown).
+        let wake = after_switch("open Safari and check the weather", HEY_FLOW);
+        assert_eq!((wake.before.as_str(), wake.request.as_str()), ("", "Open Safari and check the weather"));
+        // A mode said with it is taken, as with the careful rules.
+        let wake = after_switch("Hey Flow in ghost mode reply to Ashlee", HEY_FLOW);
+        assert_eq!((wake.request.as_str(), wake.mode), ("Reply to Ashlee", Some(SaidMode::Ghost)));
+        // Run together as one word.
+        assert_eq!(after_switch("Heyflow, open Safari.", HEY_FLOW).request, "Open Safari");
+    }
 
     #[test]
     fn the_users_example() {

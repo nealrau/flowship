@@ -62,7 +62,7 @@ pub(crate) mod util;
 
 pub(super) use context::{capture_context, frontmost_app, read_focused_text};
 pub(crate) use context::{front_window_frame, own_full_name};
-pub(super) use insert::{copy_to_clipboard, insert_text, insert_text_only, replace_selection};
+pub(super) use insert::{copy_to_clipboard, insert_text, insert_text_only, replace_selection, take_out_text};
 pub(super) use keys::{refresh_key_layout, set_bound_keys, set_capture_escape, set_trigger, start_key_listener};
 pub(crate) use overlay::to_overlay_space;
 pub(super) use overlay::{bubble_position, hide_overlay, make_overlay, pointer_location, set_overlay_interactive, show_overlay};
