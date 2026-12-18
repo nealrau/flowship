@@ -17,6 +17,7 @@ import { useDeviceMotion } from '@/lib/use-device';
 
 // The marketing site is only part of the local preview (pnpm dev). Production
 // builds of the native app drop this import entirely.
+const ModelsPreview = import.meta.env.DEV ? lazy(() => import('@/routes/models-preview').then((m) => ({ default: m.ModelsPreview }))) : null;
 const SiteApp = import.meta.env.DEV ? lazy(() => import('@site/App').then((m) => ({ default: m.App }))) : null;
 
 /*
@@ -39,6 +40,8 @@ export function App() {
   if (route.startsWith('/fade-preview')) return <FadePreview />;
   // Every one of Flow's action animations side by side (browser preview).
   if (route.startsWith('/flow-preview')) return <FlowPreview />;
+  // Every lesson model, light and dark (browser preview).
+  if (ModelsPreview && route.startsWith('/models-preview')) return <Suspense fallback={null}><ModelsPreview /></Suspense>;
   if (route.startsWith('/notch')) return <NotchRoute />;
 
   let page;
