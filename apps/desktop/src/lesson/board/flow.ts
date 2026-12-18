@@ -83,6 +83,11 @@ export class Flow {
     this.extras.push(b);
   }
 
+  /** What was drawn beside a piece went with it. */
+  forget(gone: readonly Box[]): void {
+    this.extras = this.extras.filter((e) => !gone.includes(e));
+  }
+
   /** A piece was erased: when it stood alone at the end of the board, the next one takes its place. */
   free(b: Box): void {
     const row = this.row;

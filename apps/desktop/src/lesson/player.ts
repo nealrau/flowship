@@ -312,6 +312,8 @@ export class Player {
   /** Could not reach Flow after all. */
   fail(problem: string): void {
     this.drop(false);
+    // Lines still on their way belong to what failed.
+    this.floor = this.turn + 1;
     this.idle(false);
     this.set({ state: 'failed', problem, caption: '', partial: false });
   }

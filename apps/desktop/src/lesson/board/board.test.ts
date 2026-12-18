@@ -135,6 +135,9 @@ describe('places on the board', () => {
     const f = new Flow(900);
     f.add(300, 50, undefined);
     const b = f.add(300, 50, undefined);
+    const note = box(320, b.y, 80, 90);
+    f.keep(note);
+    f.forget([note]);
     f.free(b);
     expect(f.add(300, 50, undefined).y).toBe(b.y);
   });

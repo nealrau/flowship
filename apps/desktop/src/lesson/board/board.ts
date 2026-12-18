@@ -40,7 +40,7 @@ export interface BoardHost {
 type MarkOp = Extract<LessonOp, { op: 'mark' }>;
 type ConnectOp = Extract<LessonOp, { op: 'connect' }>;
 
-type Entry = { piece: Piece } | { mark: MarkOp | ConnectOp; seed: string; about: string[]; els: SVGElement[]; followed: Followed | null };
+type Entry = { piece: Piece } | { mark: MarkOp | ConnectOp; seed: string; about: string[]; els: SVGElement[]; kept: Box[]; followed: Followed | null };
 
 /** A mark on a part of a 3D model, which moves as the model turns. */
 interface Followed {
@@ -464,16 +464,17 @@ export class Board implements Stage {
       onModel && target.part
         ? { model, part: target.part, from: centre(target.box), group: groups.marks, mark: union([target.box, ...(made.items.length ? [pad(target.box, 7)] : [])]), leader: made.note ? { el: groups.leader, note: made.note.box } : null }
         : null;
-    const entry: Entry = { mark: op, seed, about: [target.piece, ...(op.op === 'connect' ? [look(op.to)!.piece] : [])], els: Object.values(groups), followed };
+    const entry: Entry = { mark: op, seed, about: [target.piece, ...(op.op === 'connect' ? [look(op.to)!.piece] : [])], els: Object.values(groups), kept: [], followed };
     this.entries.push(entry);
     if (made.note) {
       this.room.solid(made.note.box);
-      this.flow.keep(made.note.box);
-      this.grow();
+      entry.kept.push(made.note.box);
     }
     for (const i of made.items) if (i.kind === 'ink') this.room.ink(i.line);
     // A ring may reach out of its piece; what comes next starts below it.
-    if (op.op === 'mark') this.flow.keep(union([target.box, ...made.items.flatMap((i) => (i.kind === 'ink' ? [bounds(i.line)] : []))]));
+    if (op.op === 'mark') entry.kept.push(union([target.box, ...made.items.flatMap((i) => (i.kind === 'ink' ? [bounds(i.line)] : []))]));
+    entry.kept.forEach((b) => this.flow.keep(b));
+    this.grow();
     if (watch) this.camera.watch(this.focus(made.box), this.top());
 
     const still = this.host.still();
@@ -535,7 +536,8 @@ export class Board implements Stage {
       for (const e of gone) if ('mark' in e) e.els.forEach((el) => el.remove());
       this.entries = this.entries.filter((e) => !gone.includes(e) && !('piece' in e && e.piece === piece));
       if (this.byId.get(piece.id) === piece) this.byId.delete(piece.id);
-      this.flow.free(target.box);
+      for (const e of gone) if ('mark' in e) this.flow.forget(e.kept);
+      this.flow.free(piece.box);
     };
     const area = pad(target.box, 2);
     const line = scribble(area, 34, random(7), 0.2);
