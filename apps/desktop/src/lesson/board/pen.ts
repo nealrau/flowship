@@ -25,8 +25,8 @@ export type Item =
       opacity?: number;
       dash?: string;
       tool?: Tool;
-      /** An SVG clip path's id: a wash stays inside its shape. */
-      clip?: string;
+      /** The outline it stays inside: a wash in its shape. */
+      within?: Line;
       /** How much faster than writing: 1 is handwriting. */
       speed?: number;
       /** Drawn under what is there already. */
@@ -125,6 +125,7 @@ export class Track implements Action {
   private liveD = '';
   private groups = new Map<string, { el: SVGPathElement; d: string }>();
   private runs = new Map<Item, { el: SVGTextElement; clip: SVGRectElement }>();
+  private clipped = new Set<Line>();
   private done = false;
 
   constructor(
@@ -257,9 +258,10 @@ export class Track implements Action {
     this.drawn = 0;
     this.liveD = '';
     // Only strokes that look alike can share a path.
-    const key = `${item.group ?? ''}|${item.color}|${item.width}|${item.opacity ?? 1}|${item.clip ?? ''}|${item.dash ?? ''}`;
+    const key = `${item.group ?? ''}|${item.color}|${item.width}|${item.opacity ?? 1}|${item.within ? clipFor(item.within) : ''}|${item.dash ?? ''}`;
     let g = this.groups.get(key);
     if (!g) {
+      this.clip(item);
       const el = inkPath(item);
       if (item.group) el.dataset.group = item.group;
       if (item.under) this.layer.prepend(el);
@@ -271,8 +273,18 @@ export class Track implements Action {
     g.el.setAttribute('d', g.d);
   }
 
+  /** The clip path a wash needs, put on the layer once. */
+  private clip(item: Extract<Item, { kind: 'ink' }>): void {
+    if (!item.within || this.clipped.has(item.within)) return;
+    this.clipped.add(item.within);
+    const el = svg('clipPath', { id: clipFor(item.within) });
+    el.append(svg('path', { d: `${pathOf(item.within)}Z` }));
+    this.layer.append(el);
+  }
+
   private liveOf(item: Extract<Item, { kind: 'ink' }>): SVGPathElement {
     if (!this.live) {
+      this.clip(item);
       this.live = inkPath(item);
       if (item.under) this.layer.prepend(this.live);
       else this.layer.append(this.live);
@@ -303,8 +315,16 @@ export class Track implements Action {
 }
 
 let clips = 0;
-/** An id for a clip path, unique on the page. */
-export const clipId = (): string => `lesson-clip-${++clips}`;
+const clipIds = new WeakMap<Line, string>();
+/** The clip path's id for an outline, the same one each time. */
+function clipFor(outline: Line): string {
+  let id = clipIds.get(outline);
+  if (!id) {
+    id = `lesson-clip-${++clips}`;
+    clipIds.set(outline, id);
+  }
+  return id;
+}
 
 const toolOf = (item: Item): Tool => (item.kind === 'run' ? 'pencil' : (item.tool ?? 'pencil'));
 
@@ -327,7 +347,7 @@ function inkPath(item: Extract<Item, { kind: 'ink' }>): SVGPathElement {
   // A token, so ink follows the theme without drawing again.
   el.style.stroke = item.color;
   if (item.opacity !== undefined && item.opacity < 1) el.style.opacity = String(item.opacity);
-  if (item.clip) el.setAttribute('clip-path', `url(#${item.clip})`);
+  if (item.within) el.setAttribute('clip-path', `url(#${clipFor(item.within)})`);
   if (item.dash) el.setAttribute('stroke-dasharray', item.dash);
   return el;
 }
@@ -339,23 +359,4 @@ export function writeItems(text: HandText, color: string, width: number, dx = 0,
       ? { kind: 'run', run: { ...i, x: i.x + dx, y: i.y + dy }, color, group: `${group}${i.word}` }
       : { kind: 'ink', line: i.line.map((v, k) => (k % 2 ? v + dy : v + dx)), color, width, group: `${group}${i.word}`, speed },
   );
-}
-
-/** Several actions as one, each after the last. */
-export function inOrder(actions: readonly Action[]): Action {
-  const starts: number[] = [];
-  let ms = 0;
-  for (const a of actions) {
-    starts.push(ms);
-    ms += a.ms;
-  }
-  return {
-    ms,
-    seek(t) {
-      actions.forEach((a, i) => {
-        if (t >= starts[i]!) a.seek(Math.min(a.ms, t - starts[i]!));
-      });
-    },
-    finish: () => actions.forEach((a) => a.finish()),
-  };
 }

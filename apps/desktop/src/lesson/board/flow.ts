@@ -81,6 +81,14 @@ export class Flow {
     this.extras.push(b);
   }
 
+  /** A piece was erased: when it stood alone at the end of the board, the next one takes its place. */
+  free(b: Box): void {
+    const row = this.row;
+    if (!row || row.columns.length !== 1 || row.columns[0]!.length !== 1 || row.columns[0]![0]!.y !== b.y) return;
+    this.row = null;
+    this.top = Math.max(0, b.y - ROW_GAP);
+  }
+
   private clear(b: Box): boolean {
     return !this.extras.some((e) => overlaps(pad(e, 6), b));
   }

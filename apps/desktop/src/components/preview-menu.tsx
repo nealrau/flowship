@@ -10,6 +10,7 @@ const ROUTES: { path: string; label: string; note: string }[] = [
   { path: '/', label: 'Site', note: 'Marketing site' },
   { path: '/app', label: 'App', note: 'Main window with a simulated microphone' },
   { path: '/onboarding', label: 'Onboarding', note: 'First launch' },
+  { path: '/lesson', label: 'Lesson', note: 'Flow teaching on its board' },
   { path: '/gallery', label: 'Gallery', note: 'Every component in every state' },
 ];
 

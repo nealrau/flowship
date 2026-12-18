@@ -20,6 +20,7 @@ import { converseMock } from './areas/converse';
 import { deviceDefaults, deviceMock } from './areas/device';
 import { ghostDefaults, ghostMock } from './areas/ghost';
 import { hearDefaults } from './areas/hear';
+import { lessonMock } from './areas/lesson';
 import { planDefaults, planMock } from './areas/plan';
 import { privacyDefaults, privacyMock } from './areas/privacy';
 import { providerDefaults, providerMock } from './areas/providers';
@@ -1111,4 +1112,5 @@ export const mockBridge: Bridge = {
   browser: browserMock(emit),
   abilities: abilityMock(emit),
   ask: askMock(emit),
+  lesson: lessonMock(),
 };

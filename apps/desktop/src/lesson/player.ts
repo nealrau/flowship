@@ -265,7 +265,7 @@ export class Player {
     this.floor = this.turn + 1;
     this.turnEnded = false;
     this.turnError = null;
-    if (this.paused) {
+    if (this.paused || this.view.halted) {
       this.paused = false;
       this.stage.resume();
     }
@@ -315,6 +315,7 @@ export class Player {
 
   /** Everything stops where it is, before this returns. */
   halt(reason: NonNullable<PlayerView['halted']>): void {
+    if (this.view.halted) return;
     this.drop(true);
     this.idling = false;
     this.paused = false;

@@ -12,6 +12,7 @@ import { buddyTauri } from './areas/buddies';
 import { converseTauri } from './areas/converse';
 import { deviceTauri } from './areas/device';
 import { ghostTauri } from './areas/ghost';
+import { lessonTauri } from './areas/lesson';
 import { planTauri } from './areas/plan';
 import { privacyTauri } from './areas/privacy';
 import { providerTauri } from './areas/providers';
@@ -154,4 +155,5 @@ export const tauriBridge: Bridge = {
   browser: browserTauri,
   abilities: abilityTauri,
   ask: askTauri,
+  lesson: lessonTauri,
 };
