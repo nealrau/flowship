@@ -1,9 +1,10 @@
 //! Flow's on-device language model (D80): the tasks, independent of the
 //! runtime that runs the model, so they can be tested without one.
 //!
-//! FlowShip asks four things of a language model, each with the same
+//! FlowShip asks five things of a language model. The first four have the same
 //! parameters and results the Swift engine used for Apple's model (see
-//! docs/engine-protocol.md), so the rest of the app did not change:
+//! docs/engine-protocol.md), so the rest of the app did not change; the last
+//! is Obvious mode's short writing (`write`):
 //!
 //! | Method | Params | Result |
 //! |---|---|---|
@@ -11,6 +12,7 @@
 //! | `llm.edit` | `instruction`, `selection`, `appName?` | `{text}` |
 //! | `llm.plan` | `request`, `tools[]`, `context{}`, `maxSteps?` | `{summary, reasoning, steps[]}` |
 //! | `llm.shapeTask` | `spoken` | `{goal, context, constraints[], doneWhen[]}` |
+//! | `llm.write` | `request`, `task?`, `place?`, `sender?`, `recipient?`, `language?`, `items?` | `{text}` |
 //!
 //! A [`Generator`] turns one system and one user message into text; plans and
 //! shaped tasks pass a JSON schema the runtime turns into a grammar, so their
@@ -19,6 +21,9 @@
 //! deterministic cleanup is used instead.
 
 use serde_json::{Map, Value, json};
+
+mod write;
+pub use write::{WRITE, clean_written, write_prompt};
 
 /// One generation: the instructions, the request, and how long it may be.
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +95,7 @@ pub fn too_long(method: &str) -> TaskError {
         "llm.polish" => "That dictation is too long for Flow's on-device model to clean up.",
         "llm.plan" => "That request is too long for Flow's on-device model. Say it in fewer words.",
         "llm.shapeTask" => "That task is too long for Flow's on-device model. Say it in fewer words.",
+        "llm.write" => "That is too long for Flow's on-device model to write from. Use fewer words.",
         _ => "That is too long for Flow's on-device model.",
     };
     TaskError::new("too_long", message)
@@ -180,6 +186,7 @@ pub fn run(generator: &mut dyn Generator, method: &str, params: &Value) -> Resul
         "llm.edit" => edit(generator, params),
         "llm.plan" => plan(generator, params),
         "llm.shapeTask" => shape_task(generator, params),
+        "llm.write" => write::write(generator, params),
         other => Err(TaskError::new("unknown_method", format!("Unknown method \"{other}\"."))),
     };
     // The runtime only knows a request was too long; each task says what to do about it.
@@ -871,6 +878,7 @@ mod tests {
             ("llm.polish", json!({ "text": "hello there" }), "too long"),
             ("llm.plan", json!({ "request": "open youtube", "tools": tools }), "fewer words"),
             ("llm.shapeTask", json!({ "spoken": "fix the test" }), "fewer words"),
+            ("llm.write", json!({ "request": "a warm greeting" }), "fewer words"),
         ];
         for (method, params, advice) in cases {
             let err = run(&mut Refuses, method, &params).unwrap_err();
