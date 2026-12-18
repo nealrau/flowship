@@ -677,6 +677,9 @@ struct Run {
     timing: Arc<Mutex<Timing>>,
     /// Questions asked of the person so far (a batch of actions stops after one).
     asked: u32,
+    /// The question being asked is about navigation only (selecting a sidebar item or a row, with
+    /// no other action): the interaction course answers yes to it in its native tasks.
+    course_nav: bool,
     /// The last action changed the screen a lot, or showed another window.
     big: bool,
     /// The window of the latest reading: where the live view looks and what pointer coordinates mean.
@@ -811,6 +814,11 @@ static COURSE_RUN: AtomicBool = AtomicBool::new(false);
 /// For `course_test`: the next tasks are course tasks.
 pub(crate) fn test_run_course(on: bool) {
     COURSE_RUN.store(on, Ordering::SeqCst);
+}
+
+/// The interaction course is running: it answers questions, and Flow hears no words from the room.
+pub(crate) fn course_running() -> bool {
+    COURSE_RUN.load(Ordering::SeqCst)
 }
 
 /// A test run of either kind: no personal details, no Buddies.
@@ -1100,7 +1108,14 @@ impl Run {
         // What the request said about submitting (always asks unless it said so), and what the person asked to be asked about.
         let work = goal::work_of(&self.work);
         let asked_for = work.style.asks_before(&format!("{title} {} {}", target.label, target.context));
-        permit_for(&action, &modes, work.consent, asked_for, |reason| async move { self.ask_queued(labelled, reason, Some(app), allow_all).await }).await
+        self.course_nav = target.kind == "press"
+            && target.action.is_empty()
+            && (target.in_sidebar || matches!(target.role.as_str(), "AXRow" | "AXOutlineRow" | "AXCell"))
+            && flowship_core::ui_risk::risk(&action) == flowship_core::agent::Risk::Read;
+        let asker = &mut *self;
+        let permit = permit_for(&action, &modes, work.consent, asked_for, |reason| async move { asker.ask_queued(labelled, reason, Some(app), allow_all).await }).await;
+        self.course_nav = false;
+        permit
     }
 
     /// Asks the user one question about an action and waits for the answer (or Stop, which answers no).
@@ -1152,7 +1167,8 @@ impl Run {
             .ok()
             .flatten();
             self.asked += 1;
-            return crate::course_test::answer(&title, app.as_deref(), window.as_deref()).unwrap_or(false);
+            let navigation = std::mem::take(&mut self.course_nav);
+            return crate::course_test::answer(&title, app.as_deref(), window.as_deref(), navigation).unwrap_or(false);
         }
         let request_id = format!("{}-ask-{}{}", self.plan_id, self.id_prefix(), self.steps);
         let queued = crate::approvals::task_request(&self.plan_id, self.origin, &request_id, &title, &card, app, allow_all);
@@ -2739,6 +2755,7 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         action: None,
         timing: timing.clone(),
         asked: 0,
+        course_nav: false,
         big: false,
         seen: None,
         live: super::live::Live::default(),
@@ -3334,6 +3351,7 @@ impl Run {
             action: None,
             timing: Arc::default(),
             asked: 0,
+            course_nav: false,
             big: false,
             seen: None,
             // Buddies share the screen; the live view is Flow's own.

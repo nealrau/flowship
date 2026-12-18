@@ -42,7 +42,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
 
 /// The line in Flow's rules (task.rs `system_prompt_for`).
-pub const PROMPT: &str = "Asking the person: use ask_person only for a choice that is truly theirs (which of several matching files, which account, a preference the request did not say), with 2 to 4 short options; decide everything else yourself, never ask what you can find out, never ask permission to act or to submit (Flow asks for those itself), and after a skip decide sensibly or stop if it truly needs them.";
+pub const PROMPT: &str = "Asking the person: use ask_person only for a choice that is truly theirs (which of several matching files, which account, a preference the request did not say), with 2 to 4 short options; decide everything else yourself, never ask what you can find out, never ask permission to act or to submit (Flow asks for those itself), never stop to ask whether to keep going (finish the task, or say plainly what you cannot do), and after a skip decide for yourself, or stop if it truly needs them.";
 
 /// The step line on the Agent screen and the notch while Flow waits.
 pub const STEP: &str = "Waiting for your answer";
@@ -229,6 +229,10 @@ pub async fn call(app: &AppHandle, plan_id: &str, input: &Value, stop: &AtomicBo
         Ok(q) => q,
         Err(e) => return (e, true),
     };
+    if crate::course_test::question(&question.question) {
+        // The interaction course answers for the person: a skip, so Flow decides for itself.
+        return (rules::reply_text(&question, &Reply::Skipped), false);
+    }
     let id = format!("ask-{}", SEQ.fetch_add(1, Ordering::SeqCst) + 1);
     let wait = Duration::from_secs(rules::WAIT_SECS);
     let card = AskCard {

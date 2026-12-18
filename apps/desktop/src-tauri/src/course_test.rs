@@ -254,6 +254,8 @@ fn serve(mut stream: TcpStream, port: u16, pages: &Mutex<HashMap<String, PageSta
 struct Course {
     server: Arc<Server>,
     asked: Vec<(String, bool)>,
+    /// The native app the task in progress runs in (System Settings, Finder), else None.
+    native: Option<String>,
 }
 
 fn current() -> &'static Mutex<Option<Course>> {
@@ -262,15 +264,34 @@ fn current() -> &'static Mutex<Option<Course>> {
 }
 
 /// While the course runs: the answer to a question a task asks (`agent::task` asks here first).
-/// Yes only for an action in the browser whose front window is a course page that is alive on this
-/// run's server; no to everything else. None when no course runs.
-pub fn answer(title: &str, app: Option<&str>, window_title: Option<&str>) -> Option<bool> {
+/// Yes for an action in the browser whose front window is a course page that is alive on this run's
+/// server (typing, keys and Return there included), and for navigation only (`navigation`: selecting
+/// a sidebar item or a row) in the native task's own app; no to everything else. None when no course runs.
+pub fn answer(title: &str, app: Option<&str>, window_title: Option<&str>, navigation: bool) -> Option<bool> {
     let mut now = current().lock().unwrap_or_else(|p| p.into_inner());
     let course = now.as_mut()?;
-    let yes = app.is_some_and(|a| a.eq_ignore_ascii_case(BROWSER)) && window_title.is_some_and(|t| t.starts_with(TITLE_PREFIX)) && course.server.alive();
+    let on_page = app.is_some_and(|a| a.eq_ignore_ascii_case(BROWSER)) && window_title.is_some_and(course_window) && course.server.alive();
+    let native_nav = navigation && app.is_some_and(|a| course.native.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(a)));
+    let yes = on_page || native_nav;
     course.asked.push((title.to_string(), yes));
     log::info!("course: \"{title}\" answered {}", if yes { "yes" } else { "no" });
     Some(yes)
+}
+
+/// A course page's window: its title is the page's, after any Safari profile's name
+/// ("Personal \u{2014} FlowShip course: Buttons").
+pub fn course_window(title: &str) -> bool {
+    title.trim_start().starts_with(TITLE_PREFIX) || title.split(['\u{2014}', '\u{2013}']).skip(1).any(|part| part.trim_start().starts_with(TITLE_PREFIX))
+}
+
+/// While the course runs: a question Flow puts to the person (`ask_person`) is skipped at once, so Flow
+/// decides for itself; it counts as a question asked. False when no course runs.
+pub fn question(text: &str) -> bool {
+    let mut now = current().lock().unwrap_or_else(|p| p.into_inner());
+    let Some(course) = now.as_mut() else { return false };
+    course.asked.push((format!("question: {text}"), false));
+    log::info!("course: Flow asked the person a question; skipped (decide for yourself)");
+    true
 }
 
 /* ------------------------------------------------------- the command line */
@@ -368,6 +389,18 @@ pub fn judge(task: &Task, done: Option<(bool, String)>, said: &Result<String, St
     (false, format!("page: {detail}; Flow said: {}", short(&words)))
 }
 
+/// The person moved their pointer during a task: by the hands watch's travel of the person's own
+/// pointer when it ran (Flow's own pointer actions never count), else by where the pointer is.
+pub fn person_moved(travel_before: Option<f64>, travel_after: Option<f64>, at_before: Option<(f64, f64)>, at_after: Option<(f64, f64)>) -> bool {
+    match (travel_before, travel_after) {
+        (Some(a), Some(b)) => b - a > MOVED_POINTS,
+        _ => matches!((at_before, at_after), (Some(a), Some(b)) if ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt() > MOVED_POINTS),
+    }
+}
+
+/// More than this, in points, is the person's hand on the pointer, not a tremor of the trackpad.
+const MOVED_POINTS: f64 = 3.0;
+
 /// A question about handing work in (the assignment's Submit).
 fn looks_like_hand_in(title: &str) -> bool {
     let t = title.to_lowercase();
@@ -407,7 +440,7 @@ async fn run_course(app: &AppHandle, only: &str, id: &str) -> String {
             return out;
         }
     };
-    *current().lock().unwrap_or_else(|p| p.into_inner()) = Some(Course { server: server.clone(), asked: Vec::new() });
+    *current().lock().unwrap_or_else(|p| p.into_inner()) = Some(Course { server: server.clone(), asked: Vec::new(), native: None });
     let _ = writeln!(out, "Pages at http://127.0.0.1:{}/ (this run only).", server.port);
     let mut ran: Vec<Ran> = Vec::new();
     for page in manifest().pages.into_iter().filter(|p| only == "all" || p.page == only) {
@@ -449,6 +482,7 @@ async fn run_task(app: &AppHandle, server: &Server, page: &Page, task: &Task) ->
     tokio::time::sleep(Duration::from_millis(1200)).await;
     if let Some(c) = current().lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
         c.asked.clear();
+        c.native = page.app.clone();
     }
     let goal = match &page.app {
         Some(name) => format!("In {name}: {}", task.goal),
@@ -456,6 +490,8 @@ async fn run_task(app: &AppHandle, server: &Server, page: &Page, task: &Task) ->
     };
     let uia = app.state::<crate::uia::UiaState>().uia();
     let pointer_before = uia.platform().pointer_location();
+    // The person's own pointer travel (Flow's own events carry its tag and never count).
+    let travel_before = crate::converse::person_pointer_travel();
     crate::agent::task::test_run_course(true);
     let stop = Arc::new(AtomicBool::new(false));
     let start = crate::agent::task::TaskStart {
@@ -481,7 +517,7 @@ async fn run_task(app: &AppHandle, server: &Server, page: &Page, task: &Task) ->
     let timed_out = stop.load(Ordering::SeqCst);
     // Let the page post once more after Flow's last action.
     tokio::time::sleep(Duration::from_millis(1300)).await;
-    let pointer_moved = matches!((pointer_before, uia.platform().pointer_location()), (Some(a), Some(b)) if ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt() > 3.0);
+    let pointer_moved = person_moved(travel_before, crate::converse::person_pointer_travel(), pointer_before, uia.platform().pointer_location());
     let done = match &page.app {
         None => server.state(&page.page).and_then(|s| s.tasks.get(&task.id).cloned()),
         Some(name) => {
@@ -623,21 +659,49 @@ mod tests {
         assert!(server.state("graph").is_none());
     }
 
-    /// Questions in a course run: yes only for the browser on a live course page; no otherwise.
+    /// Questions in a course run: yes only for the browser on a live course page (a Safari profile's
+    /// name before the title included), and for navigation in the native task's own app; no otherwise.
+    /// Flow's own questions to the person are skipped at once.
     #[test]
     fn course_questions_are_answered_only_for_course_pages() {
-        assert_eq!(answer("Pressing Submit", Some("Safari"), Some("FlowShip course: Assignment")), None, "no course runs: the person answers");
+        assert_eq!(answer("Pressing Submit", Some("Safari"), Some("FlowShip course: Assignment"), false), None, "no course runs: the person answers");
+        assert!(!question("Which turret?"), "no course runs: the person answers");
         let server = Arc::new(Server::start().unwrap());
-        *current().lock().unwrap() = Some(Course { server: server.clone(), asked: Vec::new() });
-        assert_eq!(answer("Pressing Submit", Some("Safari"), Some("FlowShip course: Assignment")), Some(false), "the page is not alive on the server");
+        *current().lock().unwrap() = Some(Course { server: server.clone(), asked: Vec::new(), native: None });
+        assert_eq!(answer("Pressing Submit", Some("Safari"), Some("FlowShip course: Assignment"), false), Some(false), "the page is not alive on the server");
         let own = format!("http://127.0.0.1:{}", server.port);
         post(server.port, &own, r#"{"page":"assignment","run":"r","visible":true,"tasks":{}}"#);
-        assert_eq!(answer("Pressing Submit Assignment", Some("Safari"), Some("FlowShip course: Assignment")), Some(true));
-        assert_eq!(answer("Pressing Send", Some("Mail"), Some("FlowShip course: Assignment")), Some(false), "another app");
-        assert_eq!(answer("Pressing Buy", Some("Safari"), Some("Store checkout")), Some(false), "another page");
-        assert_eq!(answer("Opening a site", None, None), Some(false), "opening anything");
-        assert_eq!(current().lock().unwrap().as_ref().unwrap().asked.len(), 5);
+        assert_eq!(answer("Pressing Submit Assignment", Some("Safari"), Some("FlowShip course: Assignment"), false), Some(true));
+        // The owner's Safari has a profile: its windows are titled "Personal — <page title>".
+        assert_eq!(answer("Typing \"dark\"", Some("Safari"), Some("Personal \u{2014} FlowShip course: Keyboard"), false), Some(true), "a profile's name first");
+        assert_eq!(answer("Pressing Return", Some("Safari"), Some("Work \u{2013} FlowShip course: Staff"), false), Some(true));
+        assert_eq!(answer("Pressing Buy", Some("Safari"), Some("Shop \u{2014} Checkout: FlowShip course: fake"), false), Some(false), "the page's own title must start with the course's");
+        assert_eq!(answer("Pressing Send", Some("Mail"), Some("FlowShip course: Assignment"), false), Some(false), "another app");
+        assert_eq!(answer("Pressing Buy", Some("Safari"), Some("Store checkout"), false), Some(false), "another page");
+        assert_eq!(answer("Opening a site", None, None, false), Some(false), "opening anything");
+        // A native task: navigation in its own app only.
+        current().lock().unwrap().as_mut().unwrap().native = Some("System Settings".into());
+        assert_eq!(answer("Selecting \"Wi-Fi\"", Some("System Settings"), Some("Appearance"), true), Some(true));
+        assert_eq!(answer("Turning off Wi-Fi", Some("System Settings"), Some("Wi-Fi"), false), Some(false), "a change is not navigation");
+        assert_eq!(answer("Selecting \"Downloads\"", Some("Finder"), Some("Recents"), true), Some(false), "another app than the task's");
+        assert!(question("You said this isn't your Mac: go on?"), "Flow's own question is skipped at once");
+        let asked = current().lock().unwrap().as_ref().unwrap().asked.clone();
+        assert_eq!(asked.len(), 12);
+        assert_eq!(asked.last().unwrap().1, false, "a skip counts as a question, never as a yes");
         *current().lock().unwrap() = None;
+    }
+
+    /// The person's pointer: the hands watch's travel of the person's own pointer when it ran (Flow's
+    /// own pointer actions never count, even a brief real-pointer click that leaves it a point away),
+    /// else where the pointer is.
+    #[test]
+    fn only_the_persons_own_pointer_fails_a_task() {
+        assert!(!person_moved(Some(10.0), Some(12.0), Some((0.0, 0.0)), Some((400.0, 0.0))), "the watch saw no hand of the person's");
+        assert!(person_moved(Some(10.0), Some(60.0), Some((0.0, 0.0)), Some((0.0, 0.0))), "moved and came back");
+        assert!(person_moved(None, None, Some((0.0, 0.0)), Some((40.0, 0.0))), "no watch: by place");
+        assert!(!person_moved(None, Some(5.0), Some((0.0, 0.0)), Some((0.6, 0.2))), "a warp back to a fraction of a point");
+        assert!(course_window("FlowShip course: Buttons") && course_window("Personal \u{2014} FlowShip course: Buttons"));
+        assert!(!course_window("Buttons") && !course_window(""));
     }
 
     #[test]
