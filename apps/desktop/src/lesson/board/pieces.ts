@@ -133,7 +133,7 @@ export class DrawnPiece extends Piece {
   }
 
   override get ink(): Box {
-    const lines = this.built!.items.flatMap((i) => (i.kind === 'ink' && !i.group?.startsWith('resonance') ? [bounds(i.line)] : []));
+    const lines = this.built!.items.flatMap((i) => (i.kind === 'ink' ? [bounds(i.line)] : []));
     const all = [...lines, ...this.built!.texts.flatMap((t) => t.text.words.map((w) => shift(w.box, t.x, t.y)))];
     return all.length ? shift(union(all), this.box.x, this.box.y) : this.box;
   }

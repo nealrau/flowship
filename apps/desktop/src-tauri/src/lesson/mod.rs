@@ -366,7 +366,7 @@ fn turn(app: &AppHandle, request: Option<String>, played: Option<usize>) {
     };
     WRITING.store(true, Ordering::SeqCst);
     PLAYING.store(true, Ordering::SeqCst);
-    crate::voice::stop(app);
+    // The page quiets the voice when the learner breaks in, and lets "Not quite" be finished after a wrong answer.
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let result = match unless_stopped(&cancel, teach(&app, generation, &teacher, &topic, message, unfinished)).await {
