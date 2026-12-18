@@ -276,6 +276,7 @@ pub fn stop_agent_and_speech() {
     // The request the wake word listener heard, in its pause, being planned, or running (idea 1): first, and always.
     crate::wake::cancel_heard();
     let Some(app) = APP.get() else { return };
+    crate::lesson::halt(app, crate::lesson::Halt::Stop);
     log::info!("escape: stopping the Agent run, actions through Flow, and speech");
     if let Some(agent) = app.try_state::<crate::agent::AgentState>() {
         agent.stop_active();

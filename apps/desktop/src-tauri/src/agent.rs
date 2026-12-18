@@ -24,7 +24,6 @@
 mod actionlog;
 pub mod ask;
 pub mod buddies;
-pub mod draw;
 mod files;
 pub mod hear;
 mod live;
@@ -32,6 +31,7 @@ mod music;
 pub mod obvious;
 mod overlay;
 mod plan;
+mod quick;
 mod runtime;
 mod screen;
 mod settle;
@@ -40,6 +40,7 @@ mod tools;
 mod types;
 pub mod visual;
 pub mod web;
+mod write;
 
 use crate::db::{Db, new_id, now_iso};
 use crate::settings::SettingsStore;
@@ -105,6 +106,7 @@ impl AgentState {
             say: Arc::new(move |plan_id: &str, reply: &str| crate::voice::say_reply(&say_app, plan_id, reply)),
             front_wait: FRONT_WAIT,
             task: Some(task_hook(app.clone())),
+            write: Some(write::hook(app.clone())),
             present: Arc::new(crate::platform::user_present),
         };
         let folders = settings.clone();
@@ -172,6 +174,16 @@ impl AgentState {
 
     pub fn log_entries(&self) -> Vec<ActionLogEntry> {
         self.runtime.log_entries()
+    }
+
+    /// Only the stop flags of what `stop_active` stops, at once (`crate::emergency`).
+    pub fn flag_active(&self) {
+        self.runtime.flag(&going_ids());
+    }
+
+    /// Everything Flow shows on the overlay goes: the ring, its cursor, the banner (`crate::emergency`).
+    pub fn take_down(&self) {
+        self.overlay.take_down();
     }
 
     /// Stops the run on screen, if there is one, and every other run that is
@@ -449,12 +461,28 @@ pub async fn agent_plan(app: AppHandle, request: String) -> Result<AgentPlan, St
     plan_request(&app, request, None, Origin::Person).await
 }
 
+/// What a request is a lesson about: "teach me ..." opens one, and while the lesson window has the keyboard
+/// anything else the person says to Flow is a question about it. Never for a request the listener heard: that one
+/// may not bring a window forward (L13).
+fn lesson_topic(app: &AppHandle, request: &str, origin: Origin) -> Option<String> {
+    if origin.heard() {
+        return None;
+    }
+    flowship_core::lesson::topic(request).or_else(|| crate::lesson::in_front(app).then(String::new))
+}
+
 /// Plans a request, from the Ask box or from the wake word (D85). `context`
 /// goes to a screen task with the request (what the user had just dictated,
 /// for "send this email"), never into the plan the user sees. `origin` says
 /// where the request came from; the plan keeps it, and with it the limits of
 /// a request the always-on listener heard (L13).
 pub async fn plan_request(app: &AppHandle, request: String, context: Option<String>, origin: Origin) -> Result<AgentPlan, String> {
+    crate::restricted::check()?;
+    // The emergency stop drops the planning where it is, its connection included.
+    crate::emergency::unless_stopped(crate::emergency::Kind::Work, make_plan(app, request, context, origin)).await.unwrap_or_else(|| Err("Stopped.".into()))
+}
+
+async fn make_plan(app: &AppHandle, request: String, context: Option<String>, origin: Origin) -> Result<AgentPlan, String> {
     let state = app.state::<AppState>();
     let agent = app.state::<AgentState>();
     let request = request.trim().to_string();
@@ -465,6 +493,21 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
         return Err("That request is very long.".into());
     }
     let windows = cfg!(target_os = "windows");
+    // "Every weekday at 9 ...": saved for later, never done now (docs/schedule.md). Only the person's own words schedule.
+    if !origin.heard()
+        && context.is_none()
+        && let Some(scheduled) = crate::schedule::from_words(app, &request).await
+    {
+        let built = plan::said_plan(&request, &scheduled?, new_id(), now_iso());
+        return Ok(agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin));
+    }
+    // A lesson: decided from the words alone, so its window opens at once (docs/lessons.md).
+    if state.settings.get().abilities.lessons
+        && let Some(topic) = lesson_topic(app, &request, origin)
+    {
+        log::info!("agent: a lesson");
+        return Ok(agent.runtime.insert_from(plan::lesson_plan(&request, &topic, new_id(), now_iso()), Vars::new(), &prefs(&state).policy, origin));
+    }
     // What this Mac knows about the names in the request (D83): "DeltaMath" is
     // a site the user visits in Safari, "Ashlee" one of their contacts. The
     // person's own requests also teach Flow which names they use; a request
@@ -627,6 +670,7 @@ pub async fn plan_request(app: &AppHandle, request: String, context: Option<Stri
 /// The plan keeps its origin like any other, so a heard one runs in Auto
 /// mode at most and its questions offer Allow and Deny only.
 pub fn quick_plan(app: &AppHandle, text: &str, quicks: &[flowship_core::obvious::Quick], origin: Origin) -> Result<AgentPlan, String> {
+    crate::restricted::check()?;
     let state = app.state::<AppState>();
     let agent = app.state::<AgentState>();
     let built = plan::obvious_plan(text, quicks, cfg!(target_os = "windows"), new_id(), now_iso()).ok_or_else(|| format!("{} cannot do that here.", crate::brand::assistant_name()))?;
@@ -643,6 +687,7 @@ fn too_big(no_keys: bool, why: &str) -> String {
 /// Runs one waiting step, once; the next step that pauses asks again.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn agent_approve(app: AppHandle, state: State<'_, AppState>, agent: State<'_, AgentState>, plan_id: String, step_id: String) -> Result<PlanStep, String> {
+    crate::restricted::check()?;
     if crate::mcp::is_approval(&plan_id) {
         return answer_mcp(&app, &plan_id, &step_id, true);
     }
@@ -744,6 +789,7 @@ fn run_mode(origin: Origin, said: Option<Mode>, set: Mode) -> Mode {
 /// caps the permission policy of a heard plan at Auto, here and for every
 /// step, screen task and Buddy the run leads to.
 pub async fn run_plan(app: &AppHandle, plan_id: &str, mode: Option<Mode>) -> Result<AgentPlan, String> {
+    crate::restricted::check()?;
     let state = app.state::<AppState>();
     let agent = app.state::<AgentState>();
     let saved = prefs(&state);
@@ -752,9 +798,16 @@ pub async fn run_plan(app: &AppHandle, plan_id: &str, mode: Option<Mode>) -> Res
     let mode_now = run_mode(agent.runtime.origin(plan_id).unwrap_or_default(), mode, saved.mode);
     let asked = mode.is_some() && mode_now != saved.mode;
     let prefs = begin_run(saved, plan_id, Some(mode_now));
+    // A lesson opens in its own window: no overlay, no cursor, nothing said in the notch.
+    if let Some((request, topic)) = agent.runtime.lesson(plan_id).await {
+        let opened = if topic.is_empty() { crate::lesson::ask(app, &request, None) } else { crate::lesson::start(app, &topic) };
+        return agent.runtime.settle_lesson(plan_id, opened).await;
+    }
     // Which mode a run used, so a report can be diagnosed.
     log::info!("agent: running {plan_id} in {} mode{}", mode_word(prefs.mode), if asked { " (asked for in the request)" } else { "" });
     let _going = Going::start(plan_id);
+    // The permissions are watched while a run goes (restricted.rs).
+    crate::restricted::look_now();
     // The screen ring stays up from the first step to the last (overlay.rs);
     // with Ghost and Rogue the indicator shows the warning as the run starts.
     let _working = Working::begin(plan_id, &prefs, Some(&agent.overlay));
@@ -766,6 +819,7 @@ pub async fn run_plan(app: &AppHandle, plan_id: &str, mode: Option<Mode>) -> Res
 /// runs (it shows in the notch). It reads the screen fresh; nothing of the old
 /// task is replayed. No planning call: the request went to a screen task before.
 pub async fn continue_task(app: &AppHandle, request: String, context: String) -> Result<AgentPlan, String> {
+    crate::restricted::check()?;
     let state = app.state::<AppState>();
     let agent = app.state::<AgentState>();
     let keys = state.db.keys_list().unwrap_or_default();
@@ -794,6 +848,11 @@ pub fn stop_plan(app: &AppHandle, plan_id: &str) {
     let _ = agent.runtime.stop(plan_id, run_prefs(&state, plan_id).mode);
     // Nothing of a stopped request waits in the approval queue.
     crate::approvals::forget_scope(app, &format!("task:{plan_id}"));
+}
+
+/// The plan only says what was settled (a session saved for later).
+pub fn is_said(plan: &AgentPlan) -> bool {
+    plan::is_said(plan)
 }
 
 pub fn mark_wake(plan_id: &str) {
@@ -1304,13 +1363,17 @@ mod origin_tests {
         // Every plan `plan_request` stores carries the origin: an obvious one, a built-in plan, a screen task planned inline (no separate
         // planning call), a screen task or its needs-a-key note, a screen task as the fallback, and a planned one. So does the plan
         // `quick_plan` stores for an obvious part of a longer request.
-        // And `continue_task` (a task continued after the Kill Switch, the person's own).
-        assert_eq!(agent.matches("agent.runtime.insert_from(").count(), 8);
+        // And `continue_task` (a task continued after the Kill Switch, the person's own), a lesson, and a session saved for later.
+        assert_eq!(agent.matches("agent.runtime.insert_from(").count(), 10);
         for call in agent.split("agent.runtime.insert_from(").skip(1) {
             let args = call.split([';', '}']).next().unwrap_or_default();
             assert!(args.trim_end().ends_with("origin))") || args.trim_end().ends_with("origin)"), "a plan stored without its origin: {args}");
         }
-        assert_eq!(agent.matches("agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin)").count(), 3, "both of Obvious mode's plans and the built-in one, each with its origin");
+        assert_eq!(
+            agent.matches("agent.runtime.insert_from(built, Vars::new(), &prefs(&state).policy, origin)").count(),
+            4,
+            "both of Obvious mode's plans, the built-in one and a session saved for later, each with its origin"
+        );
         assert!(!agent.contains("agent.runtime.insert("), "no plan is stored without its origin");
         assert_eq!(agent.matches("origin }").count(), 2, "the dictated context and the remote planner both ask with the origin");
         assert!(agent.contains("plan::build_plan_from(origin,"));

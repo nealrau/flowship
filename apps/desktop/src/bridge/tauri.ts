@@ -5,17 +5,20 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { Bridge, BridgeEvents } from './types';
+import { scheduleTauri } from './areas/schedule';
 import { abilityTauri } from './areas/abilities';
 import { askTauri } from './areas/ask';
 import { browserTauri } from './areas/browser';
 import { buddyTauri } from './areas/buddies';
 import { converseTauri } from './areas/converse';
 import { deviceTauri } from './areas/device';
+import { emergencyTauri } from './areas/emergency';
 import { ghostTauri } from './areas/ghost';
 import { lessonTauri } from './areas/lesson';
 import { planTauri } from './areas/plan';
 import { privacyTauri } from './areas/privacy';
 import { providerTauri } from './areas/providers';
+import { restrictedTauri } from './areas/restricted';
 import { triggerTauri } from './areas/triggers';
 
 const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
@@ -154,6 +157,9 @@ export const tauriBridge: Bridge = {
   privacy: privacyTauri,
   browser: browserTauri,
   abilities: abilityTauri,
+  schedule: scheduleTauri,
   ask: askTauri,
+  emergency: emergencyTauri,
+  restricted: restrictedTauri,
   lesson: lessonTauri,
 };

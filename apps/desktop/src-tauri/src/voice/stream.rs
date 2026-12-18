@@ -60,6 +60,11 @@ pub(super) fn stopped() {
     }
 }
 
+/// How often Flow's voice has been stopped.
+pub(super) fn stops() -> u64 {
+    STOPS.load(Ordering::SeqCst)
+}
+
 /// A whole sentence of the reply being written, to be said after the ones before it.
 pub fn sentence(app: &AppHandle, plan_id: &str, text: &str) {
     if text.trim().is_empty() || !super::replies_on(app) {

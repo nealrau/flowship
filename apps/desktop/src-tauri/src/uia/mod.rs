@@ -66,6 +66,13 @@ mod unsupported;
 #[path = "windows.rs"]
 mod win;
 
+/// Lets go of any mouse button or modifier Flow holds at the system's level, from any thread (`crate::emergency`):
+/// nothing of Flow's stays pressed on the person's Mac.
+pub fn let_go_of_input() {
+    #[cfg(target_os = "macos")]
+    macos::let_go_of_input();
+}
+
 use crate::agent::{ActionKind, AgentVisual, Cursor, CursorAction, Mode, Outcome, Rect};
 use flowship_core::permissions::Verdict;
 pub use keys::Chord;
@@ -2430,6 +2437,10 @@ impl<P: Platform> Uia<P> {
     }
 
     fn ready(&self) -> Result<(), UiaError> {
+        // An app holds this Mac in a controlled session: Flow reads nothing and acts nowhere.
+        if let Some(line) = crate::restricted::refusal() {
+            return Err(UiaError::Blocked(line));
+        }
         if self.platform.trusted() { Ok(()) } else { Err(UiaError::NoAccessibility) }
     }
 

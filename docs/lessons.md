@@ -30,3 +30,18 @@ Typing in the window, or talking to Flow while the lesson is in front, ends the 
 ## Stopping
 
 Stop, Esc twice, the emergency stop and closing the window all end in `lesson::halt`: the request is dropped (its connection closes), the voice stops, the page cancels its timeline, pauses the models and lets go of the GPU.
+
+## Which model writes
+
+The strong model of the person's key, at low effort. Both were asked for the same three lessons on 2026-12-18 (`flowship --lesson-check`, Anthropic, one run each, so read them as rough):
+
+| | First words | First drawing | Whole lesson written | Lines dropped |
+|---|---|---|---|---|
+| Fast (Haiku 5.5) | 1.05 to 1.16 s | 1.4 to 1.7 s | 4.4 to 6.2 s | 0 |
+| Strong (Opus 5.5) | 1.26 to 2.10 s | 2.0 to 3.5 s | 12 to 16 s | 0 |
+
+The strong one's lessons were better taught (an exception to the rule, a Lewis structure, a question worth asking), and a lesson takes two minutes to play, so twelve seconds of writing is never waited for. Those runs wrote the title line first; since then the first line is spoken words.
+
+## Checking lessons without a window
+
+`flowship --lesson-check <folder> [strong|fast] [requests...]` writes real lessons with the saved key, times every line and saves them. `/lesson?script=<address>` in the browser preview plays one. `flowship --latency-test [runs]` opens the real window and times what a person sees.

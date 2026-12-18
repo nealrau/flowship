@@ -12,7 +12,7 @@
 //! it, as the wake word always did.
 
 use super::types::{AgentPlan, Mode, StepStatus};
-use super::{Origin, music, tools};
+use super::{Origin, music, tools, write};
 use flowship_core::agent::validate;
 use flowship_core::known::Known;
 use flowship_core::obvious::{Control, Lookup, Part, Quick};
@@ -28,6 +28,10 @@ const APPS_FRESH: Duration = Duration::from_secs(300);
 const SETTLE_TICK: Duration = Duration::from_millis(250);
 /// How long the short line stays on the bubble.
 const LINE_HOLD: Duration = Duration::from_millis(2600);
+/// The same for an answer or a copied text, which is there to be read.
+const READ_HOLD: Duration = Duration::from_secs(7);
+/// How long a request to write something waits for the model to load before the full agent takes it.
+const MODEL_WAIT: Duration = Duration::from_millis(1500);
 
 static APPS: Mutex<Option<(Instant, Arc<Vec<String>>)>> = Mutex::new(None);
 
@@ -101,7 +105,46 @@ fn parts(app: &AppHandle, request: &str) -> Option<Vec<Part>> {
 /// minutes) and asks the system whether Music is open.
 pub async fn read_parts(app: &AppHandle, request: &str) -> Option<Vec<Part>> {
     let (app, request) = (app.clone(), request.to_string());
-    tauri::async_runtime::spawn_blocking(move || parts(&app, &request)).await.ok().flatten()
+    let parts = {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || parts(&app, &request).filter(|parts| doable(parts))).await.ok().flatten()?
+    };
+    // Writing needs the on-device model now. Without it the whole request goes to the full agent: nothing is half done.
+    let asks_model = parts.iter().any(|part| matches!(part, Part::Obvious { quick: Quick::Write(_), .. }));
+    if asks_model {
+        let models = app.try_state::<crate::state::AppState>()?.paths.models();
+        if let Err(why) = crate::llm::ready_within(&models, MODEL_WAIT).await {
+            log::info!("agent: an obvious request to write goes to the full agent ({why})");
+            return None;
+        }
+    }
+    Some(parts)
+}
+
+/// Whether what the parts need is there at this moment: the selection or the
+/// message field some writing works on, and a word this computer knows how
+/// to spell. Looks at the field only when a part needs it.
+fn doable(parts: &[Part]) -> bool {
+    let quicks = || parts.iter().filter_map(|part| if let Part::Obvious { quick, .. } = part { Some(quick) } else { None });
+    let spelled = quicks().all(|quick| match quick {
+        Quick::Answer(asked) => spells(asked, crate::knowledge::lexicon().as_deref()),
+        _ => true,
+    });
+    let writes: Vec<&flowship_core::obvious::write::Writing> = quicks().filter_map(|quick| if let Quick::Write(writing) = quick { Some(writing) } else { None }).collect();
+    if !spelled || !writes.iter().any(|w| w.selection || w.message) {
+        return spelled;
+    }
+    let field = crate::platform::capture_context(0);
+    writes.iter().all(|writing| write::fits(writing, &field))
+}
+
+/// A word to spell has to be one the dictionary has: what the recognizer
+/// heard may not be a word, and then its letters would be wrong.
+fn spells(asked: &str, words: Option<&flowship_core::known::Lexicon>) -> bool {
+    match flowship_core::obvious::compute::read(asked) {
+        Some(flowship_core::obvious::compute::Question::Spelled(word)) => words.is_some_and(|words| words.is_word(&word)),
+        _ => true,
+    }
 }
 
 /// The recipes of a request in which every part is obvious, in order.
@@ -152,7 +195,16 @@ pub fn line(quicks: &[Quick]) -> String {
 pub fn done_line(quicks: &[Quick], said: &str) -> String {
     let short = line(quicks);
     let said = said.trim().trim_end_matches('.');
+    // An answer is what was asked for, also next to other parts (`leg_end` puts them together).
+    if quicks.len() > 1 && quicks.iter().any(to_read) && !said.is_empty() {
+        return said.to_string();
+    }
     if quicks.len() == 1 && !said.is_empty() && !said.starts_with(&short) { said.to_string() } else { short }
+}
+
+/// Its result is there to be read, not only to say that it is done.
+fn to_read(quick: &Quick) -> bool {
+    matches!(quick, Quick::Answer(_) | Quick::Write(_) | Quick::Reminder { .. })
 }
 
 /// How one leg ended.
@@ -197,7 +249,10 @@ pub fn leg_end(plan: &AgentPlan, stopped: bool) -> LegEnd {
     } else if has(StepStatus::Skipped).is_some() {
         LegEnd::Declined
     } else {
-        LegEnd::Done(plan.steps.last().and_then(|step| step.result.clone()).unwrap_or_default())
+        // Every result when one of them is to be read, else the last one.
+        let read = plan.steps.iter().any(|step| matches!(step.tool.as_str(), "answer.compute" | "text.write" | "reminder.add"));
+        let results: Vec<String> = plan.steps.iter().filter_map(|step| step.result.clone()).collect();
+        LegEnd::Done(if read { results.join(" ") } else { results.last().cloned().unwrap_or_default() })
     }
 }
 
@@ -313,7 +368,17 @@ pub async fn run_leg(app: &AppHandle, plan_id: &str, mode: Option<Mode>, more: b
 pub fn show_quick_end(app: &AppHandle, quicks: &[Quick], end: &LegEnd) {
     let Some(state) = app.try_state::<crate::state::AppState>() else { return };
     match end {
-        LegEnd::Done(said) => state.bubble.finish(crate::bubble::BubbleState::Inserted, Some(done_line(quicks, said)), LINE_HOLD),
+        LegEnd::Done(said) => {
+            let copied = said.strip_prefix(write::COPIED).filter(|_| matches!(quicks, [Quick::Write(_)]));
+            match copied {
+                // The bubble says "Copied" itself and shows the text.
+                Some(text) => state.bubble.finish(crate::bubble::BubbleState::Copied, Some(text.to_string()), READ_HOLD),
+                None => {
+                    let hold = if quicks.iter().any(to_read) { READ_HOLD } else { LINE_HOLD };
+                    state.bubble.finish(crate::bubble::BubbleState::Inserted, Some(done_line(quicks, said)), hold);
+                }
+            }
+        }
         LegEnd::Failed(why) if !why.trim().is_empty() => state.bubble.error(why.clone()),
         _ => {}
     }

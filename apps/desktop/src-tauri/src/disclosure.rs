@@ -337,6 +337,14 @@ pub fn data_map(database: &str, audio: &str) -> Vec<DataSource> {
             note: "Only after you say yes: the names a request mentions, and for a wake word request, the text you just dictated and the window it went into.".into(),
         },
         DataSource {
+            id: "schedules",
+            name: "Scheduled sessions",
+            reads: "The requests you schedule, and the result of each one's last run.",
+            kept: db("Both until you remove them"),
+            leaves: Leaves::WithYourTask,
+            note: "A session on this device is like any request to Flow. One you put in the cloud sends its request to Anthropic on your own key, where it stays until you remove it.".into(),
+        },
+        DataSource {
             id: "tasks",
             name: "Requests to Flow",
             reads: "The names your requests mention, so Flow knows them next time.",

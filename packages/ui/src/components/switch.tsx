@@ -118,16 +118,16 @@ export const Switch = forwardRef<HTMLButtonElement, SwitchProps>(function Switch
     );
   }
   return (
-    <label className={cn('inline-flex items-start gap-3', disabled ? 'cursor-not-allowed' : 'cursor-pointer')}>
-      {control}
+    <label className={cn('flex w-full items-start justify-between gap-6', disabled ? 'cursor-not-allowed' : 'cursor-pointer')}>
       <span className="flex min-w-0 flex-col gap-1">
         <span className={cn('font-pixel text-px-1', disabled ? 'text-ink-faint' : 'text-ink')}>{label}</span>
         {description && (
-          <span id={descriptionId} className="text-[13px] leading-5 text-ink-muted">
+          <span id={descriptionId} className="max-w-[56ch] text-[13px] leading-5 text-ink-muted">
             {description}
           </span>
         )}
       </span>
+      {control}
       {hidden}
     </label>
   );

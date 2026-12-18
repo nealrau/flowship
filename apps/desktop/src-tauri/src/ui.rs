@@ -159,7 +159,7 @@ pub fn page_ended(webview: &tauri::Webview) {
     });
 }
 
-fn focus(window: &WebviewWindow) {
+pub(crate) fn focus(window: &WebviewWindow) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
@@ -255,6 +255,7 @@ mod tests {
         let page_of = |window: &str| -> Vec<&'static str> {
             match window {
                 "main" => vec!["routes/main"],
+                "lesson" => vec!["routes/lesson.tsx", "lesson"],
                 "onboarding" => vec!["routes/onboarding"],
                 "bubble" => vec!["routes/bubble.tsx"],
                 "agent-overlay" | "agent-overlay-m*" => vec!["components/agent-overlay.tsx"],
@@ -312,7 +313,7 @@ mod tests {
                 assert!(!permissions.iter().any(|p| p == never), "{file}: no page calls {never}; a page that could would take the keyboard from the person's app");
             }
         }
-        for window in ["main", "onboarding", "bubble", "agent-overlay", "approval-queue", "notch"] {
+        for window in ["main", "onboarding", "lesson", "bubble", "agent-overlay", "approval-queue", "notch"] {
             assert!(seen.iter().any(|w| w == window), "\"{window}\" has no capability, so its page could not hear events");
         }
     }
@@ -349,7 +350,7 @@ mod tests {
         assert!(allowed.iter().any(|w| w == crate::approvals::LABEL));
     }
 
-    /// Every window the app makes, except the settings window and setup, is an
+    /// Every window the app makes, except the settings window, setup and the lesson window, is an
     /// overlay, and every overlay is given the overlay layer the moment it is
     /// built: `platform::make_overlay` on the window, in the same function,
     /// before anything shows it. That one call sets the level above full-screen
@@ -371,7 +372,7 @@ mod tests {
                 .chain(text.match_indices("WebviewWindowBuilder::from_config(").map(|(at, _)| (at, const_in(file, "LABEL").unwrap())))
                 .collect();
             for (at, label) in starts {
-                if label == super::MAIN || label == super::ONBOARDING {
+                if label == super::MAIN || label == super::ONBOARDING || label == crate::lesson::LABEL {
                     continue;
                 }
                 // The rest of the function the window is built in.

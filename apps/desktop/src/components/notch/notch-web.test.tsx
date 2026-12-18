@@ -1,5 +1,4 @@
-// The notch with Flow's drawings and web answers: Clear while something is
-// drawn, and the sources under the answer (src-tauri agent/draw.rs, agent/web.rs).
+// The notch with Flow's web answers: the sources under the answer (src-tauri agent/web.rs).
 //   pnpm --filter @flowship/desktop exec vitest run notch-web
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -13,7 +12,7 @@ const sources = [
   { title: 'BBC Weather', url: 'https://www.bbc.co.uk/weather' },
 ];
 
-const view = (feed: NotchFeed, withClear = true) => {
+const view = (feed: NotchFeed) => {
   const layout = layoutFor(SAMPLE_NOTCH_SCREEN, { activity: 'idle', open: true });
   return renderToStaticMarkup(
     <NotchView
@@ -31,7 +30,6 @@ const view = (feed: NotchFeed, withClear = true) => {
       onUseNow={() => {}}
       onQuiet={() => {}}
       onSettings={() => {}}
-      onClear={withClear ? () => {} : undefined}
       onOpenSource={() => {}}
       display="open"
       field={{ mode: 'ask', draft: '', onDraft: () => {}, onDown: () => {}, onSubmit: () => {}, onKeyDown: () => {}, onBlur: () => {} }}
@@ -65,17 +63,5 @@ describe('web answers on the notch', () => {
     for (let i = 0; i < 12; i++) feed = reduce(feed, { type: 'task', event: { kind: 'sources', planId: `p${i}`, sources } });
     expect(Object.keys(feed.sources)).toHaveLength(8);
     expect(feed.sources.p11).toEqual(sources);
-  });
-});
-
-describe('Clear on the notch', () => {
-  it('shows while Flow has drawings on the screen, and only then', () => {
-    expect(view(emptyFeed)).not.toContain('>Clear<');
-    const drawn = reduce(emptyFeed, { type: 'drawings', count: 3 });
-    expect(drawn.drawings).toBe(3);
-    expect(view(drawn)).toContain(`drawings off the screen" title=`);
-    expect(view(drawn, false)).not.toContain(`drawings off the screen`);
-    expect(reduce(drawn, { type: 'drawings', count: 3 })).toBe(drawn);
-    expect(view(reduce(drawn, { type: 'drawings', count: 0 }))).not.toContain(`drawings off the screen`);
   });
 });

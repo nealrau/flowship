@@ -80,8 +80,6 @@ pub struct Overlay {
     working: Arc<Mutex<Option<AgentWorking>>>,
     /// The banner's buttons, in screen points, as the page last reported them.
     hits: Arc<Mutex<Vec<Rect>>>,
-    /// The drawings' close buttons and Clear all, in screen points (draw.rs).
-    draw_hits: Arc<Mutex<Vec<Rect>>>,
     /// The window takes clicks now (the pointer is over one of the above).
     taking: Arc<AtomicBool>,
     /// The pointer watcher runs while the overlay is shown.
@@ -90,8 +88,6 @@ pub struct Overlay {
     companion: AtomicBool,
     /// A test draws on it (`flowship --fade-test`): it stays up for the test.
     testing: AtomicBool,
-    /// Flow's drawings are on this overlay (draw.rs): it stays up for them.
-    drawings: AtomicBool,
     /// Bumped by every reason to be on screen, so a pending order-out that is no longer wanted does nothing.
     generation: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -102,22 +98,21 @@ pub struct Wants {
     pub acting: bool,
     pub working: bool,
     pub companion: bool,
-    pub drawings: bool,
     pub testing: bool,
 }
 
 impl Wants {
     /// Something is drawn on the overlay: it is on screen.
     pub fn on_screen(&self) -> bool {
-        self.acting || self.working || self.companion || self.drawings || self.testing
+        self.acting || self.working || self.companion || self.testing
     }
 }
 
 /// Whether the overlay takes clicks with the pointer at `at` (screen points): only inside a button
-/// (the banner's, or a drawing's close button or Clear all). Everywhere else clicks pass through.
-pub fn takes_clicks(hits: &[Rect], draw_hits: &[Rect], at: Option<(f64, f64)>) -> bool {
+/// (the banner's). Everywhere else clicks pass through.
+pub fn takes_clicks(hits: &[Rect], at: Option<(f64, f64)>) -> bool {
     let Some((x, y)) = at else { return false };
-    hits.iter().chain(draw_hits).any(|r| x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height)
+    hits.iter().any(|r| x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height)
 }
 
 /// Lets the overlay take clicks or pass them through, when that changes.
@@ -162,28 +157,24 @@ impl Overlay {
             acting: AtomicBool::new(false),
             working: Arc::default(),
             hits: Arc::default(),
-            draw_hits: Arc::default(),
             taking: Arc::default(),
             watching: Arc::default(),
             companion: AtomicBool::new(false),
             testing: AtomicBool::new(false),
-            drawings: AtomicBool::new(false),
             generation: Arc::default(),
         }
     }
 
     fn wants(&self) -> Wants {
-        Wants {
-            acting: self.acting.load(Ordering::SeqCst),
-            working: self.is_working(),
-            companion: self.companion.load(Ordering::SeqCst),
-            drawings: self.drawings.load(Ordering::SeqCst),
-            testing: self.testing.load(Ordering::SeqCst),
-        }
+        Wants { acting: self.acting.load(Ordering::SeqCst), working: self.is_working(), companion: self.companion.load(Ordering::SeqCst), testing: self.testing.load(Ordering::SeqCst) }
     }
 
     /// Something is drawn now: the window is on screen (ordered in if it was not), and a pending order-out is dropped.
     fn bring_up(&self) {
+        // An app holds this Mac in a controlled session: nothing of Flow's goes over it.
+        if !crate::restricted::may_show() {
+            return;
+        }
         self.generation.fetch_add(1, Ordering::SeqCst);
         if !self.shown.swap(true, Ordering::SeqCst) {
             self.show();
@@ -241,8 +232,6 @@ impl Overlay {
 
     /// The task ended (finished, failed, or stopped).
     pub fn end_work(&self, plan_id: &str) {
-        // Its drawings stay while its answer shows, then fade (draw.rs).
-        super::draw::ended(&self.app, plan_id);
         let ended = {
             let mut working = lock(&self.working);
             if working.as_ref().is_some_and(|w| w.plan_id.as_deref() == Some(plan_id)) { working.take() } else { None }
@@ -257,6 +246,17 @@ impl Overlay {
             crate::escape::set_agent(false);
         }
         self.hide();
+    }
+
+    /// Everything on the overlay goes now, whatever put it there (`crate::emergency`, `crate::restricted`).
+    pub fn take_down(&self) {
+        let task = lock(&self.working).as_ref().and_then(|w| w.plan_id.clone());
+        if let Some(plan_id) = task {
+            self.end_work(&plan_id);
+        }
+        let mode = lock(&self.last).as_ref().map(|v| v.mode).unwrap_or_default();
+        self.apply(&AgentVisual::off(mode));
+        crate::escape::set_agent(false);
     }
 
     /// Flow is working on a task right now.
@@ -274,16 +274,9 @@ impl Overlay {
         *lock(&self.hits) = rects.into_iter().filter(|r| r.width > 0.0 && r.height > 0.0).take(8).collect();
     }
 
-    /// Where the drawings' close buttons and Clear all are (screen points); the window takes clicks
-    /// there only. Decided again at once, so a button that went never leaves the window taking clicks.
-    pub fn set_drawing_hits(&self, rects: Vec<Rect>) {
-        *lock(&self.draw_hits) = rects.into_iter().filter(|r| r.width > 0.0 && r.height > 0.0).take(32).collect();
-        self.pointer_at(crate::platform::pointer_location());
-    }
-
     /// The pointer moved (screen points): the window takes clicks only while it is over a button.
     pub fn pointer_at(&self, at: Option<(f64, f64)>) {
-        let on = self.shown.load(Ordering::SeqCst) && takes_clicks(&lock(&self.hits), &lock(&self.draw_hits), at);
+        let on = self.shown.load(Ordering::SeqCst) && takes_clicks(&lock(&self.hits), at);
         set_taking(&self.app, &self.taking, on);
     }
 
@@ -291,19 +284,6 @@ impl Overlay {
     /// and hides after it unless Flow is working or acting.
     pub fn set_companion(&self, on: bool) {
         if self.companion.swap(on, Ordering::SeqCst) == on {
-            return;
-        }
-        if on {
-            self.bring_up();
-        } else {
-            self.hide();
-        }
-    }
-
-    /// Flow's drawings came on screen or all went: the overlay shows for them,
-    /// and hides after them unless something else keeps it up.
-    pub fn set_drawings(&self, on: bool) {
-        if self.drawings.swap(on, Ordering::SeqCst) == on {
             return;
         }
         if on {
@@ -380,13 +360,12 @@ impl Overlay {
         }
         let app = self.app.clone();
         let hits = self.hits.clone();
-        let draw_hits = self.draw_hits.clone();
         let taking = self.taking.clone();
         let watching = self.watching.clone();
         let spawned = std::thread::Builder::new().name("overlay-pointer".into()).spawn(move || {
             while watching.load(Ordering::SeqCst) {
                 std::thread::sleep(POINTER_POLL);
-                let over = takes_clicks(&lock(&hits), &lock(&draw_hits), crate::platform::pointer_location());
+                let over = takes_clicks(&lock(&hits), crate::platform::pointer_location());
                 set_taking(&app, &taking, over);
             }
             set_taking(&app, &taking, false);
@@ -474,11 +453,9 @@ impl Overlay {
         Ok(window)
     }
 
-    /// The overlay's page was loaded again (macOS ended its process): it gets what it shows again,
-    /// but Flow's drawings go (they never outlive the overlay that showed them).
+    /// The overlay's page was loaded again (macOS ended its process): it gets what it shows again.
     pub fn page_loaded(&self) {
         resend(&self.app, &self.last, &self.working);
-        super::draw::clear(&self.app, "the overlay restarted");
     }
 }
 
@@ -502,13 +479,12 @@ mod tests {
     fn clicks_reach_the_overlay_only_inside_a_button() {
         let close = Rect { x: 100.0, y: 100.0, width: 22.0, height: 22.0 };
         let clear_all = Rect { x: 700.0, y: 900.0, width: 96.0, height: 28.0 };
-        assert!(takes_clicks(&[], &[close, clear_all], Some((111.0, 111.0))), "inside a close button");
-        assert!(takes_clicks(&[], &[close, clear_all], Some((750.0, 910.0))), "inside Clear all");
-        assert!(!takes_clicks(&[], &[close, clear_all], Some((99.0, 111.0))), "just outside: the click passes through");
-        assert!(!takes_clicks(&[], &[close, clear_all], Some((400.0, 400.0))), "anywhere else: passes through");
-        assert!(!takes_clicks(&[], &[close], None), "no pointer: passes through");
-        assert!(!takes_clicks(&[], &[], Some((111.0, 111.0))), "the buttons went: nothing takes clicks");
-        assert!(takes_clicks(&[close], &[], Some((111.0, 111.0))), "the banner's buttons still work");
+        assert!(takes_clicks(&[close, clear_all], Some((111.0, 111.0))), "inside a button");
+        assert!(takes_clicks(&[close, clear_all], Some((750.0, 910.0))), "inside another");
+        assert!(!takes_clicks(&[close, clear_all], Some((99.0, 111.0))), "just outside: the click passes through");
+        assert!(!takes_clicks(&[close, clear_all], Some((400.0, 400.0))), "anywhere else: passes through");
+        assert!(!takes_clicks(&[close], None), "no pointer: passes through");
+        assert!(!takes_clicks(&[], Some((111.0, 111.0))), "the buttons went: nothing takes clicks");
         // The window gives up clicks when it leaves the screen.
         let code = include_str!("overlay.rs");
         assert!(code.split("pub fn order_out(").nth(1).unwrap().split("\n    }\n").next().unwrap().contains("set_taking(&self.app, &self.taking, false)"));
@@ -517,13 +493,7 @@ mod tests {
     #[test]
     fn the_overlay_is_on_screen_only_while_something_is_drawn_on_it() {
         assert!(!Wants::default().on_screen(), "idle: off the screen, so video goes straight to the display");
-        for w in [
-            Wants { acting: true, ..Wants::default() },
-            Wants { working: true, ..Wants::default() },
-            Wants { companion: true, ..Wants::default() },
-            Wants { drawings: true, ..Wants::default() },
-            Wants { testing: true, ..Wants::default() },
-        ] {
+        for w in [Wants { acting: true, ..Wants::default() }, Wants { working: true, ..Wants::default() }, Wants { companion: true, ..Wants::default() }, Wants { testing: true, ..Wants::default() }] {
             assert!(w.on_screen(), "{w:?}");
         }
     }

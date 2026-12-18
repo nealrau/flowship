@@ -14,6 +14,7 @@ pub mod abilities;
 pub mod browser;
 pub mod buddies;
 pub mod device;
+pub mod emergency;
 pub mod ghost;
 pub mod hear;
 pub mod plan;
@@ -547,6 +548,8 @@ pub struct Settings {
     pub voices: voices::VoiceSettings,
     /// Flow can draw on the screen and search the web (agent/draw.rs, agent/web.rs). Both on by default.
     pub abilities: abilities::AbilitySettings,
+    /// The emergency stop's key and count (emergency.rs).
+    pub emergency: emergency::EmergencySettings,
 }
 
 /// The wake word everyone starts with: "Hey" and the assistant's name (D85).
@@ -698,6 +701,7 @@ impl Default for Settings {
             updates: Default::default(),
             voices: Default::default(),
             abilities: Default::default(),
+            emergency: Default::default(),
         }
     }
 }
@@ -751,6 +755,7 @@ impl Settings {
         }
         self.agent_folders = self.agent_folders.iter().map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect();
         self.triggers = self.triggers.normalized();
+        self.emergency = self.emergency.normalized(self.push_key);
         self.ghost = self.ghost.normalized();
         self.providers = self.providers.normalized();
         self.buddies = self.buddies.normalized();
@@ -1044,6 +1049,7 @@ mod tests {
             "updates",
             "voices",
             "abilities",
+            "emergency",
         ];
         let obj = v.as_object().unwrap();
         assert_eq!(obj.len(), fields.len());
@@ -1259,17 +1265,17 @@ mod tests {
     }
 
     #[test]
-    fn drawing_and_web_search_are_on_and_old_settings_keep_them_on() {
+    fn lessons_and_web_search_are_on_and_old_settings_keep_them_on() {
         let base = Settings::default();
-        assert!(base.abilities.draw && base.abilities.web_search);
+        assert!(base.abilities.lessons && base.abilities.web_search);
         // Settings saved before the area existed read as both on.
         let mut old = serde_json::to_value(Settings::default()).unwrap();
         old.as_object_mut().unwrap().remove("abilities");
         let read = serde_json::from_value::<Settings>(old).unwrap();
-        assert!(read.abilities.draw && read.abilities.web_search);
+        assert!(read.abilities.lessons && read.abilities.web_search);
         // One switch off leaves the other as it was.
-        let next = merge_patch(&base, &json!({ "abilities": { "draw": false } })).unwrap();
-        assert!(!next.abilities.draw && next.abilities.web_search);
+        let next = merge_patch(&base, &json!({ "abilities": { "lessons": false } })).unwrap();
+        assert!(!next.abilities.lessons && next.abilities.web_search);
         assert!(merge_patch(&base, &json!({ "abilities": { "webSearch": "yes" } })).is_err());
     }
 

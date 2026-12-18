@@ -1,8 +1,7 @@
 /*
- * Agent screen: Flow's workspace, in three pages listed under Agent in the
- * sidebar. Ask: say or type a request, read the plan, run it. Activity: what
- * Flow did, with Undo. What Flow can do: the model, how it acts, and its
- * limits. A step that needs your OK asks in a dialog on any of them, and Esc
+ * Agent screen: Flow's workspace, in pages listed under Agent in the
+ * sidebar. Ask: say or type a request, read the plan, run it. Scheduled: what
+ * Flow does later. Activity: what Flow did, with Undo. What Flow knows: names from this Mac. A step that needs your OK asks in a dialog on any of them, and Esc
  * stops a run (and Flow's voice) on all of them. Pieces live in ./agent/.
  */
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
@@ -15,12 +14,13 @@ import { Input } from '@ui/components/input';
 import { PixelIcon } from '@ui/icons/PixelIcon';
 import { useCloudProvider } from './agent-remote';
 import { AgentLog } from './agent/agent-log';
-import { CapabilityNote } from './agent/capability-note';
 import { FLOW } from './agent/flow';
 import { CallHint } from '@/components/voice-mode';
 import { TalkButton, TalkStatus, useHoldToTalk } from './agent/hold-to-talk';
 import { ScreenHeading } from './agent/panel';
 import { PlanCard, PlanningCard, StepApproval } from './agent/plan-card';
+import { LessonsPage } from './agent/lessons-page';
+import { SchedulePage } from './agent/schedule-page';
 import { planStage, useAgent, type AgentController } from './agent/use-agent';
 import { speechStore, stopSpeaking } from './agent/speech';
 import { MainContext } from './context';
@@ -35,10 +35,8 @@ const EXAMPLES = [
 ];
 
 export interface AgentScreenProps {
-  /** The page: ask, activity, or about. */
+  /** The page: ask, scheduled, activity, or knows. */
   page?: string;
-  /** Opens Settings. Defaults to the app's settings route. */
-  onOpenSettings?: () => void;
 }
 
 /** The provider Agent plans with when the remote model is on and a Code key is saved; null on this Mac. */
@@ -175,7 +173,7 @@ function AskPage({ agent, marker }: { agent: AgentController; marker: ReactNode 
 
   return (
     <>
-      <ScreenHeading id={headingId} title={`Ask ${FLOW}.`} rest={showingPlan ? undefined : 'It shows you the plan first.'} marker={marker} />
+      <ScreenHeading id={headingId} title={`Ask ${FLOW}.`} rest={showingPlan ? undefined : 'It plans first.'} marker={marker} />
 
       {taskPlan ? (
         <NoteComposer planId={taskPlan} />
@@ -255,15 +253,14 @@ function AskPage({ agent, marker }: { agent: AgentController; marker: ReactNode 
 
 /* ------------------------------------------------------------- screen */
 
-export function AgentScreen({ page, onOpenSettings }: AgentScreenProps = {}) {
+export function AgentScreen({ page }: AgentScreenProps = {}) {
   const main = useContext(MainContext);
   const agent = useAgent();
-  const current = page === 'activity' || page === 'about' || page === 'knows' ? page : 'ask';
+  const current = page === 'activity' || page === 'knows' || page === 'scheduled' || page === 'lessons' ? page : 'ask';
   const headingId = useId();
   const cloud = useCloudProvider();
   const marker = cloud ? <RunsWhere where="cloud" what={`your requests go to ${cloud}`} /> : <RunsWhere where="local" />;
   const stage = agent.plan ? planStage(agent.plan, agent.runInFlight) : null;
-  const openSettings = onOpenSettings ?? (() => (main ? main.go('settings', { section: 'flow', page: 'models', focus: true }) : navigate('/app/settings/flow/models')));
 
   // Esc stops a run and stops Flow talking, on every Agent page. Dialogs and
   // the mic button handle their own Esc first (they mark it handled).
@@ -305,13 +302,9 @@ export function AgentScreen({ page, onOpenSettings }: AgentScreenProps = {}) {
             />
           </>
         )}
+        {current === 'lessons' && <LessonsPage />}
+        {current === 'scheduled' && <SchedulePage />}
         {current === 'knows' && main && <ContextPage />}
-        {current === 'about' && (
-          <>
-            <ScreenHeading id={headingId} title={`What ${FLOW} can do`} marker={marker} />
-            <CapabilityNote onOpenSettings={openSettings} cloudProvider={cloud} />
-          </>
-        )}
       </div>
       <StepApproval agent={agent} />
       {/* Natively a separate click-through window (#/overlay) shows this over the whole screen. */}

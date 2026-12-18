@@ -202,6 +202,12 @@ pub fn start(app: &AppHandle) {
                 None => parts.push(Part { name: "voice", ms: None, note: Some("on first reply".into()) }),
             },
         }
+        // The lesson window, hidden, so "teach me ..." opens it at once; not while memory is tight.
+        if roomy && settings.abilities.lessons {
+            let t = Instant::now();
+            crate::lesson::prewarm(&app);
+            parts.push(Part { name: "lessons", ms: Some(t.elapsed().as_millis()), note: None });
+        }
         log::info!("{}", ready_line(began.elapsed().as_millis(), &parts));
         refresh_loop(app).await;
     });

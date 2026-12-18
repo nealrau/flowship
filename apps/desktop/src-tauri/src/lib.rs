@@ -19,6 +19,7 @@ mod db;
 mod device;
 mod dictation;
 mod disclosure;
+mod emergency;
 mod engine;
 mod escape;
 mod fade_test;
@@ -35,12 +36,15 @@ mod logging;
 mod mcp;
 mod models;
 mod motion_test;
+mod net;
 mod notch;
 mod paths;
 mod perception_test;
 mod platform;
 mod ready;
 mod refine;
+mod restricted;
+mod schedule;
 mod scribe;
 mod settings;
 mod speech;
@@ -79,6 +83,10 @@ pub fn run() {
     if let Some(code) = audio_check::from_args(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
     }
+    // `--lesson-check <folder>`: writes real lessons and times them, with no window.
+    if let Some(code) = lesson::check::from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     // `--latency-test [runs]`: how long a person waits when they ask to be taught something.
     if let Some(code) = latency_test::from_args(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
@@ -115,12 +123,11 @@ pub fn run() {
     let builder = tauri::Builder::default()
         // Must be first: a second launch focuses the running app instead.
         // `--notch <state>` or `--companion <what>` on a second launch shows that state (notch.rs, companion.rs), and
-        // `--fade-test-run` runs the fade test (fade_test.rs), `--draw-demo` shows Flow's sample drawings (agent/draw.rs); any other launch opens the window.
+        // `--fade-test-run` runs the fade test (fade_test.rs); any other launch opens the window.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if !notch::demo_from_args(app, &args)
                 && !companion::demo_from_args(app, &args)
                 && !fade_test::start_from_args(app, &args, false)
-                && !agent::draw::demo_from_args(app, &args)
                 && !perception_test::start_from_args(app, &args, false)
                 && !motion_test::start_from_args(app, &args, false)
                 && !audio_check::start_from_args(app, &args)
@@ -207,6 +214,12 @@ pub fn run() {
             agent::task::agent_task_answer,
             agent::task::agent_task_note,
             kill::kill_switch,
+            emergency::emergency_stop,
+            emergency::emergency_practice,
+            emergency::emergency_state,
+            restricted::access_report,
+            restricted::restricted_now,
+            restricted::restricted_support,
             kill::continuation_pending,
             kill::continuation_continue,
             kill::continuation_discard,
@@ -216,9 +229,21 @@ pub fn run() {
             agent::ask::agent_ask_answer,
             agent::ask::agent_ask_seen,
             agent::ask::agent_ask_now,
-            agent::draw::agent_drawings_clear,
-            agent::draw::agent_drawings_remove,
-            agent::draw::agent_drawings_now,
+            schedule::schedule_list,
+            schedule::schedule_read,
+            schedule::schedule_add,
+            schedule::schedule_set,
+            schedule::schedule_remove,
+            schedule::schedule_run,
+            schedule::schedule_lid,
+            lesson::lesson_ready,
+            lesson::lesson_start,
+            lesson::lesson_ask,
+            lesson::lesson_stop,
+            lesson::lesson_say,
+            lesson::lesson_quiet,
+            lesson::lesson_set_voice,
+            lesson::lesson_mark,
             agent::web::agent_open_source,
             knowledge::context_status,
             knowledge::context_scan,
@@ -365,6 +390,9 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     let knowledge = knowledge::Knowledge::new(handle.clone(), db.clone(), settings.clone(), paths.cache.join("context"));
     app.manage(knowledge.clone());
     app.manage(AppState::new(paths, settings, db, engine, speech.clone(), bubble, dictation.clone(), models, updates, knowledge.clone()));
+    // The emergency stop's own thread, before anything that could hang, and the watch for what macOS allows.
+    emergency::start(&handle);
+    restricted::start(&handle);
     if current.context.allowed {
         std::thread::spawn(|| {
             knowledge::lexicon();
@@ -380,15 +408,6 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     let first_args: Vec<String> = std::env::args().collect();
     // `--fade-test-run` on the launch that started FlowShip: the test runs once the windows are up.
     fade_test::start_from_args(&handle, &first_args, true);
-    // `--draw-demo` on this launch: Flow's sample drawings once the overlay is up (agent/draw.rs).
-    if agent::draw::wants_demo(&first_args) {
-        let demo = handle.clone();
-        let args = first_args.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(2000)).await;
-            agent::draw::demo_from_args(&demo, &args);
-        });
-    }
     perception_test::start_from_args(&handle, &first_args, true);
     motion_test::start_from_args(&handle, &first_args, true);
     audio_check::start_from_args(&handle, &first_args);
@@ -425,6 +444,8 @@ fn setup(app: &mut tauri::App, paths: paths::Paths) -> Result<(), Box<dyn std::e
     }
     // Everything up in the background, in order, with one "ready in N ms" line (ready.rs).
     ready::start(&handle);
+    // Scheduled sessions (docs/schedule.md): due ones run from now on.
+    schedule::start(&handle);
     start_maintenance(handle);
     Ok(())
 }

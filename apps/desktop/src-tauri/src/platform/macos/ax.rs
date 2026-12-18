@@ -121,6 +121,24 @@ impl AxElement {
         err == kAXErrorSuccess
     }
 
+    /// Sets a `CFRange` attribute, such as `AXSelectedTextRange`.
+    pub(crate) fn set_range(&self, attribute: &str, location: usize, length: usize) -> bool {
+        let (Ok(location), Ok(length)) = (isize::try_from(location), isize::try_from(length)) else { return false };
+        let name = CFString::new(attribute);
+        let range = CFRange { location, length };
+        // SAFETY: AXValueCreate copies the range and gives a +1 reference, released below.
+        let value = unsafe { AXValueCreate(kAXValueTypeCFRange, (&raw const range).cast::<c_void>()) };
+        if value.is_null() {
+            return false;
+        }
+        // SAFETY: live element, name and value; AX copies the value, and our reference is released once.
+        unsafe {
+            let err = AXUIElementSetAttributeValue(self.0, name.as_concrete_TypeRef(), value as CFTypeRef);
+            CFRelease(value as CFTypeRef);
+            err == kAXErrorSuccess
+        }
+    }
+
     pub(crate) fn set_bool(&self, attribute: &str, value: bool) -> bool {
         let name = CFString::new(attribute);
         let value = CFBoolean::from(value);

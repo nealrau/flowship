@@ -28,7 +28,6 @@ import { deviceWord, pushKeyCaps } from './format';
 import { HomeScreen } from './home-screen';
 import { HistoryScreen } from './history-screen';
 import { DictionaryScreen } from './dictionary-screen';
-import { ContextScreen } from './context-screen';
 import { SnippetsScreen } from './snippets-screen';
 import { SmartModeScreen } from './smart-mode-screen';
 import { SettingsScreen } from './settings-screen';
@@ -250,6 +249,9 @@ export function MainWindow() {
     [notify, dismiss],
   );
 
+  // The dictation key took the emergency stop's key, so the stop moved to another one: said once, wherever the person is.
+  useEffect(() => bridge.on('emergency-moved', ({ text }) => notify({ id: 'emergency-moved', kind: 'info', title: 'Emergency stop', message: text })), [notify]);
+
   // Updates: one notice per ready version, and a word after a check the user asked for.
   const announcedVersion = useRef<string | null>(null);
   useEffect(() => {
@@ -411,7 +413,6 @@ export function MainWindow() {
   else if (view === 'dictionary') screen = <DictionaryScreen />;
   else if (view === 'snippets') screen = <SnippetsScreen />;
   else if (view === 'smart') screen = <SmartModeScreen page={page} />;
-  else if (view === 'context') screen = <ContextScreen />;
   else if (view === 'agent') screen = <AgentScreen page={page} />;
   else if (view === 'code') screen = <CodeScreen page={page} />;
 

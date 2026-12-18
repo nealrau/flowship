@@ -976,7 +976,7 @@ export function PrivacySection() {
       {!remote && (
         <p className="text-[13px] leading-5 text-ink-muted">
           Agent can use a remote model instead.{' '}
-          <LinkButton onClick={() => go('settings', { section: 'flow', page: 'models', focus: true })}>Remote model</LinkButton>
+          <LinkButton onClick={() => go('settings', { section: 'performance', page: 'models', focus: true })}>Remote model</LinkButton>
         </p>
       )}
     </SettingsSectionFrame>

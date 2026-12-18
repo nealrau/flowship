@@ -478,8 +478,6 @@ Notes while you work:
 
 {visual}
 
-{draw}
-
 {web}
 
 {ask}
@@ -492,7 +490,6 @@ Show your work:
 {}",
         crate::code::rules::flow_rules(crate::code::rules::Sender::Screen),
         visual = super::visual::PROMPT,
-        draw = super::draw::PROMPT,
         web = super::web::PROMPT,
         ask = super::ask::PROMPT,
         goal = goal::PROMPT,
@@ -521,8 +518,12 @@ pub fn tool_specs() -> Vec<ToolSpec> {
     specs.extend(super::visual::tool_specs());
     // The goal and the end of the task (task/goal.rs).
     specs.extend(goal::tool_specs());
-    // Drawing on the screen and the web (draw.rs, web.rs).
-    specs.extend(super::draw::tool_specs());
+    // Teaching on a board of its own (crate::lesson), and the web (web.rs).
+    specs.push(spec(
+        "start_lesson",
+        "Open a lesson: Flow teaches a subject in its own window, talking while it draws, with 3D models the person can turn. Use it when the person wants to learn or understand a subject. Not for a quick fact, for their homework's answers, or for what is on screen.",
+        json!({ "type": "object", "properties": { "topic": { "type": "string", "description": "What to teach, with the person's level or angle if they said one." } }, "required": ["topic"] }),
+    ));
     specs.extend(super::web::tool_specs());
     // Asking the person a question that is theirs (ask.rs).
     specs.extend(super::ask::tool_specs());
@@ -1357,8 +1358,6 @@ impl Run {
         };
         self.action = ActionKind::of_tool(&call.name, &input);
         let text = |t: String| vec![json!({ "type": "text", "text": t })];
-        // Pictures the model drew from are stale after anything that may change the screen (draw.rs).
-        super::draw::tool_called(&self.plan_id, &call.name);
         match call.name.as_str() {
             "read_screen" => {
                 let step = self.step("Reading the screen");
@@ -1717,13 +1716,6 @@ impl Run {
                         }
                         let words: Vec<String> = result.get("ocr").and_then(Value::as_array).into_iter().flatten().filter_map(|o| o.get("text").and_then(Value::as_str)).map(str::to_string).collect();
                         let frame = result.get("frame").map(Value::to_string).unwrap_or_default();
-                        // draw's "picture" coordinates are pixels of this picture (draw.rs).
-                        if let (Some(f), Some(w), Some(h)) =
-                            (result.get("frame").and_then(Value::as_array), result.pointer("/image/width").and_then(Value::as_f64), result.pointer("/image/height").and_then(Value::as_f64))
-                            && let [x, y, fw, fh] = f.iter().filter_map(Value::as_f64).collect::<Vec<_>>()[..]
-                        {
-                            super::draw::note_picture(&self.plan_id, [x, y, fw, fh], w, h, self.seen.as_ref().map(|s| s.window));
-                        }
                         content.push(json!({ "type": "text", "text": format!("A picture of the area at {frame} (screen points). Text found in it: {}", if words.is_empty() { "none".to_string() } else { words.join(" | ") }) }));
                         (content, false)
                     }
@@ -1839,20 +1831,25 @@ impl Run {
                 self.end_step(&step, super::ask::STEP, if failed { "failed" } else { "done" }, None);
                 (text(said), failed)
             }
-            "draw" | "clear_drawings" | "web_search" | "read_page" => {
-                // Drawing on the screen and the web (draw.rs, web.rs).
-                let draws = call.name == "draw" || call.name == "clear_drawings";
-                let title = if draws { super::draw::step_title(&call.name).to_string() } else { super::web::step_title(&call.name, &input) };
+            "web_search" | "read_page" => {
+                let title = super::web::step_title(&call.name, &input);
                 let step = self.step(&title);
-                // draw's "window" coordinates are pixels of the window picture of the latest reading.
-                let window = self.seen.as_ref().map(|s| {
-                    let v = s.view();
-                    (v.origin, v.scale, v.size, s.window)
-                });
-                let (said, failed) =
-                    if draws { super::draw::call(&self.app, &self.plan_id, &call.name, &input, window).await } else { super::web::call(&self.app, &self.plan_id, &call.name, &input).await };
+                let (said, failed) = super::web::call(&self.app, &self.plan_id, &call.name, &input).await;
                 self.end_step(&step, &title, if failed { "failed" } else { "done" }, failed.then(|| said.clone()));
                 (text(said), failed)
+            }
+            "start_lesson" => {
+                const STEP: &str = "Opening a lesson";
+                let step = self.step(STEP);
+                // A request the listener heard never brings a window forward by itself (L13).
+                let opened = if self.origin.heard() {
+                    Err("Not opened: the person is not at this window. Tell them to ask for the lesson with their own key.".to_string())
+                } else {
+                    crate::lesson::start(&self.app, str_arg(&input, "topic").unwrap_or_default())
+                };
+                let failed = opened.is_err();
+                self.end_step(&step, STEP, if failed { "failed" } else { "done" }, None);
+                (text(opened.err().unwrap_or_else(|| "The lesson is open and Flow is teaching it there. Finish now, with no explanation of your own.".into())), failed)
             }
             other => (text(format!("There is no tool called {other}.")), true),
         }
@@ -2662,9 +2659,6 @@ pub(crate) async fn run_measured(app: AppHandle, start: TaskStart) -> (Result<St
 async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) -> Result<String, String> {
     // Agent speed: latency counts from the request being sent (typed or heard), or from here.
     let sent = take_request_sent().unwrap_or_else(std::time::Instant::now);
-    // What this task draws (draw.rs): what an earlier task drew goes now, and everything this one draws goes
-    // however it ends (a return, an error, Stop, Kill, a panic), as this scope drops.
-    let _drawings = super::draw::Scope::begin(&app, &start.plan_id, start.mode, &start.goal);
     let state = app.state::<crate::state::AppState>();
     let keys = state.db.keys_list().unwrap_or_default();
     let premium = crate::account::premium_access(&app);
@@ -2716,9 +2710,9 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         disclosed = None;
     }
     let settings = state.settings.get();
-    // Drawing and web search are on unless turned off in Settings (draw.rs, web.rs); the tools stay listed so the cached prefix holds.
-    if !settings.abilities.draw {
-        prompt.push_str("\n- The user turned drawing on the screen off: do not call draw.");
+    // Lessons and web search are on unless turned off in Settings; the tools stay listed so the cached prefix holds.
+    if !settings.abilities.lessons {
+        prompt.push_str("\n- The user turned lessons off: do not call start_lesson.");
     }
     if !settings.abilities.web_search {
         prompt.push_str("\n- The user turned web search off: do not call web_search or read_page.");
@@ -2794,7 +2788,7 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
     }
     // The live view goes to models that see pictures, and never in the perception test's old-form run.
     run.live.off = !conversation.sees_pictures() || old_format();
-    // What this task finds on the web (web.rs); what it draws is in `_drawings` above.
+    // What this task finds on the web (web.rs).
     let _web = super::web::Scope::begin(&start.plan_id, &start.goal);
     if settings.abilities.web_search {
         let (search_app, search_plan) = (app.clone(), start.plan_id.clone());

@@ -33,6 +33,8 @@ pub fn step_app(tool: &str, args: &Args, vars: &Vars) -> Option<String> {
         "open.url" | "handoff.install" => vars.get("default_browser").cloned(),
         "open.settings" => Some(if cfg!(target_os = "windows") { "Settings" } else { "System Settings" }.to_string()),
         "music.play" | "music.control" => Some("Music".to_string()),
+        "note.add" => Some("Notes".to_string()),
+        "reminder.add" => Some("Reminders".to_string()),
         _ => arg("app"),
     }
 }
@@ -142,9 +144,14 @@ pub struct Hooks {
     pub front_wait: Duration,
     /// Runs `screen.task` steps; None in tests that do not need it.
     pub task: Option<TaskHook>,
+    /// Runs `text.write` steps (Obvious mode's writing); None in tests that do not need it.
+    pub write: Option<super::write::WriteHook>,
     /// A heard run does nothing while the person is away (L13 d).
     pub present: Present,
 }
+
+/// The tool of a step that opens a lesson.
+pub const LESSON: &str = "lesson.start";
 
 /// Why a heard request did not go on.
 pub const AWAY: &str = "Not run: the screen was locked or nobody was at the computer.";
@@ -219,6 +226,15 @@ impl Runtime {
         }
     }
 
+    /// Sets the stop flag of the run on screen and of every plan in `also`, and does nothing else: for the
+    /// emergency stop, which sets every flag before anything that could wait. `stop` does the rest after.
+    pub fn flag(&self, also: &[String]) {
+        let active = self.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        for slot in self.plans().iter().filter(|s| active.as_deref() == Some(s.id.as_str()) || also.contains(&s.id)) {
+            slot.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Sets what Flow says about the plan, announces it, and hands it to be
     /// spoken. An unchanged reply is not said again.
     fn set_reply(&self, entry: &mut Entry, text: &str) {
@@ -246,8 +262,12 @@ impl Runtime {
                 const NOTE: &str = "I skipped a step I'm never allowed to do.";
                 let blocked = steps.iter().any(|s| s.verdict == Some(VerdictKind::Block));
                 let room = if blocked { REPLY_CHARS - NOTE.len() - 1 } else { REPLY_CHARS };
-                let last = steps.iter().rev().find(|s| s.status == StepStatus::Done).and_then(|s| s.result.as_deref());
-                let outcome = last.map(|r| flowship_core::spoken::one_breath(r, room)).unwrap_or_else(|| "All done.".into());
+                let at = steps.iter().rposition(|s| s.status == StepStatus::Done);
+                // An answer worked out before the last step is said too: it is what was asked for.
+                let answers = steps.iter().take(at.unwrap_or(0)).filter(|s| s.status == StepStatus::Done && s.tool == "answer.compute").filter_map(|s| s.result.clone());
+                let last: Vec<String> = answers.chain(at.and_then(|at| steps[at].result.clone())).collect();
+                let last = (!last.is_empty()).then(|| last.join(" "));
+                let outcome = last.as_deref().map(|r| flowship_core::spoken::one_breath(r, room)).unwrap_or_else(|| "All done.".into());
                 if blocked { format!("{outcome} {NOTE}") } else { outcome }
             }
         };
@@ -357,6 +377,25 @@ impl Runtime {
         }
         self.advance(&slot, &mut entry, prefs).await;
         Ok(entry.plan.clone())
+    }
+
+    /// The request and topic of a plan that opens a lesson.
+    pub async fn lesson(&self, plan_id: &str) -> Option<(String, String)> {
+        let slot = self.slot(plan_id).ok()?;
+        let entry = slot.entry.lock().await;
+        let [step] = entry.plan.steps.as_slice() else { return None };
+        (step.tool == LESSON).then(|| (entry.plan.request.clone(), entry.args[0].first().map(|(_, v)| v.clone()).unwrap_or_default()))
+    }
+
+    /// The lesson opened, or why it did not: the step is over, with nothing spoken over the lesson.
+    pub async fn settle_lesson(&self, plan_id: &str, opened: Result<(), String>) -> Result<AgentPlan, String> {
+        let slot = self.slot(plan_id)?;
+        let mut entry = slot.entry.lock().await;
+        let step = &mut entry.plan.steps[0];
+        step.status = if opened.is_ok() { StepStatus::Done } else { StepStatus::Failed };
+        step.result = Some(opened.as_ref().err().cloned().unwrap_or_else(|| "The lesson is open.".into()));
+        (self.hooks.emit)(&entry.plan);
+        opened.map(|()| entry.plan.clone())
     }
 
     /// Runs one waiting step (a one-time OK), then carries on with the plan.
@@ -561,6 +600,14 @@ impl Runtime {
             self.finish(entry, i, outcome);
             return ok;
         }
+        if tool == "text.write"
+            && let Some(write) = self.hooks.write.clone()
+        {
+            let outcome = write(super::write::WriteRequest { args, stop: slot.stop.clone() }).await;
+            let ok = outcome.ok;
+            self.finish(entry, i, outcome);
+            return ok;
+        }
         let vars = entry.vars.clone();
         let host = self.host.clone();
         let files = self.files.clone();
@@ -683,6 +730,7 @@ pub mod tests {
             say: Arc::new(move |_plan: &str, text: &str| said_sink.lock().unwrap().push(text.to_string())),
             front_wait: Duration::ZERO,
             task,
+            write: None,
             present,
         };
         let sandbox = Sandbox::new();

@@ -19,8 +19,10 @@ function placeOf(tool: string | undefined): string | undefined {
   if (tool === 'open.settings' || tool.startsWith('settings.')) return 'System Settings';
   if (tool === 'open.app' || tool === 'open.folder' || tool.startsWith('files.')) return 'Finder';
   if (tool.startsWith('music.')) return 'Music';
+  if (tool === 'note.add') return 'Notes';
+  if (tool === 'reminder.add') return 'Reminders';
   if (tool.startsWith('system.') || tool === 'volume.set') return 'macOS';
-  if (tool.startsWith('knowledge.')) return FLOW;
+  if (tool.startsWith('knowledge.') || tool === 'text.write' || tool === 'answer.compute') return FLOW;
   if (tool.startsWith('handoff.')) return 'You';
   return undefined;
 }

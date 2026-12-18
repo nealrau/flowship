@@ -23,7 +23,8 @@ describe('the Obvious mode switch', () => {
   it('shows off when the person turned it off, and says what it does', () => {
     const html = renderToStaticMarkup(<ObviousSwitch on={false} ready onChange={noop} />);
     expect(switchTag(html)).toContain('aria-checked="false"');
-    expect(html).toContain('with no model planning them');
+    expect(html).toContain('with no cloud model');
+    expect(html).toContain('is never sent');
     expect(html).toContain('your permission mode applies either way');
   });
 

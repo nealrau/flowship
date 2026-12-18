@@ -12,18 +12,21 @@ import type {
 import { PROVIDERS, detectProvider, maskKey } from '@/lib/providers';
 import { runsOnLine, shownName } from '@/lib/model-names';
 import { mockContext, mockContextSettings } from './mock-context';
+import { scheduleMock } from './areas/schedule';
 import { abilityDefaults, abilityMock } from './areas/abilities';
 import { askMock } from './areas/ask';
 import { browserDefaults, browserMock } from './areas/browser';
 import { buddyDefaults, buddyMock } from './areas/buddies';
 import { converseMock } from './areas/converse';
 import { deviceDefaults, deviceMock } from './areas/device';
+import { emergencyDefaults, emergencyMock } from './areas/emergency';
 import { ghostDefaults, ghostMock } from './areas/ghost';
 import { hearDefaults } from './areas/hear';
 import { lessonMock } from './areas/lesson';
 import { planDefaults, planMock } from './areas/plan';
 import { privacyDefaults, privacyMock } from './areas/privacy';
 import { providerDefaults, providerMock } from './areas/providers';
+import { restrictedMock } from './areas/restricted';
 import { triggerDefaults, triggerMock } from './areas/triggers';
 import { updateDefaults, updatesMock } from './areas/updates';
 import { browserDelivery, tuningFor, voiceDefaults, type VoiceTuning } from './areas/voices';
@@ -143,6 +146,7 @@ let settings: Settings = {
   updates: updateDefaults,
   voices: voiceDefaults,
   abilities: abilityDefaults,
+  emergency: emergencyDefaults,
 };
 
 const contextMock = mockContext(emit, () => settings.context);
@@ -1110,7 +1114,10 @@ export const mockBridge: Bridge = {
   device: deviceMock(emit),
   privacy: privacyMock(emit),
   browser: browserMock(emit),
-  abilities: abilityMock(emit),
+  abilities: abilityMock(),
+  schedule: scheduleMock(emit),
   ask: askMock(emit),
+  emergency: emergencyMock(emit, () => settings.emergency),
+  restricted: restrictedMock(),
   lesson: lessonMock(),
 };

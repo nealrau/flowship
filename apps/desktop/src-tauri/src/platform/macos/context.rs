@@ -141,7 +141,9 @@ pub(crate) fn capture_context(max_chars: usize) -> FieldContext {
 
     let window =
         focused.as_ref().and_then(|element| reader.element(element, "AXWindow")).or_else(|| reader.element(&system, "AXFocusedApplication").and_then(|app| reader.element(&app, "AXFocusedWindow")));
-    ctx.window_title = window.as_ref().and_then(|w| reader.string(w, "AXTitle")).unwrap_or_default();
+    // An app holds this Mac in a controlled session: nothing of the screen is read but what typing safely needs.
+    let look = crate::restricted::may_look();
+    ctx.window_title = window.as_ref().filter(|_| look).and_then(|w| reader.string(w, "AXTitle")).unwrap_or_default();
 
     let Some(element) = focused else {
         // Nothing readable is focused (no AX tree, or no permission): do not
@@ -164,6 +166,9 @@ pub(crate) fn capture_context(max_chars: usize) -> FieldContext {
     let editable_hint = reader.boolean(&element, "AXEditable").unwrap_or(false) || reader.exists(&element, "AXEditableAncestor");
     ctx.editable = classify_editable(role.as_deref(), subrole.as_deref(), settable_text, editable_hint, is_browser) != Editability::No;
 
+    if !look {
+        return ctx;
+    }
     read_text_around(&reader, &element, max_chars, &mut ctx);
     if is_browser {
         ctx.url = browser_url(&reader, &element, window.as_ref());
@@ -173,7 +178,7 @@ pub(crate) fn capture_context(max_chars: usize) -> FieldContext {
 }
 
 pub(crate) fn read_focused_text() -> Option<String> {
-    if secure_input_enabled() || flowship_in_front(front_process().1) {
+    if secure_input_enabled() || !crate::restricted::may_look() || flowship_in_front(front_process().1) {
         return None;
     }
     let reader = AxReader::new(CAPTURE_BUDGET);
@@ -214,6 +219,35 @@ pub(crate) fn ax_replace_selection(text: &str) -> bool {
     }
     let after = (reader.range(&element, "AXSelectedTextRange"), reader.count(&element, "AXNumberOfCharacters"));
     write_took_effect(before, after)
+}
+
+/// Undo for text Flow wrote (`platform::take_out_text`).
+pub(crate) fn take_out_text(pid: i32, text: &str, before: &str) -> bool {
+    if text.is_empty() || secure_input_enabled() || flowship_in_front(pid) {
+        return false;
+    }
+    let reader = AxReader::new(Duration::from_millis(500));
+    let Some(element) = AxElement::application(pid).and_then(|app| reader.element(&app, "AXFocusedUIElement")) else { return false };
+    if is_secure_role(reader.string(&element, "AXRole").as_deref(), reader.string(&element, "AXSubrole").as_deref()) || !element.is_settable("AXSelectedText") {
+        return false;
+    }
+    let Some(units) = reader.utf16(&element, "AXValue", MAX_FULL_VALUE_UNITS) else { return false };
+    let wanted: Vec<u16> = text.encode_utf16().collect();
+    let Some(at) = only_place(&units, &wanted) else { return false };
+    if !element.set_range("AXSelectedTextRange", at, wanted.len()) || reader.range(&element, "AXSelectedTextRange") != Some((at, wanted.len())) {
+        return false;
+    }
+    element.set_string("AXSelectedText", before) && reader.utf16(&element, "AXValue", MAX_FULL_VALUE_UNITS).is_some_and(|now| now != units)
+}
+
+/// Where `wanted` is in `units`, when it is there exactly once.
+fn only_place(units: &[u16], wanted: &[u16]) -> Option<usize> {
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut places = units.windows(wanted.len()).enumerate().filter(|(_, w)| *w == wanted).map(|(i, _)| i);
+    let first = places.next()?;
+    places.next().is_none().then_some(first)
 }
 
 /* ------------------------------------------------------- internal helpers */
@@ -484,6 +518,16 @@ mod tests {
 
     fn utf16(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn undo_takes_out_a_text_only_when_it_is_there_once() {
+        let find = |field: &str, text: &str| only_place(&field.encode_utf16().collect::<Vec<_>>(), &text.encode_utf16().collect::<Vec<_>>());
+        assert_eq!(find("Dear all, Hi there! Bye", "Hi there!"), Some(10));
+        assert_eq!(find("\u{1F600} Hi", "Hi"), Some(3), "counted as the field counts");
+        assert_eq!(find("Hi Hi", "Hi"), None, "which one is not certain");
+        assert_eq!(find("Hi ther", "Hi there!"), None, "changed since");
+        assert_eq!(find("Hi", ""), None);
     }
 
     #[test]

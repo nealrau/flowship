@@ -206,7 +206,11 @@ pub fn request_body(provider: &str, model: &str, messages: &[Value], tools: &[Va
 
 /// `request_body`, streamed or not. A streamed request asks for the usage in the last chunk.
 pub fn request_body_streamed(provider: &str, model: &str, messages: &[Value], tools: &[Value], limit: Option<u64>, stream: bool) -> Value {
-    let mut body = json!({ "model": model, "messages": messages, "tools": tools, "stream": stream });
+    let mut body = json!({ "model": model, "messages": messages, "stream": stream });
+    // An empty list is refused by some providers (a lesson has no tools).
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
+    }
     if stream && provider != super::PREMIUM {
         // The Premium service sets this itself and forwards only its own list of fields.
         body["stream_options"] = json!({ "include_usage": true });
@@ -339,6 +343,8 @@ pub struct OpenAiConversation {
     pace: Option<super::premium::Notice>,
     /// Replies are streamed, until the provider turns out not to stream.
     stream: bool,
+    /// Gets every piece of text exactly as it streams (lessons read their lines from it).
+    raw: Option<super::anthropic::PartialSink>,
     /// The provider would not take an output limit: none is sent again.
     limit_rejected: bool,
 }
@@ -364,6 +370,7 @@ impl OpenAiConversation {
             trims: 0,
             pace: None,
             stream: true,
+            raw: None,
             limit_rejected: false,
         }
     }
@@ -446,6 +453,16 @@ impl OpenAiConversation {
         self.messages.push(json!({ "role": "user", "content": parts }));
     }
 
+    /// Hands every piece of text on as it streams, unchanged and at once.
+    pub fn set_raw(&mut self, sink: super::anthropic::PartialSink) {
+        self.raw = Some(sink);
+    }
+
+    /// Adds what the model had written before it was cut off, so it knows where it stopped.
+    pub fn add_unfinished(&mut self, text: &str) {
+        self.messages.push(json!({ "role": "assistant", "content": text }));
+    }
+
     /// Adds a plain user message (a note from the user between turns).
     pub fn add_user_text(&mut self, text: &str) {
         self.messages.push(json!({ "role": "user", "content": text }));
@@ -524,6 +541,9 @@ impl OpenAiConversation {
                 first_byte.get_or_insert_with(|| started.elapsed());
                 for event in parser.push(&bytes) {
                     if let Some(text) = reply.apply(&event.data) {
+                        if let Some(raw) = &self.raw {
+                            raw(&text);
+                        }
                         paragraphs.push(0, &text, on_text);
                     }
                 }
@@ -536,6 +556,9 @@ impl OpenAiConversation {
         };
         let parsed = parse_response(&value, &mut self.next_id).map_err(|e| format!("{}: {e}.", self.provider))?;
         if !streamed && let Some(text) = &parsed.text {
+            if let Some(raw) = &self.raw {
+                raw(text);
+            }
             paragraphs.push(0, text, on_text);
         }
         paragraphs.flush(on_text);

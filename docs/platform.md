@@ -41,9 +41,6 @@ Every function can be called from any thread and never panics. Failures come bac
 | `watch_notch_pointer` | The same pair of monitors under its own name, for the notch surface, installed when its window is made: every move reaches the notch whichever app is in front and whether or not its window takes mouse events. Nothing runs while the pointer is still. | Not yet (Step 10). |
 | `set_notch_interactive` | `setIgnoresMouseEvents:` on the notch panel: it takes clicks only while the pointer is on its visible shape. | `set_overlay_interactive`. |
 | `watch_notch_clicks` | A global and a local `NSEvent` monitor for left, right and other mouse-down, installed only while the notch's panel is open or its field has the keyboard and removed after; the place is the event's own `CGEventGetLocation`, in top-left points. Both only listen (the local one returns each event unchanged), so every click reaches what is under it. Installed and removed on a later turn of the main queue. Mouse-downs need no permission. | Not yet (Step 10). |
-| `watch_person_keys` | A global and a local `NSEvent` key-down monitor, installed only while Flow's drawings are on screen and removed after: any key the person presses (Esc included; not a repeat, and never a key FlowShip posts, which carries its event tag) clears them. Both only listen (the local one returns each event unchanged), so every key still reaches the app in front; nothing is captured, unlike the Esc that stops a run. | Not yet (Step 10). |
-| `watch_person_clicks` | The `watch_notch_clicks` monitors under their own name, installed only while Flow's drawings are on screen: a mouse-down the person makes (never one FlowShip posts) away from a drawing's close button or Clear all clears them. Both only listen. | Not yet (Step 10). |
-| `watch_drawings_pointer` | The `watch_pointer_moves` monitors under their own name, installed only while Flow's drawings are on screen: the pointer near a drawing shows its close button, and over a button the overlay takes the click (`set_overlay_interactive`). | Not yet (Step 10). |
 | `on_notch_resign_key` | `NSWindowDidResignKeyNotification` for the notch's panel only, through a block observer: the field's typing ends when another window takes the keyboard. | Not yet (Step 10). |
 | `on_person_away` | `NSWorkspace` notifications (another app activated, active Space changed, screens slept, session resigned) and the distributed `com.apple.screenIsLocked`, each through a block observer. | Not yet (Step 10). |
 | `on_screens_changed` | `NSApplicationDidChangeScreenParametersNotification` through `NSNotificationCenter`, with a block. | Not yet (Step 10). |
@@ -92,6 +89,34 @@ While the trigger is held:
 Esc is swallowed and reported only while capture is on; its key-up is swallowed too. On Windows, when a trigger involving Win or Alt goes down, an unassigned key (0xE8) is injected so that releasing it opens neither Start nor the menu bar.
 
 Note: Space is always swallowed while the trigger is held, as the contract says, even if the app then treats it as a cancel.
+
+### Emergency stop keys
+
+A few clean taps of one key stop everything Flow does (`flowship_core::emergency`, `src/emergency.rs`). Right Command three times by default; right Option, right Control, right Shift or Esc, and 2 to 4 taps (Esc at least 3), in Settings, Flow, Emergency stop.
+
+- **macOS**: counted in the key listener's own event tap, before anything else looks at the key. Nothing is swallowed. The callback reads the setting from an atomic, takes no lock, and sends on a channel to the `flowship-emergency` thread, which does the stopping without the async runtime, the main thread or a window. The tap also receives mouse-button-down events, only so a click starts the count over; they pass through untouched. Events with FlowShip's tag never count. While Secure Event Input is on, macOS may keep key-down events from the tap: modifier keys change flags instead, so the default key is the better choice than Esc.
+- Each part is stopped on a thread of its own with a limit, so one that hangs costs the others nothing. If Flow is not idle after 1 s, the speech helper is ended with SIGKILL (it holds the microphone and the speaker; its supervisor starts it again). If that does not help within 2 s more, the notch offers the Kill Switch. FlowShip never quits by itself here.
+- **Windows**: not yet (see Parity below). Stop everything in the tray menu works.
+
+### What the app in front allows (macOS)
+
+`platform/macos/session.rs` watches, and never polls: `-[NSApplication currentSystemPresentationOptions]` by key-value observing, NSWorkspace's notifications (another app, another Space, the session switched away and back, the screens, waking), and the screen lock's distributed notifications. `src/restricted.rs` acts on it on a thread of its own:
+
+- Full screen alone changes nothing.
+- An app that turned off app switching or Force Quit (`NSApplicationPresentationDisableProcessSwitching`, `...DisableForceQuit`) holds the Mac in a controlled session: an exam, a kiosk. Flow stops its work, starts none, reads no screen and no text around the cursor, acts in no app, also for other agents through Flow MCP, closes the wake word listener, and orders the notch and its other overlays out. The menu bar menu says why. Dictation the person starts with their own key goes on, with its popup; names from the screen, requests without a wake word and cloud shaping are off. After 1.5 s without the limit, everything comes back and a task that was cut off is offered, never restarted.
+- FlowShip does not try to get around any of this: no hiding, no window raised, no other input path. An app that limits the Mac in another way, without these options, is not recognized as a controlled session.
+- How the app is signed (Apple, App Store, notarized, Developer ID) comes from `SecStaticCodeCheckValidity` with Apple's requirement language, off the main thread. The page states only that.
+- Device management is read with `profiles status -type enrollment`, only when the Mac access page opens. Which app has Secure Event Input on is named when the session dictionary (`CGSessionCopyCurrentDictionary`) has `kCGSSessionSecureInputPID`, a key Apple does not document; without it the page says only "On".
+- A permission lost during a task stops the task cleanly. FlowShip then looks again every 2 s for a minute, every 30 s for ten minutes, and after that only when System Settings comes forward or leaves. The key listener waits the same way.
+
+### Network
+
+`src/net.rs` starts every HTTP client FlowShip builds. The system's proxy settings decide per address: HTTP, HTTPS, SOCKS, the bypass list and PAC files on macOS (`platform/macos/proxy.rs`, CFNetwork); HTTP and HTTPS on Windows (the HTTP client reads them; no PAC). A proxy that needs a name and password is reported, not signed in to. Certificates are checked by the system (`rustls-platform-verifier`), so a root an organization installed is trusted here as it is in Safari; no check is ever turned off. The updater plugin's own client, used only for an install that needs an administrator, reads the HTTP and HTTPS proxy but no PAC file.
+
+### Parity still open on Windows
+
+- The emergency stop's keys: the low-level hook would count them in `windows/keys.rs`; the recognizer is platform-neutral. Settings says the shortcut is not on this system yet.
+- Controlled sessions (Assigned Access, a lockdown browser) are not recognized, and the Mac access page has no Windows counterpart.
 
 ### Listener health
 
@@ -150,6 +175,9 @@ macOS, needs a signed build with Accessibility and a person at the keyboard:
 - Behavior with the 15.4+ pasteboard privacy alert enabled.
 - The bubble and the approval queue over full-screen apps (the notch and the agent overlay are checked with `flowship --layers`, see docs/ghost-mode.md), in Stage Manager, and on several displays.
 - The revocation watchdog.
+- The emergency stop's taps on a real keyboard, the time it takes in the running app, and the practice area with the system-wide keys.
+- A controlled session held by a real exam or kiosk app, and Automatic Assessment Configuration sessions.
+- A real proxy that wants a sign-in, a captive portal, and an organization's root certificate.
 - What the Input Monitoring request shows on macOS 26 and 27.
 
 Windows, all of it. In particular:

@@ -88,6 +88,8 @@ const CALLS = [
   ['ui.rs show_onboarding', 'WebviewWindowBuilder::new', 1, 'activates', 'the onboarding window, at first launch'],
   ['ui.rs show_onboarding', 'focus', 1, 'activates', 'the onboarding window comes forward'],
   ['ui.rs finish_onboarding', 'show_main_now', 1, 'activates', 'onboarding ends in the main window'],
+  ['lesson/mod.rs create', 'WebviewWindowBuilder::new', 1, 'quiet', 'the lesson window, made hidden and unfocused ahead of time'],
+  ['lesson/mod.rs show', 'focus', 1, 'activates', 'the lesson the person asked for opens, with the keyboard in its ask field'],
   ['ui.rs focus', '.unminimize(', 1, 'activates', 'the one place a FlowShip window is raised'],
   ['ui.rs focus', '.show(', 1, 'activates', 'the one place a FlowShip window is raised'],
   ['ui.rs focus', '.set_focus(', 1, 'activates', 'the one place a FlowShip window is raised'],
@@ -161,7 +163,7 @@ const APPROVAL_PATHS = [
 const NOTCH_QUIET = [
   {
     file: 'notch.rs',
-    fns: ['start', 'create', 'show_once', 'notch_ready', 'notch_trace', 'notch_motion', 'motion_line', 'screens_changed', 'surface', 'place', 'surface_frame', 'shape_bounds', 'parse_demo', 'demo_from_args', 'voice_level', 'notch_surface', 'notch_region', 'hover_step', 'clicks_step', 'on_shape', 'contains', 'tell', 'sync_clicks', 'pointer_at', 'moved', 'watch_pointer', 'dismiss', 'clicked', 'lost_key', 'release', 'hand_back', 'typing_off', 'escape', 'sync_click_watch', 'notch_open', 'click_watch', 'click_away', 'dismiss_step', 'release_step', 'release_reason'],
+    fns: ['start', 'create', 'show_once', 'set_allowed', 'notice', 'notch_ready', 'notch_trace', 'notch_motion', 'motion_line', 'screens_changed', 'surface', 'place', 'surface_frame', 'shape_bounds', 'parse_demo', 'demo_from_args', 'voice_level', 'notch_surface', 'notch_region', 'hover_step', 'clicks_step', 'on_shape', 'contains', 'tell', 'sync_clicks', 'pointer_at', 'moved', 'watch_pointer', 'dismiss', 'clicked', 'lost_key', 'release', 'hand_back', 'typing_off', 'escape', 'sync_click_watch', 'notch_open', 'click_watch', 'click_away', 'dismiss_step', 'release_step', 'release_reason'],
   },
   { file: 'platform/macos/notch.rs', fns: null },
   // Flow's pointer companion: it follows the notch and never takes the keyboard or a click.

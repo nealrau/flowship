@@ -133,6 +133,32 @@ pub fn set_bound_keys(keys: &[char]) {
     imp::set_bound_keys(keys)
 }
 
+/// The emergency stop's key and count (`flowship_core::emergency`). The key
+/// listener counts its taps without taking them from the app in front and
+/// calls `crate::emergency::from_key`. macOS only for now: elsewhere the stop
+/// is in the menu bar menu (docs/platform.md).
+pub fn set_emergency(shortcut: flowship_core::emergency::Shortcut) {
+    #[cfg(target_os = "macos")]
+    imp::set_emergency(shortcut);
+    #[cfg(not(target_os = "macos"))]
+    let _ = shortcut;
+}
+
+/// The emergency stop's shortcut is built for this system.
+pub const EMERGENCY_KEYS: bool = cfg!(target_os = "macos");
+
+/// The key listener sees the keyboard right now (it has its permission and runs).
+pub fn key_listener_running() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        imp::key_listener_running()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
 /// While true, Esc is consumed (not passed to the front app) and reported as `KeyEvent::Escape`.
 pub fn set_capture_escape(on: bool) {
     imp::set_capture_escape(on)
@@ -267,6 +293,13 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), PlatformError> {
     imp::copy_to_clipboard(text)
 }
 
+/// Takes `text` out of the field that has the focus in the app `pid` and puts
+/// `before` in its place, for Undo. Only where the field still holds exactly
+/// that text, once. False when it does not, or when the app does not say.
+pub fn take_out_text(pid: i32, text: &str, before: &str) -> bool {
+    imp::take_out_text(pid, text, before)
+}
+
 /* ------------------------------------------------------------ permissions */
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +338,79 @@ pub fn permission_state(kind: PermissionKind) -> PermissionState {
 /// Shows the system prompt where one exists (Accessibility shows a dialog pointing to Settings).
 pub fn request_permission(kind: PermissionKind) -> PermissionState {
     imp::request_permission(kind)
+}
+
+/* ------------------------------------------------- what the system allows */
+
+/// What the app in front and the system say now (`watch_system`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemFacts {
+    pub front: flowship_core::restricted::FrontApp,
+    /// Where the app in front is on the disk, for how it is signed.
+    pub path: Option<String>,
+    pub presentation: flowship_core::restricted::Presentation,
+    /// What made FlowShip look.
+    pub why: &'static str,
+}
+
+/// Calls `heard` each time the app in front, its presentation, the Space, the session or the screens may have
+/// changed, and once now. It must return at once. macOS only; nothing is watched elsewhere.
+pub fn watch_system(heard: Box<dyn Fn(SystemFacts) + Send + Sync>) {
+    #[cfg(target_os = "macos")]
+    imp::watch_system(heard);
+    #[cfg(not(target_os = "macos"))]
+    drop(heard);
+}
+
+/// A password field somewhere keeps the keyboard to itself, and the app that does when the system names it.
+pub fn secure_input() -> (bool, Option<String>) {
+    #[cfg(target_os = "macos")]
+    {
+        imp::secure_input()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        (false, None)
+    }
+}
+
+/// This login session is the one on the screen, and the screen is locked: (active, locked).
+pub fn session_state() -> (bool, bool) {
+    #[cfg(target_os = "macos")]
+    {
+        imp::session_state()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        (true, !user_present())
+    }
+}
+
+/// How the app at `path` is signed, as the system's own check says. Slow: never on the main thread.
+pub fn signed(path: &std::path::Path) -> flowship_core::restricted::Signed {
+    #[cfg(target_os = "macos")]
+    {
+        imp::signed(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        flowship_core::restricted::Signed::Unknown
+    }
+}
+
+/// The proxy the system's settings give for `url`, as a proxy address ("http://host:port", "socks5h://host:port");
+/// None for a direct connection. May run the network's PAC file, for at most a moment. macOS only.
+pub fn proxy_for(url: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::proxy_for(url)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = url;
+        None
+    }
 }
 
 /// What the Globe/fn key does in macOS Keyboard settings. Windows returns `NotApplicable`.
@@ -600,38 +706,6 @@ pub fn watch_user_input(on_input: Option<InputHandler>) -> bool {
         let _ = on_input;
         false
     }
-}
-
-/// Calls `on_key(is_escape)` for each key the person presses, whichever app
-/// is in front, or stops when None. Keys FlowShip posts itself and held-key
-/// repeats are never reported, and nothing says which key but Esc. It only
-/// listens: the key still reaches the app in front. Flow's drawings use it
-/// while they are on screen (agent/draw.rs), so typing or Esc clears them.
-pub fn watch_person_keys(on_key: Option<Box<dyn Fn(bool) + Send + Sync>>) {
-    #[cfg(target_os = "macos")]
-    imp::watch_keys(on_key);
-    #[cfg(not(target_os = "macos"))]
-    let _ = on_key;
-}
-
-/// Calls `on_click` with the place of each mouse-down the person makes (never
-/// one FlowShip posts), whichever app it lands on, or stops when None. It only
-/// listens. Flow's drawings use it while they are on screen (agent/draw.rs).
-pub fn watch_person_clicks(on_click: Option<ClickHandler>) {
-    #[cfg(target_os = "macos")]
-    imp::watch_person_clicks("drawings", on_click);
-    #[cfg(not(target_os = "macos"))]
-    let _ = on_click;
-}
-
-/// The same as `watch_pointer_moves`, for Flow's drawings (agent/draw.rs):
-/// its own monitors, so the pointer coming near a drawing shows its close
-/// button and over that button lets the overlay take the click.
-pub fn watch_drawings_pointer(on_move: Option<Box<dyn Fn(f64, f64) + Send + Sync>>) {
-    #[cfg(target_os = "macos")]
-    imp::watch_moves("drawings", on_move);
-    #[cfg(not(target_os = "macos"))]
-    let _ = on_move;
 }
 
 /// What `watch_notch_clicks` calls with each mouse-down's place.
