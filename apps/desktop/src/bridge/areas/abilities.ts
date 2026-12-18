@@ -1,6 +1,7 @@
 /*
  * The bridge for what Flow may do beyond reading and acting in apps: draw on
- * the screen and search the web. Its settings mirror
+ * the screen, search the web, and use the pointer for a moment when an app
+ * takes no other clicks. Its settings mirror
  * src-tauri/src/settings/abilities.rs (camelCase JSON, same defaults), its
  * events carry Flow's drawings to the overlay (src-tauri agent/draw.rs), and
  * its commands clear them.
@@ -12,9 +13,11 @@ export interface AbilitySettings {
   draw: boolean;
   /** Flow can search the web and read pages to answer a question. */
   webSearch: boolean;
+  /** In Watch mode, Flow may use the real pointer for a moment when an app ignores every other way (a drawing in a web page). */
+  realPointer: boolean;
 }
 
-export const abilityDefaults: AbilitySettings = { draw: true, webSearch: true };
+export const abilityDefaults: AbilitySettings = { draw: true, webSearch: true, realPointer: true };
 
 /** A point on the overlay, in points from the main display's top-left. */
 export interface DrawPoint {

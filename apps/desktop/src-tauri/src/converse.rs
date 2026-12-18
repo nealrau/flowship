@@ -248,12 +248,10 @@ fn listen_wanted(app: &AppHandle) -> bool {
     !crate::agent::task::course_running() && app.try_state::<AppState>().is_some_and(|s| s.settings.get().agent_listen_during_tasks)
 }
 
-/// How far the person's own pointer has travelled, in points, while a Watch task's hands watch ran
-/// (an f64's bits). Flow's own pointer events carry FlowShip's tag and never count; a brief real-pointer
+/// How far the person's own pointer has travelled, in points, while a Watch task's hands watch ran. Flow's own pointer events carry FlowShip's tag and never count; a brief real-pointer
 /// action warps without events. The interaction course reads it to tell the person's hand from Flow's.
-static PERSON_TRAVEL: AtomicU64 = AtomicU64::new(0);
-/// Where the person's pointer was last seen by the watch; None until the first move after it starts.
-static PERSON_LAST: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+/// With it, where the person's pointer was last seen by the watch: None until the first move after it starts.
+static PERSON_POINTER: Mutex<(f64, Option<(f64, f64)>)> = Mutex::new((0.0, None));
 /// A hands watch has run since FlowShip started (the system lets FlowShip see the person's input).
 static HANDS_WATCHED: AtomicBool = AtomicBool::new(false);
 
@@ -263,16 +261,15 @@ fn travel_step(last: Option<(f64, f64)>, now: (f64, f64)) -> f64 {
 }
 
 fn person_moved_to(at: (f64, f64)) {
-    let mut last = PERSON_LAST.lock().unwrap_or_else(|p| p.into_inner());
-    let step = travel_step(*last, at);
-    *last = Some(at);
-    let _ = PERSON_TRAVEL.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |bits| Some((f64::from_bits(bits) + step).to_bits()));
+    let mut person = PERSON_POINTER.lock().unwrap_or_else(|p| p.into_inner());
+    person.0 += travel_step(person.1, at);
+    person.1 = Some(at);
 }
 
 /// The person's own pointer travel so far, in points, when a hands watch has run; None when the
 /// system never let FlowShip watch (then only the pointer's place can tell).
 pub fn person_pointer_travel() -> Option<f64> {
-    HANDS_WATCHED.load(Ordering::SeqCst).then(|| f64::from_bits(PERSON_TRAVEL.load(Ordering::SeqCst)))
+    HANDS_WATCHED.load(Ordering::SeqCst).then(|| PERSON_POINTER.lock().unwrap_or_else(|p| p.into_inner()).0)
 }
 
 fn view(inner: &Inner, on: bool, now: u64) -> ConverseState {
@@ -434,7 +431,7 @@ fn watch_hands(on: bool) {
         crate::platform::watch_user_input(None);
         return;
     }
-    *PERSON_LAST.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    PERSON_POINTER.lock().unwrap_or_else(|p| p.into_inner()).1 = None;
     let runs = crate::platform::watch_user_input(Some(Box::new(|input: Input, at: Option<(f64, f64)>| {
         if let Input::Pointer { x, y } = input {
             person_moved_to((x, y));
@@ -830,10 +827,10 @@ mod tests {
     fn the_persons_pointer_travel_adds_steps_from_the_last_sighting() {
         assert_eq!(travel_step(None, (500.0, 500.0)), 0.0);
         assert_eq!(travel_step(Some((0.0, 0.0)), (3.0, 4.0)), 5.0);
-        let before = f64::from_bits(PERSON_TRAVEL.load(Ordering::SeqCst));
+        let before = PERSON_POINTER.lock().unwrap().0;
         person_moved_to((10.0, 10.0));
         person_moved_to((13.0, 14.0));
-        assert!(f64::from_bits(PERSON_TRAVEL.load(Ordering::SeqCst)) - before >= 5.0);
+        assert!(PERSON_POINTER.lock().unwrap().0 - before >= 5.0);
     }
     use std::path::PathBuf;
 

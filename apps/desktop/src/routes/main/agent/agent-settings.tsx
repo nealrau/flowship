@@ -49,6 +49,8 @@ export const ANSWER_KEYS_LINE = `When ${FLOW} asks for your OK, Tab allows the q
 
 export const DRAW_LABEL = `${FLOW} can draw on the screen`;
 export const DRAW_LINE = `When you ask where something is or how to do something, ${FLOW} points at it with arrows, circles, numbers and short notes over your apps. They never take a click; Esc or Clear in the notch takes them away.`;
+export const POINTER_LABEL = `Let ${FLOW} use the pointer for a moment when an app needs it`;
+export const POINTER_LINE = `Some pages and apps, like a drawing in Safari, ignore ${FLOW}'s own clicks. In Watch mode ${FLOW} then borrows your pointer for a split second, only while you are not moving it, and puts it right back. Never in Ghost mode.`;
 export const WEB_LABEL = `${FLOW} can search the web`;
 export const WEB_LINE = `When a task or a question needs facts, like the weather or a score, ${FLOW} searches DuckDuckGo and reads a few pages, or uses Anthropic's web search with an Anthropic key. Only the words of your request are searched, never what is on your screen.`;
 

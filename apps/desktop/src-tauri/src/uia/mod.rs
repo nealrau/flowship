@@ -288,6 +288,22 @@ pub trait Platform: Send + Sync + 'static {
     fn pointer_location(&self) -> Option<(f64, f64)> {
         None
     }
+    /// Runs pointer events inside the web page of browser `app` with the page's own script, for a
+    /// page that takes no events sent to the app (a canvas in Safari): the page's front tab, its web
+    /// area at `area` (screen points) when known. Says whether the page changed.
+    fn web_pointer(&self, _app: &AppRef, _area: Option<Frame>, _events: &[pointer::PointerEvent]) -> Result<PageResult, UiaError> {
+        Err(UiaError::NotPossible("Flow cannot run a page's own script in this browser.".into()))
+    }
+    /// The real pointer for a moment (Watch mode only, `pointer::brief_events`): from where the
+    /// person left it to the spot, the events at the system's input level tagged as FlowShip's, and
+    /// back. When the person moves it meanwhile, Flow lets go at once and leaves it with them.
+    fn real_pointer(&self, _events: &[pointer::PointerEvent], _stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
+        Err(UiaError::NotPossible("Flow cannot use the pointer on this system.".into()))
+    }
+    /// How long the person's pointer has been still. None when the system cannot tell.
+    fn pointer_still(&self) -> Option<Duration> {
+        None
+    }
     /// The person asked the system to reduce motion: Flow's real pointer jumps instead of gliding.
     fn reduce_motion(&self) -> bool {
         false
@@ -672,13 +688,47 @@ pub struct Hooks {
     /// Ghost mode waits for the user to leave this app (Some), or stopped
     /// waiting (None), for the run with this key, giving up after the duration.
     pub wait: Arc<dyn Fn(Option<&AppRef>, &str, Duration) + Send + Sync>,
+    /// A small grey picture of app `pid`'s window over `area` (screen points), to tell whether a
+    /// pointer action changed what is there. None when Flow cannot look (no Screen Recording).
+    pub peek: PeekHook,
+    /// Settings, Flow, Abilities: "Let Flow use the pointer for a moment when an app needs it".
+    pub real_pointer: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// One line for the person on the notch and the Agent screen, in the run with this key.
+    pub notice: NoticeHook,
+}
+
+/// (run key, line) to the person (`Hooks::notice`).
+pub type NoticeHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+/// (pid, area in screen points) to the grey pixels there, row by row.
+pub type PeekHook = Arc<dyn Fn(i32, Frame) -> Option<Vec<u8>> + Send + Sync>;
+
+/// What a page made of a pointer action that its own script ran (`Platform::web_pointer`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageResult {
+    /// The page changed: its pictures (canvases), its text or its title.
+    Changed,
+    /// The events went in and the page looks the same.
+    Unchanged,
+    /// The browser does not let apps run scripts in its pages (Safari: Allow JavaScript from Apple Events is off).
+    ScriptsOff,
 }
 
 impl Hooks {
     /// Hooks that do nothing, for tests and tools.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn quiet(mode: Mode) -> Hooks {
-        Hooks { visual: Arc::new(|_| {}), mode: Arc::new(move || mode), log: Arc::new(|_, _, _, _| {}), say: Arc::new(|_| false), escape: Arc::new(|_| {}), wait: Arc::new(|_, _, _| {}) }
+        Hooks {
+            visual: Arc::new(|_| {}),
+            mode: Arc::new(move || mode),
+            log: Arc::new(|_, _, _, _| {}),
+            say: Arc::new(|_| false),
+            escape: Arc::new(|_| {}),
+            wait: Arc::new(|_, _, _| {}),
+            peek: Arc::new(|_, _| None),
+            real_pointer: Arc::new(|| true),
+            notice: Arc::new(|_, _| {}),
+        }
     }
 }
 
@@ -3806,6 +3856,17 @@ pub struct UiaState {
     app: AppHandle,
 }
 
+/// The grey pixels of app `pid`'s window over `area` (screen points), small, through the helper's
+/// `screen.look` (`Hooks::peek`); called on the layer's own thread, never in an async task. None when
+/// Flow cannot look (no Screen Recording) or the picture does not come within a second and a half.
+fn peek_window(app: &AppHandle, pid: i32, area: Frame) -> Option<Vec<u8>> {
+    let state = app.try_state::<UiaState>()?;
+    let look = state.look_with(Some(format!("pid:{pid}")), None, Some(area), false, 128, serde_json::json!({ "gray": true, "grayMaxEdge": 96 }));
+    let result = tauri::async_runtime::block_on(async { tokio::time::timeout(Duration::from_millis(1500), look).await }).ok()?.ok()?;
+    let gray = result.get("gray")?;
+    flowship_core::update::base64_decode(gray.get("data")?.as_str()?)
+}
+
 impl UiaState {
     pub fn new(app: AppHandle) -> UiaState {
         let (visual_app, mode_app, log_app, say_app, wait_app) = (app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
@@ -3842,6 +3903,18 @@ impl UiaState {
                 use tauri::Emitter;
                 let _ = wait_app.emit("ghost-wait", payload);
             }),
+            peek: {
+                let app = app.clone();
+                Arc::new(move |pid: i32, area: Frame| peek_window(&app, pid, area))
+            },
+            real_pointer: {
+                let app = app.clone();
+                Arc::new(move || app.try_state::<crate::state::AppState>().is_none_or(|s| s.settings.get().abilities.real_pointer))
+            },
+            notice: {
+                let app = app.clone();
+                Arc::new(move |run_key: &str, line: &str| crate::agent::task::say_line(&app, run_key, line))
+            },
         };
         UiaState { uia: Arc::new(Uia::new(Native::default(), hooks)), app }
     }

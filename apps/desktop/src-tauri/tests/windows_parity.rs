@@ -271,6 +271,18 @@ const SEE_AND_ACT: &[Row] = &[
         "Watch mode notices the person moving their own pointer while Flow's cursor is on its way, and then does not act. The default answers that it cannot tell, so that check is skipped; nothing reaches it on Windows yet because element_at refuses first. It waits for GetCursorPos here.",
     ),
     not_yet(
+        "web_pointer",
+        "A drawing in a web page that ignores events sent to the app gets the click from the page's own script (Safari's do JavaScript on the Mac). The default says Flow cannot run a page's script in this browser, so the next route is tried; nothing reaches it on Windows yet because element_at refuses first, and Chrome pages go through the FlowShip extension's browser tools on both systems. It waits for a WebView2 or Edge page's ExecuteScript here.",
+    ),
+    not_yet(
+        "real_pointer",
+        "The real pointer for a moment when an app ignores every other way (Watch mode only, the person's pointer still, and back at once). The default says Flow cannot use the pointer on this system, so Flow says plainly that nothing changed; nothing reaches it on Windows yet because element_at refuses first. It waits for SetCursorPos and SendInput of the press, tagged with FlowShip's dwExtraInfo, here.",
+    ),
+    not_yet(
+        "pointer_still",
+        "How long the person's pointer has been still, before Flow borrows it. The default answers that it cannot tell, so the real pointer is never used on Windows. It waits for a low-level mouse hook's last untagged move here.",
+    ),
+    not_yet(
         "reduce_motion",
         "Flow's cursor jumps instead of gliding when the person asked the system to reduce motion. The default answers no, so on Windows the cursor glides on the overlay as before, which honours the setting itself in the page. It waits for SPI_GETCLIENTAREAANIMATION to be read here.",
     ),

@@ -677,9 +677,10 @@ struct Run {
     timing: Arc<Mutex<Timing>>,
     /// Questions asked of the person so far (a batch of actions stops after one).
     asked: u32,
-    /// The question being asked is about navigation only (selecting a sidebar item or a row, with
-    /// no other action): the interaction course answers yes to it in its native tasks.
-    course_nav: bool,
+    /// The title of the question about to be asked when that action is navigation only (selecting a
+    /// sidebar item or a row): the interaction course answers yes to it in its native tasks. Only a
+    /// question with this very title counts, so it never carries over to another question.
+    course_nav: Option<String>,
     /// The last action changed the screen a lot, or showed another window.
     big: bool,
     /// The window of the latest reading: where the live view looks and what pointer coordinates mean.
@@ -835,6 +836,11 @@ fn full_text(seen: &Sight) -> String {
 /// A change list as the model reads it: changed lines shortened the same way as a full reading.
 fn change_text(described: String, seen: &Sight) -> String {
     if old_format() { described } else { crate::uia::perceive::compact_changes(&described, &seen.places, seen.view().filter(|_| seen.coverage.poor()).as_ref()) }
+}
+
+/// One line for the person on the notch and the Agent screen, in task `plan_id` (`uia`'s notices).
+pub(crate) fn say_line(app: &AppHandle, plan_id: &str, text: &str) {
+    emit(app, TaskEvent::Say { plan_id: plan_id.to_string(), text: text.to_string() });
 }
 
 fn emit(app: &AppHandle, event: TaskEvent) {
@@ -1108,14 +1114,12 @@ impl Run {
         // What the request said about submitting (always asks unless it said so), and what the person asked to be asked about.
         let work = goal::work_of(&self.work);
         let asked_for = work.style.asks_before(&format!("{title} {} {}", target.label, target.context));
-        self.course_nav = target.kind == "press"
+        let navigation = target.kind == "press"
             && target.action.is_empty()
             && (target.in_sidebar || matches!(target.role.as_str(), "AXRow" | "AXOutlineRow" | "AXCell"))
             && flowship_core::ui_risk::risk(&action) == flowship_core::agent::Risk::Read;
-        let asker = &mut *self;
-        let permit = permit_for(&action, &modes, work.consent, asked_for, |reason| async move { asker.ask_queued(labelled, reason, Some(app), allow_all).await }).await;
-        self.course_nav = false;
-        permit
+        self.course_nav = navigation.then(|| labelled.clone());
+        permit_for(&action, &modes, work.consent, asked_for, |reason| async move { self.ask_queued(labelled, reason, Some(app), allow_all).await }).await
     }
 
     /// Asks the user one question about an action and waits for the answer (or Stop, which answers no).
@@ -1167,7 +1171,7 @@ impl Run {
             .ok()
             .flatten();
             self.asked += 1;
-            let navigation = std::mem::take(&mut self.course_nav);
+            let navigation = self.course_nav.take().is_some_and(|t| t == title);
             return crate::course_test::answer(&title, app.as_deref(), window.as_deref(), navigation).unwrap_or(false);
         }
         let request_id = format!("{}-ask-{}{}", self.plan_id, self.id_prefix(), self.steps);
@@ -2755,7 +2759,7 @@ async fn run_task(app: AppHandle, start: TaskStart, timing: Arc<Mutex<Timing>>) 
         action: None,
         timing: timing.clone(),
         asked: 0,
-        course_nav: false,
+        course_nav: None,
         big: false,
         seen: None,
         live: super::live::Live::default(),
@@ -3351,7 +3355,7 @@ impl Run {
             action: None,
             timing: Arc::default(),
             asked: 0,
-            course_nav: false,
+            course_nav: None,
             big: false,
             seen: None,
             // Buddies share the screen; the live view is Flow's own.

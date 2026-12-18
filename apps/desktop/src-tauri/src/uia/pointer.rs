@@ -3,17 +3,35 @@
 //! custom control). Every point is judged like an element action: Flow asks
 //! the system which element is under it and `ui_risk` judges a press (or a
 //! scroll) of that element, the same rules, the same questions. A drag is
-//! judged at both ends, so dropping onto the Trash counts as a delete.
+//! judged at both ends, so dropping onto the Trash counts as a delete. This is
+//! the one place pointer actions go through, whichever way they land.
 //!
-//! Flow acts with its own cursor, never the person's: Flow's cursor on the
-//! overlay glides to the spot like a skilled hand (flowship_core::motion, the
-//! same model the overlay draws), and only once it is there does the action
-//! land, as the system's press of the control under it when that is a
-//! control, else as mouse events sent to that app alone (`CGEventPostToPid`)
-//! at that point. The real pointer never moves, in Watch mode or Ghost mode.
-//! Every event carries FlowShip's tag, so the input watch never takes Flow's
-//! clicks for the person's. When the person moves their own pointer while
-//! Flow's cursor is on its way in Watch mode, Flow does not act.
+//! Flow acts with its own cursor: Flow's cursor on the overlay glides to the
+//! spot like a skilled hand (flowship_core::motion, the same model the overlay
+//! draws), and only once it is there does the action land, by the first of
+//! these routes that works (`routes`):
+//! 1. Accessibility: the system's press of the control under it.
+//! 2. The app's own events: mouse events sent to that app alone
+//!    (`CGEventPostToPid`). Native apps take them; Safari's web content does not.
+//! 3. The page's own script, in Safari: the pointer and mouse events dispatched
+//!    inside the page (`Platform::web_pointer`, AppleScript `do JavaScript`), when
+//!    Safari allows JavaScript from Apple Events. When it does not, Flow says
+//!    once how to turn it on; it never changes that setting itself.
+//! 4. The real pointer for a moment (Watch mode only, never Ghost mode, and only
+//!    while "Let Flow use the pointer for a moment when an app needs it" is on):
+//!    only once the person's pointer has been still for `STILL_FOR`; it jumps to
+//!    the spot, the press or the drag (120 steps a second) goes in at the
+//!    system's input level, and it jumps back, about 40 ms for a click. Flow's
+//!    cursor stays the one the person watches. If the person moves the pointer
+//!    meanwhile, Flow lets go at once and leaves it with them.
+//!
+//! After routes 2 to 4 Flow looks at the spot (a small grey picture of the
+//! window, `Hooks::peek`; the page itself for route 3) and goes on to the next
+//! route only when nothing changed there. The model hears which route worked.
+//! Every event carries FlowShip's tag, so the input watch, converse and the
+//! course never take Flow's clicks for the person's. When the person moves
+//! their own pointer while Flow's cursor is on its way in Watch mode, Flow does
+//! not act.
 
 use super::*;
 
@@ -168,6 +186,178 @@ pub fn flick(at: (f64, f64), dx: i32, dy: i32) -> Vec<PointerEvent> {
     (0..xs.len().max(ys.len())).map(|i| PointerEvent::Scroll { at, dx: xs.get(i).copied().unwrap_or(0), dy: ys.get(i).copied().unwrap_or(0) }).collect()
 }
 
+/// One way a pointer action reaches an app (module docs), in the order Flow tries them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    AppEvents,
+    PageScript,
+    RealPointer,
+}
+
+impl Route {
+    /// The method the model hears (`Acted::method`).
+    pub fn method(self) -> &'static str {
+        match self {
+            Route::AppEvents => "app events",
+            Route::PageScript => "page script",
+            Route::RealPointer => "real pointer",
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Route::AppEvents => "events sent to the app",
+            Route::PageScript => "the page's own script",
+            Route::RealPointer => "the real pointer for a moment",
+        }
+    }
+}
+
+/// The routes for an action after Accessibility: a web page in Safari takes its own script (it ignores
+/// events sent to the app), anything else the app's own events; then, for a click or a drag in Watch
+/// mode with the setting on, the real pointer for a moment. Scrolls and hovers never use the real pointer.
+pub fn routes(act: &PointerAct, safari_page: bool, watch: bool, real_allowed: bool) -> Vec<Route> {
+    let first = if safari_page && !matches!(act, PointerAct::Scroll { .. }) { Route::PageScript } else { Route::AppEvents };
+    let mut out = vec![first];
+    if watch && real_allowed && matches!(act, PointerAct::Click { .. } | PointerAct::Drag { .. }) {
+        out.push(Route::RealPointer);
+    }
+    out
+}
+
+/// How long the person's pointer must have been still before Flow borrows it.
+pub const STILL_FOR: Duration = Duration::from_millis(400);
+/// How long Flow waits for the person's pointer to come to rest before it gives the real pointer up.
+const STILL_WAIT: Duration = Duration::from_millis(1500);
+/// How long a page or an app gets to draw what an action did before Flow looks.
+const SETTLE: Duration = Duration::from_millis(150);
+/// The side of the square Flow looks at around each spot, in points.
+const PEEK_SIDE: f64 = 80.0;
+
+/// The events of a brief real-pointer action: a jump to the spot, then the press (each click of a
+/// double click), or a drag of 120 steps a second, eased, a step every 6 points or so (12 to 60 steps).
+pub fn brief_events(act: &PointerAct) -> Vec<PointerEvent> {
+    let mut out = Vec::new();
+    match *act {
+        PointerAct::Click { at, button, count } => {
+            out.push(PointerEvent::Move { at });
+            for n in 1..=count.clamp(1, 3) {
+                out.push(PointerEvent::Down { at, button, count: n });
+                out.push(PointerEvent::Up { at, button, count: n });
+            }
+        }
+        PointerAct::Drag { from, to } => {
+            out.push(PointerEvent::Move { at: from });
+            out.push(PointerEvent::Down { at: from, button: Button::Left, count: 1 });
+            let distance = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt();
+            let steps = ((distance / 6.0).ceil() as usize).clamp(12, 60);
+            for i in 1..=steps {
+                let t = i as f64 / steps as f64;
+                let eased = if t < 0.5 { 2.0 * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(2) / 2.0 };
+                out.push(PointerEvent::Dragged { at: (from.0 + (to.0 - from.0) * eased, from.1 + (to.1 - from.1) * eased), button: Button::Left });
+            }
+            out.push(PointerEvent::Up { at: to, button: Button::Left, count: 1 });
+        }
+        PointerAct::Scroll { .. } | PointerAct::Hover { .. } => {}
+    }
+    out
+}
+
+impl PointerEvent {
+    /// The pause after each event of a brief real-pointer action: a click is down for 18 ms and the
+    /// whole of it takes about 40 ms; a drag moves 120 times a second.
+    pub fn brief_pause(&self) -> Duration {
+        match self {
+            PointerEvent::Move { .. } => Duration::from_millis(4),
+            PointerEvent::Down { .. } => Duration::from_millis(18),
+            PointerEvent::Up { .. } | PointerEvent::Dragged { .. } | PointerEvent::Scroll { .. } => Duration::from_millis(8),
+        }
+    }
+}
+
+/// The page script that runs `events` inside a web page (`Platform::web_pointer`): pointer and mouse
+/// events as a person's pointer makes them, at the page's own coordinates (from `area`, the web area's
+/// frame in screen points, else from the window's place on screen), with pointer capture kept for the
+/// page while they run. It answers `{"changed": bool}`: whether the page's pictures (canvases), text or
+/// title changed.
+pub fn page_script(events: &[PointerEvent], area: Option<Frame>) -> String {
+    // The DOM's button number and the buttons mask while it is down.
+    let code = |b: Button| match b {
+        Button::Left => (0u8, 1u8),
+        Button::Middle => (1, 4),
+        Button::Right => (2, 2),
+    };
+    let mut rows = Vec::new();
+    let mut held = 0u8;
+    let mut dragged = false;
+    for e in events {
+        match *e {
+            PointerEvent::Move { at } => rows.push(format!("[\"move\",{:.1},{:.1},0,{held},0,0]", at.0, at.1)),
+            PointerEvent::Dragged { at, .. } => {
+                dragged = true;
+                rows.push(format!("[\"move\",{:.1},{:.1},0,{held},0,0]", at.0, at.1));
+            }
+            PointerEvent::Down { at, button, count } => {
+                let (b, m) = code(button);
+                held = m;
+                dragged = false;
+                rows.push(format!("[\"down\",{:.1},{:.1},{b},{m},{count},0]", at.0, at.1));
+            }
+            PointerEvent::Up { at, button, count } => {
+                let (b, _) = code(button);
+                held = 0;
+                rows.push(format!("[\"up\",{:.1},{:.1},{b},0,{count},{}]", at.0, at.1, u8::from(!dragged)));
+            }
+            PointerEvent::Scroll { .. } => {}
+        }
+    }
+    let area = match area {
+        Some(f) if f[2] > 0.0 && f[3] > 0.0 => format!("[{:.1},{:.1},{:.1},{:.1}]", f[0], f[1], f[2], f[3]),
+        _ => "null".to_string(),
+    };
+    PAGE_SCRIPT.replace("__EVENTS__", &format!("[{}]", rows.join(","))).replace("__AREA__", &area)
+}
+
+/// The page script's body (`page_script`). Rows: [type, x, y, button, buttons, detail, click].
+const PAGE_SCRIPT: &str = r#"(function(){var E=__EVENTS__,A=__AREA__,PID=1;
+function at(x,y){if(A)return[(x-A[0])*innerWidth/A[2],(y-A[1])*innerHeight/A[3]];var top=outerHeight-innerHeight,left=(outerWidth-innerWidth)/2;return[x-screenX-left,y-screenY-top];}
+function sig(){var s=document.title+'|'+(document.body?document.body.innerText:'');var c=document.querySelectorAll('canvas');for(var i=0;i<c.length&&i<8;i++){try{var d=c[i].toDataURL(),h=0;for(var j=0;j<d.length;j+=3)h=(h*31+d.charCodeAt(j))|0;s+='|'+h;}catch(x){s+='|?';}}return s;}
+var P=Element.prototype,sp=P.setPointerCapture,rp=P.releasePointerCapture,hp=P.hasPointerCapture,cap=null;
+P.setPointerCapture=function(id){if(id===PID){cap=this;return;}return sp.call(this,id);};
+P.releasePointerCapture=function(id){if(id===PID){cap=null;return;}return rp.call(this,id);};
+P.hasPointerCapture=function(id){return id===PID?cap===this:hp.call(this,id);};
+var before=sig(),down=null,quiet=false,last=null;
+try{for(var k=0;k<E.length;k++){var e=E[k],p=at(e[1],e[2]),x=p[0],y=p[1];
+var hit=document.elementFromPoint(x,y)||document.body,t=cap||hit;
+var o={bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,screenX:e[1],screenY:e[2],button:e[3],buttons:e[4],detail:e[5],pointerId:PID,pointerType:'mouse',isPrimary:true,width:1,height:1,pressure:e[4]?0.5:0};
+if(e[0]==='move'){if(last!==hit){if(last)last.dispatchEvent(new PointerEvent('pointerout',o));hit.dispatchEvent(new PointerEvent('pointerover',o));hit.dispatchEvent(new MouseEvent('mouseover',o));}last=hit;t.dispatchEvent(new PointerEvent('pointermove',o));if(!quiet)t.dispatchEvent(new MouseEvent('mousemove',o));}
+else if(e[0]==='down'){down=hit;quiet=!t.dispatchEvent(new PointerEvent('pointerdown',o));if(!quiet&&t.dispatchEvent(new MouseEvent('mousedown',o))){var f=hit.closest&&hit.closest('input,textarea,select,button,a[href],[tabindex],[contenteditable]');if(f&&f.focus)f.focus();}if(e[3]===2)hit.dispatchEvent(new MouseEvent('contextmenu',o));}
+else if(e[0]==='up'){t.dispatchEvent(new PointerEvent('pointerup',o));if(!quiet)t.dispatchEvent(new MouseEvent('mouseup',o));if(e[6]&&down&&(down===hit||down.contains(hit)||hit.contains(down))){if(e[3]===0){hit.dispatchEvent(new MouseEvent('click',o));if(e[5]===2)hit.dispatchEvent(new MouseEvent('dblclick',o));}else if(e[3]===1)hit.dispatchEvent(new MouseEvent('auxclick',o));}cap=null;down=null;quiet=false;}}}
+finally{P.setPointerCapture=sp;P.releasePointerCapture=rp;P.hasPointerCapture=hp;}
+return JSON.stringify({changed:sig()!==before});})()"#;
+
+/// The square Flow looks at around a spot.
+fn peek_area(at: (f64, f64)) -> Frame {
+    [at.0 - PEEK_SIDE / 2.0, at.1 - PEEK_SIDE / 2.0, PEEK_SIDE, PEEK_SIDE]
+}
+
+/// Two grey pictures of the same spot differ: a few pixels changed by more than a shade (a note, a
+/// point, a moved chip), not the noise of a re-render.
+pub fn patch_changed(before: &[u8], after: &[u8]) -> bool {
+    before.len() != after.len() || before.iter().zip(after).filter(|(a, b)| a.abs_diff(**b) > 24).count() >= 3
+}
+
+/// The browsers whose pages Flow reaches with the page's own script.
+pub fn is_safari(app: &AppRef) -> bool {
+    matches!(app.bundle_id.as_str(), "com.apple.Safari" | "com.apple.SafariTechnologyPreview")
+}
+
+/// The line the person reads once when Safari keeps Flow out of its pages.
+pub const SCRIPTS_OFF_LINE: &str = "Safari keeps Flow from clicking inside drawings on web pages. To let it, turn on Safari > Settings > Advanced > Show features for web developers, then Develop > Allow JavaScript from Apple Events.";
+
+/// The line about scripts was said (once while FlowShip runs).
+static SAID_SCRIPTS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The dwell before a click lands, and the time between pressing and letting go.
 const DWELL: Duration = Duration::from_millis(45);
 const PRESS: Duration = Duration::from_millis(65);
@@ -282,6 +472,77 @@ impl<P: Platform> Uia<P> {
         {
             return Ok(self.done(format!("{label} in {}.", app.name), Some("accessibility")));
         }
+        let place = match act {
+            PointerAct::Drag { to, .. } => format!(" to {:.0}, {:.0}", to.0, to.1),
+            PointerAct::Scroll { dx, dy, .. } => format!(" by {dx}, {dy} lines"),
+            _ => String::new(),
+        };
+        let safari_page = is_safari(&app) && hit.as_ref().is_some_and(|(handle, _, _)| self.platform.in_web(handle));
+        let area = if safari_page { hit.as_ref().and_then(|(handle, _, _)| self.web_area(handle)) } else { None };
+        let routes = routes(act, safari_page, watch, (self.hooks.real_pointer)());
+        // Only a click or a drag is checked: a hover or a scroll need not change anything.
+        let checked = matches!(act, PointerAct::Click { .. } | PointerAct::Drag { .. });
+        let spots = act.spots();
+        let peek = |spots: &[(f64, f64)]| -> Option<Vec<Vec<u8>>> { spots.iter().map(|at| (self.hooks.peek)(pid, peek_area(*at))).collect() };
+        let before = if checked { peek(&spots) } else { None };
+        let mut tried: Vec<String> = Vec::new();
+        for route in routes {
+            if stopped() {
+                return Err(UiaError::Stopped);
+            }
+            match route {
+                Route::AppEvents => self.app_events(act, pid, &label, kind, client, &stopped)?,
+                Route::PageScript => match self.platform.web_pointer(&app, area, &events(act)) {
+                    Ok(PageResult::Changed) => return Ok(self.done(format!("{label}{place} in {} (by {}).", app.name, route.words()), Some(route.method()))),
+                    Ok(PageResult::Unchanged) if !checked => return Ok(self.done(format!("{label}{place} in {} (by {}).", app.name, route.words()), Some(route.method()))),
+                    Ok(PageResult::Unchanged) => {
+                        tried.push(format!("{} (the page did not change)", route.words()));
+                        continue;
+                    }
+                    Ok(PageResult::ScriptsOff) => {
+                        if !SAID_SCRIPTS_OFF.swap(true, Ordering::SeqCst) {
+                            (self.hooks.notice)(&ctx.key, SCRIPTS_OFF_LINE);
+                        }
+                        tried.push(format!("{} (Safari does not allow JavaScript from Apple Events; the person can turn it on in Safari > Settings > Advanced > Show features for web developers, then Develop > Allow JavaScript from Apple Events; never change it yourself)", route.words()));
+                        continue;
+                    }
+                    Err(e) => {
+                        log::info!("uia: the page's own script did not run: {}", e.logged());
+                        tried.push(format!("{} ({e})", route.words()));
+                        continue;
+                    }
+                },
+                Route::RealPointer => {
+                    if let Err(why) = self.borrow_pointer(act, &stopped) {
+                        if matches!(why, UiaError::Stopped | UiaError::Interrupted(..)) {
+                            return Err(why);
+                        }
+                        tried.push(format!("{} ({why})", route.words()));
+                        continue;
+                    }
+                }
+            }
+            if !checked {
+                return Ok(self.done(format!("{label}{place} in {}.", app.name), Some(route.method())));
+            }
+            std::thread::sleep(SETTLE);
+            let changed = match (&before, peek(&spots)) {
+                (Some(b), Some(a)) => Some(b.iter().zip(&a).any(|(b, a)| patch_changed(b, a))),
+                _ => None,
+            };
+            match changed {
+                Some(false) => tried.push(format!("{} (nothing there changed)", route.words())),
+                // Changed, or Flow cannot look (no Screen Recording): this route is the one.
+                _ => return Ok(self.done(format!("{label}{place} in {} (by {}).", app.name, route.words()), Some(route.method()))),
+            }
+        }
+        let routes_tried = if tried.is_empty() { String::new() } else { format!(" Flow tried {}.", tried.join(", then ")) };
+        Ok(self.done(format!("{label}{place} in {}, but nothing there changed.{routes_tried} Read the screen to see what it shows.", app.name), None))
+    }
+
+    /// Route 2: the action as mouse events sent to app `pid` alone. A drag holds on and moves with Flow's
+    /// cursor, a frame at a time; anything else goes in as `events` gives it.
+    fn app_events(&self, act: &PointerAct, pid: i32, label: &str, kind: ActionKind, client: Option<&str>, stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
         match *act {
             PointerAct::Drag { from, to } => {
                 self.platform.pointer(&PointerEvent::Move { at: from }, Some(pid))?;
@@ -289,7 +550,7 @@ impl<P: Platform> Uia<P> {
                 std::thread::sleep(PRESS);
                 // The cursor holds on and moves with the drag; the app gets the same path, a frame at a time.
                 let plan = self.glide_plan(to, flowship_core::motion::DEFAULT_WIDTH);
-                self.show_glide(&plan, &label, CursorAction::Click, kind, client, pid);
+                self.show_glide(&plan, label, CursorAction::Click, kind, client, pid);
                 let began = Instant::now();
                 loop {
                     if stopped() {
@@ -320,12 +581,43 @@ impl<P: Platform> Uia<P> {
                 }
             }
         }
-        let place = match act {
-            PointerAct::Drag { to, .. } => format!(" to {:.0}, {:.0}", to.0, to.1),
-            PointerAct::Scroll { dx, dy, .. } => format!(" by {dx}, {dy} lines"),
-            _ => String::new(),
-        };
-        Ok(self.done(format!("{label}{place} in {}.", app.name), None))
+        Ok(())
+    }
+
+    /// Route 4: the real pointer for a moment, once the person's pointer has been still for `STILL_FOR`
+    /// (waiting up to `STILL_WAIT`). Never in Ghost mode: `routes` leaves it out there.
+    fn borrow_pointer(&self, act: &PointerAct, stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
+        if self.mode() != Mode::Watch {
+            return Err(UiaError::NotPossible("Flow uses the real pointer only in Watch mode.".into()));
+        }
+        let began = Instant::now();
+        loop {
+            if stopped() {
+                return Err(UiaError::Stopped);
+            }
+            match self.platform.pointer_still() {
+                Some(still) if still >= STILL_FOR => break,
+                None => return Err(UiaError::NotPossible("Flow cannot tell whether your pointer is still.".into())),
+                Some(_) if began.elapsed() >= STILL_WAIT => return Err(UiaError::NotPossible("your pointer kept moving, so Flow left it alone".into())),
+                Some(_) => std::thread::sleep(Duration::from_millis(40)),
+            }
+        }
+        self.platform.real_pointer(&brief_events(act), stopped)
+    }
+
+    /// The web area (the page) an element of a browser is in, in screen points.
+    fn web_area(&self, handle: &P::Handle) -> Option<Frame> {
+        let mut current = Some(handle.clone());
+        for _ in 0..40 {
+            let here = current?;
+            if let Some(info) = self.platform.read(&here)
+                && info.role == "AXWebArea"
+            {
+                return info.frame;
+            }
+            current = self.platform.parent(&here);
+        }
+        None
     }
 
     /// The next move of Flow's own cursor to `to`: from where it is now, at the speed it has
@@ -466,6 +758,78 @@ mod tests {
         assert!(pressable(&button));
         assert!(!pressable(&Info { role: "AXGroup".into(), ..button.clone() }), "a canvas or group gets the click itself");
         assert!(!pressable(&Info { enabled: false, ..button }));
+    }
+
+    /// The routes after Accessibility, in order: a Safari page its own script, anything else the app's
+    /// events; then the real pointer, for a click or a drag in Watch mode with the setting on only.
+    #[test]
+    fn canvas_routes_go_in_order_and_the_real_pointer_only_where_allowed() {
+        let click = PointerAct::Click { at: (1.0, 1.0), button: Button::Left, count: 1 };
+        let drag = PointerAct::Drag { from: (1.0, 1.0), to: (90.0, 1.0) };
+        let scroll = PointerAct::Scroll { at: (1.0, 1.0), dx: 0, dy: 3 };
+        let hover = PointerAct::Hover { at: (1.0, 1.0) };
+        assert_eq!(routes(&click, true, true, true), vec![Route::PageScript, Route::RealPointer]);
+        assert_eq!(routes(&drag, false, true, true), vec![Route::AppEvents, Route::RealPointer]);
+        assert_eq!(routes(&click, true, false, true), vec![Route::PageScript], "never in Ghost mode");
+        assert_eq!(routes(&click, false, true, false), vec![Route::AppEvents], "the setting is off");
+        assert_eq!(routes(&scroll, true, true, true), vec![Route::AppEvents], "a page scrolls by the app's own wheel events");
+        assert_eq!(routes(&hover, true, true, true), vec![Route::PageScript], "a hover never borrows the pointer");
+        assert_eq!(Route::RealPointer.method(), "real pointer");
+    }
+
+    /// A brief real-pointer click takes about 40 ms: a jump, down 18 ms, up; a drag moves 120 times a second.
+    #[test]
+    fn canvas_the_real_pointer_is_brief() {
+        let click = brief_events(&PointerAct::Click { at: (50.0, 60.0), button: Button::Left, count: 1 });
+        assert_eq!(
+            click,
+            vec![
+                PointerEvent::Move { at: (50.0, 60.0) },
+                PointerEvent::Down { at: (50.0, 60.0), button: Button::Left, count: 1 },
+                PointerEvent::Up { at: (50.0, 60.0), button: Button::Left, count: 1 }
+            ]
+        );
+        let took: Duration = click.iter().map(PointerEvent::brief_pause).sum();
+        assert!(took <= Duration::from_millis(40), "{took:?}");
+        let drag = brief_events(&PointerAct::Drag { from: (0.0, 0.0), to: (300.0, 0.0) });
+        let steps = drag.iter().filter(|e| matches!(e, PointerEvent::Dragged { .. })).count();
+        assert_eq!(steps, 50, "a step every 6 points");
+        assert!(matches!(drag.last(), Some(PointerEvent::Up { at: (300.0, 0.0), .. })));
+        assert_eq!(PointerEvent::Dragged { at: (0.0, 0.0), button: Button::Left }.brief_pause(), Duration::from_micros(8_000), "about 120 a second");
+        assert!(brief_events(&PointerAct::Hover { at: (1.0, 1.0) }).is_empty());
+        assert!(STILL_FOR >= Duration::from_millis(400));
+    }
+
+    /// The page script: rows for each event (a click is marked a click, a drag's release is not), the
+    /// web area that maps screen points to the page, pointer capture kept, and what changed answered.
+    #[test]
+    fn canvas_the_page_script_runs_a_persons_pointer_events() {
+        let click = page_script(&events(&PointerAct::Click { at: (300.0, 320.0), button: Button::Left, count: 1 }), Some([0.0, 80.0, 1200.0, 800.0]));
+        assert!(click.contains(r#"var E=[["move",300.0,320.0,0,0,0,0],["down",300.0,320.0,0,1,1,0],["up",300.0,320.0,0,0,1,1]],A=[0.0,80.0,1200.0,800.0]"#), "{click}");
+        for part in ["'pointerdown'", "'mousedown'", "'pointerup'", "'mouseup'", "'click'", "'pointermove'", "setPointerCapture", "toDataURL", "JSON.stringify({changed:"] {
+            assert!(click.contains(part), "{part}");
+        }
+        let drag = page_script(&brief_events(&PointerAct::Drag { from: (0.0, 0.0), to: (60.0, 0.0) }), None);
+        assert!(drag.contains(",A=null,") && drag.contains(r#"["move",60.0,0.0,0,1,0,0],["up",60.0,0.0,0,0,1,0]"#), "a drag holds the button and is no click: {drag}");
+        let right = page_script(&events(&PointerAct::Click { at: (1.0, 2.0), button: Button::Right, count: 1 }), None);
+        assert!(right.contains(r#"["down",1.0,2.0,2,2,1,0]"#));
+        assert!(!click.contains("__"), "every placeholder filled");
+    }
+
+    #[test]
+    fn canvas_a_look_at_the_spot_tells_a_change_from_noise() {
+        let before = vec![200u8; 64];
+        let mut noise = before.clone();
+        noise[3] = 215;
+        noise[9] = 185;
+        assert!(!patch_changed(&before, &noise), "a re-render's shading");
+        let mut note = before.clone();
+        for p in note.iter_mut().take(6) {
+            *p = 20;
+        }
+        assert!(patch_changed(&before, &note), "a dark note drawn");
+        assert!(patch_changed(&before, &before[..32]), "a different size");
+        assert!(is_safari(&AppRef { bundle_id: "com.apple.Safari".into(), ..AppRef::default() }) && !is_safari(&AppRef { bundle_id: "com.google.Chrome".into(), ..AppRef::default() }));
     }
 
     /// Coordinate actions are judged like element actions, by the element under the point.

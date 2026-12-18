@@ -393,6 +393,14 @@ pub fn data_map(database: &str, audio: &str) -> Vec<DataSource> {
             note: format!("A task on a cloud model sends what it sees, the text in the window's fields included, to your key's provider, or on Premium {}.", crate::brand::premium_route_words()),
         },
         DataSource {
+            id: "page-clicks",
+            name: "Pages Flow clicks in",
+            reads: "Only when a drawing in a Safari page ignores Flow's clicks, and only if you turned on Allow JavaScript from Apple Events in Safari: Safari runs a short script in that page that clicks or drags there and answers whether the page changed. macOS asks you first before FlowShip may control Safari.",
+            kept: "Not kept: only whether the page changed comes back".into(),
+            leaves: Leaves::Never,
+            note: "The page's text and pictures stay in Safari: the script compares them before and after and answers yes or no. Flow never changes Safari's setting itself.".into(),
+        },
+        DataSource {
             id: "web",
             name: "Web searches",
             reads: "The words Flow searches for, taken from your request (never from your screen), and the pages it reads to answer. No account, no cookies, no key.",

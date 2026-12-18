@@ -103,8 +103,8 @@ describe('the drawings layer', () => {
     expect(new Set(demoDrawings(1512, 982).map((d) => d.kind)).size).toBe(9);
     expect(drawRust).toContain('pub const MARKER_R: f64 = 13.0;');
     expect(drawRust).toContain('pub const FADE_OUT: Duration = Duration::from_millis(200);');
-    expect(abilityDefaults).toEqual({ draw: true, webSearch: true });
-    expect(abilitiesRust).toContain('AbilitySettings { draw: true, web_search: true }');
+    expect(abilityDefaults).toEqual({ draw: true, webSearch: true, realPointer: true });
+    expect(abilitiesRust).toContain('AbilitySettings { draw: true, web_search: true, real_pointer: true }');
   });
 });
 

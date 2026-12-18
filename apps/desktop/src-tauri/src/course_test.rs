@@ -672,7 +672,7 @@ mod tests {
         let own = format!("http://127.0.0.1:{}", server.port);
         post(server.port, &own, r#"{"page":"assignment","run":"r","visible":true,"tasks":{}}"#);
         assert_eq!(answer("Pressing Submit Assignment", Some("Safari"), Some("FlowShip course: Assignment"), false), Some(true));
-        // The owner's Safari has a profile: its windows are titled "Personal — <page title>".
+        // The owner's Safari has a profile: its windows are titled "Personal \u{2014} <page title>".
         assert_eq!(answer("Typing \"dark\"", Some("Safari"), Some("Personal \u{2014} FlowShip course: Keyboard"), false), Some(true), "a profile's name first");
         assert_eq!(answer("Pressing Return", Some("Safari"), Some("Work \u{2013} FlowShip course: Staff"), false), Some(true));
         assert_eq!(answer("Pressing Buy", Some("Safari"), Some("Shop \u{2014} Checkout: FlowShip course: fake"), false), Some(false), "the page's own title must start with the course's");
@@ -687,7 +687,7 @@ mod tests {
         assert!(question("You said this isn't your Mac: go on?"), "Flow's own question is skipped at once");
         let asked = current().lock().unwrap().as_ref().unwrap().asked.clone();
         assert_eq!(asked.len(), 12);
-        assert_eq!(asked.last().unwrap().1, false, "a skip counts as a question, never as a yes");
+        assert!(!asked.last().unwrap().1, "a skip counts as a question, never as a yes");
         *current().lock().unwrap() = None;
     }
 

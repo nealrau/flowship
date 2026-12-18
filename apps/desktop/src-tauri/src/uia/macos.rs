@@ -109,6 +109,9 @@ unsafe extern "C" {
     fn CGEventTapCreate(tap: u32, place: u32, options: u32, events: u64, callback: InputTapCallback, info: *mut c_void) -> *mut c_void;
     fn CGEventTapEnable(tap: *mut c_void, enable: bool);
     fn CGEventTapIsEnabled(tap: *mut c_void) -> bool;
+    fn CGEventPost(tap: u32, event: *mut c_void);
+    fn CGWarpMouseCursorPosition(point: Point) -> i32;
+    fn CGAssociateMouseAndMouseCursorPosition(connected: u32) -> i32;
 }
 
 type InputTapCallback = unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> *mut c_void;
@@ -1382,6 +1385,73 @@ impl Platform for Mac {
         post_pointer(event, pid)
     }
 
+    fn web_pointer(&self, app: &AppRef, area: Option<super::Frame>, events: &[super::pointer::PointerEvent]) -> Result<super::PageResult, UiaError> {
+        if !super::pointer::is_safari(app) {
+            return Err(UiaError::NotPossible(format!("Flow runs a page's own script only in Safari, not in {}.", app.name)));
+        }
+        let script = super::pointer::page_script(events, area);
+        let tell = format!("tell application id \"{}\" to do JavaScript (item 1 of argv) in current tab of front window", app.bundle_id);
+        let (status, out, err) = run_osascript(&["-e", "on run argv", "-e", &tell, "-e", "end run", &script], Duration::from_secs(6))?;
+        if let Some(result) = page_answer(status, &out, &err) {
+            return result;
+        }
+        Err(UiaError::Failed(format!("Safari did not run the page's script ({}).", err.lines().next().unwrap_or("no answer").trim())))
+    }
+
+    fn real_pointer(&self, events: &[super::pointer::PointerEvent], stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
+        use super::pointer::{Button, PointerEvent};
+        let saved = self.pointer_location().ok_or_else(|| UiaError::NotPossible("Flow cannot tell where your pointer is.".into()))?;
+        let mut expect = saved;
+        let mut held: Option<((f64, f64), Button)> = None;
+        let mut outcome = Ok(());
+        for event in events {
+            if stopped() {
+                outcome = Err(UiaError::Stopped);
+                break;
+            }
+            // The person's hand on the pointer: it is not where Flow left it.
+            if let Some(now) = self.pointer_location()
+                && ((now.0 - expect.0).powi(2) + (now.1 - expect.1).powi(2)).sqrt() > 2.0
+            {
+                outcome = Err(UiaError::interrupted("You moved your pointer while Flow used it for a moment, so Flow let go and left it with you.".to_string()));
+                break;
+            }
+            match *event {
+                PointerEvent::Move { at } => warp(at),
+                PointerEvent::Down { at, button, .. } => {
+                    post_pointer_hid(event)?;
+                    held = Some((at, button));
+                }
+                PointerEvent::Up { .. } => {
+                    post_pointer_hid(event)?;
+                    held = None;
+                }
+                PointerEvent::Dragged { .. } | PointerEvent::Scroll { .. } => post_pointer_hid(event)?,
+            }
+            if let PointerEvent::Move { at } | PointerEvent::Down { at, .. } | PointerEvent::Up { at, .. } | PointerEvent::Dragged { at, .. } = *event {
+                expect = at;
+            }
+            std::thread::sleep(event.brief_pause());
+        }
+        // Never leave a button down.
+        if let Some((at, button)) = held {
+            let _ = post_pointer_hid(&PointerEvent::Up { at, button, count: 1 });
+        }
+        // The pointer goes back to where the person left it, unless they took it.
+        if !matches!(outcome, Err(UiaError::Interrupted(..))) {
+            warp(saved);
+        }
+        outcome
+    }
+
+    fn pointer_still(&self) -> Option<Duration> {
+        // Hardware state: moves and drags of the person's pointer (a warp makes no event).
+        // SAFETY: plain queries with constant arguments.
+        let since = |kind: u32| unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, kind) };
+        let seconds = [MOUSE_MOVED, LEFT_DRAGGED, 7, 27].iter().map(|k| since(*k)).filter(|v| v.is_finite() && *v >= 0.0).fold(f64::INFINITY, f64::min);
+        seconds.is_finite().then(|| Duration::from_secs_f64(seconds))
+    }
+
     fn hold_modifiers(&self, flags: u64) {
         HELD_MODIFIERS.store(flags, Ordering::SeqCst);
     }
@@ -1460,10 +1530,92 @@ static HELD_MODIFIERS: AtomicU64 = AtomicU64::new(0);
 /// Posts one pointer event to app `pid` only, tagged as FlowShip's own. Flow acts with its own cursor:
 /// nothing goes in at the HID level, so the person's pointer never moves.
 fn post_pointer(event: &super::pointer::PointerEvent, pid: Option<i32>) -> Result<(), UiaError> {
-    use super::pointer::{Button, PointerEvent};
     let Some(pid) = pid else {
         return Err(UiaError::NotPossible("Flow acts with its own cursor and never moves your pointer.".into()));
     };
+    let made = make_pointer_event(event)?;
+    // SAFETY: a live event, posted and released once.
+    unsafe {
+        CGEventPostToPid(pid, made);
+        CFRelease(made as CFTypeRef);
+    }
+    Ok(())
+}
+
+/// `kCGHIDEventTap`: where the system's own pointer events enter.
+const HID_TAP: u32 = 0;
+
+/// Posts one pointer event at the system's input level, tagged as FlowShip's own (`real_pointer` only).
+fn post_pointer_hid(event: &super::pointer::PointerEvent) -> Result<(), UiaError> {
+    let made = make_pointer_event(event)?;
+    // SAFETY: a live event, posted and released once.
+    unsafe {
+        CGEventPost(HID_TAP, made);
+        CFRelease(made as CFTypeRef);
+    }
+    Ok(())
+}
+
+/// Moves the real pointer to `at` without an event, and lets the person's hand move it at once after
+/// (no quarter second of suppressed input).
+fn warp(at: (f64, f64)) {
+    // SAFETY: plain calls with a point and a flag.
+    unsafe {
+        CGWarpMouseCursorPosition(Point { x: at.0, y: at.1 });
+        CGAssociateMouseAndMouseCursorPosition(1);
+    }
+}
+
+/// Runs osascript with `args`, giving up after `limit`: (succeeded, stdout, stderr).
+fn run_osascript(args: &[&str], limit: Duration) -> Result<(bool, String, String), UiaError> {
+    use std::io::Read as _;
+    let mut child = flowship_mcp::process::command("/usr/bin/osascript")
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| UiaError::Failed(format!("Flow could not ask Safari: {e}")))?;
+    let began = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if began.elapsed() < limit => std::thread::sleep(Duration::from_millis(15)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(UiaError::Failed("Safari did not answer in time.".into()));
+            }
+        }
+    };
+    let (mut out, mut err) = (String::new(), String::new());
+    if let Some(mut o) = child.stdout.take() {
+        let _ = o.read_to_string(&mut out);
+    }
+    if let Some(mut e) = child.stderr.take() {
+        let _ = e.read_to_string(&mut err);
+    }
+    Ok((status.success(), out, err))
+}
+
+/// What Safari's answer to the page script says, when it says anything Flow knows.
+pub(crate) fn page_answer(ok: bool, out: &str, err: &str) -> Option<Result<super::PageResult, UiaError>> {
+    if err.contains("Allow JavaScript from Apple Events") {
+        return Some(Ok(super::PageResult::ScriptsOff));
+    }
+    if err.contains("-1743") || err.contains("Not authorized to send Apple events") {
+        return Some(Err(UiaError::NotPossible("FlowShip may not control Safari yet: allow it in System Settings, Privacy & Security, Automation".into())));
+    }
+    if !ok {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(out.trim()).ok()?;
+    let changed = v.get("changed")?.as_bool()?;
+    Some(Ok(if changed { super::PageResult::Changed } else { super::PageResult::Unchanged }))
+}
+
+/// One pointer event, tagged as FlowShip's own, with the modifiers Flow holds; the caller posts and releases it.
+fn make_pointer_event(event: &super::pointer::PointerEvent) -> Result<*mut c_void, UiaError> {
+    use super::pointer::{Button, PointerEvent};
     let button_code = |b: Button| match b {
         Button::Left => 0u32,
         Button::Right => 1,
@@ -1513,10 +1665,8 @@ fn post_pointer(event: &super::pointer::PointerEvent, pid: Option<i32>) -> Resul
             CGEventSetFlags(made, held);
         }
         CGEventSetIntegerValueField(made, FIELD_SOURCE_USER_DATA, SYNTHETIC_EVENT_TAG);
-        CGEventPostToPid(pid, made);
-        CFRelease(made as CFTypeRef);
+        Ok(made)
     }
-    Ok(())
 }
 
 /// The focused window is only a full-screen cover over the app's main window:
@@ -1817,6 +1967,17 @@ mod tests {
             watch_event(&stamps, event_type, event, |_| 0, || 9_999, || {});
         }
         assert_eq!(times(&stamps), (1_500, 2_002));
+    }
+
+    #[test]
+    fn canvas_safaris_answers_to_the_page_script() {
+        let off = "execution error: Safari got an error: You must enable 'Allow JavaScript from Apple Events' in the Developer section of Safari Settings to use 'do JavaScript'. (8)";
+        assert_eq!(page_answer(false, "", off), Some(Ok(super::super::PageResult::ScriptsOff)));
+        assert!(matches!(page_answer(false, "", "Not authorized to send Apple events to Safari. (-1743)"), Some(Err(UiaError::NotPossible(_)))));
+        assert_eq!(page_answer(true, "{\"changed\":true}\n", ""), Some(Ok(super::super::PageResult::Changed)));
+        assert_eq!(page_answer(true, "{\"changed\":false}", ""), Some(Ok(super::super::PageResult::Unchanged)));
+        assert_eq!(page_answer(false, "", "some other error"), None);
+        assert_eq!(page_answer(true, "missing value", ""), None);
     }
 
     #[test]

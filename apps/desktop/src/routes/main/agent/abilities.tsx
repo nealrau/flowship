@@ -13,7 +13,7 @@ import { useCloudProvider } from '../agent-remote';
 import { useMain } from '../context';
 import { Panel, Rule } from '../kit';
 import { CapabilityNote } from './capability-note';
-import { DRAW_LABEL, DRAW_LINE, WEB_LABEL, WEB_LINE } from './agent-settings';
+import { DRAW_LABEL, DRAW_LINE, POINTER_LABEL, POINTER_LINE, WEB_LABEL, WEB_LINE } from './agent-settings';
 import { FLOW } from './flow';
 import { HEAR_LABEL, HEAR_LINE } from './hear-settings';
 
@@ -50,6 +50,13 @@ export const ABILITIES: readonly Ability[] = [
     line: WEB_LINE,
     on: (s) => s.abilities?.webSearch ?? abilityDefaults.webSearch,
     set: (s, on) => ({ abilities: { ...(s.abilities ?? abilityDefaults), webSearch: on } }),
+  },
+  {
+    id: 'pointer',
+    label: POINTER_LABEL,
+    line: POINTER_LINE,
+    on: (s) => s.abilities?.realPointer ?? abilityDefaults.realPointer,
+    set: (s, on) => ({ abilities: { ...(s.abilities ?? abilityDefaults), realPointer: on } }),
   },
   {
     id: 'buddies',

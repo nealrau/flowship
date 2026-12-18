@@ -65,6 +65,16 @@ struct World {
     dropdown_opens: Option<(u32, u32, u32)>,
     /// Rows refuse to be selected through Accessibility (a click selects them instead).
     select_refused: bool,
+    /// The fake answers which element is at a point (`element_at`): the smallest with a frame there.
+    points: bool,
+    /// A drawing: the routes it takes ("app", "page", "real"); each that does changes `canvas`.
+    canvas_takes: Vec<&'static str>,
+    /// What the drawing looks like (`Hooks::peek` reads it): moves on with each route it takes.
+    canvas: Arc<std::sync::atomic::AtomicU64>,
+    /// Safari does not allow JavaScript from Apple Events.
+    scripts_off: bool,
+    /// How long the person's pointer has been still; None: the system cannot tell.
+    still: Option<Duration>,
 }
 
 /// TextEdit's elements are below 50, Finder's from 50, and Safari's (`web_world`) from 70 to 79.
@@ -431,6 +441,9 @@ impl Platform for Fake {
             pointer::PointerEvent::Down { at, count, .. } => w.done.push(format!("down {pid} {:.0},{:.0} x{count}", at.0, at.1)),
             pointer::PointerEvent::Up { at, count, .. } => {
                 w.done.push(format!("up {pid} {:.0},{:.0} x{count}", at.0, at.1));
+                if w.canvas_takes.contains(&"app") {
+                    w.canvas.fetch_add(1, Ordering::SeqCst);
+                }
                 // A click on a row selects it, as in a real table.
                 let hit: Vec<u32> = w
                     .nodes
@@ -447,6 +460,48 @@ impl Platform for Fake {
             _ => {}
         }
         Ok(())
+    }
+    fn element_at(&self, x: f64, y: f64, pid: Option<i32>) -> Option<(u32, Info, AppRef)> {
+        let w = self.w();
+        let pid = pid?;
+        if !w.points {
+            return None;
+        }
+        let inside = |f: Frame| x >= f[0] && x <= f[0] + f[2] && y >= f[1] && y <= f[1] + f[3];
+        let (id, info) = w
+            .nodes
+            .iter()
+            .filter(|(id, (i, _))| pid_of(**id) == pid && i.role != "AXWindow" && i.frame.is_some_and(inside))
+            .min_by(|a, b| {
+                let size = |i: &Info| i.frame.map_or(f64::MAX, |f| f[2] * f[3]);
+                size(&a.1.0).total_cmp(&size(&b.1.0))
+            })
+            .map(|(id, (i, _))| (*id, i.clone()))?;
+        let app = w.apps.iter().find(|a| a.pid == pid).cloned()?;
+        Some((id, info, app))
+    }
+    fn web_pointer(&self, app: &AppRef, area: Option<Frame>, events: &[pointer::PointerEvent]) -> Result<PageResult, UiaError> {
+        let mut w = self.w();
+        w.done.push(format!("page {} {} events in {:?}", app.name, events.len(), area));
+        if w.scripts_off {
+            return Ok(PageResult::ScriptsOff);
+        }
+        if w.canvas_takes.contains(&"page") {
+            w.canvas.fetch_add(1, Ordering::SeqCst);
+            return Ok(PageResult::Changed);
+        }
+        Ok(PageResult::Unchanged)
+    }
+    fn real_pointer(&self, events: &[pointer::PointerEvent], _stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
+        let mut w = self.w();
+        w.done.push(format!("real {} events", events.len()));
+        if w.canvas_takes.contains(&"real") {
+            w.canvas.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+    fn pointer_still(&self) -> Option<Duration> {
+        self.w().still
     }
     fn type_keys(&self, pid: i32, text: &str, _stopped: &dyn Fn() -> bool) -> Result<(), UiaError> {
         let mut w = self.w();
@@ -4121,4 +4176,205 @@ fn click_picks_the_action_by_role() {
     let list = Info { description: "Wi-Fi networks".into(), ..info("AXOutline", "") };
     assert!(!is_sidebar(&list) && is_sidebar(&Info { subrole: "AXSourceList".into(), ..list.clone() }));
     assert!(is_sidebar(&Info { identifier: "com.apple.settings.sidebar.collectionView".into(), ..list }));
+}
+
+/* ------------------------------------------- canvases: the layered pointer route */
+
+type Notices = Arc<Mutex<Vec<String>>>;
+
+/// Safari's page with a drawing (a canvas in its web area), and TextEdit with one of its own; the
+/// drawing changes only by the routes in `takes`. Flow can look at it (`Hooks::peek`) unless `blind`.
+fn canvas_uia(mode: Mode, takes: &[&'static str], real_on: bool, blind: bool) -> (Arc<Uia<Fake>>, Notices) {
+    let fake = web_world();
+    let canvas = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    {
+        let mut w = fake.w();
+        w.points = true;
+        w.canvas_takes = takes.to_vec();
+        w.canvas = canvas.clone();
+        w.still = Some(Duration::from_secs(2));
+        if let Some((area, children)) = w.nodes.get_mut(&71) {
+            area.frame = Some([0.0, 80.0, 1200.0, 800.0]);
+            children.push(79);
+        }
+        let mut staff = info("AXGroup", "");
+        staff.frame = Some([100.0, 200.0, 600.0, 300.0]);
+        w.nodes.insert(79, (staff, vec![]));
+        w.web.push(79);
+        let mut drawing = info("AXImage", "Sketch");
+        drawing.frame = Some([300.0, 300.0, 200.0, 200.0]);
+        w.nodes.insert(9, (drawing, vec![]));
+        if let Some((_, children)) = w.nodes.get_mut(&1) {
+            children.push(9);
+        }
+    }
+    let notices: Notices = Arc::default();
+    let n = notices.clone();
+    let hooks = Hooks {
+        peek: Arc::new(move |_, area: Frame| (!blind).then(|| vec![(canvas.load(Ordering::SeqCst) * 40 % 256) as u8; 4 + area[2] as usize % 4])),
+        real_pointer: Arc::new(move || real_on),
+        notice: Arc::new(move |_, line: &str| lock(&n).push(line.to_string())),
+        ..Hooks::quiet(mode)
+    };
+    let u = Arc::new(Uia::new(fake, hooks));
+    u.platform().w().idle = Some(Duration::from_secs(60));
+    (u, notices)
+}
+
+fn on_staff() -> pointer::PointerAct {
+    pointer::PointerAct::Click { at: (300.0, 320.0), button: pointer::Button::Left, count: 1 }
+}
+
+/// The owner's failure: a canvas in Safari ignores events sent to Safari. Its page's own script draws
+/// on it, mapped by the web area; the model hears the route, and the real pointer is never borrowed.
+#[test]
+fn canvas_a_page_takes_its_own_script_first() {
+    let (u, notices) = canvas_uia(Mode::Watch, &["page", "real"], true, false);
+    let acted = u.pointer(&on_staff(), 30, &Permit::run("ok"), None).unwrap();
+    assert_eq!(acted.method, Some("page script"), "{}", acted.message);
+    assert!(acted.message.contains("the page's own script"), "{}", acted.message);
+    let done = done(&u);
+    assert!(done.iter().any(|d| d.starts_with("page Safari") && d.contains("[0.0, 80.0, 1200.0, 800.0]")), "mapped by the web area: {done:?}");
+    assert!(!done.iter().any(|d| d.starts_with("real") || d.starts_with("down 30")), "no other route: {done:?}");
+    assert!(lock(&notices).is_empty());
+}
+
+/// Safari keeps scripts out: Flow says once how to let it, then borrows the real pointer for a moment
+/// (Watch mode, the person's pointer still), sees the drawing change, and says so.
+#[test]
+fn canvas_scripts_off_says_once_then_borrows_the_pointer() {
+    let (u, notices) = canvas_uia(Mode::Watch, &["real"], true, false);
+    u.platform().w().scripts_off = true;
+    let acted = u.pointer(&on_staff(), 30, &Permit::run("ok"), None).unwrap();
+    assert_eq!(acted.method, Some("real pointer"), "{}", acted.message);
+    assert!(done(&u).contains(&"real 3 events".to_string()), "a jump, a press, a release: {:?}", done(&u));
+    let again = u.pointer(&on_staff(), 30, &Permit::run("ok"), None).unwrap();
+    assert_eq!(again.method, Some("real pointer"));
+    let said = lock(&notices).clone();
+    assert_eq!(said.len(), 1, "once while FlowShip runs: {said:?}");
+    assert!(said.iter().all(|l| l == pointer::SCRIPTS_OFF_LINE));
+    assert!(pointer::SCRIPTS_OFF_LINE.contains("Develop > Allow JavaScript from Apple Events"));
+}
+
+/// Ghost mode never borrows the pointer; nor does Watch mode with the setting off, nor while the
+/// person's pointer moves. Flow then says plainly that nothing changed and what it tried.
+#[test]
+fn canvas_the_real_pointer_only_in_watch_mode_with_the_setting_on_and_a_still_hand() {
+    for (mode, real_on, still) in [(Mode::Ghost, true, 2_000), (Mode::Watch, false, 2_000), (Mode::Watch, true, 100)] {
+        let (u, _) = canvas_uia(mode, &["real"], real_on, false);
+        u.platform().w().still = Some(Duration::from_millis(still));
+        let acted = u.pointer(&on_staff(), 30, &Permit::run("ok"), None).unwrap();
+        assert!(!done(&u).iter().any(|d| d.starts_with("real")), "{mode:?} {real_on} {still}: {:?}", done(&u));
+        assert_eq!(acted.method, None);
+        assert!(acted.message.contains("nothing there changed") && acted.message.contains("the page's own script"), "{}", acted.message);
+        if still < 400 {
+            assert!(acted.message.contains("kept moving"), "{}", acted.message);
+        }
+    }
+}
+
+/// A native app's drawing takes events sent to the app, checked by a look at the spot; when it does
+/// not change, the real pointer is next. Without a look (no Screen Recording) the first route stands.
+#[test]
+fn canvas_a_native_drawing_takes_app_events_then_the_real_pointer() {
+    let sketch = pointer::PointerAct::Click { at: (400.0, 400.0), button: pointer::Button::Left, count: 1 };
+    let (u, _) = canvas_uia(Mode::Watch, &["app"], true, false);
+    assert_eq!(u.pointer(&sketch, 10, &Permit::run("ok"), None).unwrap().method, Some("app events"));
+    assert!(!done(&u).iter().any(|d| d.starts_with("real") || d.starts_with("page")));
+    let (u, _) = canvas_uia(Mode::Watch, &["real"], true, false);
+    assert_eq!(u.pointer(&sketch, 10, &Permit::run("ok"), None).unwrap().method, Some("real pointer"));
+    assert!(done(&u).contains(&"up 10 400,400 x1".to_string()), "app events first: {:?}", done(&u));
+    let (u, _) = canvas_uia(Mode::Watch, &[], true, true);
+    assert_eq!(u.pointer(&sketch, 10, &Permit::run("ok"), None).unwrap().method, Some("app events"), "cannot look: no second action");
+    assert!(!done(&u).iter().any(|d| d.starts_with("real")));
+}
+
+/// Live, on this Mac with Safari: which routes make a canvas in a web page count a click. A page whose
+/// title counts pointerdown events (and a drag's moves) opens in Safari in front; events sent to Safari
+/// alone must not count, the page's own script counts when Safari allows JavaScript from Apple Events,
+/// and the real pointer for a moment counts and goes back to where it was. Run with nobody at the Mac:
+/// `cargo test -p flowship --lib -- --ignored live_canvas --nocapture`.
+#[test]
+#[ignore]
+#[cfg(target_os = "macos")]
+fn live_canvas_routes_in_safari() {
+    let u = Uia::new(Native::default(), Hooks::quiet(Mode::Watch));
+    assert!(u.platform().trusted(), "this process needs Accessibility");
+    let dir = std::env::temp_dir().join(format!("flowship-canvas-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let page = dir.join("index.html");
+    std::fs::write(
+        &page,
+        r#"<!doctype html><html><head><title>clicks 0</title></head><body style="margin:0;background:#eee">
+<canvas id="c" width="600" height="400" style="background:#fff;display:block;margin:40px"></canvas>
+<script>let n=0,m=0,down=null;const c=document.getElementById('c');
+c.addEventListener('pointerdown',e=>{n++;m=0;down=[Math.round(e.offsetX),Math.round(e.offsetY)];document.title='clicks '+n+' at '+down;});
+c.addEventListener('pointermove',e=>{if(e.buttons&1)m++;});
+c.addEventListener('pointerup',e=>{document.title='clicks '+n+' down '+down+' up '+Math.round(e.offsetX)+','+Math.round(e.offsetY)+' moves '+m;});
+</script></body></html>"#,
+    )
+    .unwrap();
+    let osa = |script: &str| String::from_utf8_lossy(&std::process::Command::new("osascript").args(["-e", script]).output().unwrap().stdout).trim().to_string();
+    std::process::Command::new("open").args(["-a", "Safari"]).arg(format!("file://{}", page.display())).status().unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    osa("tell application \"Safari\" to activate");
+    std::thread::sleep(Duration::from_millis(600));
+    let title = || osa("tell application \"Safari\" to name of front document");
+    let app = u.platform().find_app("com.apple.Safari").unwrap();
+    u.platform().prepare(&app);
+    // The web area (the page): the canvas is 40 points in, 600 by 400.
+    let mut area = None;
+    for _ in 0..20 {
+        let (window, _) = u.platform().front_window(&app).expect("Safari's window");
+        area = u.platform().walk(&window, 2000).into_iter().find(|n| n.info.role == "AXWebArea").and_then(|n| n.info.frame);
+        if area.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let area = area.expect("the page's web area");
+    let spot = (area[0] + 40.0 + 150.0, area[1] + 40.0 + 120.0);
+    let click = pointer::PointerAct::Click { at: spot, button: pointer::Button::Left, count: 1 };
+    println!("page area {area:?}, spot {spot:?}, title {:?}", title());
+    // Route 2: events sent to Safari alone.
+    for event in pointer::events(&click) {
+        u.platform().pointer(&event, Some(app.pid)).unwrap();
+        std::thread::sleep(event.pause_after());
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let after_app = title();
+    println!("app events: {after_app:?}");
+    assert!(after_app.ends_with("clicks 0"), "Safari's page ignores events sent to Safari alone: {after_app}");
+    // Route 3: the page's own script.
+    let script = u.platform().web_pointer(&app, Some(area), &pointer::events(&click));
+    println!("page script: {script:?}, title {:?}", title());
+    if script == Ok(PageResult::Changed) {
+        assert!(title().contains("clicks 1 at 150,120"), "{}", title());
+    }
+    // Route 4: the real pointer for a moment, and back.
+    let saved = u.platform().pointer_location().unwrap();
+    println!("pointer still for {:?}", u.platform().pointer_still());
+    let before: u32 = title().split("clicks ").nth(1).and_then(|r| r.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+    let began = Instant::now();
+    u.platform().real_pointer(&pointer::brief_events(&click), &|| false).unwrap();
+    let took = began.elapsed();
+    std::thread::sleep(Duration::from_millis(200));
+    let now = u.platform().pointer_location().unwrap();
+    let after_real = title();
+    println!("real pointer click: {after_real:?} in {took:?}; pointer {saved:?} -> {now:?}");
+    assert!(after_real.contains(&format!("clicks {} at 150,120", before + 1)), "{after_real}");
+    assert!(((now.0 - saved.0).powi(2) + (now.1 - saved.1).powi(2)).sqrt() < 1.5, "the pointer went back");
+    assert!(took < Duration::from_millis(80), "brief: {took:?}");
+    let drag = pointer::PointerAct::Drag { from: spot, to: (spot.0 + 200.0, spot.1 + 60.0) };
+    u.platform().real_pointer(&pointer::brief_events(&drag), &|| false).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let dragged = title();
+    println!("real pointer drag: {dragged:?}");
+    assert!(dragged.contains("down 150,120 up 350,180 moves"), "{dragged}");
+    // The whole action as Flow runs it (Watch mode): the routes in order, until one counts.
+    let acted = u.pointer(&click, app.pid, &Permit::run("ok"), None).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    println!("Uia::pointer: {:?} {:?}; title {:?}", acted.method, acted.message, title());
+    assert!(matches!(acted.method, Some("page script" | "real pointer")), "{acted:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
