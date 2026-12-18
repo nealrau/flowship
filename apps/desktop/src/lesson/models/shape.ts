@@ -203,7 +203,8 @@ export function place(sites: Site[], links: Link[], centre: number | null): Vec[
       least = energy;
       best = at;
     }
-    if (least < 0.02) break;
+    // Fused rings never fit perfectly; a tangled one misses by ten times this.
+    if (least < Math.max(0.02, 0.011 * springs.pairs.length)) break;
   }
   return middle(best!, centre);
 }

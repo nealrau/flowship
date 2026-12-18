@@ -23,6 +23,8 @@ export interface Renderer {
   setScissor(x: number, y: number, width: number, height: number): void;
   setScissorTest(on: boolean): void;
   render(scene: Scene, camera: Camera): void;
+  /** Prepares every shader in the scene, shown yet or not. */
+  compile?(scene: Scene, camera: Camera): unknown;
   dispose(): void;
   forceContextLoss(): void;
 }
@@ -85,6 +87,8 @@ export class Stage {
     // Fails here, before anything is kept, when the Mac cannot draw in 3D.
     if (!this.renderer) this.start();
     this.views.add(view);
+    // Now, while nothing moves, and not when a hidden piece first appears in the middle of being built.
+    if (!this.lost) this.renderer!.compile?.(view.scene, view.camera);
   }
 
   remove(view: Drawable): void {
@@ -159,12 +163,13 @@ export class Stage {
     this.tick = 0;
     this.waiting.clear();
     if (!r) return;
+    const gone = this.lost;
     this.renderer = null;
     this.lost = false;
     r.domElement.removeEventListener('webglcontextlost', this.onLost);
     r.domElement.removeEventListener('webglcontextrestored', this.onRestored);
     r.dispose();
-    r.forceContextLoss();
+    if (!gone) r.forceContextLoss();
     r.domElement.width = r.domElement.height = 0;
   }
 
